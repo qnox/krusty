@@ -928,6 +928,7 @@ fn selected_delegate_call(
         DelegateGetValueTarget::Extension {
             callable,
             stable_declaration,
+            bindings,
             ..
         } => {
             let parameters = callable
@@ -962,25 +963,12 @@ fn selected_delegate_call(
                 let substitutions = callable
                     .generic_sig
                     .as_deref()
-                    .map(|generic| {
+                    .map(|_| {
                         delegate_substitutions(
                             index,
                             &module_type_parameter(index, *declaration),
                             span,
-                            convention_bindings(
-                                generic
-                                    .receiver
-                                    .into_iter()
-                                    .zip(Some(receiver.get()))
-                                    .chain(
-                                        generic
-                                            .params
-                                            .iter()
-                                            .copied()
-                                            .zip(callable.params.iter().copied().skip(1)),
-                                    )
-                                    .chain(std::iter::once((generic.ret, callable.ret))),
-                            ),
+                            bindings.clone(),
                         )
                     })
                     .transpose()?
@@ -1003,27 +991,12 @@ fn selected_delegate_call(
             // The type arguments convention selection fixed, published as an ordinary checked call
             // of the same declaration publishes them, together with the parameter and result types
             // they apply: an inline body expanded for this call binds its type parameters from
-            // these, and an ordinary call of it crosses its boundary at the applied types.
-            let bindings = callable
-                .generic_sig
-                .as_deref()
-                .map(|generic| {
-                    convention_bindings(
-                        generic
-                            .receiver
-                            .into_iter()
-                            .zip(Some(receiver.get()))
-                            .chain(
-                                generic
-                                    .params
-                                    .iter()
-                                    .copied()
-                                    .zip(callable.params.iter().copied().skip(1)),
-                            )
-                            .chain(std::iter::once((generic.ret, callable.ret))),
-                    )
-                })
-                .unwrap_or_default();
+            // these, and an ordinary call of it crosses its boundary at the applied types. They are
+            // the selection's own bindings, not a unification of the declared and applied shapes
+            // again: a delegate that is a subtype of the declared receiver (`KMutableProperty1<A,
+            // B>` for `KProperty1<T, V>`) binds them through its supertype, which structural
+            // unification cannot see.
+            let bindings = bindings.clone();
             let applied = |ty| resolved(crate::types::ty_subst_keep_unbound_closed(ty, &bindings));
             let parameters = callable
                 .params
@@ -1399,6 +1372,7 @@ mod tests {
             callable: Box::new(callable),
             stable_declaration: None,
             applied_receiver: Ty::Int,
+            bindings: Default::default(),
         };
 
         let failure = selected_delegate_call(
