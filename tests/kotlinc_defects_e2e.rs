@@ -468,7 +468,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("equal".to_string()),
             wasm: None,
         }),
-        Quirk::ParcelizeCreatorIsLastDeclaration
+        Quirk::ClassStaticsInitializeBeforeCompanionBody
+        | Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::TailrecDotlessCallReportedAtOperator

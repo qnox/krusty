@@ -294,6 +294,20 @@ pub(super) enum StaticAccessor {
     Setter,
 }
 
+/// Access flags of a compiler-default static accessor: `public static final` on a class.
+/// An interface method cannot be `final`; the JVM rejects that class file.
+fn default_static_accessor_flags(ir: &IrFile, owner: &str) -> u16 {
+    let interface = ir
+        .classes
+        .iter()
+        .any(|class| class.is_interface && class.fq_name_matches(owner));
+    if interface {
+        0x0009
+    } else {
+        0x0019
+    }
+}
+
 /// The exact compiler-default accessor one static property claims. Collision planning calls the
 /// same operation as emission so a diagnostic cannot drift from the method the class writer will
 /// publish after value-class storage erasure or setter-name mangling.
@@ -370,12 +384,14 @@ pub(super) fn emit_default_static_accessor(
     // `()Ljava/util/List<Ljava/lang/String;>;` and `setXs(List)` as `(Ljava/util/List<…>;)V`.
     let signatures = property_jvm_signatures(&signature_formatter, &s.ty, None);
     let declared = ir.static_accessor_annotations(static_index);
+    let access = default_static_accessor_flags(ir, owner);
     if accessor == StaticAccessor::Setter {
         emit_default_static_setter(
             cw,
             owner,
             s,
             ir.static_field_jvm_name(static_index),
+            access,
             DefaultSetterHeader {
                 name: &accessor_signature.name,
                 descriptor: &accessor_signature.descriptor,
@@ -445,7 +461,7 @@ pub(super) fn emit_default_static_accessor(
     emit_return(jt, &mut g);
     g.link();
     cw.add_method_sig(
-        0x0019 | super::method_access::annotated_method_modifiers(annotations),
+        access | super::method_access::annotated_method_modifiers(annotations),
         &accessor_signature.name,
         &accessor_signature.descriptor,
         &g,
@@ -504,6 +520,7 @@ fn emit_default_static_setter(
     owner: &str,
     s: &krusty::ir::IrStatic,
     field_name: &str,
+    access: u16,
     header: DefaultSetterHeader<'_>,
     checks_parameter: bool,
 ) {
@@ -570,7 +587,7 @@ fn emit_default_static_setter(
     st.ensure_locals(words);
     st.link();
     cw.add_method_sig(
-        0x0019 | super::method_access::annotated_method_modifiers(annotations),
+        access | super::method_access::annotated_method_modifiers(annotations),
         name,
         descriptor,
         &st,
@@ -953,28 +970,27 @@ struct ClinitStores<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    /// Store each static's initializer in `<clinit>`, opening each store on its initializer's line.
-    fn emit_clinit_static_stores(
+    /// Store one static's initializer in `<clinit>`, opening the store on its initializer's line.
+    fn emit_clinit_static_step(
         &mut self,
-        statics: &[(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)],
+        static_index: u32,
+        s: &krusty::ir::IrStatic,
         clinit: &mut CodeBuilder,
         stores: &mut ClinitStores<'_>,
     ) {
-        for &(static_index, s, _) in statics {
-            let Some(init) = stored_clinit_initializer(self.ir, s) else {
-                continue;
-            };
-            let first = clinit.line_marks().len();
-            self.emit_clinit_static_store(stores.fq_name, static_index, init, clinit);
-            let marks = clinit.line_marks()[first..]
-                .iter()
-                .map(|&(pc, line)| (pc, u32::from(line)));
-            stores.lines.extend(marks);
-            stores.lines.dedup();
-            *stores.closing_line = (s.source_order == u32::MAX)
-                .then_some(s.accessor_lines.declaration_end)
-                .filter(|&end| end != 0);
-        }
+        let Some(init) = stored_clinit_initializer(self.ir, s) else {
+            return;
+        };
+        let first = clinit.line_marks().len();
+        self.emit_clinit_static_store(stores.fq_name, static_index, init, clinit);
+        let marks = clinit.line_marks()[first..]
+            .iter()
+            .map(|&(pc, line)| (pc, u32::from(line)));
+        stores.lines.extend(marks);
+        stores.lines.dedup();
+        *stores.closing_line = (s.source_order == u32::MAX)
+            .then_some(s.accessor_lines.declaration_end)
+            .filter(|&end| end != 0);
     }
 }
 
@@ -1002,13 +1018,7 @@ pub(super) fn emit_class_static_initializer(
     // Generated statics (no source position) initialize after the declared ones, whatever order
     // the passes created them in.
     clinit_statics.sort_by_key(|&(_, s, _)| s.source_order == u32::MAX);
-    // A static generated as the class's first declaration initializes before the companion object
-    // is constructed.
-    let (leading_statics, clinit_statics): (Vec<_>, Vec<_>) = clinit_statics
-        .into_iter()
-        .partition(|&(index, _, _)| ir.static_leads_owner_declarations(index));
     if c.companion_class.is_some()
-        || !leading_statics.is_empty()
         || !clinit_statics.is_empty()
         || delegated_property_array::exists(env, c.fq_name)
     {
@@ -1027,9 +1037,8 @@ pub(super) fn emit_class_static_initializer(
                 facade,
             },
             Ty::Unit,
-            leading_statics
+            clinit_statics
                 .iter()
-                .chain(&clinit_statics)
                 .map(|&(_, _, init)| init)
                 .chain(companion_initializer),
         );
@@ -1069,12 +1078,21 @@ pub(super) fn emit_class_static_initializer(
             lines: &mut clinit_lines,
             closing_line: &mut closing_line,
         };
-        e.emit_clinit_static_stores(&leading_statics, &mut clinit, &mut stores);
-        emit_companion_init(e.cw, &mut clinit, fq_name, c);
-        e.emit_clinit_static_stores(&clinit_statics, &mut clinit, &mut stores);
-        if let Some(body) = companion_initializer {
-            e.emit_companion_clinit_body(c, fq_name, body, &mut clinit, &mut clinit_lines);
-            closing_line = None;
+        for step in class_initializer_steps(ir, c, &clinit_statics) {
+            match step {
+                ClassInitializerStep::Store(static_index, s) => {
+                    e.emit_clinit_static_step(static_index, s, &mut clinit, &mut stores);
+                }
+                ClassInitializerStep::ConstructCompanion => {
+                    emit_companion_init(e.cw, &mut clinit, fq_name, c);
+                }
+                ClassInitializerStep::CompanionBody => {
+                    if let Some(body) = companion_initializer {
+                        e.emit_companion_clinit_body(c, fq_name, body, &mut clinit, stores.lines);
+                        *stores.closing_line = None;
+                    }
+                }
+            }
         }
         if let Some(end) =
             closing_line.filter(|&end| clinit_lines.last().is_some_and(|&(_, last)| last != end))
@@ -1089,6 +1107,70 @@ pub(super) fn emit_class_static_initializer(
             e.cw.set_method_lines("<clinit>", "()V", &clinit_lines);
         }
     }
+}
+
+/// One step of a class's `<clinit>`.
+pub(super) enum ClassInitializerStep<'ir> {
+    /// Store a class-owned static's initializer.
+    Store(u32, &'ir krusty::ir::IrStatic),
+    /// Construct the `Companion` instance and store it.
+    ConstructCompanion,
+    /// Run the companion's initializer body, if it has one.
+    CompanionBody,
+}
+
+/// The steps of a class's `<clinit>`: the `Companion`'s construction and initialization among the
+/// stores of the class's own statics.
+///
+/// kotlinc 2.5 initializes a class's static state in program order: a `companion { … }` block
+/// property written before the `companion object` is stored before the companion is constructed,
+/// and one written after it is stored after the companion's whole initialization. Earlier releases
+/// construct the companion first and store every class-owned static before the companion's
+/// initializer body.
+pub(super) fn class_initializer_steps<'ir>(
+    ir: &IrFile,
+    c: &IrClass,
+    statics: &[(u32, &'ir krusty::ir::IrStatic, krusty::ir::ExprId)],
+) -> Vec<ClassInitializerStep<'ir>> {
+    let store = |&(index, s, _): &(u32, &'ir krusty::ir::IrStatic, krusty::ir::ExprId)| {
+        ClassInitializerStep::Store(index, s)
+    };
+    let companion_order = c
+        .companion_class
+        .filter(|_| {
+            !ir.reference
+                .has(krusty::kotlin_version::Quirk::ClassStaticsInitializeBeforeCompanionBody)
+        })
+        .and_then(|companion| ir.class_id_by_name(companion))
+        .and_then(|companion| ir.class_source_order(companion));
+    let mut steps = Vec::with_capacity(statics.len() + 2);
+    // A static generated as the class's first declaration initializes before the companion object
+    // is constructed.
+    let (leading, statics): (Vec<_>, Vec<_>) = statics
+        .iter()
+        .partition(|&&(index, _, _)| ir.static_leads_owner_declarations(index));
+    steps.extend(leading.into_iter().map(store));
+    let Some(companion_order) = companion_order else {
+        steps.push(ClassInitializerStep::ConstructCompanion);
+        steps.extend(statics.into_iter().map(store));
+        steps.push(ClassInitializerStep::CompanionBody);
+        return steps;
+    };
+    let declared_by_companion =
+        |&(index, _, _): &(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)| {
+            ir.is_jvm_companion_hoisted_static(index)
+        };
+    let (companion, own): (Vec<_>, Vec<_>) =
+        statics.into_iter().partition(|s| declared_by_companion(s));
+    let (before, after): (Vec<_>, Vec<_>) = own
+        .into_iter()
+        .partition(|&&(_, s, _)| s.source_order < companion_order);
+    steps.extend(before.into_iter().map(store));
+    steps.push(ClassInitializerStep::ConstructCompanion);
+    steps.extend(companion.into_iter().map(store));
+    steps.push(ClassInitializerStep::CompanionBody);
+    steps.extend(after.into_iter().map(store));
+    steps
 }
 
 impl<'a> Emitter<'a> {
@@ -1266,8 +1348,13 @@ impl Emitter<'_> {
             // A `companion { … }` block property is read like a top-level one, with its
             // class in the facade's place: another class calls its public getter.
             if !emitted_by_owner && companion_blocks::getter_owned(self.ir, i) {
-                let m = self.cw.methodref(
-                    &owner_name,
+                // An interface's static getter is an interface method. `invokestatic` of it
+                // must name an `InterfaceMethodref`; a `Methodref` fails to link.
+                let m = static_accessors::static_methodref(
+                    self.cw,
+                    self.ir,
+                    &facade,
+                    StaticOwner::Class(owner),
                     &self.ir.jvm_static_getter_name(i),
                     &format!("(){}", type_descriptor(jt)),
                 );
@@ -1292,8 +1379,11 @@ impl Emitter<'_> {
                 );
                 code.getstatic(fref, slot_words(jt) as i32);
             } else {
-                let m = self.cw.methodref(
-                    &owner_name,
+                let m = static_accessors::static_methodref(
+                    self.cw,
+                    self.ir,
+                    &facade,
+                    StaticOwner::Class(owner),
                     &format!("access${}$cp", property_getter_name(&name)),
                     &format!("(){}", type_descriptor(jt)),
                 );
@@ -1484,9 +1574,14 @@ impl Emitter<'_> {
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
             if !emitted_by_owner && companion_blocks::setter_owned(self.ir, index) {
                 let setter = self.ir.jvm_static_setter_name(index);
-                let m =
-                    self.cw
-                        .methodref(&owner_name, &setter, &format!("({})V", type_descriptor(jt)));
+                let m = static_accessors::static_methodref(
+                    self.cw,
+                    self.ir,
+                    &facade,
+                    StaticOwner::Class(owner),
+                    &setter,
+                    &format!("({})V", type_descriptor(jt)),
+                );
                 code.invokestatic(m, slot_words(jt) as i32, 0);
             } else if emitted_by_owner
                 || !self.ir.is_jvm_companion_hoisted_static(index)
@@ -1502,8 +1597,11 @@ impl Emitter<'_> {
                 );
                 code.putstatic(fref, slot_words(jt) as i32);
             } else {
-                let m = self.cw.methodref(
-                    &owner_name,
+                let m = static_accessors::static_methodref(
+                    self.cw,
+                    self.ir,
+                    &facade,
+                    StaticOwner::Class(owner),
                     &format!("access${}$cp", property_setter_name(&name)),
                     &format!("({})V", type_descriptor(jt)),
                 );
@@ -1656,7 +1754,16 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
                 "Lorg/jetbrains/annotations/NotNull;"
             }
         });
-        cw.add_field_late(0x0019, &property.name, &descriptor, value, nullability);
+        // An interface field is public, static, and final. A companion-block property still
+        // publishes its accessor; this field is what that accessor reads, under the same
+        // physical name. A private field is not a legal interface member. Companion constants
+        // keep the name this visit already published.
+        let name = if ir.companion_blocks.is_storage(static_index as u32) {
+            ir.static_field_jvm_name(static_index as u32)
+        } else {
+            property.name.as_str()
+        };
+        cw.add_field_late(0x0019, name, &descriptor, value, nullability);
         deprecate_moved_interface_field(ir, c, static_index, cw);
     }
 
