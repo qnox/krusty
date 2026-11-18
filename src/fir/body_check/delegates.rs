@@ -1007,7 +1007,15 @@ fn selected_delegate_call(
                 .map(applied)
                 .collect::<Result<Vec<_>, _>>()?
                 .into_boxed_slice();
-            let result = applied(callable.ret)?;
+            // The selected result is the declared one at the same bindings, so the recorded
+            // substitutions and the recorded result describe one instantiation.
+            let result = match callable.generic_sig.as_deref() {
+                Some(generic) => resolved(crate::types::ty_subst_applied_arguments(
+                    generic.ret,
+                    &bindings,
+                ))?,
+                None => resolved(callable.ret)?,
+            };
             let substitutions = match callable.generic_sig.as_deref() {
                 Some(generic) => delegate_substitutions(
                     index,
