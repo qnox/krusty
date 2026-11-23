@@ -5081,7 +5081,6 @@ compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithJump.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithoutCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/impossible.kt
-compiler/testData/diagnostics/tests/smartCasts/castchecks/insideCall.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/variables.kt
 compiler/testData/diagnostics/tests/smartCasts/classObjectMember.kt
 compiler/testData/diagnostics/tests/smartCasts/comparisonOfBuiltInTypesUnderOr.kt
@@ -5225,12 +5224,9 @@ compiler/testData/diagnostics/tests/smartCasts/receivers/implicitReceivers.kt
 compiler/testData/diagnostics/tests/smartCasts/safeAs.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/argument.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/boundSafeCallAndIsCheck.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/chainAndUse.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/chainInChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/childProperty.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/falseChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/insideIfExpr.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/longChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverInLongChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverWithExclExcl.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/propertyChain.kt
