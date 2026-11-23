@@ -10632,13 +10632,29 @@ impl<'a> Checker<'a> {
                 let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
                     .filter(|_| this_member_shaping.is_none())
                     .map(|(_, shape)| shape);
-                let this_member_ext_lambda_plan =
-                    this_member_shaping.as_ref().and_then(|shaping| {
+                let implicit_property_invoke_plan = (implicit_member_lambda_enabled
+                    && source_member_depth.is_none()
+                    && this_member_shaping.is_none()
+                    && toplevel_lambda_shape.is_none())
+                .then(|| {
+                    let arguments = invoke_selection::InvokeArguments {
+                        expressions: args,
+                        partial_types: this_member_partial.as_deref().unwrap_or_default(),
+                    };
+                    self.plan_implicit_property_invoke(scope, call, &fname, arguments, expected)
+                })
+                .flatten();
+                let this_member_ext_lambda_plan = this_member_shaping
+                    .as_ref()
+                    .and_then(|shaping| {
                         shaping
                             .extension
                             .as_ref()
                             .filter(|shape| shape.param_types.is_some())
-                    });
+                    })
+                    .or(implicit_property_invoke_plan
+                        .as_ref()
+                        .map(|plan| &plan.invoke.lambda_shape));
                 // A receiver whose extension shapes the call supplies the call's selected lambda
                 // shape; its provider expectations stand only where no extension answers.
                 let implicit_provider_member_lambda_pts = this_member_shaping
@@ -38846,113 +38862,6 @@ impl<'a> Checker<'a> {
             types.push(self.expr_result(scope, argument, Some(expected), true));
         }
         Some(types)
-    }
-
-    /// Argument types for `receiver(args)` — the invoke-operator convention. A lambda argument is
-    /// CONTEXTUAL: `b { it + 1 }` on a `class Box { operator fun invoke(f: (Int) -> Int) }` types `it`
-    /// from the operator's parameter. Typing the arguments with no expectation left `it` as the erased
-    /// upper bound and reported "operator cannot be applied to 'Any' and 'Int'" before the operator was
-    /// ever consulted, so the expectation has to be supplied here, not after selection. A FUNCTION-VALUE
-    /// receiver supplies its own parameters the same way — it goes through the identical convention.
-    /// Only the arity-free lookup is available: this runs BEFORE the arguments are typed, so there are
-    /// no argument types yet to select an overload with.
-    fn object_invoke_operator_parameter_shape(
-        &self,
-        receiver_ty: Ty,
-        arity: usize,
-    ) -> Option<Vec<Ty>> {
-        let source = self.fed_source();
-        let mut parameter_shapes = Vec::new();
-        for shape in crate::symbol_resolver::members_in_hierarchy(
-            &source,
-            receiver_ty,
-            CALLABLE_INVOKE_OPERATOR,
-        )
-        .functions()
-        .iter()
-        .filter(|function| function.flags.operator)
-        .filter_map(|function| {
-            function
-                .semantic_params()
-                .get(function.context_count..)
-                .filter(|parameters| parameters.len() == arity)
-                .map(|parameters| parameters.to_vec())
-        }) {
-            if !parameter_shapes.contains(&shape) {
-                parameter_shapes.push(shape);
-            }
-        }
-        match parameter_shapes.as_slice() {
-            [parameters] => Some(parameters.clone()),
-            _ => None,
-        }
-    }
-
-    fn invoke_operator_arg_tys(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        receiver_ty: Ty,
-        args: &[ExprId],
-    ) -> Vec<Ty> {
-        let receiver_ty = self.declared_function_semantic_type(receiver_ty);
-        // A callable OBJECT's generic `invoke` parameter must be shaped from the semantic candidate,
-        // not from the receiver's erased method signature. In particular `invoke<T>(() -> T): T`
-        // keeps `T` postponed while the lambda body is checked: `{ return value }` then has result
-        // `Nothing`, making the selected call itself diverge. Erasing the expectation to `() -> Any`
-        // before checking the lambda both loses that inference and produces a false missing-return
-        // diagnostic in the enclosing function.
-        if !receiver_ty.non_null().is_fun()
-            && args
-                .iter()
-                .any(|argument| matches!(self.file.expr(*argument), Expr::Lambda { .. }))
-        {
-            return self
-                .provider_member_lambda_arg_kinds(
-                    scope,
-                    call,
-                    self.value_member_family(receiver_ty, CALLABLE_INVOKE_OPERATOR),
-                    CALLABLE_INVOKE_OPERATOR,
-                    args,
-                    &[],
-                )
-                .iter()
-                .map(CallArgKind::ty)
-                .collect();
-        }
-        let params = match receiver_ty.kind() {
-            TyKind::Fun(signature) if signature.has_receiver => {
-                // An extension-function value has two source invocation forms. `block(value)`
-                // supplies the receiver as its first explicit argument, while `block()` inside a
-                // matching receiver scope obtains it implicitly. Prefer the complete explicit
-                // shape when its arity matches; otherwise remove the receiver only after proving
-                // that the scope supplies it. The former is what lets `block(factory())`
-                // contextually infer `factory()` from the receiver type.
-                (signature.params.len() == args.len())
-                    .then(|| signature.params.clone())
-                    .or_else(|| {
-                        Self::receiver_function_parts(signature).and_then(|parts| {
-                            self.receiver_function_implicit_receiver(
-                                scope,
-                                parts.receiver,
-                                parts.values.len(),
-                                args.len(),
-                            )
-                            .map(|_| parts.values.to_vec())
-                        })
-                    })
-            }
-            TyKind::Fun(signature) => Some(signature.params.clone()),
-            _ => self.object_invoke_operator_parameter_shape(receiver_ty, args.len()),
-        }
-        .filter(|params| params.len() == args.len());
-        let Some(params) = params else {
-            return self.arg_tys(scope, args);
-        };
-        args.iter()
-            .zip(params)
-            .map(|(&a, param)| self.expr_result(scope, a, Some(param), true))
-            .collect()
     }
 
     /// Exact function signature of a value expression. Callable references retain this separately

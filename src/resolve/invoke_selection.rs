@@ -18,6 +18,7 @@ use crate::types::TyKind;
 /// lambda checking. The call keeps this object until commitment, so completed lambda types cannot
 /// reopen the overload family and replace the declaration that supplied their expectations.
 /// Source arguments of an `invoke`, with the types known before postponed lambdas are checked.
+#[derive(Clone, Copy)]
 pub(super) struct InvokeArguments<'a> {
     pub(super) expressions: &'a [ExprId],
     pub(super) partial_types: &'a [Option<Ty>],
@@ -339,6 +340,138 @@ impl Checker<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Argument types for `receiver(args)` — the invoke-operator convention. A lambda argument is
+    /// CONTEXTUAL: `b { it + 1 }` on a `class Box { operator fun invoke(f: (Int) -> Int) }` types `it`
+    /// from the operator's parameter. Typing the arguments with no expectation left `it` as the erased
+    /// upper bound and reported "operator cannot be applied to 'Any' and 'Int'" before the operator was
+    /// ever consulted, so the expectation has to be supplied here, not after selection. A FUNCTION-VALUE
+    /// receiver supplies its own parameters the same way — it goes through the identical convention.
+    /// Only the arity-free lookup is available: this runs BEFORE the arguments are typed, so there are
+    /// no argument types yet to select an overload with.
+    pub(super) fn object_invoke_operator_parameter_shape(
+        &self,
+        receiver_ty: Ty,
+        arity: usize,
+    ) -> Option<Vec<Ty>> {
+        let source = self.fed_source();
+        let mut parameter_shapes = Vec::new();
+        for shape in crate::symbol_resolver::members_in_hierarchy(
+            &source,
+            receiver_ty,
+            CALLABLE_INVOKE_OPERATOR,
+        )
+        .functions()
+        .iter()
+        .filter(|function| function.flags.operator)
+        .filter_map(|function| {
+            function
+                .semantic_params()
+                .get(function.context_count..)
+                .filter(|parameters| parameters.len() == arity)
+                .map(|parameters| parameters.to_vec())
+        }) {
+            if !parameter_shapes.contains(&shape) {
+                parameter_shapes.push(shape);
+            }
+        }
+        match parameter_shapes.as_slice() {
+            [parameters] => Some(parameters.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn invoke_operator_arg_tys(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        receiver_ty: Ty,
+        args: &[ExprId],
+    ) -> Vec<Ty> {
+        let receiver_ty = self.declared_function_semantic_type(receiver_ty);
+        // A callable OBJECT's generic `invoke` parameter must be shaped from the semantic candidate,
+        // not from the receiver's erased method signature. In particular `invoke<T>(() -> T): T`
+        // keeps `T` postponed while the lambda body is checked: `{ return value }` then has result
+        // `Nothing`, making the selected call itself diverge. Erasing the expectation to `() -> Any`
+        // before checking the lambda both loses that inference and produces a false missing-return
+        // diagnostic in the enclosing function.
+        if !receiver_ty.non_null().is_fun()
+            && args
+                .iter()
+                .any(|argument| matches!(self.file.expr(*argument), Expr::Lambda { .. }))
+        {
+            return self
+                .provider_member_lambda_arg_kinds(
+                    scope,
+                    call,
+                    self.value_member_family(receiver_ty, CALLABLE_INVOKE_OPERATOR),
+                    CALLABLE_INVOKE_OPERATOR,
+                    args,
+                    &[],
+                )
+                .iter()
+                .map(CallArgKind::ty)
+                .collect();
+        }
+        let params = match receiver_ty.kind() {
+            TyKind::Fun(signature) if signature.has_receiver => {
+                // An extension-function value has two source invocation forms. `block(value)`
+                // supplies the receiver as its first explicit argument, while `block()` inside a
+                // matching receiver scope obtains it implicitly. Prefer the complete explicit
+                // shape when its arity matches; otherwise remove the receiver only after proving
+                // that the scope supplies it. The former is what lets `block(factory())`
+                // contextually infer `factory()` from the receiver type.
+                (signature.params.len() == args.len())
+                    .then(|| signature.params.clone())
+                    .or_else(|| {
+                        Self::receiver_function_parts(signature).and_then(|parts| {
+                            self.receiver_function_implicit_receiver(
+                                scope,
+                                parts.receiver,
+                                parts.values.len(),
+                                args.len(),
+                            )
+                            .map(|_| parts.values.to_vec())
+                        })
+                    })
+            }
+            TyKind::Fun(signature) => Some(signature.params.clone()),
+            _ => self.object_invoke_operator_parameter_shape(receiver_ty, args.len()),
+        }
+        .filter(|params| params.len() == args.len());
+        let Some(params) = params else {
+            return self.arg_tys(scope, args);
+        };
+        args.iter()
+            .zip(params)
+            .map(|(&a, param)| self.expr_result(scope, a, Some(param), true))
+            .collect()
+    }
+
+    /// A bare name that no function answers may still name a PROPERTY on an implicit receiver
+    /// whose value has an `invoke` operator. That invoke is planned exactly as for an explicit
+    /// receiver, at the nearest receiver that answers, so its parameter types shape the lambdas.
+    pub(super) fn plan_implicit_property_invoke(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        name: &str,
+        arguments: InvokeArguments<'_>,
+        expected: Option<Ty>,
+    ) -> Option<PropertyInvokePlan> {
+        self.implicit_member_receiver_types(scope)
+            .into_iter()
+            .find_map(|receiver| {
+                self.plan_property_invoke(
+                    scope,
+                    call,
+                    receiver,
+                    name,
+                    arguments,
+                    CallResultConstraint::direct(expected),
+                )
+            })
     }
 
     /// Select the property and its value's invoke operator once, while non-contextual arguments are
