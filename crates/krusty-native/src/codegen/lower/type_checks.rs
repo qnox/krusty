@@ -962,7 +962,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // Declared in no file either, for the reason the list above is not. The empty form and the
         // initial-capacity one are realized: the capacity is a hint, but a negative one throws as
         // Kotlin's does. The load-factor overload and a copy constructor, which takes a collection
-        // whose walk would have to be the map's own, decline with what they were passed in sight.
+        // whose walk would have to be the collection's own, decline with what they were passed in sight.
         if let Some(kind) = self
             .file
             .standard_collection_implementation(internal)
