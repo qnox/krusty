@@ -15,10 +15,7 @@
 //!
 //! Every expectation is kotlinc's, taken by running the same program under it.
 
-use super::common::{
-    expect_box_ok_with_stdlib, expect_native_box, expect_native_box_as_kotlinc,
-    expect_native_decline,
-};
+use super::common::{expect_box_ok_with_stdlib, expect_native_box, expect_native_box_as_kotlinc};
 
 /// A boxed primitive and a string, compared through the type that says nothing more.
 #[test]
