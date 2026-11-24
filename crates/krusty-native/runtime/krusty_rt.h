@@ -1351,6 +1351,7 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. A program's own `Comparable` is not among them — a file that declares one declines at
    the call site. Two values of different types raise `ClassCastException`, as the JVM does. */
 kt_int kt_compare_any(KRef a, KRef b);
+kt_int kt_enum_compare_to(KRef self, KRef other);
 
 /* The `kotlin.Unit` singleton. */
 KRef kt_unit(void);

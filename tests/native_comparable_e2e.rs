@@ -93,16 +93,22 @@ fn a_file_that_declares_its_own_comparable_orders_through_its_compare_to() {
     );
 }
 
-/// So does a file declaring an ENUM, which is a `Comparable` with nothing written: the comparison
-/// is by ordinal, and an ordinal is a field this generator lays out.
+/// An enum is a `Comparable` with nothing written: the comparison is by ordinal, which the
+/// runtime-owned `kotlin.Enum` base stores, through a generic bound as through the enum's type.
 #[test]
-fn a_file_that_declares_an_enum_declines() {
-    expect_native_decline(
-        "enum class E { A, B }\n\
+fn an_enum_is_ordered_by_ordinal_through_comparable() {
+    expect_native_box(
+        "enum class E { A, B { override fun toString() = \"b\" }, C }\n\
          fun <T : Comparable<T>> smaller(a: T, b: T): T = if (a.compareTo(b) < 0) a else b\n\
-         fun box(): String = if (smaller(E.A, E.B) == E.A) \"OK\" else \"fail\"\n",
+         fun order(a: Comparable<E>, b: E): Int = a.compareTo(b)\n\
+         fun box(): String {\n\
+         \x20   if (smaller(E.A, E.B) != E.A) return \"fail smaller\"\n\
+         \x20   if (smaller(E.C, E.B) != E.B) return \"fail body\"\n\
+         \x20   if (order(E.C, E.A) != 2) return \"fail difference\"\n\
+         \x20   return \"OK\"\n\
+         }\n",
         "DeclaredEnumComparable",
-        "Comparable.compareTo",
+        "OK",
     );
 }
 

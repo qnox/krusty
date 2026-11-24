@@ -266,6 +266,12 @@ impl Backend for CraneliftBackend {
         lower::represents_dependency_classifier(classifier)
     }
 
+    /// The runtime's `kotlin.Enum` answers the `Comparable` members it overrides
+    /// (`classes::runtime_owned_member`), so a selected member carries what the base runs for it.
+    fn dispatched_dependency_classes(&self) -> Vec<krusty::backend::DependencyClassifier> {
+        vec![krusty::types::wk::kotlin_enum()]
+    }
+
     fn lower_ir_file(
         &self,
         mut file: CheckedIrFile<'_>,

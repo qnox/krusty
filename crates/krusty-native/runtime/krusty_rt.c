@@ -279,6 +279,17 @@ typedef struct KEnum {
    This sits in the `toString` slot of every enum class's table. */
 KRef kt_enum_to_string(KRef self) { return ((KEnum *)self)->name; }
 
+/* `kotlin.Enum.compareTo`: the difference of the ordinals, which is what the base's own body
+   computes. It sits in the interface record of every enum class, by `Comparable.compareTo`'s
+   identity, so a call through `Comparable` reaches it. */
+kt_int kt_enum_compare_to(KRef self, KRef other) {
+    if (other == NULL) {
+        kt_null_receiver();
+        return 0;
+    }
+    return ((KEnum *)self)->ordinal - ((KEnum *)other)->ordinal;
+}
+
 /* An exhaustive `when` used as a value has no `else` to fall into. Kotlin's own answer for the
    case its exhaustiveness check missed -- an enum constant or a sealed subclass added after the
    `when` was compiled -- is `NoWhenBranchMatchedException`, which a program may catch. */
