@@ -868,6 +868,9 @@ impl<'a> FileLowering<'a> {
             (None, None) => {
                 match model::external_base(self.ir.classes[class as usize].superclass) {
                     Some(base) => self.import_data(base.descriptor)?,
+                    None if model::is_enum(&self.ir.classes[class as usize]) => {
+                        self.import_data("kt_type_enum")?
+                    }
                     None => self.import_data("kt_type_any")?,
                 }
             }

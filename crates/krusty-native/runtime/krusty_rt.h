@@ -281,6 +281,7 @@ KRef kt_ulong_companion(void);
    as its own type, and an `is` against either is answered by the interface list of the box. */
 extern const KType kt_type_number;
 extern const KType kt_type_comparable;
+extern const KType kt_type_enum;
 /* `kotlin.CharSequence`, which a `String` and a `StringBuilder` both point at. */
 extern const KType kt_type_char_sequence;
 /* The four unsigned integers. Each is a value class over a signed primitive and is carried as the

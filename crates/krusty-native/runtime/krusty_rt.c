@@ -62,6 +62,9 @@ const KType kt_type_any = {KT_NAMED("kotlin.", "Any"),
    is `Comparable` and not `Number` either (it is a value class, not a `java.lang.Number`). */
 KT_MARKER_TYPE(kt_type_number, "kotlin.", "Number")
 KT_MARKER_TYPE(kt_type_comparable, "kotlin.", "Comparable")
+/* `kotlin.Enum`, the superclass descriptor of every enum class: what `kt_compare_any` and `is`
+   recognise an enum constant by. Its storage is `KEnum`, which the generator lays out. */
+KT_MARKER_TYPE(kt_type_enum, "kotlin.", "Enum")
 
 /* `kotlin.CharSequence` is the same kind of thing: no instances of its own, and TWO types point at
    it — a `String` and a `StringBuilder`. Both are needed. Answering this question with

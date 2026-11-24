@@ -15,7 +15,10 @@
 //!
 //! Every expectation is kotlinc's, taken by running the same program under it.
 
-use super::common::{expect_box_ok_with_stdlib, expect_native_box, expect_native_box_as_kotlinc};
+use super::common::{
+    expect_box_ok_with_stdlib, expect_native_box, expect_native_box_as_kotlinc,
+    expect_native_sources,
+};
 
 /// A boxed primitive and a string, compared through the type that says nothing more.
 #[test]
@@ -102,9 +105,76 @@ fn an_enum_is_ordered_by_ordinal_through_comparable() {
          \x20   if (smaller(E.A, E.B) != E.A) return \"fail smaller\"\n\
          \x20   if (smaller(E.C, E.B) != E.B) return \"fail body\"\n\
          \x20   if (order(E.C, E.A) != 2) return \"fail difference\"\n\
+         \x20   if (E.B.compareTo(E.B) != 0) return \"fail equal\"\n\
+         \x20   if (E.A.compareTo(E.C) != -2) return \"fail direct\"\n\
          \x20   return \"OK\"\n\
          }\n",
         "DeclaredEnumComparable",
+        "OK",
+    );
+}
+
+/// The enum and the comparison live in different files: the file declaring the enum selects no
+/// `Comparable` member itself, so the interface record of its constants cannot come from a call it
+/// makes.
+#[test]
+fn an_enum_declared_in_another_file_is_ordered_by_ordinal_through_comparable() {
+    expect_native_sources(
+        &[
+            ("Declared", "enum class E { A, B, C }\n"),
+            (
+                "Compared",
+                "fun <T : Comparable<T>> smaller(a: T, b: T): T = if (a.compareTo(b) < 0) a else b\n\
+                 fun box(): String =\n\
+                 \x20   if (smaller(E.C, E.B) == E.B && smaller(E.A, E.B) == E.A) \"OK\" else \"fail\"\n",
+            ),
+        ],
+        "OK",
+    );
+}
+
+/// The comparing file declares a `Comparable` of its own, so the call cannot be answered from the
+/// descriptor alone and reaches the interface record of the constant, which the declaring file
+/// recorded without selecting a `Comparable` member itself.
+#[test]
+fn an_enum_of_another_file_is_ordered_through_its_record_beside_a_declared_comparable() {
+    expect_native_sources(
+        &[
+            ("Declared", "enum class E { A, B { override fun toString() = \"b\" }, C }\n"),
+            (
+                "Compared",
+                "class Box(val value: Int) : Comparable<Box> {\n\
+                 \x20   override fun compareTo(other: Box): Int = value - other.value\n\
+                 }\n\
+                 fun <T : Comparable<T>> smaller(a: T, b: T): T = if (a.compareTo(b) < 0) a else b\n\
+                 fun box(): String {\n\
+                 \x20   if (smaller(E.C, E.B) != E.B) return \"fail enum\"\n\
+                 \x20   if (smaller(Box(2), Box(1)).value != 1) return \"fail box\"\n\
+                 \x20   return \"OK\"\n\
+                 }\n",
+            ),
+        ],
+        "OK",
+    );
+}
+
+/// A library body orders the enum constants: the stdlib's `sorted` calls `Comparable.compareTo`
+/// through the interface link stub, so the constants' records must hold it although neither file
+/// selects the member.
+#[test]
+fn a_library_body_orders_the_constants_of_an_enum_of_another_file() {
+    expect_native_sources(
+        &[
+            ("Declared", "enum class E { A, B, C }\n"),
+            (
+                "Sorted",
+                "fun box(): String {\n\
+                 \x20   if (maxOf(E.A, E.C) != E.C) return \"fail maxOf\"\n\
+                 \x20   if (E.A.coerceAtLeast(E.B) != E.B) return \"fail coerce\"\n\
+                 \x20   return \"OK\"\n\
+                 }\n",
+            ),
+        ],
         "OK",
     );
 }
