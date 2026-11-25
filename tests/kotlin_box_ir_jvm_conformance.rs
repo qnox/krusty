@@ -1533,8 +1533,14 @@ fn kotlin_codegen_box_conformance() {
                         let compiled = match compiled {
                             Ok(c) if !c.flat.is_empty() => c,
                             rejected => {
-                                if let Err(CompileFailure::Rejected { report, .. }) = rejected {
-                                    eprintln!("{report}");
+                                match &rejected {
+                                    Err(CompileFailure::Rejected { report, .. }) => {
+                                        eprintln!("{report}")
+                                    }
+                                    Err(CompileFailure::Harness(reason)) => {
+                                        eprintln!("{}: {reason}", file.display())
+                                    }
+                                    Ok(_) => {}
                                 }
                                 return (
                                     TestResult::Fail(
