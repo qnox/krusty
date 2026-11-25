@@ -318,7 +318,8 @@ impl SymbolResolver<'_> {
         let selected = self
             .select_member_property_applicable_where(recv, name, property_applicable)?
             .property?;
-        super::build_property_reference_from_declaration(recv, name, &selected)
+        let family = self.receiver_callable_inventory(recv, name).accessible;
+        super::build_property_reference_from_declaration(recv, name, &selected, family.properties())
     }
 
     pub(super) fn declared_member_property(

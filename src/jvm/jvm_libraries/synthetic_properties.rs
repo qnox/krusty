@@ -203,7 +203,7 @@ impl AccessorInventory {
     /// the accessor method `name()`, which declares the synthetic property `name` although its
     /// spelling carries no `get`/`is` prefix; the component's private field is not a read the use
     /// site can make. Only a method the inventory already holds is a getter, so a component whose
-    /// accessor is absent declares nothing.
+    /// accessor is absent declares nothing, and a `getName()` beside the component `name` wins.
     pub(super) fn with_record_components<'a>(
         mut self,
         components: impl IntoIterator<Item = &'a str>,
@@ -213,9 +213,11 @@ impl AccessorInventory {
             if !methods.contains(component) {
                 continue;
             }
+            // A `get`/`is` accessor the class declares for the component's name declares the
+            // property itself; the component accessor yields to it rather than competing.
             let spellings = self.getters.entry(component.to_string()).or_default();
-            if !spellings.iter().any(|spelling| spelling == component) {
-                spellings.insert(0, component.to_string());
+            if spellings.is_empty() {
+                spellings.push(component.to_string());
             }
         }
         self
