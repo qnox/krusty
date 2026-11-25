@@ -199,6 +199,28 @@ impl AccessorInventory {
         Self { getters }
     }
 
+    /// Add the accessors of a record's components. A Java record's component `name` is read through
+    /// the accessor method `name()`, which declares the synthetic property `name` although its
+    /// spelling carries no `get`/`is` prefix; the component's private field is not a read the use
+    /// site can make. Only a method the inventory already holds is a getter, so a component whose
+    /// accessor is absent declares nothing.
+    pub(super) fn with_record_components<'a>(
+        mut self,
+        components: impl IntoIterator<Item = &'a str>,
+        methods: &HashSet<&str>,
+    ) -> Self {
+        for component in components {
+            if !methods.contains(component) {
+                continue;
+            }
+            let spellings = self.getters.entry(component.to_string()).or_default();
+            if !spellings.iter().any(|spelling| spelling == component) {
+                spellings.insert(0, component.to_string());
+            }
+        }
+        self
+    }
+
     /// The getter methods that declare `property`.
     pub(super) fn getters(&self, property: &str) -> &[String] {
         self.getters.get(property).map_or(&[], Vec::as_slice)
@@ -231,8 +253,13 @@ fn accessor_precedence(property: &str, getter: &str) -> u8 {
 /// Inventory every method declared through `receiver`'s hierarchy. A Java classifier's synthetic
 /// property pairs a getter and a setter wherever in its supertypes each one is declared, so the
 /// index spans the whole hierarchy rather than one declaring classifier.
-pub(super) fn hierarchy_inventory(source: &dyn SymbolSource, receiver: Ty) -> AccessorInventory {
+pub(super) fn hierarchy_inventory(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    record_components: &dyn Fn(crate::types::TypeName) -> Option<Vec<Box<str>>>,
+) -> AccessorInventory {
     let mut methods = Vec::new();
+    let mut components: Vec<Box<str>> = Vec::new();
     let mut seen = HashSet::default();
     let mut pending = vec![receiver.non_null()];
     while let Some(current) = pending.pop() {
@@ -245,6 +272,7 @@ pub(super) fn hierarchy_inventory(source: &dyn SymbolSource, receiver: Ty) -> Ac
         let Some(classifier) = source.classifier(internal) else {
             continue;
         };
+        components.extend(record_components(internal).into_iter().flatten());
         // This inventory is entered only for a non-Kotlin receiver. Methods inherited by that Java
         // classifier are part of its Java surface even when Kotlin metadata owns the declaration
         // in a superclass (`JavaSubclass : KotlinBase`); the direct Kotlin receiver is rejected at
@@ -259,7 +287,9 @@ pub(super) fn hierarchy_inventory(source: &dyn SymbolSource, receiver: Ty) -> Ac
         methods.extend(classifier.declared_callable_order.iter().cloned());
         pending.extend(crate::symbol_resolver::direct_supertypes(source, current));
     }
+    let held: HashSet<&str> = methods.iter().map(String::as_str).collect();
     AccessorInventory::from_methods(methods.iter().map(String::as_str))
+        .with_record_components(components.iter().map(|name| &**name), &held)
 }
 
 #[cfg(test)]

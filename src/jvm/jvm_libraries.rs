@@ -3316,13 +3316,22 @@ impl JvmLibraries {
                     let accessors = if classifier.is_kotlin || classifier.is_annotation() {
                         AccessorInventory::default()
                     } else {
-                        AccessorInventory::from_methods(
-                            classifier
-                                .members
-                                .iter()
-                                .filter(|member| !member.is_member_extension())
-                                .map(|member| member.name.as_str()),
-                        )
+                        let methods: Vec<&str> = classifier
+                            .members
+                            .iter()
+                            .filter(|member| !member.is_member_extension())
+                            .map(|member| member.name.as_str())
+                            .collect();
+                        let components = self
+                            .cp
+                            .find_name(internal_name)
+                            .and_then(|class| class.record_components.clone())
+                            .unwrap_or_default();
+                        AccessorInventory::from_methods(methods.iter().copied())
+                            .with_record_components(
+                                components.iter().map(|name| &**name),
+                                &methods.iter().copied().collect(),
+                            )
                     };
                     for name in member_names {
                         let declarations = self.declared_callables_for(
@@ -3993,7 +4002,11 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
             return crate::libraries::PropertySet::default();
         }
 
-        let accessors = synthetic_properties::hierarchy_inventory(source, receiver);
+        let accessors = synthetic_properties::hierarchy_inventory(source, receiver, &|internal| {
+            self.cp
+                .find_name(internal)
+                .and_then(|class| class.record_components.clone())
+        });
         let mut overloads = Vec::new();
         for getter_name in accessors.getters(property) {
             let getter_callables =

@@ -307,6 +307,20 @@ impl SymbolResolver<'_> {
         selected_val
     }
 
+    /// The reference `recv::name` to a member property, chosen among the declarations the use site
+    /// can see: a Java record component's private field never hides its accessor-backed property.
+    pub(crate) fn member_property_reference_where(
+        &self,
+        recv: Ty,
+        name: &str,
+        property_applicable: impl Fn(&crate::libraries::PropertyInfo) -> Option<(bool, usize)>,
+    ) -> Option<super::ResolvedPropertyRef> {
+        let selected = self
+            .select_member_property_applicable_where(recv, name, property_applicable)?
+            .property?;
+        super::build_property_reference_from_declaration(recv, name, &selected)
+    }
+
     pub(super) fn declared_member_property(
         &self,
         receiver: Ty,

@@ -889,6 +889,7 @@ impl Resolver<'_> {
                     None
                 };
                 w.add_field_sig(ACC_PRIVATE | ACC_FINAL, name, &desc, fsig.as_deref());
+                w.add_record_component(name, &desc, fsig.as_deref(), Vec::new(), Vec::new());
             }
         }
 

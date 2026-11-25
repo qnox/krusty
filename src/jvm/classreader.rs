@@ -319,6 +319,9 @@ pub struct ClassInfo {
     /// The `PermittedSubclasses` attribute: the direct subclasses a Java `sealed` class or interface
     /// permits, in declaration order. Empty for a class that is not sealed.
     pub permitted_subclasses: TypeNameList,
+    /// The names of the `Record` attribute's components in declaration order, or `None` for a class
+    /// that is not a record.
+    pub record_components: Option<Vec<Box<str>>>,
     /// For an annotation type: the default each element declares, in method order.
     pub annotation_element_defaults: Vec<(Box<str>, AnnotationElementDefault)>,
     /// An inner class's packed `@Metadata`, kept until [`Self::within_outer`] decodes it in its
@@ -1230,6 +1233,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         java_targets: attrs.java_targets,
         inner_classes: attrs.inner_classes,
         permitted_subclasses: attrs.permitted_subclasses.into(),
+        record_components: attrs.record_components,
         annotation_element_defaults,
         inner_metadata,
     })
@@ -1256,6 +1260,7 @@ struct ClassAttrs {
     java_targets: Vec<String>,
     inner_classes: Vec<InnerClassRef>,
     permitted_subclasses: Vec<String>,
+    record_components: Option<Vec<Box<str>>>,
 }
 
 /// Parse class-level attributes: `RuntimeVisibleAnnotations` → @kotlin.Metadata `d1`/`d2` and (for an
@@ -1289,6 +1294,28 @@ fn read_class_attrs(r: &mut Reader, cp: &[C]) -> ClassAttrs {
         }
         if name == "Deprecated" {
             out.deprecation.java_attribute = true;
+            continue;
+        }
+        if name == "Record" {
+            let Ok(count) = attr.u2() else { continue };
+            let mut components = Vec::with_capacity(count as usize);
+            for _ in 0..count {
+                let (Ok(component), Ok(_descriptor), Ok(attributes)) =
+                    (attr.u2(), attr.u2(), attr.u2())
+                else {
+                    break;
+                };
+                components.push(Box::from(utf8(component)));
+                for _ in 0..attributes {
+                    let (Ok(_), Ok(length)) = (attr.u2(), attr.u4()) else {
+                        break;
+                    };
+                    if attr.take(length as usize).is_err() {
+                        break;
+                    }
+                }
+            }
+            out.record_components = Some(components);
             continue;
         }
         if name == "InnerClasses" {
