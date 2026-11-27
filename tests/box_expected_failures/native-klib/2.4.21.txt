@@ -47,7 +47,6 @@ callableReference/bound/companionObjectReceiverInheritsFromOuter.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/kt52270.kt
 callableReference/property/accessorForPropertyWithPrivateSetter.kt
 casts/kt65197.kt
 casts/kt80795.kt
