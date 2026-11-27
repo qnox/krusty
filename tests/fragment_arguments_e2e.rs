@@ -815,7 +815,9 @@ fn text(path: &Path) -> String {
 fn a_fragment_dependency_on_the_common_fragment_compiles_as_kotlinc_does() {
     // Before 2.5 kotlinc ignores the path, and its common session then has no standard library
     // either; the corpus `hmpp` cases pin that behaviour.
-    if krusty::kotlin_version::target() < krusty::kotlin_version::KotlinVersion::V2_5_0_RC {
+    if krusty::kotlin_version::Quirks::of_release(krusty::kotlin_version::environment_release())
+        .has(krusty::kotlin_version::Quirk::FragmentSessionIgnoresNonKlibDependency)
+    {
         return;
     }
     let library = dependency_library();

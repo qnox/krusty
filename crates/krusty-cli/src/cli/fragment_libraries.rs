@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use krusty::jvm::fragment_library::{classify_fragment_library, FragmentLibraryKind};
-use krusty::kotlin_version::KotlinVersion;
+use krusty::kotlin_version::{KotlinVersion, Quirk, Quirks};
 
 use super::fragments::FragmentLibrary;
 
@@ -34,6 +34,8 @@ pub(super) struct FragmentLibraries {
 /// reproduced: before 2.5 a fragment's session ignored what it could not load as a KLIB.
 pub(super) fn load(libraries: &[FragmentLibrary], release: KotlinVersion) -> FragmentLibraries {
     let mut loaded = FragmentLibraries::default();
+    let classpath_dependencies =
+        !Quirks::of_release(release).has(Quirk::FragmentSessionIgnoresNonKlibDependency);
     for library in libraries {
         let path = Path::new(&library.path);
         match classify_fragment_library(path) {
@@ -45,7 +47,7 @@ pub(super) fn load(libraries: &[FragmentLibrary], release: KotlinVersion) -> Fra
                     "KLIB loader: Not a Kotlin library, or a library with invalid format: {}",
                     library.path
                 ));
-                if release >= KotlinVersion::V2_5_0_RC && !library.hidden_from.is_empty() {
+                if classpath_dependencies && !library.hidden_from.is_empty() {
                     loaded.refusals.push(format!(
                         "krusty folds the fragments into one compilation, so it cannot keep the \
                          JVM classpath entry {} of fragment `{}` out of fragment(s) {} that do \
@@ -54,7 +56,7 @@ pub(super) fn load(libraries: &[FragmentLibrary], release: KotlinVersion) -> Fra
                         library.fragment,
                         library.hidden_from.join(", ")
                     ));
-                } else if release >= KotlinVersion::V2_5_0_RC {
+                } else if classpath_dependencies {
                     if !loaded.classpath.iter().any(|seen| seen == path) {
                         loaded.classpath.push(path.to_path_buf());
                     }
@@ -153,7 +155,7 @@ mod tests {
         let notes = vec![invalid(&directory), invalid(&jar), invalid(&friend)];
 
         assert_eq!(
-            load(&libraries, KotlinVersion::V2_5_0_RC),
+            load(&libraries, KotlinVersion::new(2, 5, 0)),
             FragmentLibraries {
                 notes: notes.clone(),
                 classpath: vec![directory, jar, friend.clone()],
@@ -176,7 +178,7 @@ mod tests {
         let directory = scratch("hidden");
         let mut library = dependency("middle", &directory, false);
         library.hidden_from = vec!["common".to_string()];
-        let loaded = load(&[library], KotlinVersion::V2_5_0_RC);
+        let loaded = load(&[library], KotlinVersion::new(2, 5, 0));
         assert_eq!(
             loaded,
             FragmentLibraries {
