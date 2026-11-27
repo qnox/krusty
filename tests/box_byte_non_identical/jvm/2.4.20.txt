@@ -373,7 +373,6 @@ compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 constants/divisionByZero.kt
 contextParameters/arrayAccessCompositveOperators.kt
 contextParameters/arrayAccessOperators.kt
-contextParameters/choosingTheNearestContext.kt
 contextParameters/classCastException.kt
 contextParameters/classMemberAndTopLevelExtensionWithContext.kt
 contextParameters/contextOnInvokeResolve.kt
@@ -1044,7 +1043,6 @@ extensionFunctions/kt3298.kt
 extensionFunctions/kt4228.kt
 extensionFunctions/kt5467.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
-extensionProperties/extensionPropertyWithExtensionAsReceiver.kt
 extensionProperties/extensionPropertyWithExtensionNestedType.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
@@ -2405,7 +2403,6 @@ traits/traitWithPrivateMemberAccessFromLambda.kt
 try/finally12.kt
 try/finally9.kt
 try/returnsDifferentTypes.kt
-typeErasure/funWithReifiedTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/funWithTypeParameterAndContextParameter.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiver.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt

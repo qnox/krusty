@@ -4465,6 +4465,9 @@ struct Emitter<'a> {
     short_circuit_operand_line: Option<ExprId>,
     /// A plain local operand of an unsigned bitwise member is being loaded, so it records no line.
     suppress_unsigned_local_line: bool,
+    /// The variable being emitted binds an operand of a library inline expansion, before the
+    /// expansion's lambda frame opens.
+    binds_external_operand: bool,
     /// Slot 0 remains the verifier's special uninitialized receiver until the constructor delegates.
     this_uninitialized: bool,
     /// Independent realization strategies for plain lambdas and SAM conversions.
@@ -4594,6 +4597,7 @@ impl<'a> Emitter<'a> {
             copied_frames: Default::default(),
             short_circuit_operand_line: None,
             suppress_unsigned_local_line: false,
+            binds_external_operand: false,
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
             inline_string_concat: env.inline_string_concat,

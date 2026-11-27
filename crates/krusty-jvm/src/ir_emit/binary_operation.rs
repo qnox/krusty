@@ -277,7 +277,7 @@ impl Emitter<'_> {
         self.suppress_unsigned_local_line = saved;
     }
 
-    fn plain_local_operand(&self, mut expression: u32) -> bool {
+    pub(super) fn plain_local_operand(&self, mut expression: u32) -> bool {
         loop {
             match self.ir.expr(expression) {
                 krusty::ir::IrExpr::TypeOp { arg, .. } => expression = *arg,
