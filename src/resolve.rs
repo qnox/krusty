@@ -40972,7 +40972,7 @@ impl<'a> Checker<'a> {
                 .get(&e.0)
                 .cloned()
                 .unwrap_or_default();
-            let uninferrable = self.note_unshaped_lambda(e);
+            let uninferrable = self.note_standalone_lambda(e);
             let bret = {
                 let lambda_scope = scope.child(ScopeKind::Function { receiver: None });
                 let scope = &lambda_scope;
@@ -48074,6 +48074,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            let uninferrable = self.note_shaped_lambda(e, bind_types.len());
             if let Some(receiver) = extension_receiver {
                 self.mark_receiver_lambda(e, receiver);
             }
@@ -48170,7 +48171,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 for (i, name) in bind_names.iter().enumerate() {
-                    let pty = bind_types.get(i).copied().unwrap_or(Ty::obj("kotlin/Any"));
+                    let pty = unshaped_lambdas::shaped_parameter_ty(&bind_types, &uninferrable, i);
                     if i < named_context_count {
                         self.declare_context_parameter(scope, name, pty);
                     } else {
@@ -48220,12 +48221,11 @@ impl<'a> Checker<'a> {
                     pts.extend_from_slice(value_types);
                 }
             } else {
-                pts.extend((named_context_count..params.len()).map(|i| {
-                    bind_types
-                        .get(i)
-                        .copied()
-                        .unwrap_or_else(|| Ty::obj("kotlin/Any"))
-                }));
+                pts.extend(
+                    (named_context_count..params.len()).map(|i| {
+                        unshaped_lambdas::shaped_parameter_ty(&bind_types, &uninferrable, i)
+                    }),
+                );
             }
             let ret = self.lambda_result_type(
                 scope,
