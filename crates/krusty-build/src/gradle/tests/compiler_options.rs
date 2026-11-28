@@ -15,16 +15,22 @@ const KOTLINC_COMPILATION_FAILURE: [&str; 2] = [
 /// generically, as [`KOTLINC_COMPILATION_FAILURE`]. kotlinc names the oldest level `kgp` still
 /// supports.
 fn kotlinc_unsupported_api_version_problem(kgp: &str) -> Vec<String> {
-    let release = krusty::kotlin_version::KotlinVersion::parse(kgp).expect("a KGP release");
-    let oldest = krusty::language_version::LanguageVersion::supported_for(release)
-        .first()
-        .expect("the release supports an API version");
+    let oldest = oldest_supported_version(kgp);
     vec![
         "A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork".to_string(),
         " > Kotlin compiler: UNSUPPORTED_LANGUAGE_VERSION".to_string(),
         "     Kotlin compiler error".to_string(),
         format!("       API version 1.9 is no longer supported; use version {oldest} or greater instead."),
     ]
+}
+
+/// The oldest language and API level KGP release `kgp` still supports, which kotlinc and krusty
+/// name when they refuse an older one.
+fn oldest_supported_version(kgp: &str) -> krusty::language_version::LanguageVersion {
+    let release = krusty::kotlin_version::KotlinVersion::parse(kgp).expect("a KGP release");
+    *krusty::language_version::LanguageVersion::supported_for(release)
+        .first()
+        .expect("the release supports an API version")
 }
 
 /// Run every compiler-option scenario against the compiler-slice `fixture`, whose `compiler/util`
@@ -343,12 +349,11 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
         assert_eq!(
             std::fs::read_to_string(refusals_record).expect("refusals record"),
             format!(
-                "krusty rejects the command line\nkrusty: error: unknown {kind} version: 1.9\n\
-                 Supported {kind} versions: {}\n",
-                krusty::language_version::LanguageVersion::supported_text_for(
-                    krusty::kotlin_version::KotlinVersion::parse(&fixture.kgp)
-                        .expect("a KGP release")
-                )
+                "krusty rejects the command line
+krusty: error: {kind} version 1.9 is no longer \
+                 supported; use version {} or greater instead.
+",
+                oldest_supported_version(&fixture.kgp)
             ),
             "{case}: {rendered}",
         );

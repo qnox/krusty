@@ -1370,8 +1370,8 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
-    /// Member accesses (an assignment by its receiver) that dispatch on their smart-cast receiver's
-    /// unnarrowed type, with that type; FIR drops the cast. See `unnarrowed_member_receiver`.
+    /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
+    /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
     pub(crate) unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     /// Context-selected conversion of a folded integer constant expression to its declaration or
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
@@ -16025,7 +16025,7 @@ fun rejected(owner: Owner) { owner.hidden() }
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.contains("null cannot be a value of a non-null type")),
+                    .any(|error| error.contains("Null cannot be a value of a non-null type")),
                 "{source}: {errors:?}"
             );
         }
@@ -16807,7 +16807,7 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["argument type mismatch: actual type is '() -> Unit', but '(Int) -> Unit' was expected."]
+            ["Argument type mismatch: actual type is '() -> Unit', but '(Int) -> Unit' was expected."]
         );
     }
 
@@ -19324,11 +19324,11 @@ fun box(): String {
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(FakeMemberPlatform));
         let expected = [
             (
-                "argument type mismatch: actual type is 'String', but 'Int' was expected.",
+                "Argument type mismatch: actual type is 'String', but 'Int' was expected.",
                 "\"x\"",
             ),
             (
-                "argument type mismatch: actual type is 'Int', but 'String' was expected.",
+                "Argument type mismatch: actual type is 'Int', but 'String' was expected.",
                 "1",
             ),
         ]
@@ -21820,7 +21820,7 @@ fun use() {
         ok("fun max(a: Int, b: Int): Int = if (a > b) a else b");
         err_contains(
             "fun f(a: Int, b: String): Int = if (a > 0) a else b",
-            "return type mismatch: expected 'Int', actual 'Any'.",
+            "Return type mismatch: expected 'Int', actual 'Any'.",
         );
     }
 
@@ -21828,7 +21828,7 @@ fun use() {
     fn return_type_mismatch() {
         err_contains(
             "fun f(a: Int): String = a",
-            "return type mismatch: expected 'String', actual 'Int'.",
+            "Return type mismatch: expected 'String', actual 'Int'.",
         );
     }
 
@@ -22026,7 +22026,7 @@ fun use() {
         );
         err_contains(
             "fun a(x: Int): Int = x\nfun b(): Int = a(\"s\")",
-            "argument type mismatch: actual type is 'String', but 'Int' was expected.",
+            "Argument type mismatch: actual type is 'String', but 'Int' was expected.",
         );
     }
 
@@ -22081,8 +22081,8 @@ fun use() {
         assert_eq!(
             errors,
             [
-                "condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.",
-                "condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.",
+                "Condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.",
+                "Condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.",
             ]
         );
     }
@@ -22097,7 +22097,7 @@ fun use() {
         // the Java-only member set in `mapped_string_scope_e2e`, which checks against a real stdlib.)
         err_contains(
             "fun f(s: String): String = s.substring(\"x\")",
-            "argument type mismatch: actual type is 'String', but 'Int' was expected.",
+            "Argument type mismatch: actual type is 'String', but 'Int' was expected.",
         );
         let (errors, _) = check("fun f(a: Int): Int = a.substring(1)");
         assert_eq!(
@@ -37735,10 +37735,9 @@ impl<'a> Checker<'a> {
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&actual));
         // A narrowing shadow carries the same runtime slot as its declaration. Record the chosen
-        // parameter view when that slot's declared type would not have been applicable on its own.
-        // This record is intentionally made at the selected call boundary: later incidental checks
-        // of the same parser expression may restore its shared expression-type cache to the declared
-        // nullable type, but they cannot invalidate the overload that was already selected here.
+        // parameter view when that slot's declared type would not have been applicable on its own,
+        // at the selected call boundary: later incidental checks of the same parser expression may
+        // restore its shared expression-type cache, but cannot invalidate the selected overload.
         let selected_local_projection = self.expr_access_path(argument).and_then(|path| {
             let scope::PathRoot::Value(identity) = path.root else {
                 return None;
@@ -37756,6 +37755,7 @@ impl<'a> Checker<'a> {
         {
             self.selected_value_smartcasts.insert(argument, projected);
         }
+        self.record_unnarrowed_argument(scope, argument, actual, expected);
         if call_arg_kind(self.file, argument, actual).adapts_integer_literal_to(expected) {
             return;
         }
@@ -38334,7 +38334,7 @@ impl<'a> Checker<'a> {
                 );
             }
             if let Some((expected, constraint, argument)) = violation {
-                self.expect_assignable(expected, constraint, self.span(argument), "type argument");
+                self.expect_assignable(expected, constraint, self.span(argument), "bound argument");
             } else {
                 self.expect_assignable(bound, binding, self.span(call), "type argument");
             }
@@ -38971,8 +38971,8 @@ impl<'a> Checker<'a> {
             "resolve",
             "assignability failure context={ctx} expected={expected:?} actual={actual:?} span={span:?}"
         );
-        if let Some(message) = self.assignability_error_message(expected, actual, ctx) {
-            self.diags.error(span, message);
+        if let Some(finding) = self.assignability_error_message(expected, actual, ctx) {
+            self.diags.report_finding(span, finding);
         }
     }
 
@@ -44449,9 +44449,7 @@ impl<'a> Checker<'a> {
             let missing = if has_else {
                 None
             } else {
-                self.when_sealed_missing_branches(scope, subject, subj_ty, &arms)
-                    .or_else(|| self.when_enum_missing_branches(scope, subject, subj_ty, &arms))
-                    .or_else(|| self.when_boolean_missing_branches(scope, subject, subj_ty, &arms))
+                self.when_missing_branches(scope, subject, subj_ty, &arms)
             };
             let exhaustive =
                 has_else || missing.as_ref().is_some_and(|branches| branches.is_empty());

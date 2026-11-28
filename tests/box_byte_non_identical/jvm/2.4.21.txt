@@ -1702,7 +1702,6 @@ platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
 platformTypes/primitives/notEquals.kt
 platformTypes/primitives/plusAssign.kt
-primitiveTypes/booleanHashCode.kt
 primitiveTypes/equalityWithObject/boxedEqPrimitiveEvaluationOrder.kt
 primitiveTypes/equalityWithObject/generated/boxedEqPrimitiveByte.kt
 primitiveTypes/equalityWithObject/generated/boxedEqPrimitiveShort.kt
@@ -2033,7 +2032,6 @@ regressions/constructorReferenceDeclaredSignature.kt
 regressions/contextArgumentWithinTypeVariableBound.kt
 regressions/crossFileAccessorProperties.kt
 regressions/crossFileInlineWhenMapping.kt
-regressions/crossFileNominalBoxTests.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/dataClassEqualsAndHashCode.kt
 regressions/dataClassInRegularFunctionWithTypeParameters.kt
@@ -2164,12 +2162,13 @@ regressions/observableDelegateMember.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/overloadedExtensionReferenceArgument.kt
+regressions/polymorphicSignatureComplexExpression.kt
+regressions/polymorphicSignatureUnitArgument.kt
 regressions/primitiveArrayStorage.kt
 regressions/primitiveTypeTests.kt
 regressions/propertyInitializedByFunctionOfSameName.kt
 regressions/propertyReferenceGetAndName.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
-regressions/propertySmartCastKeepsDeclaredType.kt
 regressions/rangeEqualityThroughProgression.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
 regressions/safeCallLambdaImplicitLabel.kt

@@ -1314,6 +1314,22 @@ mod tests {
     }
 
     #[test]
+    fn when_expressions_selects_inline_only() {
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=inline", "x.kt"]).errors,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=indy", "x.kt"]).errors,
+            vec!["-Xwhen-expressions=indy selects an output shape krusty does not emit"]
+        );
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=sideways", "x.kt"]).errors,
+            vec!["unknown `-Xwhen-expressions` mode: sideways\nSupported modes: inline, indy"]
+        );
+    }
+
+    #[test]
     fn kotlinc_style_flags() {
         let o = parse_args(&[
             "-d",
@@ -1477,6 +1493,60 @@ mod tests {
         assert_eq!(
             parse_args(&["-something", "f.kt"]).argument_errors,
             vec!["Invalid argument: -something"]
+        );
+    }
+
+    /// Recorded from kotlinc: a level the release declares but no longer accepts is refused in
+    /// its own words, naming the first level still accepted; the language level alone when both
+    /// are retired, and only when every given level is a declared one.
+    #[test]
+    fn a_retired_language_or_api_version_names_the_first_accepted_one() {
+        let compiler = krusty::kotlin_version::environment_release();
+        let policy = krusty::features::LanguageVersionPolicy::for_release(compiler).unwrap();
+        let first = policy.supported()[0];
+        let retired = LanguageVersion::new(1, 9);
+        assert!(policy.language(retired).unwrap().unsupported);
+        let language = parse_args(&["-language-version", "1.9", "f.kt"]);
+        assert_eq!(
+            language.errors,
+            [format!(
+                "language version 1.9 is no longer supported; use version {first} or greater instead."
+            )]
+        );
+        let api = parse_args(&["-api-version", "1.9", "f.kt"]);
+        assert_eq!(
+            api.errors,
+            [format!(
+                "API version 1.9 is no longer supported; use version {first} or greater instead."
+            )]
+        );
+        let both = parse_args(&["-language-version", "1.9", "-api-version", "1.9", "f.kt"]);
+        assert_eq!(both.errors, language.errors);
+    }
+
+    /// An argument error reported before the levels leaves the retired-level refusal in place.
+    #[test]
+    fn a_retired_language_version_is_refused_beside_an_unrelated_argument_error() {
+        let compiler = krusty::kotlin_version::environment_release();
+        let policy = krusty::features::LanguageVersionPolicy::for_release(compiler).unwrap();
+        let first = policy.supported()[0];
+        let parsed = parse_args(&[
+            "-Xmetadata-version=bogus",
+            "-language-version",
+            "1.9",
+            "f.kt",
+        ]);
+        assert_eq!(
+            parsed.errors,
+            [
+                format!(
+                    "unknown metadata version: bogus\nSupported metadata versions: {}",
+                    LanguageVersion::supported_metadata_stamps_text()
+                ),
+                format!(
+                    "language version 1.9 is no longer supported; use version {first} or greater instead."
+                ),
+            ]
         );
     }
 
