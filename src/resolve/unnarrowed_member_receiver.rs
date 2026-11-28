@@ -10,6 +10,10 @@
 //! substituted signature is unchanged (`x: Base<String>; if (x is Leaf) x.plain()` calls
 //! `Leaf.plain`). And so does a protected member that only the narrowed receiver may access from
 //! the calling class (`a: A; if (a is B) a.f()` inside `B`).
+//!
+//! A call argument follows the same rule: kotlinc casts a smart-cast stable value only where the
+//! parameter needs it. `x: Int?; if (x != null) y.equals(x)` passes `x` itself to `equals(Any?)`,
+//! with no unboxing and reboxing; `f(x)` for `f(Int)` still unboxes the narrowed value.
 
 use super::scope::PathRoot;
 use super::stable_path::StablePathRead;
@@ -90,6 +94,43 @@ impl Checker<'_> {
                 .or_else(|| StablePathRead::new(self).declared_ty(scope, &path)),
             _ => StablePathRead::new(self).declared_ty(scope, &path),
         }
+    }
+}
+
+impl Checker<'_> {
+    /// Records the declared type of a smart-cast stable value read as `argument`, when the
+    /// parameter type `expected` already accepts it and the narrowed `actual` differs.
+    pub(super) fn record_unnarrowed_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) {
+        // Only a bare value read: a member access argument keys its own receiver's record here.
+        let Some(identity) = self
+            .expr_access_path(argument)
+            .filter(|path| path.segments.is_empty())
+            .and_then(|path| match path.root {
+                PathRoot::Value(identity) => Some(identity),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let declared = self
+            .visible_flow_value(scope, identity)
+            .map(|(_, local)| local.declared_ty)
+            .filter(|&declared| {
+                declared != actual
+                    && !declared.mentions_error()
+                    && !expected.mentions_error()
+                    && self.receiver_is_assignable(declared, expected)
+            });
+        match declared {
+            Some(declared) => self.unnarrowed_dispatch_calls.insert(argument, declared),
+            None => self.unnarrowed_dispatch_calls.remove(&argument),
+        };
     }
 }
 
