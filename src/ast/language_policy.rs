@@ -151,4 +151,7 @@ pub struct FileLanguagePolicy {
     pub recursive_type_of: bool,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.
     pub opted_in_markers: Vec<String>,
+    /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
+    /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
+    pub references_to_synthetic_java_properties: bool,
 }

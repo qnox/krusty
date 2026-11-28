@@ -322,8 +322,10 @@ mod operator_declarations;
 mod operator_of_declarations;
 mod opt_in_usage;
 mod primitive_reference;
+mod synthetic_property_references;
 use operator_calls::{
-    range_operator, OperatorOperand, ResolvedInRangeComparison, SelectedBuiltinOperatorAccess,
+    builtin_inc_dec_result, builtin_unary_result, is_builtin_operator_method, range_operator,
+    OperatorOperand, ResolvedInRangeComparison, SelectedBuiltinOperatorAccess,
 };
 mod declaration_publication;
 mod declaring_receivers;
@@ -1179,57 +1181,6 @@ fn fun_body_expr(body: &FunBody) -> Option<ExprId> {
         FunBody::Expr(expression) | FunBody::Block(expression) => Some(*expression),
         FunBody::None => None,
     }
-}
-
-/// Best-effort type of a simple literal initializer (for an unannotated top-level property).
-/// Names of Kotlin's primitive operator/bitwise/conversion-overloadable methods. An explicit call
-/// of one of these on a primitive receiver binds to the builtin operator, not a user extension.
-fn is_builtin_operator_method(name: &str) -> bool {
-    matches!(
-        name,
-        "plus"
-            | "minus"
-            | "times"
-            | "div"
-            | "rem"
-            | "inc"
-            | "dec"
-            | "unaryPlus"
-            | "unaryMinus"
-            | "and"
-            | "or"
-            | "xor"
-            | "inv"
-            | "shl"
-            | "shr"
-            | "ushr"
-            | "compareTo"
-            | "rangeTo"
-    )
-}
-
-fn builtin_unary_result(
-    platform: &dyn SemanticPlatform,
-    operand: Ty,
-    operator: UnOp,
-) -> Option<Ty> {
-    let operand = operand
-        .platform_lower_bound()
-        .unboxed_primitive()
-        .or_else(|| platform.boxed_primitive(operand))
-        .unwrap_or(operand);
-    match operator {
-        UnOp::Neg | UnOp::Plus if operand.is_numeric() => Some(match operand {
-            Ty::Byte | Ty::Short => Ty::Int,
-            _ => operand,
-        }),
-        UnOp::Not if operand == Ty::Boolean => Some(Ty::Boolean),
-        UnOp::Neg | UnOp::Not | UnOp::Plus => None,
-    }
-}
-
-fn builtin_inc_dec_result(operand: Ty) -> Option<Ty> {
-    operand.is_numeric_or_char().then_some(operand)
 }
 
 /// An EXTENSION property reference asserts no type arguments yet. Its value type is written in terms
@@ -4749,36 +4700,9 @@ impl<'a> Checker<'a> {
                 }
                 return self.record_property_read(scope, mexpr, selection);
             }
-            Err(PropertyReadAmbiguity::MemberExtension) => {
+            Err(ambiguity) => {
                 if report_diagnostics {
-                    self.diags.error(
-                        diagnostic_span,
-                        format!("overload resolution ambiguity for member '{name}'"),
-                    );
-                }
-                return Ty::Error;
-            }
-            Err(PropertyReadAmbiguity::Extension) => {
-                if report_diagnostics {
-                    self.diags.error(
-                        diagnostic_span,
-                        format!("overload resolution ambiguity for extension property '{name}'"),
-                    );
-                }
-                return Ty::Error;
-            }
-            Err(PropertyReadAmbiguity::MissingContext) => {
-                if report_diagnostics {
-                    self.diags.error(
-                        diagnostic_span,
-                        format!("No context argument for '{name}' found."),
-                    );
-                }
-                return Ty::Error;
-            }
-            Err(PropertyReadAmbiguity::Accessors(candidates)) => {
-                if report_diagnostics {
-                    self.report_accessor_ambiguity(diagnostic_span, candidates);
+                    self.report_property_read_ambiguity(diagnostic_span, name, ambiguity);
                 }
                 return Ty::Error;
             }
@@ -10337,50 +10261,6 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|(signature, _, _)| signature.clone())
                     .or_else(|| self.stable_single_top_level_signature(&fname));
-                // A function-valued property on an implicit receiver is itself a complete call
-                // candidate. Its semantic function shape must reach argument typing before the
-                // general top-level/member probe: `reference(Inner())` can be the only evidence for
-                // `Inner`'s type arguments. The same selected dispatch-property identity is consumed
-                // below by `record_receiver_function_invoke`; this only exposes its already-known
-                // value-parameter expectations and performs no second lookup after selection.
-                let receiver_function_argument_types = self
-                    .local_callable_type(scope, &fname)
-                    .and_then(|(semantic, origin)| {
-                        matches!(origin, ReceiverFnValueOrigin::DispatchProperty { .. })
-                            .then_some(semantic)
-                    })
-                    .and_then(|semantic| {
-                        let TyKind::Fun(signature) = semantic.kind() else {
-                            return None;
-                        };
-                        if arg_names.is_some() {
-                            return None;
-                        }
-                        if signature.has_receiver {
-                            let parts = Self::receiver_function_parts(signature)?;
-                            return (self.receiver_function_context_available(scope, &parts)
-                                && self
-                                    .receiver_function_implicit_receiver(
-                                        scope,
-                                        parts.receiver,
-                                        parts.values.len(),
-                                        args.len(),
-                                    )
-                                    .is_some())
-                            .then(|| parts.values.to_vec());
-                        }
-                        let context_count = signature.context_count.min(signature.params.len());
-                        let parameters = &signature.params[context_count..];
-                        (parameters.len() == args.len()
-                            && (context_count == 0
-                                || self
-                                    .select_context_arguments(
-                                        scope,
-                                        &signature.params[..context_count],
-                                    )
-                                    .is_some()))
-                        .then(|| parameters.to_vec())
-                    });
                 let known_call_shape = known_sig.as_ref().and_then(|signature| {
                     let params = signature
                         .generic_sig
@@ -10726,6 +10606,7 @@ impl<'a> Checker<'a> {
                 let source_member_depth = ordinary_this_member_lambda_shape
                     .as_ref()
                     .map(|(depth, _)| *depth);
+                let mut implicit_property_function = None;
                 let this_member_shaping = (implicit_member_lambda_enabled
                     && source_member_depth != Some(0))
                 .then(|| {
@@ -10739,43 +10620,80 @@ impl<'a> Checker<'a> {
                         .map(|argument| self.type_ref_ty(scope, argument))
                         .collect::<Vec<_>>();
                     let partial = this_member_partial.clone().unwrap_or_default();
-                    self.implicit_member_receiver_types(scope)
+                    for receiver in self
+                        .implicit_member_receiver_types(scope)
                         .into_iter()
                         .take(source_member_depth.unwrap_or(usize::MAX))
-                        .find_map(|receiver| {
-                            let shaping = self.call_lambda_shaping(
-                                scope,
-                                call,
-                                (receiver, &fname),
-                                UntypedLambdaCall {
-                                    args,
-                                    partial: &partial,
-                                    arg_names: arg_names.as_deref(),
-                                    trailing_lambda: self
-                                        .file
-                                        .call_has_trailing_lambda
-                                        .contains(&call.0),
-                                    type_args: &type_args,
-                                    expected,
-                                },
-                                CallResultConstraint::direct(expected),
-                                None,
-                            );
-                            // A receiver ANSWERS only if what it offers can shape a lambda.
-                            // `extension_lambda_shape` returns a shape for a receiver whose lambda
-                            // slot mapped to a non-function parameter — carrying receivers or
-                            // materialization but no parameter types — and taking that as an answer
-                            // would end the sweep on a receiver with nothing to give, where asking
-                            // per source used to fall through to the next receiver.
-                            (shaping
-                                .extension
-                                .as_ref()
-                                .is_some_and(|shape| shape.param_types.is_some())
-                                || shaping.provider.is_some())
-                            .then_some(shaping)
-                        })
+                    {
+                        let shaping = self.call_lambda_shaping(
+                            scope,
+                            call,
+                            (receiver, &fname),
+                            UntypedLambdaCall {
+                                args,
+                                partial: &partial,
+                                arg_names: arg_names.as_deref(),
+                                trailing_lambda: self
+                                    .file
+                                    .call_has_trailing_lambda
+                                    .contains(&call.0),
+                                type_args: &type_args,
+                                expected,
+                            },
+                            CallResultConstraint::direct(expected),
+                            None,
+                        );
+                        // A receiver ANSWERS only if what it offers can shape a lambda.
+                        // `extension_lambda_shape` returns a shape for a receiver whose lambda
+                        // slot mapped to a non-function parameter — carrying receivers or
+                        // materialization but no parameter types — and taking that as an answer
+                        // would end the sweep on a receiver with nothing to give, where asking
+                        // per source used to fall through to the next receiver.
+                        if shaping
+                            .extension
+                            .as_ref()
+                            .is_some_and(|shape| shape.param_types.is_some())
+                            || shaping.provider.is_some()
+                        {
+                            return Some(shaping);
+                        }
+                        // A property of this receiver whose value claims the call is a candidate
+                        // at the same tower level, behind the receiver's own applicable functions.
+                        // It answers for the level; an ambiguous read ends the sweep with no
+                        // expectation, and the final call path reports it.
+                        match self.implicit_callable_property(scope, receiver, &fname) {
+                            Ok(Some(property)) => {
+                                let value = property.ty().non_null();
+                                implicit_property_function = value.is_fun().then_some(value);
+                                return None;
+                            }
+                            Ok(None) => {}
+                            Err(_) => return None,
+                        }
+                    }
+                    None
                 })
                 .flatten();
+                // A function-valued property on an implicit receiver is itself a complete call
+                // candidate. Its semantic function shape must reach argument typing before the
+                // general top-level/member probe: `reference(Inner())` can be the only evidence for
+                // `Inner`'s type arguments. The receiver sweep above selected it at its own level; a
+                // dispatch property no nearer receiver's property outranks claims the call lexically.
+                let receiver_function_argument_types = implicit_property_function
+                    .or_else(|| {
+                        let (semantic, origin) = self.local_callable_type(scope, &fname)?;
+                        (lexical_value_claims_call
+                            && matches!(origin, ReceiverFnValueOrigin::DispatchProperty { .. }))
+                        .then_some(semantic)
+                    })
+                    .and_then(|semantic| {
+                        self.function_value_argument_expectations(
+                            scope,
+                            semantic,
+                            args.len(),
+                            arg_names.is_some(),
+                        )
+                    });
                 let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
                     .filter(|_| this_member_shaping.is_none())
                     .map(|(_, shape)| shape);
@@ -23606,6 +23524,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         expected: None,
         callable_reference_literal_constraints: HashMap::default(),
         active_callable_reference: None,
+        active_reference_rejects_functions: false,
         reference_type_variable_inputs: HashMap::default(),
         active_postponed_callable_reference_recheck: None,
         completed_failed_postponed_callable_rechecks: crate::fx_hash::HashSet::default(),
@@ -25608,6 +25527,8 @@ struct Checker<'a> {
     /// during that one reference's selection and is discarded with the bounded checker.
     callable_reference_literal_constraints: HashMap<ExprId, HashMap<String, Vec<CallArgKind>>>,
     active_callable_reference: Option<ExprId>,
+    /// No function reference of the active reference's shape is a subtype of its expected type.
+    active_reference_rejects_functions: bool,
     /// Per callable-reference argument, the inputs its selected parameter declares as call type
     /// variables, as `reference_type_variable_inputs` records them.
     reference_type_variable_inputs:
@@ -28353,6 +28274,9 @@ impl<'a> Checker<'a> {
                 ),
             );
         }
+        if self.rejects_synthetic_property_reference(expression, &property) {
+            return Some(Ty::Error);
+        }
         if !self.property_reference_exposes_setter(&property, receiver) {
             property.setter = None;
         }
@@ -28488,28 +28412,28 @@ impl<'a> Checker<'a> {
             Some(TyKind::Fun(function)) => Some(function),
             _ => None,
         };
-        if let Some(property) =
-            self.select_callable_property_ref(candidates.property.as_ref(), &[], expected)
-        {
+        let (declared, synthetic) = synthetic_property_references::by_level(
+            self.select_callable_property_ref(candidates.property.as_ref(), &[], expected),
+        );
+        if let Some(property) = declared {
             return Some(BoundCallableRefSelection::Property(Box::new(property)));
         }
-        if let Some(expected) = expected_function {
-            if let Some((member, argument_mapping, type_arguments)) =
-                self.select_adapted_instance_ref(&candidates.overloads, expected)
-            {
-                return Some(BoundCallableRefSelection::AdaptedMember {
-                    member: Box::new(member),
-                    argument_mapping,
-                    type_arguments,
-                    expected,
-                });
-            }
-            return None;
-        }
-        candidates
-            .method
-            .clone()
-            .map(|member| BoundCallableRefSelection::Member(Box::new(member)))
+        let member = match expected_function {
+            _ if self.active_reference_rejects_functions => None,
+            Some(expected) => self
+                .select_adapted_instance_ref(&candidates.overloads, expected)
+                .map(|(member, argument_mapping, type_arguments)| {
+                    BoundCallableRefSelection::AdaptedMember {
+                        member: Box::new(member),
+                        argument_mapping,
+                        type_arguments,
+                        expected,
+                    }
+                }),
+            None => (candidates.method.clone())
+                .map(|member| BoundCallableRefSelection::Member(Box::new(member))),
+        };
+        member.or_else(|| synthetic.map(|p| BoundCallableRefSelection::Property(Box::new(p))))
     }
 
     fn record_bound_callable_ref(
@@ -30737,11 +30661,13 @@ impl<'a> Checker<'a> {
     /// Whether the selected lexical VALUE contributes an invoke candidate. Callable references
     /// retain their exact function shape beside their nominal `KProperty`/`KFunction` type, so the
     /// binding record is authoritative; ordinary callable objects still derive capability from
-    /// their semantic type and declared `operator fun invoke`.
+    /// their semantic type and `operator fun invoke`. A dispatch property yields to a nearer one.
     fn local_value_claims_call(&self, scope: &CheckerScope<'_>, name: &str) -> bool {
         self.lookup(scope, name).is_some_and(|local| {
-            self.local_callable_type(scope, name).is_some()
-                || self.value_type_claims_call(scope, local.ty)
+            !matches!(local.origin, ReceiverFnValueOrigin::DispatchProperty { receiver_identity, .. }
+                if self.nearer_receiver_property_claims_call(scope, name, receiver_identity))
+                && (self.local_callable_type(scope, name).is_some()
+                    || self.value_type_claims_call(scope, local.ty))
         })
     }
 
@@ -32608,9 +32534,9 @@ impl<'a> Checker<'a> {
         nullable: bool,
         infer_arguments: bool,
     ) -> Option<Ty> {
+        // A function classifier is its function type; a callable nominal one (`KProperty1`) stays.
         let runtime_tt =
-            crate::symbol_resolver::classifier_callable_signature(&self.fed_source(), tt)
-                .unwrap_or(tt);
+            crate::symbol_resolver::declared_function_type(&self.fed_source(), tt).unwrap_or(tt);
         let runtime_tt = stable_ty
             .filter(|_| infer_arguments)
             .map(|declared| {
@@ -44719,7 +44645,13 @@ impl<'a> Checker<'a> {
             }
         });
         let previous_callable_reference = self.active_callable_reference.replace(e);
+        let rejects_functions = self.rejects_function_reference(expected, selection_expected);
+        let previous_rejects_functions = std::mem::replace(
+            &mut self.active_reference_rejects_functions,
+            rejects_functions,
+        );
         let nominal = self.callable_ref_function_type(scope, e, selection_expected, receiver, name);
+        self.active_reference_rejects_functions = previous_rejects_functions;
         self.active_callable_reference = previous_callable_reference;
         let misfit = self.misfit_callable_references.remove(&e);
         self.publish_callable_reference_constraints(e);
@@ -45232,11 +45164,13 @@ impl<'a> Checker<'a> {
                 &receiver_candidates,
                 Some(receiver_ty),
             );
-            if let Some(property) = self.select_callable_property_ref(
-                receiver_candidates.property.as_ref(),
-                &[receiver_ty],
-                expected,
-            ) {
+            let (declared, synthetic) =
+                synthetic_property_references::by_level(self.select_callable_property_ref(
+                    receiver_candidates.property.as_ref(),
+                    &[receiver_ty],
+                    expected,
+                ));
+            if let Some(property) = declared {
                 return self.record_callable_property_ref(
                     expression,
                     CallableReferenceBinding::Unbound,
@@ -45245,7 +45179,10 @@ impl<'a> Checker<'a> {
                     expected,
                 );
             }
-            if let Some(TyKind::Fun(expected)) = expected.map(|ty| ty.kind()) {
+            let expected_member_function = expected
+                .filter(|_| !self.active_reference_rejects_functions)
+                .map(|ty| ty.kind());
+            if let Some(TyKind::Fun(expected)) = expected_member_function {
                 let source = self.fed_source();
                 if let Some((selected, argument_mapping, type_arguments)) =
                     callable_reference_selection::select_adapted_instance_candidate(
@@ -45303,6 +45240,16 @@ impl<'a> Checker<'a> {
                         return Some(ty);
                     }
                 }
+            }
+            if let Some(property) = synthetic {
+                let unbound = CallableReferenceBinding::Unbound;
+                return self.record_callable_property_ref(
+                    expression,
+                    unbound,
+                    receiver_ty,
+                    property,
+                    expected,
+                );
             }
             let extension_candidates = if extension_receiver_ty == receiver_ty {
                 receiver_candidates.clone()
