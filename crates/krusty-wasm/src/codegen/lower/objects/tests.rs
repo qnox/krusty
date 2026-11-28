@@ -9,6 +9,7 @@ fn reified_parameter() -> IrTypeParameter {
     IrTypeParameter {
         name: "T".to_owned(),
         semantic_name: "\0tp:reified-template:T".to_owned(),
+        erased_upper_bound: krusty::ir::erased_upper_bound(&[]),
         bounds: Vec::new(),
         variance: TypeVariance::Invariant,
         reified: true,

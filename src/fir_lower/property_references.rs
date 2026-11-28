@@ -57,33 +57,24 @@ impl BodyLowering<'_> {
                     .index
                     .property(*target)
                     .ok_or(FirLoweringFailure::MissingProperty(*target))?;
-                let companion_extension = self
+                let value_receiver = self
                     .index
-                    .declaration_header(property.declaration)
-                    .is_some_and(|header| {
-                        header.flags.has(crate::fir::DeclarationFlags::COMPANION)
-                    });
-                let receiver = (!companion_extension)
-                    .then_some(property.extension_receiver)
-                    .flatten()
-                    .or_else(|| {
-                        self.index
-                            .enclosing_classifier(property.declaration)
-                            .map(|classifier| {
-                                crate::fir::ResolvedTy::new(Ty::obj_name(classifier.classifier))
-                                    .expect("a classifier identity is a publishable receiver type")
-                            })
-                    });
+                    .property_receiver(property)
+                    .and_then(crate::fir::DeclaredReceiver::value);
+                let receiver = value_receiver.or_else(|| {
+                    self.index
+                        .enclosing_classifier(property.declaration)
+                        .map(|classifier| {
+                            crate::fir::ResolvedTy::new(Ty::obj_name(classifier.classifier))
+                                .expect("a classifier identity is a publishable receiver type")
+                        })
+                });
                 let result = self
                     .index
                     .signature(property.declaration)
                     .ok_or(FirLoweringFailure::MissingProperty(*target))?
                     .result;
-                (
-                    receiver,
-                    property.extension_receiver.is_some() && !companion_extension,
-                    result,
-                )
+                (receiver, value_receiver.is_some(), result)
             }
             FirPropertyReferenceTarget::SpecializedModule {
                 receiver,
