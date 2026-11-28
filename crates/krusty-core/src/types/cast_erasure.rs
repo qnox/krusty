@@ -14,14 +14,17 @@ impl Ty {
     /// intersection. `None` for any other target (checked as written) and for a parameter that
     /// erases to `Any?`, which has nothing to check. The bound keeps its own nullability, so
     /// `T : CharSequence?` admits `null` although the bare `T` does not say so.
-    pub fn cast_erasure(self) -> Option<Ty> {
+    ///
+    /// A reified parameter (`reified` answers for it) is specialized at its inline site, so it is
+    /// checked as written and erases to nothing here.
+    pub fn cast_erasure(self, reified: impl Fn(Ty) -> bool) -> Option<Ty> {
         let parameter = |ty: Ty| {
             matches!(
                 ty.kind(),
                 TyKind::TyParam(..) | TyKind::Var(..) | TyKind::DefinitelyNotNull(_)
             )
         };
-        if !parameter(self.non_null()) {
+        if !parameter(self.non_null()) || reified(self.non_null()) {
             return None;
         }
         let mut current = self.non_null();
@@ -46,5 +49,25 @@ impl Ty {
             }
         }
         (current.non_null() != Ty::obj_name(wk::any())).then_some(current)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ty;
+
+    #[test]
+    fn a_parameter_erases_to_its_bound_unless_it_is_reified() {
+        let bound = Ty::obj("kotlin/CharSequence");
+        let parameter = Ty::ty_param("T", bound);
+        assert_eq!(parameter.cast_erasure(|_| false), Some(bound));
+        assert_eq!(parameter.cast_erasure(|_| true), None);
+    }
+
+    #[test]
+    fn a_class_target_and_an_unbounded_parameter_erase_to_nothing() {
+        assert_eq!(Ty::String.cast_erasure(|_| false), None);
+        let unbounded = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        assert_eq!(unbounded.cast_erasure(|_| false), None);
     }
 }

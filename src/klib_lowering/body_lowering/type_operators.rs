@@ -67,7 +67,7 @@ impl BodyLowering<'_> {
         let lowered = self.ir.add_expr(
             IrExpr::type_op(op, arg, target).with_erased(
                 (op != IrTypeOp::InstanceOf && op != IrTypeOp::NotInstanceOf)
-                    .then(|| target.cast_erasure())
+                    .then(|| target.cast_erasure(|ty| self.header.is_reified(ty)))
                     .flatten(),
             ),
         );
@@ -129,12 +129,15 @@ impl BodyLowering<'_> {
         }
         let arg = self.expression(argument)?;
         let actual = self.lowered_type(arg);
+        let header = self.header;
         let locals = &mut self.locals;
-        let cast = self
-            .ir
-            .safe_cast(arg, actual, target, target.cast_erasure(), || {
-                locals.anonymous_slot()
-            });
+        let cast = self.ir.safe_cast(
+            arg,
+            actual,
+            target,
+            target.cast_erasure(|ty| header.is_reified(ty)),
+            || locals.anonymous_slot(),
+        );
         Ok(self.typed(cast, ty))
     }
 

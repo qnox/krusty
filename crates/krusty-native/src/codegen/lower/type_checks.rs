@@ -387,6 +387,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         value: Value,
         ty: Ty,
     ) -> Result<Value, Unsupported> {
+        // A value read as a type parameter is checked against its erasure, the one operation a
+        // cast to the parameter uses; a parameter that erases to `Any?` has nothing to check.
+        let ty = match ty.cast_erasure(|_| false) {
+            Some(erasure) => erasure,
+            None if ty.non_null().is_ty_param() => return Ok(value),
+            None => ty,
+        };
         let Some(descriptor) = self.checked_cast_target(ty)? else {
             return Ok(value);
         };

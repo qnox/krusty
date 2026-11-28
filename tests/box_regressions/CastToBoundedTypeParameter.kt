@@ -39,5 +39,6 @@ fun box(): String {
     if (!failsWithClassCast { Any().castToClassBound<CI1I2>() }) return "Any as class bound"
     if (!failsWithClassCast { "text".castToInterfaceBound<I1>() }) return "String as interface bound"
     if (failsWithClassCast { CI1I2().castToInterfaceBound<I1>() }) return "interface bound"
+    if (failsWithClassCast { Any().castToUnbounded<Any?>() }) return "an unbounded cast checked"
     return "OK"
 }
