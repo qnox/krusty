@@ -50,9 +50,13 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
             source: self.platform.as_ref(),
             dependency_facts: &checked,
         };
-        let Some(template) =
-            lower_inline_template(ir, &realization, bodies.inline_bodies(), callees)
-        else {
+        // An inline function expands from its prepared-inline copy, and a constructor, which is
+        // never inline, from its declaration.
+        let prepared = match realization.kind {
+            crate::libraries::ExternalCallableKind::Constructor => bodies.bodies(),
+            _ => bodies.inline_bodies(),
+        };
+        let Some(template) = lower_inline_template(ir, &realization, prepared, callees) else {
             crate::trace_compiler!(
                 "lower",
                 "inline dependency `{}` is not a KLIB declaration",
