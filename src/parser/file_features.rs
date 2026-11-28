@@ -178,14 +178,20 @@ mod tests {
         );
 
         assert_eq!(
-            current.language.parenthesized_package_qualifier_warning.as_deref(),
+            current
+                .language
+                .parenthesized_package_qualifier_warning
+                .as_deref(),
             Some(
                 "Wrapping package qualifiers in parentheses is not allowed. This will become an \
                  error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-396."
             )
         );
         assert_eq!(
-            current.language.package_qualifier_type_arguments_warning.as_deref(),
+            current
+                .language
+                .package_qualifier_type_arguments_warning
+                .as_deref(),
             Some(
                 "Type arguments are not allowed for packages. This will become an error in \
                  language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-396."
@@ -204,7 +210,9 @@ mod tests {
             )
         );
         assert_eq!(
-            current.language.value_class_recursion_via_type_parameters_warning,
+            current
+                .language
+                .value_class_recursion_via_type_parameters_warning,
             Some(
                 "Value class cannot be recursive. This will become an error in language version \
                  2.5. See https://youtrack.jetbrains.com/issue/KT-85848."
@@ -221,7 +229,10 @@ mod tests {
             )
         );
         assert_eq!(
-            current.language.type_arguments_not_allowed_warning.as_deref(),
+            current
+                .language
+                .type_arguments_not_allowed_warning
+                .as_deref(),
             type_arguments_not_allowed_warning
         );
         assert_eq!(
