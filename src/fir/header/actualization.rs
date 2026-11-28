@@ -9,7 +9,9 @@ use super::*;
 
 mod dependency_members;
 
-pub use dependency_members::InheritedDependencyMember;
+pub use dependency_members::{
+    IncompatibilityReason, IncompatibleCandidate, InheritedDependencyMember,
+};
 
 /// Match top-level multiplatform headers using compact Pass-1 facts and resolver-published
 /// classifier identities. The returned stable ids identify expect declarations shadowed by a
@@ -82,7 +84,15 @@ pub struct Actualization {
 #[derive(Clone, Debug)]
 pub struct UnactualizedMembers {
     pub classifier: DeclarationId,
-    pub expected: Vec<DeclarationId>,
+    pub expected: Vec<OwedMember>,
+}
+
+/// One `expect` member an `actual` classifier owes, and the same-named members of its scope that
+/// the reference compiler lists beneath it as incompatible.
+#[derive(Clone, Debug)]
+pub struct OwedMember {
+    pub declaration: DeclarationId,
+    pub candidates: Vec<IncompatibleCandidate>,
 }
 
 /// Classifier identities already bound by the ordinary resolver for compact actualization syntax.
@@ -1418,18 +1428,20 @@ pub fn actualization(
             // An alias's dependency target proves a member missing only from evidence the record
             // states in full: a candidate it cannot compare, or one the resolver could not
             // project, leaves the member unproven rather than owed.
+            let dependency_scope = || {
+                actual_member_owners(headers, bindings, pair.actual)
+                    .into_iter()
+                    .filter_map(|owner| bindings.inherited_dependency_members.get(&owner))
+                    .flatten()
+            };
             let discharged_by_dependency = || {
-                let owners = actual_member_owners(headers, bindings, pair.actual);
                 match dependency_members::implementations(
                     headers,
                     bindings,
                     &actualized_aliases,
                     child,
                     &key.1,
-                    owners
-                        .iter()
-                        .filter_map(|owner| bindings.inherited_dependency_members.get(owner))
-                        .flatten(),
+                    dependency_scope(),
                 ) {
                     dependency_members::Discharge::Implemented => true,
                     dependency_members::Discharge::Unprovable => dependency_alias_target,
@@ -1441,9 +1453,23 @@ pub fn actualization(
                     }
                 }
             };
+            let owed_member = || OwedMember {
+                declaration: child.id,
+                candidates: dependency_members::incompatible_candidates(
+                    headers,
+                    bindings,
+                    &actualized_aliases,
+                    child,
+                    &key.1,
+                    dependency_scope(),
+                    alias_owners
+                        .iter()
+                        .any(|alias| bindings.unprojected_member(*alias, child.kind, &key.1)),
+                ),
+            };
             let Some(candidates) = actual_children.get(&key) else {
                 if !discharged_by_dependency() && owes(child) {
-                    owed.push(child.id);
+                    owed.push(owed_member());
                 }
                 continue;
             };
@@ -1477,7 +1503,7 @@ pub fn actualization(
                 ) {
                     incompatible_members.insert(renamed);
                 } else if !discharged_by_dependency() && owes(child) {
-                    owed.push(child.id);
+                    owed.push(owed_member());
                 }
                 continue;
             };
@@ -1932,11 +1958,13 @@ mod tests {
             kind: DeclarationKind::Function,
             name: name.to_owned(),
             parameters: parameters.into(),
+            parameter_names: Box::default(),
             result,
             mutable: false,
             operator: false,
             infix: false,
             inline: false,
+            java_field: false,
         }
     }
 
@@ -1949,11 +1977,13 @@ mod tests {
             kind: DeclarationKind::Property,
             name: name.to_owned(),
             parameters: Box::default(),
+            parameter_names: Box::default(),
             result,
             mutable,
             operator: false,
             infix: false,
             inline: false,
+            java_field: false,
         }
     }
 
