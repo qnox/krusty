@@ -50,12 +50,19 @@ class Box<T>(initial: T) {
 
 class Numbers {
     private val count = atomic<Int?>(null)
+    private val boxed = atomic<Int>(7)
     private val ratio = atomic(0.5)
     private val maybe = atomic<Long?>(null)
 
     fun count(): Int? = count.value
     fun recount(next: Int): Int? = count.getAndSet(next)
     fun claim(next: Int): Boolean = count.compareAndSet(null, next)
+
+    fun boxed(): Int = boxed.value
+    fun rebox(next: Int): Int = boxed.getAndSet(next)
+    fun growBoxed(delta: Int) {
+        boxed.value = boxed.value + delta
+    }
 
     fun ratio(): Double = ratio.value
     fun scale(factor: Double) {
@@ -109,6 +116,10 @@ fun box(): String {
     if (numbers.count()!! + 1 != 301) return "fail: count arithmetic"
     if (numbers.recount(7) != 300) return "fail: recount"
     if (numbers.count() != 7) return "fail: recounted ${numbers.count()}"
+    if (numbers.boxed() != 7) return "fail: initial boxed"
+    if (numbers.rebox(300) != 7) return "fail: rebox"
+    numbers.growBoxed(5)
+    if (numbers.boxed() != 305) return "fail: grown boxed ${numbers.boxed()}"
     numbers.scale(3.0)
     if (numbers.ratio() != 1.5) return "fail: ratio ${numbers.ratio()}"
     if (numbers.maybe() != null) return "fail: initial maybe"
