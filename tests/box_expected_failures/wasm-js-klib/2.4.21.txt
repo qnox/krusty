@@ -39,7 +39,6 @@ associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
 associatedObjects/findAssociatedObjectAndDCE.kt
 associatedObjects/findAssociatedObjectLazyness.kt
-basics/expression_as_statement.kt
 basics/k42000_1.kt
 basics/k42000_crossmodule.kt
 basics/kt7972.kt
@@ -126,8 +125,6 @@ casts/nullableSafeCastToTypeParameterWithInterfaceUpperBound.kt
 casts/wasmCastMessages.kt
 casts/wasmCastMessagesWasmJs.kt
 classDelegation/multipleModules.kt
-classLiteral/classEquality.kt
-classes/kt1538.kt
 classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
@@ -238,7 +235,6 @@ coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/suspendOperatorPlusAssign.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
-coroutines/featureIntersection/tailrec/whenWithIs.kt
 coroutines/functionReference_Function_SuspendFunction_casts.kt
 coroutines/handleException.kt
 coroutines/inlineClasses/direct/boxTypeParameterOfSuperType.kt
@@ -370,7 +366,6 @@ delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
 delegation/kt44199.kt
-diagnostics/functions/tailRecursion/whenWithIs.kt
 elvis/ofNonNullableResultType.kt
 elvis/primitive.kt
 enum/defaultCtor/constructorWithVararg.kt
@@ -471,8 +466,6 @@ inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/callableReferences/inlineClassPrivatePrimaryVal.kt
 inlineClasses/callableReferences/inlineClassPrivatePrimaryValGeneric.kt
-inlineClasses/castInsideWhenExpression.kt
-inlineClasses/castInsideWhenExpressionGeneric.kt
 inlineClasses/contextsAndAccessors/kt27513.kt
 inlineClasses/contextsAndAccessors/kt27513Generic.kt
 inlineClasses/customIterator.kt
@@ -504,7 +497,6 @@ inlineClasses/unboxGenericParameter/objectLiteral/primitive.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
-inlineClasses/valueClassInstanceOfNumberAndComparable.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerClass/noPrimaryConstructor.kt
@@ -575,7 +567,6 @@ operatorConventions/kt20387.kt
 operatorConventions/kt44647.kt
 package/packageLocalClassNotImportedWithDefaultImport.kt
 platformTypes/primitives/rangeTo.kt
-primitiveTypes/kt16732.kt
 primitiveTypes/kt2269.kt
 primitiveTypes/kt2269NotOptimizable.kt
 primitiveTypes/kt2275.kt
@@ -598,7 +589,6 @@ properties/eagerInitializationGlobal2.kt
 properties/generalAccess.kt
 properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
-properties/kt78962.kt
 properties/lateinit/overrideException.kt
 properties/lazyInitialization.kt
 properties/lazyInitializationCyclicImports.kt
@@ -652,9 +642,7 @@ regressions/multimodule/multimoduleDirectCollectionIterator.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/catchParameter/nestedReifiedCatch.kt
-reified/isNumber.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
-rtti/isReifiedObject.kt
 safeCall/kt3430.kt
 safeCall/primitive.kt
 safeCall/primitiveEqSafeCall.kt
