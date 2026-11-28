@@ -886,16 +886,14 @@ fn hoist_expr(
             e
         }
         IrExpr::ReifiedTypeOp {
-            cast,
-            negated,
+            op,
             arg,
             name,
             erased,
         } => {
             let arg = hoist_expr(ir, arg, suspend_set, typing, value_types, prelude);
             ir.exprs[e as usize] = IrExpr::ReifiedTypeOp {
-                cast,
-                negated,
+                op,
                 arg,
                 name,
                 erased,

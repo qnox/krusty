@@ -106,6 +106,7 @@ impl IrFile {
 
         // A safe cast to a primitive tests and retains its nullable wrapper. Reference targets and
         // erased type parameters already have a reference representation of their own.
+        let nullable_target = target.is_nullable();
         let target = target.non_null();
         let runtime_target = if target == Ty::Unit {
             Ty::obj("kotlin/Unit")
@@ -153,6 +154,7 @@ impl IrFile {
         let result = self.add_expr(IrExpr::When {
             branches: vec![(Some(matches), cast), (None, null)],
         });
+        self.whens.safe_casts.insert(result, nullable_target);
         self.set_logical_type(result, Ty::nullable(cast_target));
         match declaration {
             Some(declaration) => self.add_expr(IrExpr::Block {

@@ -5777,13 +5777,10 @@ impl<'a> Emitter<'a> {
             } else {
                 "java/lang/Class"
             }),
-            IrExpr::ReifiedTypeOp { cast, erased, .. } => {
-                if *cast {
-                    Ty::obj_name(*erased)
-                } else {
-                    Ty::Boolean
-                }
-            }
+            IrExpr::ReifiedTypeOp { op, erased, .. } => match op {
+                IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => Ty::Boolean,
+                _ => Ty::obj_name(*erased),
+            },
             IrExpr::Block { value, .. } => {
                 let Some(value) = *value else {
                     return Ty::Unit;

@@ -29,6 +29,47 @@ struct TypeOperation<'a> {
     internal: &'a str,
 }
 impl Emitter<'_> {
+    /// An unbounded parameter's safe cast only tests the nullness of its erased Object operand.
+    /// kotlinc retains the original stack value at the join, replacing a null with its constant.
+    pub(super) fn emit_erased_any_safe_cast(
+        &mut self,
+        expression: ExprId,
+        branches: &[(Option<ExprId>, ExprId)],
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if !self.ir.whens.safe_casts.contains_key(&expression) {
+            return false;
+        }
+        let [(Some(guard), _), (None, _)] = branches else {
+            return false;
+        };
+        let IrExpr::TypeOp {
+            op: IrTypeOp::InstanceOf,
+            arg,
+            erased: Some(erased),
+            ..
+        } = self.ir.expr(*guard)
+        else {
+            return false;
+        };
+        let object = krusty::types::wk::java_object();
+        if erased.non_null().obj_internal() != Some(krusty::types::wk::any())
+            || self.value_ty(*arg).non_null().obj_internal() != Some(object)
+            || self.when_value_ty(expression).non_null().obj_internal() != Some(object)
+        {
+            return false;
+        }
+        self.mark_line_before_operands(expression, code);
+        self.emit_value(*arg, code);
+        let present = code.new_label();
+        code.dup();
+        code.ifnonnull(present);
+        code.pop();
+        code.aconst_null();
+        self.bind(present, code);
+        true
+    }
+
     pub(super) fn emit_type_operation(
         &mut self,
         expression: ExprId,

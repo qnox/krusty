@@ -747,12 +747,9 @@ pub enum IrExpr {
         /// retains the original expression's result representation for the backend wrapper.
         kclass: bool,
     },
-    /// A reified `is`/`as` inside an EMITTED `inline fun <reified T>` body:
-    /// `reifiedOperationMarker(3|1, name)` then `instanceof`/`checkcast` against the erasure —
-    /// kotlinc's placeholder pair, patched at inline time. `negated` inverts the instanceof result.
+    /// The JVM marker and erased placeholder of a reified type operation in a compiled inline body.
     ReifiedTypeOp {
-        cast: bool,
-        negated: bool,
+        op: IrTypeOp,
         arg: ExprId,
         name: String,
         erased: TypeName,
