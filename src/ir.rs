@@ -1466,6 +1466,10 @@ pub struct IrFile {
     /// Finalized source-language decision for recursive non-reified `typeOf` bounds. The JVM
     /// realizes this checked per-file fact; it does not select the policy itself.
     pub recursive_type_of: bool,
+    /// `+WrapContinuationForTailCallFunctions`: a suspend function whose every suspension point is
+    /// a tail call hands each callee its completion wrapped with the function's frame. The JVM
+    /// realizes this per-file language decision; it does not select it itself.
+    pub wraps_tail_call_continuations: bool,
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
