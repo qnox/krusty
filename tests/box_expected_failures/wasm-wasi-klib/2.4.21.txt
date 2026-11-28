@@ -70,7 +70,6 @@ boxing/boxing7.kt
 boxing/kt53100_casts.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/kt5844.kt
-boxingOptimization/maxMinByOrNull.kt
 boxingOptimization/unsignedArrayForEach.kt
 bridges/delegationComplexWithList.kt
 bridges/genericProperty.kt
@@ -154,7 +153,6 @@ constants/divisionByZero.kt
 constants/kt9532.kt
 contextParameters/contextualCallableReference.kt
 contextParameters/explicitPassing.kt
-contextParameters/kt65953.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contracts/kt39374.kt
 contracts/referenceToGenericInDeserializedContract.kt

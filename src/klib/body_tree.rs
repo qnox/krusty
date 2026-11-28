@@ -113,6 +113,9 @@ pub(super) enum TypeOperator {
 pub(super) enum BodyKind {
     Const(IrConst),
     GetValue(ValueRef),
+    /// A value read as the function an `invoke` calls, which Kotlin IR marks
+    /// `VARIABLE_AS_FUNCTION`.
+    GetFunctionValue(ValueRef),
     SetValue {
         local: u32,
         value: BodyExprId,
@@ -439,7 +442,20 @@ impl Translation<'_, '_> {
                 },
             }));
         }
-        self.expr(statement).map(BodyStatement::Expression)
+        let value = self.expr(statement)?;
+        // Kotlin IR coerces a statement's discarded value to `Unit`.
+        let value = match self.ty(value).kind() {
+            TyKind::Unit | TyKind::Nothing => value,
+            _ => self.push(
+                Ty::Unit,
+                BodyKind::TypeOperator {
+                    operator: TypeOperator::ImplicitCoercionToUnit,
+                    operand: Ty::Unit,
+                    argument: value,
+                },
+            )?,
+        };
+        Some(BodyStatement::Expression(value))
     }
 
     fn push(&mut self, ty: Ty, kind: BodyKind) -> Option<BodyExprId> {
@@ -1077,12 +1093,12 @@ impl Translation<'_, '_> {
         let Some(receiver) = receiver else {
             return Some(target);
         };
-        let TyKind::Obj(class, arguments) = self.ty(receiver).kind() else {
-            return None;
+        let class = match self.ty(receiver).kind() {
+            TyKind::Obj(class, arguments) if arguments.is_empty() => class,
+            // A type parameter's member is its bound's own: no class inherits it here.
+            TyKind::TyParam(..) => return Some(target),
+            _ => return None,
         };
-        if !arguments.is_empty() {
-            return None;
-        }
         let class = &self
             .scope
             .exports
@@ -1233,7 +1249,13 @@ impl Translation<'_, '_> {
         property: crate::fir::PropertyId,
         setter: bool,
     ) -> Option<CallTarget> {
-        property_accessor(self.scope.ir, self.scope.exports, property, setter)
+        property_accessor(
+            self.scope.ir,
+            self.scope.exports,
+            self.scope.declarations,
+            property,
+            setter,
+        )
     }
 
     /// `C(args)` of a class of this file, by the constructor checking selected.
@@ -1297,6 +1319,7 @@ impl Translation<'_, '_> {
 pub(super) fn property_accessor(
     ir: &IrFile,
     exports: &crate::backend::DependencyExportSignatures,
+    declarations: &super::inline_ir::DeclarationSignatures,
     property: crate::fir::PropertyId,
     setter: bool,
 ) -> Option<CallTarget> {
@@ -1328,11 +1351,19 @@ pub(super) fn property_accessor(
             } else {
                 crate::backend::ExportedPropertyAccessor::Getter(property)
             };
-            &exports
+            match exports
                 .property_accessors()
                 .iter()
-                .find(|(exported, _)| *exported == operation)?
-                .1
+                .find(|(exported, _)| *exported == operation)
+            {
+                Some((_, identity)) => identity,
+                // A private property's accessor is declared by this file and exported by none.
+                None => {
+                    return declarations
+                        .private_accessor(operation)
+                        .map(|signature| CallTarget::Accessor(signature.clone()));
+                }
+            }
         }
     };
     match &identity.declaration {
@@ -1473,7 +1504,11 @@ pub(super) fn supported_type(ty: Ty, parameters: &[IrTypeParameter]) -> bool {
         | TyKind::OutProjection(_)
         | TyKind::StarProjection(_)
         | TyKind::RawProjection(_) => false,
-        TyKind::TyParam(..) => parameters.iter().any(|parameter| parameter.ty() == ty),
+        // A parameter is named by its identity: the bound an occurrence carries may be written
+        // to a different depth than the declaration's (`T : Comparable<T>`).
+        TyKind::TyParam(name, _) => parameters
+            .iter()
+            .any(|parameter| parameter.semantic_name == name.as_str()),
         TyKind::Fun(_) => {
             function_type_class(ty).is_some_and(|class| supported_type(class, parameters))
         }

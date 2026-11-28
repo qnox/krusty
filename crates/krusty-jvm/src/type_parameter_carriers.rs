@@ -16,7 +16,7 @@ use krusty::ir::IrFile;
 pub(super) fn realize(ir: &mut IrFile) {
     let mut carriers = HashMap::default();
     for (parameter, bounds) in ir.type_parameter_declarations() {
-        let Some(primary) = super::generic_erasure::primary_bound(bounds) else {
+        let Some(primary) = krusty::ir::primary_bound(bounds) else {
             continue;
         };
         // The first written bound is already the representative an occurrence carries.

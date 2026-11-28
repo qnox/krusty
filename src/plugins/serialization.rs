@@ -2275,6 +2275,7 @@ mod tests {
                 type_params: vec![crate::ir::IrTypeParameter {
                     name: "T".to_string(),
                     semantic_name: "T".to_string(),
+                    erased_upper_bound: crate::ir::erased_upper_bound(&[]),
                     bounds: Vec::new(),
                     variance: crate::types::TypeVariance::Invariant,
                     reified: false,

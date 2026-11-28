@@ -819,17 +819,21 @@ fn ir_type_parameters(
 ) -> Vec<crate::ir::IrTypeParameter> {
     parameters
         .iter()
-        .map(|parameter| crate::ir::IrTypeParameter {
-            name: parameter.name.to_string(),
-            semantic_name: parameter.semantic_name.to_string(),
-            bounds: parameter
+        .map(|parameter| {
+            let bounds: Vec<(crate::types::Ty, bool)> = parameter
                 .bounds
                 .iter()
                 .map(|bound| (bound.get(), false))
-                .collect(),
-            variance: crate::types::TypeVariance::Invariant,
-            reified: false,
-            captured_from_enclosing: false,
+                .collect();
+            crate::ir::IrTypeParameter {
+                name: parameter.name.to_string(),
+                semantic_name: parameter.semantic_name.to_string(),
+                erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
+                bounds,
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+            }
         })
         .collect()
 }

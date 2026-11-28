@@ -602,6 +602,10 @@ mod tests {
                     krusty::ir::IrTypeParameter {
                         name: "T".to_string(),
                         semantic_name: "T".to_string(),
+                        erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                            Ty::ty_param("X", Ty::obj("kotlin/Any")),
+                            false,
+                        )]),
                         bounds: vec![(Ty::ty_param("X", Ty::obj("kotlin/Any")), false)],
                         variance: krusty::types::TypeVariance::Invariant,
                         reified: false,
@@ -610,6 +614,10 @@ mod tests {
                     krusty::ir::IrTypeParameter {
                         name: "display".to_string(),
                         semantic_name: "X".to_string(),
+                        erased_upper_bound: krusty::ir::erased_upper_bound(&[
+                            (Ty::obj("kotlin/Comparable"), true),
+                            (Ty::UInt, false),
+                        ]),
                         bounds: vec![(Ty::obj("kotlin/Comparable"), true), (Ty::UInt, false)],
                         variance: krusty::types::TypeVariance::Invariant,
                         reified: false,
@@ -647,6 +655,7 @@ mod tests {
                 type_params: vec![krusty::ir::IrTypeParameter {
                     name: "X".to_string(),
                     semantic_name: "other".to_string(),
+                    erased_upper_bound: krusty::ir::erased_upper_bound(&[(Ty::UInt, false)]),
                     bounds: vec![(Ty::UInt, false)],
                     variance: krusty::types::TypeVariance::Invariant,
                     reified: false,
@@ -685,6 +694,10 @@ mod tests {
                     krusty::ir::IrTypeParameter {
                         name: "T".to_string(),
                         semantic_name: "T".to_string(),
+                        erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                            Ty::ty_param("X", Ty::obj("kotlin/Any")),
+                            false,
+                        )]),
                         bounds: vec![(Ty::ty_param("X", Ty::obj("kotlin/Any")), false)],
                         variance: krusty::types::TypeVariance::Invariant,
                         reified: false,
@@ -693,6 +706,10 @@ mod tests {
                     krusty::ir::IrTypeParameter {
                         name: "X".to_string(),
                         semantic_name: "X".to_string(),
+                        erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                            Ty::ty_param("T", Ty::obj("kotlin/Any")),
+                            false,
+                        )]),
                         bounds: vec![(Ty::ty_param("T", Ty::obj("kotlin/Any")), false)],
                         variance: krusty::types::TypeVariance::Invariant,
                         reified: false,

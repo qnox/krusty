@@ -150,6 +150,7 @@ mod tests {
         IrTypeParameter {
             name: "T".to_owned(),
             semantic_name: "\0tp:reified-template:T".to_owned(),
+            erased_upper_bound: crate::ir::erased_upper_bound(&[]),
             bounds: Vec::new(),
             variance: crate::types::TypeVariance::Invariant,
             reified: true,

@@ -2021,7 +2021,7 @@ fn wasm_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_klib(
 }
 
 #[test]
-fn wasm_links_a_library_s_function_typed_property_from_its_klib() {
+fn wasm_links_a_library_s_function_typed_property_s_class_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryFunctionTypedProperty.kt"),
         "wasmLibraryFunctionTypedProperty",
@@ -2122,5 +2122,13 @@ fn wasm_links_a_library_s_lambdas_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryLambdaBodies.kt"),
         "wasmLibraryLambdaBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_inline_function_bodies_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt"),
+        "wasmLibraryInlineFunctionBodies",
     );
 }
