@@ -1473,18 +1473,6 @@ pub struct IrSpecializedAnonymousClass {
     pub pending_property_roots: Vec<ExprId>,
 }
 
-/// A line of an external inline declaration's own body, attributed at a lowered expression: the
-/// dependency's source file and the path its lines map under, the line there, and the call-site
-/// line the expansion answers to. A target maps it through the class's source map (the JVM
-/// records a JSR-045 range) rather than writing the raw number.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IrExternalFrameLine {
-    pub file: Box<str>,
-    pub path: Box<str>,
-    pub line: u32,
-    pub call_line: u32,
-}
-
 /// Where an inline callee's body places one of the lambdas a call passes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InlineLambdaPlacement {
@@ -1494,15 +1482,6 @@ pub enum InlineLambdaPlacement {
     Invoked,
     /// The body hands it to an object it constructs, whose method runs the lambda's body.
     Retained,
-}
-
-/// How a library function is bound to the Native runtime's C symbols.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RuntimeBinding {
-    /// The function has no body: it calls this runtime symbol, the receiver first.
-    Entry(String),
-    /// The runtime calls the function through this exported symbol, the receiver first.
-    Export(String),
 }
 
 /// One lowered source file (`IrFile`) — its arenas. Index-based, bulk-freeable.
@@ -2909,6 +2888,7 @@ pub use class_declaration_facts::IrDeclarationlessVisibility;
 mod class_skeletons;
 mod data_class_members;
 mod debug_lines;
+pub use debug_lines::IrExternalFrameLine;
 mod debug_locals;
 mod external_builtin_implementations;
 mod external_overrides;
@@ -2928,6 +2908,7 @@ mod checked_operation;
 pub use checked_operation::{IrCheckedOperation, IrModulePropertyReference};
 mod construction_entries;
 mod exported_entries;
+pub use exported_entries::RuntimeBinding;
 mod function_parameters;
 mod value_class_constructions;
 pub use function_parameters::*;

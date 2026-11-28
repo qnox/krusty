@@ -7,6 +7,17 @@
 use super::*;
 
 impl<'a> FileLowering<'a> {
+    pub(super) fn define_abi_exports(
+        &mut self,
+        file_init: FuncId,
+        records: &[super::super::super::c_abi::Record],
+        dependency_exports: &HashMap<FunId, super::super::DependencyExportDefinition>,
+    ) -> Result<(), Unsupported> {
+        self.define_c_exports(file_init, records)?;
+        self.define_dependency_exports(file_init, dependency_exports)?;
+        self.define_runtime_exports(file_init)
+    }
+
     /// Reuse the normal initialization/pending-exception trampoline for dev-only checked entries.
     #[cfg(feature = "test-support")]
     pub(super) fn driver_records(
@@ -65,7 +76,7 @@ impl<'a> FileLowering<'a> {
     /// Export exact dependency declaration identities as target symbols. The ordinary
     /// module-local entry remains unchanged; this narrow trampoline is the only bridge from a
     /// later module's provider-selected `Callee::External` to this file's executable body.
-    pub(super) fn define_dependency_exports(
+    fn define_dependency_exports(
         &mut self,
         file_init: FuncId,
         exports: &HashMap<FunId, super::super::DependencyExportDefinition>,
@@ -151,7 +162,7 @@ impl<'a> FileLowering<'a> {
         self.define_trampoline(file_init, entry, function, symbol, params)
     }
 
-    pub(super) fn define_c_exports(
+    fn define_c_exports(
         &mut self,
         file_init: FuncId,
         records: &[super::super::super::c_abi::Record],
@@ -233,9 +244,22 @@ impl<'a> FileLowering<'a> {
         )
     }
 
+    pub(super) fn define_bodyless_entry(
+        &mut self,
+        function: usize,
+        id: FuncId,
+    ) -> Result<(), Unsupported> {
+        let Some(krusty::ir::RuntimeBinding::Entry(symbol)) =
+            self.ir.runtime_bindings.get(&(function as FunId))
+        else {
+            return Ok(());
+        };
+        self.define_runtime_entry(function, id, symbol.clone())
+    }
+
     /// A library function with no body that the runtime defines: its entry calls `symbol` with the
     /// receiver first and the operands after it, as the runtime's C signature takes them.
-    pub(super) fn define_runtime_entry(
+    fn define_runtime_entry(
         &mut self,
         function: usize,
         id: FuncId,
@@ -271,7 +295,7 @@ impl<'a> FileLowering<'a> {
 
     /// Export every library function the runtime calls back into, under the symbol its library
     /// names. The receiver leads the operands, as it does for every member.
-    pub(super) fn define_runtime_exports(&mut self, file_init: FuncId) -> Result<(), Unsupported> {
+    fn define_runtime_exports(&mut self, file_init: FuncId) -> Result<(), Unsupported> {
         let mut exports = self
             .ir
             .runtime_bindings
