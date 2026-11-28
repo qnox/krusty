@@ -1317,15 +1317,10 @@ impl<'p, B> Scope<'p, B> {
             .is_some_and(|scope| scope.lambda_suspend)
     }
 
-    /// Mark this receiver lambda rung as a suspend lambda's.
-    pub(crate) fn with_lambda_suspend(mut self, suspend: bool) -> Self {
-        self.lambda_suspend = suspend;
-        self
-    }
-
-    /// This receiver lambda rung's label.
-    pub(crate) fn with_lambda_label(mut self, label: Option<String>) -> Self {
+    /// This receiver lambda rung's label, and whether the lambda is suspending.
+    pub(crate) fn with_receiver_lambda(mut self, label: Option<String>, suspend: bool) -> Self {
         self.lambda_label = label;
+        self.lambda_suspend = suspend;
         self
     }
 
