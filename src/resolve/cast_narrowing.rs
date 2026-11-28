@@ -33,11 +33,17 @@ impl Checker<'_> {
         &self,
         scope: &CheckerScope<'_>,
         target: Ty,
-        reified: bool,
+        safe_cast: bool,
     ) -> Option<Ty> {
         crate::ir::cast_erasure(
             target,
-            |_| reified,
+            safe_cast,
+            |parameter| match parameter.kind() {
+                TyKind::TyParam(identity, _) | TyKind::Var(identity, _) => scope
+                    .map_tparam_identity(identity, |_, reified| reified)
+                    .unwrap_or(false),
+                _ => false,
+            },
             |_, parameter| {
                 let (TyKind::TyParam(_, first) | TyKind::Var(_, first)) = parameter.kind() else {
                     return None;

@@ -9,11 +9,12 @@ use crate::types::{Ty, TyKind, TyParamName, TypeName};
 /// given the parameter's name and type, each with whether `is_interface` says its
 /// classifier is one), followed through a definitely-non-null form. A parameter `bounds_of` does not know erases through the bound its
 /// type carries, an intersection read part by part. `None` for any other target (checked as
-/// written), for a parameter that erases to `Any?` (nothing to check) and for a reified parameter
-/// (`reified` answers for it), which is specialized at its inline site. The bound keeps its own
-/// nullability, so `T : CharSequence?` admits `null` although the bare `T` does not say so.
+/// written) and for a reified parameter (`reified` answers for it), which is specialized at its
+/// inline site. A safe cast still needs a concrete guard for a parameter that erases to `Any?`.
+/// The bound keeps its own nullability: `T : CharSequence?` admits `null` even in a cast to bare `T`.
 pub fn cast_erasure<E>(
     target: Ty,
+    safe_cast: bool,
     reified: impl Fn(Ty) -> bool,
     bounds_of: impl Fn(TyParamName, Ty) -> Option<Vec<Ty>>,
     is_interface: impl Fn(TypeName) -> Result<bool, E>,
@@ -46,7 +47,8 @@ pub fn cast_erasure<E>(
         }
         bounds.push((ty, interface));
     }
-    Ok(erased_upper_bound(&bounds).filter(|erased| erased.non_null() != Ty::obj("kotlin/Any")))
+    Ok(erased_upper_bound(&bounds)
+        .filter(|erased| safe_cast || erased.non_null() != Ty::obj_name(crate::types::wk::any())))
 }
 
 #[cfg(test)]
@@ -61,7 +63,7 @@ mod tests {
 
     fn erasure(target: Ty, reified: bool, bounds: Option<Vec<Ty>>) -> Option<Ty> {
         let interface = |owner: TypeName| Ok::<_, Infallible>(owner.render().ends_with("Seq"));
-        cast_erasure(target, |_| reified, |_, _| bounds.clone(), interface).unwrap()
+        cast_erasure(target, false, |_| reified, |_, _| bounds.clone(), interface).unwrap()
     }
 
     /// A cast to a parameter checks its erased bound, keeps the bound's nullability, checks

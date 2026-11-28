@@ -1158,13 +1158,11 @@ impl<'a> Body<'a> {
 
     /// Emit `id`, leaving its value on the stack when it has one.
     fn expression(&mut self, id: u32) -> Result<(), Unsupported> {
-        // `as R` for a type parameter `R`: the checker recorded the erasure the cast tests, so the
-        // cast is the one a written cast to that erasure is and takes the same arms (a class, an
-        // interface or an array is tested; a primitive and a function type go through their own
-        // checked casts; a library class reads as a written cast to it does).
+        // The checker recorded the runtime target of a cast to a type parameter. Use it for both
+        // the cast and the instance test that guards a lowered safe cast.
         let node = match self.ir.expr(id).clone() {
             IrExpr::TypeOp {
-                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
+                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::InstanceOf),
                 arg,
                 erased: Some(erased),
                 ..

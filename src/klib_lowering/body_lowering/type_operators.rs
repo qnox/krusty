@@ -68,7 +68,7 @@ impl BodyLowering<'_> {
             .ir
             .add_expr(IrExpr::type_op(op, arg, target).with_erased(
                 if op != IrTypeOp::InstanceOf && op != IrTypeOp::NotInstanceOf {
-                    self.cast_erasure(target)?
+                    self.cast_erasure(target, false)?
                 } else {
                     None
                 },
@@ -81,10 +81,11 @@ impl BodyLowering<'_> {
 
     /// What a cast to `target` checks when `target` is a type parameter, from the bounds this
     /// header declares for it ([`crate::ir::cast_erasure`]).
-    fn cast_erasure(&self, target: Ty) -> Lowered<Option<Ty>> {
+    fn cast_erasure(&self, target: Ty, safe_cast: bool) -> Lowered<Option<Ty>> {
         let parameters = self.header.type_parameters();
         crate::ir::cast_erasure(
             target,
+            safe_cast,
             |ty| self.header.is_reified(ty),
             |name, _| {
                 parameters
@@ -147,7 +148,7 @@ impl BodyLowering<'_> {
         }
         let arg = self.expression(argument)?;
         let actual = self.lowered_type(arg);
-        let erased = self.cast_erasure(target)?;
+        let erased = self.cast_erasure(target, true)?;
         let locals = &mut self.locals;
         let cast = self
             .ir

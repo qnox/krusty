@@ -41440,8 +41440,7 @@ impl<'a> Checker<'a> {
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            let erased =
-                self.runtime_cast_erasure(scope, tt, scope.reified_tparam(&ty.name).is_some());
+            let erased = self.runtime_cast_erasure(scope, tt, nullable);
             self.expr_lowers
                 .insert(e, ExprLowering::RuntimeCast { erased });
             if nullable {

@@ -555,12 +555,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 // nullability of the operand carries the rest: `is Nothing?` is exactly `== null`,
                 // and `is Any?` is true of everything. The receiver is still evaluated — the
                 // constant is the answer, not the expression.
-                if let Some(settled) = Self::settled_by_language(type_operand) {
+                let tested = erased.unwrap_or(type_operand);
+                if let Some(settled) = Self::settled_by_language(tested) {
                     return self.language_instance_check(op, arg, settled);
                 }
-                let Some(descriptor) =
-                    self.instance_check_descriptor(erased.unwrap_or(type_operand))?
-                else {
+                let Some(descriptor) = self.instance_check_descriptor(tested)? else {
                     return Err(declined!(
                         "an `is` check against `{}`",
                         type_name_of(type_operand)
@@ -584,7 +583,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         &[object, descriptor],
                     )?
                     .expect("`kt_is_instance` returns a Boolean");
-                if type_operand.is_nullable() {
+                if tested.is_nullable() {
                     // `x is T?` admits `null`; `kt_is_instance(null, …)` is false, so `or` it in.
                     let is_null = self.is_null(object);
                     result = self.builder.ins().bor(result, is_null);
