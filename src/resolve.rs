@@ -313,6 +313,7 @@ mod member_extension_selection;
 pub use member_extension_properties::MemberExtPropSig;
 use member_extension_properties::MemberExtensionProperty;
 mod assignment_targets;
+mod conflicting_overload_displays;
 mod member_overload_clash;
 mod missing_dependency_supertypes;
 mod name_read_demand;
@@ -550,7 +551,6 @@ pub(crate) use streaming_signature_bridge::{
 const MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES: usize = 64;
 const MAX_OVERLOAD_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 const MAX_CONFLICTING_OVERLOAD_DIAGNOSTIC_BYTES: usize = 4 * 1024 * 1024;
-const CONFLICTING_OVERLOAD_PREFIX: &str = "conflicting overloads:";
 const INAPPLICABLE_OVERLOAD_PREFIX: &str = "none of the following candidates is applicable:";
 
 fn header_type_has_annotation(
@@ -18867,7 +18867,7 @@ fun box(): String {
             "expected class conflict, got {errs:?}"
         );
         assert!(
-            errs.iter().any(|e| e == "conflicting overloads:\nfun f()"),
+            errs.iter().any(|e| e == "Conflicting overloads:\nfun f()"),
             "expected fun conflict, got {errs:?}"
         );
     }
