@@ -18,14 +18,9 @@ pub(super) fn body_extension_receiver(
     declaration: DeclarationId,
     receiver: Option<ResolvedTy>,
 ) -> Option<ResolvedTy> {
-    if index
-        .declaration_header(declaration)
-        .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::COMPANION))
-    {
-        None
-    } else {
-        receiver
-    }
+    index
+        .declared_receiver(declaration, receiver)
+        .and_then(crate::fir::DeclaredReceiver::value)
 }
 
 fn function_at_anchor(file: &File, range: Span) -> Option<&FunDecl> {

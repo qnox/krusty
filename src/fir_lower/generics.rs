@@ -315,7 +315,9 @@ pub(super) fn attach_callable_generic_facts(
         }
     }
     let callable = index.callable_for_declaration(declaration);
-    let extension_receiver = callable.and_then(|callable| callable.shape.extension_receiver);
+    let extension_receiver = callable
+        .and_then(|callable| index.callable_receiver(callable))
+        .and_then(crate::fir::DeclaredReceiver::value);
     if !parameters.is_empty()
         || extension_receiver
             .is_some_and(|receiver| crate::types::ty_mentions_any_param(receiver.get()))

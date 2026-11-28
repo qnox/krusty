@@ -5,7 +5,8 @@
 //! and constant payload is already bound to a stable identity in [`ResolvedModuleIndex`].
 
 use crate::fir::{
-    DeclarationFlags, DeclarationId, DeclarationKind, ResolvedModuleIndex, SourceFileId,
+    DeclarationFlags, DeclarationId, DeclarationKind, DeclaredReceiver, ResolvedModuleIndex,
+    SourceFileId,
 };
 use crate::ir::{
     IrEntryPoint, IrFile, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter,
@@ -154,10 +155,14 @@ pub(super) fn publish(
                         .to_owned(),
                     params,
                     ret: signature.result.get(),
-                    receiver: callable
-                        .shape
-                        .extension_receiver
-                        .map(crate::fir::ResolvedTy::get),
+                    receiver: index
+                        .callable_receiver(callable)
+                        .map(|receiver| match receiver {
+                            DeclaredReceiver::Value(receiver) => receiver.get(),
+                            DeclaredReceiver::AssociatedClassifier(classifier) => {
+                                crate::types::Ty::obj_name(classifier)
+                            }
+                        }),
                     param_defaults,
                     suspend: header.flags.has(DeclarationFlags::SUSPEND),
                     inline: header.flags.has(DeclarationFlags::INLINE),
@@ -228,8 +233,9 @@ pub(super) fn publish(
                     .map(crate::fir::ResolvedTy::get);
                 // A companion extension's receiver is a lookup coordinate: like a plain top-level
                 // property it may own a backing field and has default accessors.
-                let value_receiver =
-                    receiver.filter(|_| !header.flags.has(DeclarationFlags::COMPANION));
+                let value_receiver = index
+                    .property_receiver(property_header)
+                    .and_then(DeclaredReceiver::value);
                 ir.package_properties.push(IrPackageProperty {
                     property: property_id,
                     name: property.name.clone(),
