@@ -145,11 +145,9 @@ fn publish_callable(
     // A companion-associated declaration (a block member or a `companion fun C.f()`) is looked up
     // as an extension on its classifier, but that association is a name-resolution coordinate,
     // not a parameter: its calls pass no receiver value, exactly as for a same-file declaration.
-    let companion_associated = flags.has(DeclarationFlags::COMPANION);
-    let extension_receiver = callable
-        .shape
-        .extension_receiver
-        .filter(|_| !companion_associated);
+    let declared_receiver = index.callable_receiver(callable);
+    let companion_associated = declared_receiver.is_some_and(|receiver| receiver.value().is_none());
+    let extension_receiver = declared_receiver.and_then(crate::fir::DeclaredReceiver::value);
     if let Some(receiver) = extension_receiver {
         let position = callable.shape.context_parameter_count as usize;
         if position > parameters.len() || position > defaulted.len() {

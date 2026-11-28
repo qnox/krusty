@@ -156,7 +156,9 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     match receiver {
         super::IrCapturedReceiver::Enclosing { classifier, .. } => name(classifier, names),
         super::IrCapturedReceiver::Context { types, .. } => tys(types, names),
-        super::IrCapturedReceiver::Callable { .. } | super::IrCapturedReceiver::Lambda(_) => {}
+        super::IrCapturedReceiver::Callable { .. }
+        | super::IrCapturedReceiver::Lambda(_)
+        | super::IrCapturedReceiver::SuspendLambda(_) => {}
     }
 }
 

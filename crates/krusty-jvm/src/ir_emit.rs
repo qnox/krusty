@@ -74,6 +74,8 @@ mod declared_property_access;
 mod declared_property_accessor;
 use declared_property_accessor::accessor_jvm_names;
 mod default_impls;
+mod default_masks;
+use default_masks::{default_mask_bit, default_mask_count, full_default_masks};
 mod delegated_property_array;
 mod field_nullability;
 use field_nullability::{
@@ -4222,24 +4224,6 @@ fn property_jvm_signatures(
     formatter.property_signatures(ty, type_parameter)
 }
 
-fn default_mask_count(param_count: usize) -> usize {
-    param_count.div_ceil(32).max(1)
-}
-
-fn default_mask_bit(param_index: usize) -> i32 {
-    (1u32 << (param_index % 32)) as i32
-}
-
-fn full_default_masks(param_count: usize) -> Vec<i32> {
-    (0..default_mask_count(param_count))
-        .map(|chunk| {
-            let start = chunk * 32;
-            let end = ((chunk + 1) * 32).min(param_count);
-            (start..end).fold(0i32, |mask, i| mask | default_mask_bit(i))
-        })
-        .collect()
-}
-
 /// The owner and JVM carrier of a value class adapted through its own `box-impl`/`unbox-impl`.
 /// The carrier comes from the IR's value-class facts, which cover a value class declared in
 /// another file of the module or in a dependency as well as one this file declares.
@@ -4381,6 +4365,9 @@ struct Emitter<'a> {
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
     /// Function-value invocations whose consumer takes `invoke`'s erased `Object` as it is.
     erased_invocations: HashSet<krusty::ir::ExprId>,
+    /// Signature-polymorphic calls being emitted as statements, which the JVM resolves against a
+    /// `void` result.
+    discarded_polymorphic_calls: HashSet<krusty::ir::ExprId>,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
     boxed_scalar_values: HashMap<u32, Ty>,
@@ -4458,10 +4445,7 @@ struct Emitter<'a> {
     /// innermost last. A default evaluated ahead of the marker can run an inline call of its own,
     /// so each expansion keeps its own entry.
     copied_frames: block_scope::CopiedFrames,
-    /// The `&&`/`||` operand whose line is marked again before the jump that consumes it.
-    short_circuit_operand_line: Option<ExprId>,
-    /// A plain local operand of an unsigned bitwise member is being loaded, so it records no line.
-    suppress_unsigned_local_line: bool,
+    operand_lines: debug_lines::OperandLines,
     /// Slot 0 remains the verifier's special uninitialized receiver until the constructor delegates.
     this_uninitialized: bool,
     /// Independent realization strategies for plain lambdas and SAM conversions.
@@ -4562,6 +4546,7 @@ impl<'a> Emitter<'a> {
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_invocations: HashSet::default(),
+            discarded_polymorphic_calls: HashSet::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
                 roots.iter().copied(),
@@ -4589,8 +4574,7 @@ impl<'a> Emitter<'a> {
             inside_condition: false,
             copied_operand_binding: None,
             copied_frames: Default::default(),
-            short_circuit_operand_line: None,
-            suppress_unsigned_local_line: false,
+            operand_lines: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
             inline_string_concat: env.inline_string_concat,
@@ -5560,11 +5544,6 @@ impl<'a> Emitter<'a> {
     /// discarded; only value-form emission synthesizes `KotlinNothingValueException`.
     fn discarding_diverges(&self, e: u32) -> bool {
         self.ir.expr_discarding_diverges_by(e, &|_, _| false)
-    }
-
-    /// The element `Ty` of an array-typed IR expression.
-    fn array_elem(&self, e: u32) -> Ty {
-        self.value_ty(e).array_elem().unwrap_or(Ty::Error)
     }
 
     fn record_label_assignment_state(&mut self, label: Label, code: &CodeBuilder) {

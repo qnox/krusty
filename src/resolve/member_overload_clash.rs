@@ -35,7 +35,7 @@ impl Checker<'_> {
         funs: &[&FunDecl],
     ) {
         let mut order = Vec::new();
-        let mut groups: HashMap<MemberOverloadKey, Vec<Span>> = HashMap::default();
+        let mut groups: HashMap<MemberOverloadKey, Vec<(&FunDecl, Ty)>> = HashMap::default();
         for (index, function) in funs.iter().enumerate() {
             let Some(declaration) = self.member_declaration(class_decl, owner, index) else {
                 continue;
@@ -48,27 +48,49 @@ impl Checker<'_> {
             }) {
                 continue;
             }
-            let Some(key) = self.member_overload_key(declaration) else {
+            let Some((key, result)) = self.member_overload_key(declaration) else {
                 continue;
             };
             if !groups.contains_key(&key) {
                 order.push(key.clone());
             }
-            groups.entry(key).or_default().push(function.span);
+            groups.entry(key).or_default().push((*function, result));
         }
+        let mut budget = super::conflicting_overload_displays::ConflictDisplayBudget::new(0);
         let mut reported = Vec::new();
         for key in order {
-            let Some(spans) = groups.get(&key) else {
+            let Some(members) = groups.get(&key) else {
                 continue;
             };
-            if spans.len() < 2 {
+            if members.len() < 2 {
                 continue;
             }
-            reported.extend(spans.iter().copied());
+            // kotlinc renders each declaration with its resolved result, `fun m(): Unit`. Only a
+            // clashing group is rendered.
+            let members = members
+                .iter()
+                .map(|(function, result)| {
+                    (
+                        function.span,
+                        source_function_display(self.file, function, *result),
+                    )
+                })
+                .collect::<Vec<_>>();
+            for (index, (span, _)) in members.iter().enumerate() {
+                let others = members
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| *other != index)
+                    .map(|(_, (_, display))| display.as_str());
+                reported.push((
+                    *span,
+                    crate::diagnostic_wording::conflicting_overloads(budget.take(others)),
+                ));
+            }
         }
-        reported.sort_by_key(|span| (span.lo, span.hi));
-        for span in reported {
-            self.diags.error(span, "conflicting overloads:");
+        reported.sort_by_key(|(span, _)| (span.lo, span.hi));
+        for (span, report) in reported {
+            self.diags.report_error(span, report);
         }
     }
 
@@ -103,7 +125,7 @@ impl Checker<'_> {
     fn member_overload_key(
         &self,
         declaration: crate::fir::DeclarationId,
-    ) -> Option<MemberOverloadKey> {
+    ) -> Option<(MemberOverloadKey, Ty)> {
         let index = self.resolved_index?;
         let signature = index.signature(declaration)?;
         let callable = index.callable_for_declaration(declaration)?;
@@ -167,12 +189,15 @@ impl Checker<'_> {
             ));
         }
         let receiver = raw_receiver.map(normalize);
-        Some(MemberOverloadKey {
-            name,
-            receiver,
-            parameters,
-            formal_count,
-            formal_bounds,
-        })
+        Some((
+            MemberOverloadKey {
+                name,
+                receiver,
+                parameters,
+                formal_count,
+                formal_bounds,
+            },
+            signature.result.get(),
+        ))
     }
 }

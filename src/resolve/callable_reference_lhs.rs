@@ -414,6 +414,29 @@ impl Checker<'_> {
         Ty::obj_args_name(classifier, &arguments)
     }
 
+    /// kotlinc's `INVALID_QUALIFIER_IN_LHS_OF_CALLABLE_REFERENCE_TO_STATIC_ERROR`: a reference to a
+    /// declaration of a classifier's static scope (`Inner::foo` naming a `companion { … }` member)
+    /// names the classifier, not a type, so no segment of its LHS may carry type arguments.
+    pub(super) fn checked_static_reference_lhs(&mut self, lhs: ExprId, ty: Ty) -> Ty {
+        let mut segments = Vec::new();
+        if callable_ref_lhs_classifier_segments(self.file, lhs, &mut segments).is_ok()
+            && segments
+                .iter()
+                .any(|(segment, _)| self.has_type_arguments(*segment))
+        {
+            if let Some(span) = self.file.expr_span(lhs) {
+                self.diags.error_named(
+                    span,
+                    crate::diag::names::INVALID_QUALIFIER_IN_LHS_OF_CALLABLE_REFERENCE_TO_STATIC_ERROR,
+                    "qualifiers in left-hand side of callable reference to static cannot have \
+                     type arguments or '?'."
+                        .to_string(),
+                );
+            }
+        }
+        ty
+    }
+
     pub(super) fn has_type_arguments(&self, expression: ExprId) -> bool {
         self.file
             .call_type_args

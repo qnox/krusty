@@ -51,6 +51,9 @@ pub enum DiagnosticIdentity {
     /// A classifier or typealias applied with the wrong number of type arguments. The source
     /// occurrence identifies the report however many times its declaration's types are resolved.
     TypeArgumentCount { reference: Span },
+    /// One written parameter of an unshaped lambda may be reported by call rejection and by
+    /// checking the lambda itself. The first surviving report gives the parameter's diagnostic.
+    UninferrableLambdaParameter { lambda: Span, parameter: usize },
 }
 
 impl DiagnosticIdentity {
@@ -141,6 +144,44 @@ impl Diagnostic {
 pub struct NamedMessage {
     pub name: DiagnosticName,
     pub message: String,
+}
+
+/// kotlinc's `UNSUPPORTED_FEATURE` for a construct that needs the language feature `name`, or
+/// `None` when `features` enable it ([`crate::features::LangFeatures::unsupported_message`]).
+pub fn unsupported_feature(
+    features: &crate::features::LangFeatures,
+    feature: &str,
+) -> Option<NamedMessage> {
+    features
+        .unsupported_message(feature)
+        .map(|message| NamedMessage {
+            name: names::UNSUPPORTED_FEATURE,
+            message,
+        })
+}
+
+/// A diagnostic's message and, when its report names it, kotlinc's name for it.
+pub struct Finding {
+    pub name: Option<DiagnosticName>,
+    pub message: String,
+}
+
+impl From<String> for Finding {
+    fn from(message: String) -> Self {
+        Self {
+            name: None,
+            message,
+        }
+    }
+}
+
+impl From<NamedMessage> for Finding {
+    fn from(report: NamedMessage) -> Self {
+        Self {
+            name: Some(report.name),
+            message: report.message,
+        }
+    }
 }
 
 impl NamedMessage {
@@ -311,6 +352,14 @@ impl DiagSink {
         self.error_named(span, report.name, report.message);
     }
 
+    /// Report an error under the name its finding carries, or unnamed.
+    pub fn report_finding(&mut self, span: Span, finding: Finding) {
+        match finding.name {
+            Some(name) => self.error_named(span, name, finding.message),
+            None => self.error(span, finding.message),
+        }
+    }
+
     /// Report an error under its kotlinc name. `msg` is kotlinc's `renderMessage()`.
     pub fn error_named(&mut self, span: Span, name: DiagnosticName, msg: impl Into<String>) {
         if !self.accepts(span) {
@@ -359,10 +408,30 @@ impl DiagSink {
     }
 
     pub fn error_kind(&mut self, span: Span, kind: DiagnosticKind, msg: impl Into<String>) {
+        self.push_error_of_kind(span, kind, None, msg.into());
+    }
+
+    /// [`Self::error_kind`] under its kotlinc name. `msg` is kotlinc's `renderMessage()`.
+    pub fn error_named_kind(
+        &mut self,
+        span: Span,
+        kind: DiagnosticKind,
+        name: DiagnosticName,
+        msg: impl Into<String>,
+    ) {
+        self.push_error_of_kind(span, kind, Some(name), msg.into());
+    }
+
+    fn push_error_of_kind(
+        &mut self,
+        span: Span,
+        kind: DiagnosticKind,
+        name: Option<DiagnosticName>,
+        msg: String,
+    ) {
         if !self.accepts(span) {
             return;
         }
-        let msg = msg.into();
         crate::trace_compiler!(
             "diagnostic",
             "file={} span={span:?} kind={kind:?} message={msg}",
@@ -372,7 +441,7 @@ impl DiagSink {
             span,
             editor_span: None,
             severity: Severity::Error,
-            name: None,
+            name,
             kind,
             msg,
             identity: None,
@@ -424,15 +493,15 @@ impl DiagSink {
         &mut self,
         span: Span,
         editor_span: Span,
-        msg: impl Into<String>,
+        finding: impl Into<Finding>,
     ) {
         if !self.accepts(span) {
             return;
         }
-        let msg = msg.into();
+        let Finding { name, message: msg } = finding.into();
         crate::trace_compiler!(
             "diagnostic",
-            "file={} span={span:?} editor_span={editor_span:?} kind={:?} message={msg}",
+            "file={} span={span:?} editor_span={editor_span:?} kind={:?} name={name:?} message={msg}",
             self.current_file,
             DiagnosticKind::Compiler,
         );
@@ -440,7 +509,7 @@ impl DiagSink {
             span,
             editor_span: Some(editor_span),
             severity: Severity::Error,
-            name: None,
+            name,
             kind: DiagnosticKind::Compiler,
             msg,
             identity: None,

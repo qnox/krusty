@@ -22,7 +22,9 @@ fn report_conflicting_top_level_overloads(
         .filter(|(_, group)| group.conflicts)
         .map(|(key, _)| key.clone())
         .collect();
-    let mut retained_message_bytes = reserved_message_bytes;
+    let mut budget = super::super::conflicting_overload_displays::ConflictDisplayBudget::new(
+        reserved_message_bytes,
+    );
     let saved_file = diags.current_file();
     let mut pending = pending.iter().collect::<Vec<_>>();
     pending.sort_unstable_by_key(|(declaration, _)| {
@@ -55,56 +57,23 @@ fn report_conflicting_top_level_overloads(
         let first_file = file_candidates.iter().find(|candidate| {
             candidate.file != current.file || candidate.declaration != current.declaration
         });
-        let mut displays = Vec::with_capacity(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES);
         let mut seen = crate::fx_hash::HashSet::default();
-        let mut display_bytes = 0usize;
-        for candidate in first_public
+        let others = first_public
             .into_iter()
             .chain(first_file)
             .chain(public_candidates.iter().copied())
             .chain(file_candidates)
-        {
-            if displays.len() >= MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES {
-                break;
-            }
-            if candidate.file == current.file && candidate.declaration == current.declaration {
-                continue;
-            }
-            if !seen.insert((candidate.file, candidate.declaration)) {
-                continue;
-            }
-            if CONFLICTING_OVERLOAD_PREFIX
-                .len()
-                .saturating_add(display_bytes)
-                .saturating_add(1)
-                .saturating_add(candidate.display.len())
-                > MAX_OVERLOAD_DIAGNOSTIC_BYTES
-                || retained_message_bytes
-                    .saturating_add(display_bytes)
-                    .saturating_add(1)
-                    .saturating_add(candidate.display.len())
-                    > MAX_CONFLICTING_OVERLOAD_DIAGNOSTIC_BYTES
-            {
-                break;
-            }
-            display_bytes += 1 + candidate.display.len();
-            displays.push(candidate.display.as_str());
-        }
-        let message = if displays.is_empty() {
-            CONFLICTING_OVERLOAD_PREFIX.to_string()
-        } else {
-            displays.sort_unstable();
-            let mut message =
-                String::with_capacity(CONFLICTING_OVERLOAD_PREFIX.len() + display_bytes);
-            message.push_str(CONFLICTING_OVERLOAD_PREFIX);
-            for display in displays {
-                message.push('\n');
-                message.push_str(display);
-            }
-            message
-        };
-        retained_message_bytes += display_bytes;
-        diags.error(current.diagnostic_span, message);
+            .filter(|candidate| {
+                (candidate.file != current.file || candidate.declaration != current.declaration)
+                    && seen.insert((candidate.file, candidate.declaration))
+            })
+            .map(|candidate| candidate.display.as_str());
+        let mut displays = budget.take(others);
+        displays.sort_unstable();
+        diags.report_error(
+            current.diagnostic_span,
+            crate::diagnostic_wording::conflicting_overloads(displays),
+        );
     }
     diags.set_file(saved_file);
     conflicting_keys

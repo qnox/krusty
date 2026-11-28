@@ -82,8 +82,9 @@ fn render(ir: &IrFile, expression: ExprId) -> String {
             op,
             arg,
             type_operand,
+            ..
         } => format!("({} {op:?} {})", render(ir, *arg), ty(*type_operand)),
-        IrExpr::PrimitiveBinOp { op, lhs, rhs } => {
+        IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => {
             format!("({} {op:?} {})", render(ir, *lhs), render(ir, *rhs))
         }
         IrExpr::When { branches } => branches
@@ -152,6 +153,18 @@ fn body(ir: &IrFile, function: FunId) -> String {
 /// The expected fill of parameter slot `slot` from `value` under bit `bit` of mask slot `mask`.
 fn fill(mask: u32, bit: i32, slot: u32, value: &str) -> String {
     format!("if ((${mask} BitAnd {bit}) Ne 0) then ${slot} = {value}")
+}
+
+#[test]
+fn a_suspend_entry_frame_puts_the_masks_before_the_continuation() {
+    assert_eq!(
+        entry_frame(&["r", "p", "q"], false, ["m"]),
+        ["r", "p", "q", "m"]
+    );
+    assert_eq!(
+        entry_frame(&["r", "p", "k"], true, ["m"]),
+        ["r", "p", "m", "k"]
+    );
 }
 
 #[test]
@@ -422,6 +435,50 @@ fn a_call_site_passes_every_parameter_and_constant_mask_words() {
             fill(35, 2, 33, "\"x\""),
         )
     );
+}
+
+#[test]
+fn the_entry_of_a_suspend_function_is_a_suspend_function() {
+    let mut ir = IrFile::default();
+    let parameter = ir.add_expr(IrExpr::GetValue(0));
+    let returned = ir.add_expr(IrExpr::Return(Some(parameter)));
+    let function = declare(
+        &mut ir,
+        "pause",
+        vec![Ty::Int],
+        Ty::Int,
+        Some(returned),
+        None,
+    );
+    ir.suspend_funs.push(function);
+    let default = int(&mut ir, 3);
+    with_defaults(&mut ir, function, vec![Some(default)]);
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::LocalWithDefaults {
+            function,
+            defaults: Box::new([0]),
+        }),
+        dispatch_receiver: None,
+        args: Vec::new(),
+    });
+    let caller = declare(&mut ir, "caller", Vec::new(), Ty::Int, Some(call), None);
+    ir.suspend_funs.push(caller);
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    let entry = ir.default_entries[&function];
+    assert_eq!(body(&ir, caller), format!("fun{entry}(absent Int, 1)"));
+    assert_eq!(
+        body(&ir, entry),
+        format!("{{ {}; return fun{function}($0) }}", fill(1, 1, 0, "3"))
+    );
+    assert_eq!(ir.suspend_funs, vec![function, caller, entry]);
 }
 
 #[test]
@@ -1054,6 +1111,7 @@ fn cross_file_member_defaults_use_the_provider_frame_before_coercing_the_result(
         op: crate::ir::IrTypeOp::ImplicitCoercion,
         arg: call,
         type_operand,
+        ..
     } = ir.expr(site)
     else {
         panic!("the caller coerces the provider's result to its checked result");

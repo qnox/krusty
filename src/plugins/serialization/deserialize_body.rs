@@ -48,11 +48,11 @@ fn decode_local_ty(ir: &IrFile, ty: Ty) -> Ty {
 /// without a cast and krusty emitted none. kotlinc narrows unconditionally, and the difference is
 /// three bytes plus its pool entries at EVERY element of every generated serializer.
 pub(super) fn narrowed(ir: &mut IrFile, serializer: ExprId, interface: &str) -> ExprId {
-    ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: serializer,
-        type_operand: class_ty(interface),
-    })
+    ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        serializer,
+        class_ty(interface),
+    ))
 }
 
 impl ElementDecode<'_> {
@@ -121,11 +121,11 @@ impl ElementDecode<'_> {
                 Ty::nullable(class_ty("kotlin/Any")),
             ]),
         );
-        ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: raw,
-            type_operand: decode_local_ty(ir, ty),
-        })
+        ir.add_expr(IrExpr::type_op(
+            IrTypeOp::Cast,
+            raw,
+            decode_local_ty(ir, ty),
+        ))
     }
 
     fn block(&self, ir: &mut IrFile, ctx: &PluginContext, k: usize) -> ExprId {
@@ -470,11 +470,7 @@ impl DeserializeBody<'_> {
             // `UnknownFieldException`, which krusty previously ignored in silence.
             let iref = ir.add_expr(IrExpr::GetValue(index_local));
             let neg1 = ir.add_expr(IrExpr::Const(IrConst::Int(-1)));
-            let is_done = ir.add_expr(IrExpr::PrimitiveBinOp {
-                op: crate::ir::IrBinOp::Eq,
-                lhs: iref,
-                rhs: neg1,
-            });
+            let is_done = ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Eq, iref, neg1));
             let stop = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
             let clear_flag = ir.add_expr(IrExpr::SetValue {
                 var: flag_local,
@@ -488,11 +484,7 @@ impl DeserializeBody<'_> {
             for (k, _) in fields.iter().enumerate() {
                 let iref = ir.add_expr(IrExpr::GetValue(index_local));
                 let kc = ir.add_expr(IrExpr::Const(IrConst::Int(k as i32)));
-                let is_k = ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: crate::ir::IrBinOp::Eq,
-                    lhs: iref,
-                    rhs: kc,
-                });
+                let is_k = ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Eq, iref, kc));
                 let setk_blk = elements.block(ir, ctx, k);
                 branches.push((Some(is_k), setk_blk));
             }

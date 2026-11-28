@@ -129,7 +129,13 @@ fn type_parameter(index: &ResolvedModuleIndex, parameter: TypeParameterId) -> Ir
     let header = index
         .type_parameter_header(parameter)
         .expect("a published type-parameter identity must own compact semantic facts");
+    let bounds: Vec<(Ty, bool)> = header
+        .bounds
+        .iter()
+        .map(|bound| (bound.ty.get(), bound.is_interface))
+        .collect();
     IrTypeParameter {
+        erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
         name: index
             .type_parameter_name(parameter)
             .expect("a type parameter must retain its declared metadata name")
@@ -138,11 +144,7 @@ fn type_parameter(index: &ResolvedModuleIndex, parameter: TypeParameterId) -> Ir
             .type_parameter_semantic_name(parameter)
             .expect("a type parameter must retain its resolved semantic name")
             .to_owned(),
-        bounds: header
-            .bounds
-            .iter()
-            .map(|bound| (bound.ty.get(), bound.is_interface))
-            .collect(),
+        bounds,
         variance: header.flags.variance(),
         reified: header.flags.is_reified(),
         captured_from_enclosing: false,
@@ -315,7 +317,9 @@ pub(super) fn attach_callable_generic_facts(
         }
     }
     let callable = index.callable_for_declaration(declaration);
-    let extension_receiver = callable.and_then(|callable| callable.shape.extension_receiver);
+    let extension_receiver = callable
+        .and_then(|callable| index.callable_receiver(callable))
+        .and_then(crate::fir::DeclaredReceiver::value);
     if !parameters.is_empty()
         || extension_receiver
             .is_some_and(|receiver| crate::types::ty_mentions_any_param(receiver.get()))

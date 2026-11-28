@@ -314,11 +314,11 @@ pub(crate) fn lower_body_with_context(
             // class implements the parameter interface remains a singleton read followed by an
             // ordinary conversion to the parameter type.
             let value = if source != target {
-                let converted = lowering.ir.add_expr(IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg: value,
-                    type_operand: target,
-                });
+                let converted = lowering.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    value,
+                    target,
+                ));
                 lowering.ir.set_logical_type(converted, target);
                 converted
             } else {
@@ -986,6 +986,9 @@ fn lower_captured_receiver(
         }
         crate::fir::FirCapturedReceiver::Lambda(label) => {
             crate::ir::IrCapturedReceiver::Lambda(label.clone())
+        }
+        crate::fir::FirCapturedReceiver::SuspendLambda(label) => {
+            crate::ir::IrCapturedReceiver::SuspendLambda(label.clone())
         }
         crate::fir::FirCapturedReceiver::Context { kind, types, index } => {
             crate::ir::IrCapturedReceiver::Context {

@@ -459,6 +459,7 @@ fn sam_class_signature(
             .map(|parameter| krusty::ir::IrTypeParameter {
                 name: krusty::types::type_parameter_source_name(&parameter.name).to_string(),
                 semantic_name: parameter.name.clone(),
+                erased_upper_bound: krusty::ir::erased_upper_bound(&parameter.bounds),
                 bounds: parameter.bounds.clone(),
                 variance: krusty::types::TypeVariance::Invariant,
                 reified: false,

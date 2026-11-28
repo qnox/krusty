@@ -494,11 +494,7 @@ fn field_hash(class: ClassId, field: &DataField, ir: &mut IrFile) -> ExprId {
         );
     }
     let null = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
-    let is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::RefEq,
-        lhs: value,
-        rhs: null,
-    });
+    let is_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::RefEq, value, null));
     let zero = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(0)));
     let non_null = read(ir);
     let hash = intrinsic(
@@ -545,11 +541,11 @@ fn synthesize_equals(
 
     const OTHER: u32 = 2;
     let other_value = ir.add_expr(IrExpr::GetValue(1));
-    let cast = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: other_value,
-        type_operand: Ty::obj_name(classifier),
-    });
+    let cast = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        other_value,
+        Ty::obj_name(classifier),
+    ));
     if fields.is_empty() {
         // A `data object` has no property to compare, so nothing reads the narrowed value. kotlinc
         // still emits the `checkcast` -- it is the type test's own result -- and DISCARDS it rather
@@ -573,11 +569,7 @@ fn synthesize_equals(
             field.ty,
             Ty::Int | Ty::Short | Ty::Byte | Ty::Char | Ty::Boolean | Ty::Long
         ) {
-            ir.add_expr(IrExpr::PrimitiveBinOp {
-                op: IrBinOp::Eq,
-                lhs: left,
-                rhs: right,
-            })
+            ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, left, right))
         } else {
             intrinsic(
                 ir,

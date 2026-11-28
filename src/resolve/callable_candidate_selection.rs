@@ -620,6 +620,18 @@ impl Checker<'_> {
                     type_args,
                     declared_parameter,
                 );
+                // An open outer variable that neither another argument, the expected result nor a
+                // declared bound constrains learns nothing from a producer whose own variable is
+                // open too: both stay postponed until an enclosing call's expectation fixes them.
+                if open_formal.is_some_and(|formal| {
+                    !bindings.contains_key(formal)
+                        && !expected_result_bindings
+                            .as_ref()
+                            .is_some_and(|result| result.contains_key(formal))
+                        && !nested_producer_bindings::has_declared_bound(&signature, formal)
+                }) {
+                    continue;
+                }
                 let nested_expected = nested_producer_bindings::producer_expectation(
                     &signature,
                     type_args,

@@ -709,7 +709,7 @@ impl ProductionSignatureSemantics<'_> {
         self.record_source_diagnostic(
             scope.owner,
             origin,
-            format!("cannot infer type for type parameter '{formal}'. Specify it explicitly."),
+            crate::diagnostic_wording::cannot_infer_parameter_type(formal),
         )
     }
 
@@ -812,7 +812,7 @@ impl ProductionSignatureSemantics<'_> {
         candidates: &[crate::libraries::FunctionInfo],
     ) -> crate::fir::DiagnosticId {
         if candidates.is_empty() {
-            self.record_unresolved_member(scope, origin, receiver, spelling)
+            self.record_missing_member(scope, origin, receiver, spelling)
         } else {
             self.record_inapplicable_member_call(scope.owner, origin, spelling, candidates)
         }
