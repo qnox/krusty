@@ -195,11 +195,10 @@ fn an_optional_annotation_on_a_common_value_parameter_matches_kotlinc() {
 /// OPTIONAL_DECLARATION_USAGE_IN_NON_COMMON_SOURCE at the annotation's type reference.
 #[test]
 fn an_optional_annotation_in_a_platform_source_is_rejected_like_kotlinc() {
-    use krusty::kotlin_version::KotlinVersion;
     const MESSAGE: &str =
         "Plat.kt:3:10: declaration annotated with '@OptionalExpectation' can only \
         be used in common module sources.";
-    let ledger: &[&str] = common::for_reference(&[(KotlinVersion::V2_4_21, &[MESSAGE])]);
+    let ledger: &[&str] = &[MESSAGE];
     let sources = [(
         "Plat.kt",
         "class Registry {\n\
@@ -219,7 +218,6 @@ fn an_optional_annotation_in_a_platform_source_is_rejected_like_kotlinc() {
 /// the optional annotation allows, so kotlinc reports WRONG_ANNOTATION_TARGET at its `@` as well.
 #[test]
 fn an_optional_annotation_on_a_platform_accessor_is_rejected_like_kotlinc() {
-    use krusty::kotlin_version::KotlinVersion;
     const LEDGER: &[&str] = &[
         "Plat.kt:2:6: declaration annotated with '@OptionalExpectation' can only be used in \
          common module sources.",
@@ -230,7 +228,7 @@ fn an_optional_annotation_on_a_platform_accessor_is_rejected_like_kotlinc() {
         "Plat.kt:4:6: declaration annotated with '@OptionalExpectation' can only be used in \
          common module sources.",
     ];
-    let ledger: &[&str] = common::for_reference(&[(KotlinVersion::V2_4_21, LEDGER)]);
+    let ledger: &[&str] = LEDGER;
     let sources = [(
         "Plat.kt",
         "var count: Int = 0\n\
