@@ -1913,22 +1913,19 @@ fn emit_class(
         enclosure::start_inline_body_source_map(ir, env.override_results, c, facade, &mut cw);
     }
     let transformed = env.run.transformed_coroutine(&fq_name);
-    let transformed_metadata = env
-        .continuation_metadata
-        .get(&c.fq_name)
-        .and_then(|metadata| {
-            transformed_suspensions::continuation_metadata(metadata, transformed.as_ref()?)
-        });
-    let continuation_metadata = transformed_metadata
-        .as_ref()
-        .or(env.continuation_metadata.get(&c.fq_name));
-    if let Some(metadata) = continuation_metadata {
-        cw.set_enclosing_method(
-            &metadata.enclosing_class,
-            &metadata.enclosing_method,
-            &metadata.enclosing_descriptor,
-        );
-    }
+    let metadata = env.continuation_metadata.get(&c.fq_name);
+    let transformed_metadata = metadata.and_then(|metadata| {
+        transformed_suspensions::continuation_metadata(metadata, transformed.as_ref()?)
+    });
+    let continuation_metadata = transformed_metadata.as_ref().or(metadata);
+    enclosure::write_continuation_enclosure(
+        ir,
+        env.override_results,
+        c,
+        facade,
+        &mut cw,
+        continuation_metadata,
+    );
     sealed_subtypes::register(
         &mut cw,
         ir,
