@@ -22,6 +22,8 @@
 //! are [`StaticOwner`] identities throughout; an interface owner's accessors are not `final` and
 //! are named by `InterfaceMethodref`s.
 
+mod outer_instance_accessor;
+
 use super::access_bridges::ProtectedMemberAccessBridge;
 use super::*;
 use crate::private_static_access::{
@@ -1406,7 +1408,7 @@ fn emit_selected(
                 &plan.companion_fields[&(holder, companion)],
                 cw,
             ),
-            StaticAccessor::OuterInstance { inner, outer } => super::outer_instance_accessor::emit(
+            StaticAccessor::OuterInstance { inner, outer } => outer_instance_accessor::emit(
                 ir,
                 inner,
                 outer,

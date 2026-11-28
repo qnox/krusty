@@ -2934,15 +2934,6 @@ impl IrFile {
         self.classes.push(c);
         id
     }
-
-    /// Record that `function` is a method of `class`. Specialization copies this edge instead of
-    /// scanning every class method list to rediscover it.
-    pub fn note_class_method(&mut self, class: u32, function: FunId) {
-        self.class_method_owners
-            .entry(function)
-            .or_default()
-            .push(class);
-    }
 }
 
 mod class_declaration_facts;

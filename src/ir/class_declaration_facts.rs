@@ -15,6 +15,15 @@ pub enum IrDeclarationlessVisibility {
 }
 
 impl IrFile {
+    /// Record that `function` is a method of `class`. Specialization copies this edge instead of
+    /// scanning every class method list to rediscover it.
+    pub fn note_class_method(&mut self, class: u32, function: super::FunId) {
+        self.class_method_owners
+            .entry(function)
+            .or_default()
+            .push(class);
+    }
+
     /// The class and method index of `function` when it is a method of an open class, which a
     /// subclass may override, so a call reaches it through the class's dispatch table.
     pub(crate) fn overridable_method(

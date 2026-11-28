@@ -5,7 +5,8 @@
 //! copied into callers in any package. kotlinc reads it through a public synthetic static on the
 //! inner class instead, and so does the body itself.
 
-use super::{slot_words, type_descriptor, Emitter};
+use super::super::{slot_words, type_descriptor, Emitter};
+use super::StaticAccessor;
 use crate::value_classes::instance_representation;
 use krusty::ir::IrFile;
 use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
@@ -53,7 +54,7 @@ pub(super) fn emit(
 impl Emitter<'_> {
     /// Read the outer instance of `inner`, whose instance is on the stack: through the accessor
     /// when the plan published one for this body, else the field.
-    pub(super) fn emit_outer_instance_read(
+    pub(in crate::ir_emit) fn emit_outer_instance_read(
         &mut self,
         inner: TypeName,
         outer: TypeName,
@@ -64,7 +65,7 @@ impl Emitter<'_> {
         let routed = self.export_private_calls
             && self.run.static_accessor_plan.borrow().declares(
                 crate::private_static_access::StaticOwner::Class(inner),
-                super::static_accessors::StaticAccessor::OuterInstance { inner, outer },
+                StaticAccessor::OuterInstance { inner, outer },
             );
         if routed {
             let method =
