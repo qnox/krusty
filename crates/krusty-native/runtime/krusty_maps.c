@@ -992,6 +992,27 @@ KRef kt_map_put(KRef self, KRef key, KRef value) {
 
 void kt_map_set(KRef self, KRef key, KRef value) { (void)kt_map_put(self, key, value); }
 
+/* `m.putAll(other)`: every entry of `other`, in its iteration order, put into this map. The entries
+   are read through `other`'s own view, so a map of the program's that publishes its entries is read
+   as any other, and a pending raise from its iterator ends the copy where it happened. */
+void kt_map_put_all(KRef self, KRef other) {
+    KRef entries = kt_map_entries(other);
+    if (kt_map_raised()) {
+        return;
+    }
+    KRef iterator = kt_iterable_iterator(entries);
+    while (kt_iterator_has_next(iterator)) {
+        KRef entry = kt_iterator_next(iterator);
+        if (kt_map_raised()) {
+            return;
+        }
+        (void)kt_map_put(self, kt_map_entry_key(entry), kt_map_entry_value(entry));
+        if (kt_map_raised()) {
+            return;
+        }
+    }
+}
+
 KRef kt_map_remove(KRef self, KRef key) {
     KMap *map = kt_map_of_receiver(self);
     kt_int index = kt_find_key(map, key);

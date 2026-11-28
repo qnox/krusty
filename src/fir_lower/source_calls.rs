@@ -2,6 +2,7 @@
 
 pub(super) mod argument_boundaries;
 mod dependency_inline;
+pub(super) use dependency_inline::ConstructorExpansion;
 mod inline_route;
 mod reordered_operands;
 
