@@ -34,6 +34,7 @@ mod inline_kind;
 pub(crate) mod intrinsic_const_numeric;
 mod klib_body_accessor;
 mod klib_body_class;
+mod linear_memory;
 mod member_flags;
 mod member_records;
 mod metadata_normalization;
@@ -122,7 +123,7 @@ use crate::types::InlineParameterModifier;
 pub use crate::types::Visibility;
 use crate::types::{SemanticCallRole, SemanticCallableOwner, Ty, TyKind, TypeName, TypeNameList};
 pub(crate) use array_factories::kotlin_array_factory_kind;
-pub(crate) use class_name_property::realize_class_name_property;
+pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
     IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
@@ -140,6 +141,7 @@ pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
     KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField,
 };
+pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
 pub(crate) use metadata_normalization::{
     associated_function_parameter_identities, associated_property_parameter_identities,
@@ -1000,6 +1002,9 @@ pub struct LibraryCallable {
     /// Annotation class identities declared on this callable. Consumers decide which annotations
     /// affect resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// See [`LibraryMember::is_signature_polymorphic`]: the JVM resolves a call to this declaration
+    /// against the call site's descriptor.
+    pub signature_polymorphic: bool,
     /// The deprecation in effect for this dependency declaration, with the SYMBOL rendering a use's
     /// diagnostic names. A source declaration leaves it unset: its checked annotations state it.
     pub deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,

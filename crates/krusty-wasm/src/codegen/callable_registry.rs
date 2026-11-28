@@ -521,7 +521,10 @@ impl CallableRegistry {
                             *operation
                                 != krusty::backend::BackendCompilerIntrinsic::PrimitiveHashCode
                         })
-                        .is_some_and(super::lower::is_direct_operation)
+                        .is_some_and(|operation| {
+                            super::lower::is_direct_operation(operation)
+                                || operation == krusty::backend::BackendCompilerIntrinsic::JsCode
+                        })
                         && !published
                     {
                         // Emission realizes this exact operation; there is no dependency entry.
@@ -981,6 +984,7 @@ mod tests {
             declares_parameter_defaults: false,
             composable_parameters: Default::default(),
             annotations: Box::new([]),
+            signature_polymorphic: false,
         }
     }
 

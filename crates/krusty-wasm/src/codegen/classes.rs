@@ -311,6 +311,14 @@ impl FileClasses {
             .flatten()
     }
 
+    /// The function the table of `class` holds at `slot`, once the table is realized.
+    pub(super) fn realized_entry(&self, class: ClassId, slot: u32) -> Option<u32> {
+        self.entries[class as usize]
+            .get(slot as usize)
+            .copied()
+            .flatten()
+    }
+
     /// The struct field holding field `index` of `class`.
     pub(super) fn field(&self, class: ClassId, index: u32) -> u32 {
         PREFIX_FIELDS + self.base_fields(class) + self.tables.table(class).first_field + index
@@ -1122,6 +1130,11 @@ pub(super) fn declare(
                 class.fq_name,
                 &krusty::backend::class_names::declared_class(ir, id),
             );
+            // The class of a value is the one its table's record names, so `x::class` of an
+            // instance answers `isInstance` with the test of that class's struct.
+            runtime
+                .class_tokens
+                .register_struct_test(module, info, ancestors[0]);
             let mut init = Code::default();
             for (slot, function) in functions_here.iter().enumerate() {
                 if slot as u32 == ITABLE_FIELD {
