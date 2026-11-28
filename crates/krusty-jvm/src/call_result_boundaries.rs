@@ -213,7 +213,7 @@ fn test_erased_result_directly(ir: &mut IrFile) {
 /// provider's physical result. Its operand must still be the retained call itself, not an expanded
 /// inline region or another transformed value; any other coercion converts an already realized
 /// semantic result and keeps its conversion.
-fn erased_reference_operand(ir: &IrFile, coercion: ExprId) -> Option<(ExprId, Ty)> {
+pub(super) fn erased_reference_operand(ir: &IrFile, coercion: ExprId) -> Option<(ExprId, Ty)> {
     if !ir.declaration_result_coercions.contains(&coercion)
         && !ir.jvm_external_result_coercions.contains(&coercion)
     {

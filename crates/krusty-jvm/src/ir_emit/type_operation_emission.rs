@@ -511,6 +511,34 @@ impl Emitter<'_> {
         self.emit_type_op_operand(arg, code)
     }
 
+    /// A checked declaration-result conversion under an empty lambda result block. The `Object`
+    /// consumer can read the call's own JVM slot through the block, which opens no frame and
+    /// declares no locals even when it is the lambda's lexical scope.
+    fn erased_reference_in_empty_value_blocks(&self, mut expression: ExprId) -> Option<ExprId> {
+        while let IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } = self.ir.expr(expression)
+        {
+            if !stmts.is_empty()
+                || self.ir.is_inline_copy(expression)
+                || self.ir.is_inline_result_boundary(expression)
+                || self.ir.external_inline_expansions.contains(&expression)
+                || self.transformed_result(expression).is_some()
+                || crate::line_numbers::marks_line_at_start(self.ir, expression)
+            {
+                return None;
+            }
+            expression = *value;
+        }
+        crate::call_result_boundaries::erased_reference_operand(self.ir, expression)?;
+        matches!(
+            self.erased_reference_result(expression),
+            Some(super::operand_representation::ErasedResult::Coerced { .. })
+        )
+        .then_some(expression)
+    }
+
     /// A reference target's operand, as [`Self::emit_implicit_coercion_operand`] emits it.
     fn emit_implicit_coercion_reference_operand(
         &mut self,
@@ -518,6 +546,12 @@ impl Emitter<'_> {
         type_operand: Ty,
         code: &mut CodeBuilder,
     ) -> (Ty, Ty) {
+        let arg = if ir_ty_to_jvm(&type_operand).non_null() == Ty::obj("java/lang/Object") {
+            self.erased_reference_in_empty_value_blocks(arg)
+                .unwrap_or(arg)
+        } else {
+            arg
+        };
         if self.erased_reference_result(arg).is_some() {
             // A reference target materializes an erased result at its own type, so the result's
             // narrowing to the substituted type is not written first.
