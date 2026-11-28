@@ -657,7 +657,6 @@ reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/catchParameter/nestedReifiedCatch.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
-rtti/isReifiedObject.kt
 safeCall/kt3430.kt
 safeCall/primitive.kt
 safeCall/primitiveEqSafeCall.kt
