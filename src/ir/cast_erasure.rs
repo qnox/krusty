@@ -1,53 +1,92 @@
 //! What a runtime cast to a type parameter checks.
 
 use super::erased_upper_bound;
-use crate::types::{Ty, TyKind};
+use crate::fir::ResolvedTypeParameterBound;
+use crate::types::{Ty, TyKind, TyParamName, TypeName};
 
-/// What a runtime cast to `target` checks when `target` is a type parameter: its erasure, the one
-/// recorded fact [`erased_upper_bound`] computes for the parameter's first bound, followed through
-/// a definitely-non-null form or an intersection. `None` for any other target (checked as
+/// What a runtime cast to `target` checks when `target` is a type parameter: its erasure,
+/// [`erased_upper_bound`] over the parameter's declared bounds (`bounds_of`, in declaration order,
+/// given the parameter's name and type, each with whether `is_interface` says its
+/// classifier is one), followed through a definitely-non-null form. A parameter `bounds_of` does not know erases through the bound its
+/// type carries, an intersection read part by part. `None` for any other target (checked as
 /// written), for a parameter that erases to `Any?` (nothing to check) and for a reified parameter
 /// (`reified` answers for it), which is specialized at its inline site. The bound keeps its own
 /// nullability, so `T : CharSequence?` admits `null` although the bare `T` does not say so.
-pub fn cast_erasure(target: Ty, reified: impl Fn(Ty) -> bool) -> Option<Ty> {
+pub fn cast_erasure<E>(
+    target: Ty,
+    reified: impl Fn(Ty) -> bool,
+    bounds_of: impl Fn(TyParamName, Ty) -> Option<Vec<Ty>>,
+    is_interface: impl Fn(TypeName) -> Result<bool, E>,
+) -> Result<Option<Ty>, E> {
     let mut parameter = target.non_null();
     while let TyKind::DefinitelyNotNull(inner) = parameter.kind() {
         parameter = inner.non_null();
     }
-    let (TyKind::TyParam(_, bound) | TyKind::Var(_, bound)) = parameter.kind() else {
-        return None;
+    let (TyKind::TyParam(name, bound) | TyKind::Var(name, bound)) = parameter.kind() else {
+        return Ok(None);
     };
     if reified(parameter) {
-        return None;
+        return Ok(None);
     }
-    let first = match bound.non_null().kind() {
-        TyKind::Intersection(parts) => *parts.as_slice().first()?,
-        _ => bound,
-    };
-    let erased = erased_upper_bound(&[(first, false)])?;
-    (erased.non_null() != Ty::obj("kotlin/Any")).then_some(erased)
+    let declared = bounds_of(name, parameter).unwrap_or_else(|| match bound.non_null().kind() {
+        TyKind::Intersection(parts) => parts.as_slice().to_vec(),
+        _ => vec![bound],
+    });
+    let mut bounds = Vec::with_capacity(declared.len());
+    for ty in declared {
+        let mut failure = None;
+        let interface = ResolvedTypeParameterBound::is_interface_type(ty, |owner| {
+            is_interface(owner).unwrap_or_else(|error| {
+                failure = Some(error);
+                false
+            })
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        bounds.push((ty, interface));
+    }
+    Ok(erased_upper_bound(&bounds).filter(|erased| erased.non_null() != Ty::obj("kotlin/Any")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::cast_erasure;
-    use crate::types::Ty;
+    use crate::types::{Ty, TypeName};
+    use std::convert::Infallible;
 
     fn any() -> Ty {
         Ty::nullable(Ty::obj("kotlin/Any"))
     }
 
-    /// A cast to a parameter checks its first bound's class, keeps the bound's nullability, checks
+    fn erasure(target: Ty, reified: bool, bounds: Option<Vec<Ty>>) -> Option<Ty> {
+        let interface = |owner: TypeName| Ok::<_, Infallible>(owner.render().ends_with("Seq"));
+        cast_erasure(target, |_| reified, |_, _| bounds.clone(), interface).unwrap()
+    }
+
+    /// A cast to a parameter checks its erased bound, keeps the bound's nullability, checks
     /// nothing for an unbounded or reified parameter, and reads a non-parameter as written.
     #[test]
     fn a_cast_to_a_parameter_checks_its_erased_first_bound() {
         let bound = Ty::obj("kotlin/CharSequence");
         let parameter = Ty::ty_param("T", bound);
-        assert_eq!(cast_erasure(parameter, |_| false), Some(bound));
-        assert_eq!(cast_erasure(parameter, |_| true), None);
+        assert_eq!(erasure(parameter, false, None), Some(bound));
+        assert_eq!(erasure(parameter, true, None), None);
         let nullable = Ty::ty_param("N", Ty::nullable(bound));
-        assert_eq!(cast_erasure(nullable, |_| false), Some(Ty::nullable(bound)));
-        assert_eq!(cast_erasure(Ty::String, |_| false), None);
-        assert_eq!(cast_erasure(Ty::ty_param("U", any()), |_| false), None);
+        assert_eq!(erasure(nullable, false, None), Some(Ty::nullable(bound)));
+        assert_eq!(erasure(Ty::String, false, None), None);
+        assert_eq!(erasure(Ty::ty_param("U", any()), false, None), None);
+    }
+
+    /// `<R : I> where R : C` erases to its class bound `C`, not to the first bound `I`.
+    #[test]
+    fn a_class_bound_written_after_an_interface_bound_is_the_erasure() {
+        let interface = Ty::obj("test/Seq");
+        let class = Ty::obj("test/Base");
+        let parameter = Ty::ty_param("R", interface);
+        assert_eq!(
+            erasure(parameter, false, Some(vec![interface, class])),
+            Some(class)
+        );
     }
 }
