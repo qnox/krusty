@@ -249,9 +249,7 @@ impl Checker<'_> {
                         ExplicitPropertyWrite::None
                     ) =>
             {
-                let name_span = self.assignment_member_name_span(s, name);
-                let dot = Span::new(name_span.lo.saturating_sub(1), name_span.lo);
-                self.report_nullable_receiver(dot, rt);
+                self.report_nullable_receiver(self.assignment_member_dot_span(s), rt);
             }
             ExplicitPropertyWrite::None => match rt.kind() {
                 TyKind::Error => {}

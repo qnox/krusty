@@ -18,6 +18,7 @@ fun <T, U : T> chainedBound(u: U) where T : CharSequence? { u.length }
 class NonNullMemberExtension { val Any.q: Int get() = 2; fun <T : String?> read(t: T) { t.q } }
 class Mutable(var n: Int)
 fun <T : Mutable?> write(t: T) { t.n = 1 }
+fun <T : Mutable?> spacedWrite(t: T) { t.  n = 1 }
 ";
 
 const ACCEPTED: &str = "\
@@ -74,6 +75,7 @@ fn member_on_nullable_bounded_type_parameter_receiver_is_unsafe_call() {
         unsafe_call(6, 62, "U (of fun <T : CharSequence?, U : T> chainedBound)"),
         unsafe_call(7, 90, "T (of fun <T : String?> read)"),
         unsafe_call(9, 35, "T (of fun <T : Mutable?> write)"),
+        unsafe_call(10, 41, "T (of fun <T : Mutable?> spacedWrite)"),
     ];
     assert_eq!(
         expected, pinned,
