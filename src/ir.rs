@@ -80,7 +80,9 @@ pub mod field_flags;
 pub mod fields;
 mod function_scope;
 mod generic_signature;
-pub use generic_signature::{IrGenericSig, IrTypeParameter};
+pub use generic_signature::{
+    erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
+};
 mod coroutine_runtime;
 mod inline_copies;
 pub use coroutine_runtime::IrCoroutineRuntime;
@@ -443,7 +445,8 @@ pub enum IrExpr {
     When {
         branches: Vec<(Option<ExprId>, ExprId)>,
     },
-    /// `IrTypeOperatorCall` — `is`/`!is`/`as`/`as?`/implicit casts/coercions.
+    /// `IrTypeOperatorCall` — `is`/`!is`/`as`/`as?`/implicit casts/coercions. Build with
+    /// [`IrExpr::type_op`]; a pattern names the fields it reads and ends in `..`.
     TypeOp {
         op: IrTypeOp,
         arg: ExprId,

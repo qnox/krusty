@@ -865,6 +865,10 @@ mod tests {
             type_params: vec![IrTypeParameter {
                 name: "T".to_string(),
                 semantic_name: "T".to_string(),
+                erased_upper_bound: crate::ir::erased_upper_bound(&[(
+                    Ty::obj("kotlin/Any"),
+                    false,
+                )]),
                 bounds: vec![(Ty::obj("kotlin/Any"), false)],
                 variance: Default::default(),
                 reified: true,
@@ -1008,6 +1012,7 @@ mod tests {
             vec![IrTypeParameter {
                 name: "C".to_string(),
                 semantic_name: "C".to_string(),
+                erased_upper_bound: crate::ir::erased_upper_bound(&[(parameter, false)]),
                 bounds: vec![(parameter, false)],
                 variance: Default::default(),
                 reified: false,

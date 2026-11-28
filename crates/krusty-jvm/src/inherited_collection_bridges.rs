@@ -626,7 +626,6 @@ fn member_bridges(
     if specialized_name != specification.physical_name
         && !ir
             .reference
-            .quirks()
             .has(krusty::kotlin_version::Quirk::JavaRenamedBuiltinEntryOverridesJavaMember)
         && inherits_method(
             classpath,
@@ -995,24 +994,10 @@ fn erase_type_parameters(ty: Ty) -> Ty {
     }
 }
 
-/// kotlinc's `erasedUpperBound` of a type-parameter occurrence, star-projected. Each occurrence
-/// already carries its declaration's primary bound, so the chain is followed through the carried
-/// bounds; a chain that returns to a parameter it visited erases to `Any`.
+/// kotlinc's `erasedUpperBound` of a type-parameter occurrence, star-projected and non-null: the
+/// common erasure ([`krusty::ir::erased_occurrence`]), `Any` where it has none.
 fn erased_upper_bound(ty: Ty) -> Ty {
-    let mut current = ty.non_null();
-    let mut visited = HashSet::default();
-    loop {
-        match current.kind() {
-            TyKind::TyParam(name, bound) if visited.insert(name) => current = bound.non_null(),
-            TyKind::DefinitelyNotNull(inner) => current = inner.non_null(),
-            TyKind::Obj(name, arguments) => {
-                let stars =
-                    vec![Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))); arguments.len()];
-                return Ty::obj_args_name(name, &stars);
-            }
-            _ => return Ty::obj("kotlin/Any"),
-        }
-    }
+    krusty::ir::erased_occurrence(ty).map_or(Ty::obj("kotlin/Any"), Ty::non_null)
 }
 
 fn reference_of(ty: Ty) -> Ty {

@@ -150,6 +150,7 @@ mod tests {
         IrTypeParameter {
             name: "T".to_owned(),
             semantic_name: "\0tp:reified-template:T".to_owned(),
+            erased_upper_bound: crate::ir::erased_upper_bound(&[]),
             bounds: Vec::new(),
             variance: crate::types::TypeVariance::Invariant,
             reified: true,
@@ -201,11 +202,11 @@ mod tests {
         ir.callable_reference_enclosures
             .insert(node, IrEnclosure::Function(declaration));
         let operand = ir.add_expr(IrExpr::GetValue(0));
-        let operation = ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::InstanceOf,
-            arg: operand,
-            type_operand: parameter().ty(),
-        });
+        let operation = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::InstanceOf,
+            operand,
+            parameter().ty(),
+        ));
         (ir, lambda, node, operation)
     }
 

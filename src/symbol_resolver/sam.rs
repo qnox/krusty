@@ -87,7 +87,8 @@ pub(crate) struct SamTypeParameter {
 
 /// One inherited declaration of an abstract-method candidate.
 struct CollectedDeclaration {
-    depth: u32,
+    /// The interface declaring it.
+    owner: TypeName,
     /// The declaring interface carries a sam-with-receiver annotation.
     receiver_convention: bool,
     requires_object_dispatch: bool,
@@ -123,10 +124,21 @@ pub(crate) fn semantic_sam_signature(
     let receiver_annotations = &source.annotation_conventions().sam_with_receiver;
 
     let mut declarations: Vec<OverrideSlot> = Vec::new();
+    // Each interface of the hierarchy with every interface it extends, for the override rule.
+    let mut ancestors: crate::fx_hash::HashMap<TypeName, crate::fx_hash::HashSet<TypeName>> =
+        crate::fx_hash::HashMap::default();
     for (applied, depth) in receiver_hierarchy(source, target) {
         let Some(owner) = applied.obj_internal() else {
             continue;
         };
+        ancestors.insert(
+            owner,
+            receiver_hierarchy(source, applied)
+                .into_iter()
+                .filter_map(|(supertype, _)| supertype.obj_internal())
+                .filter(|&supertype| supertype != owner)
+                .collect(),
+        );
         let Some(classifier) = source.classifier(owner) else {
             continue;
         };
@@ -158,7 +170,7 @@ pub(crate) fn semantic_sam_signature(
                 } else {
                     member_declaration(member)
                 },
-                depth,
+                owner,
                 MemberRole {
                     retain_direct_kotlin_object_method: depth == 0 && classifier.is_kotlin,
                     receiver_convention,
@@ -190,7 +202,7 @@ pub(crate) fn semantic_sam_signature(
             collect_member(
                 &invoke,
                 Some(SamMethodDeclaration::FunctionTypeInvoke),
-                depth,
+                owner,
                 MemberRole {
                     retain_direct_kotlin_object_method: false,
                     receiver_convention: false,
@@ -204,28 +216,41 @@ pub(crate) fn semantic_sam_signature(
     let mut abstract_method = None;
     let mut default_methods = Vec::new();
     for (_, declarations) in declarations {
-        let nearest = declarations
+        // A declaration is overridden where another declaration of the same member belongs to an
+        // interface extending its own; the interface inherits the ones nothing overrides.
+        let is_overridden = declarations
             .iter()
-            .map(|declaration| declaration.depth)
-            .min()?;
+            .map(|declaration| {
+                declarations.iter().any(|other| {
+                    ancestors
+                        .get(&other.owner)
+                        .is_some_and(|extended| extended.contains(&declaration.owner))
+                })
+            })
+            .collect::<Vec<_>>();
+        let dispatch_methods = declarations
+            .iter()
+            .map(SamMethodFrame::of)
+            .collect::<Vec<_>>();
+        let (nearest, overridden): (Vec<_>, Vec<_>) = declarations
+            .into_iter()
+            .zip(is_overridden)
+            .partition(|(_, overridden)| !overridden);
+        let nearest = nearest
+            .into_iter()
+            .map(|(declaration, _)| declaration)
+            .collect::<Vec<_>>();
+        let overridden = overridden
+            .into_iter()
+            .map(|(declaration, _)| declaration)
+            .collect::<Vec<_>>();
         let mut overridden_results = Vec::new();
-        for declaration in declarations
-            .iter()
-            .filter(|declaration| declaration.depth > nearest)
-        {
+        for declaration in &overridden {
             let result = declared_result(&declaration.member);
             if !overridden_results.contains(&result) {
                 overridden_results.push(result);
             }
         }
-        let dispatch_methods = declarations
-            .iter()
-            .map(SamMethodFrame::of)
-            .collect::<Vec<_>>();
-        let nearest = declarations
-            .into_iter()
-            .filter(|declaration| declaration.depth == nearest)
-            .collect::<Vec<_>>();
         if nearest
             .iter()
             .any(|declaration| !declaration.member.is_abstract())
@@ -374,7 +399,7 @@ struct MemberRole {
 fn collect_member(
     member: &LibraryMember,
     declaration: Option<SamMethodDeclaration>,
-    depth: u32,
+    owner: TypeName,
     role: MemberRole,
     specialization: &SamCaptureSpecialization<'_>,
     declarations: &mut Vec<OverrideSlot>,
@@ -435,7 +460,7 @@ fn collect_member(
                 .all(|(&left, &right)| crate::assignable::same_flexible_type(left, right))
     });
     let collected = CollectedDeclaration {
-        depth,
+        owner,
         receiver_convention,
         requires_object_dispatch: retain_direct_kotlin_object_method && object_method,
         member: member.clone(),

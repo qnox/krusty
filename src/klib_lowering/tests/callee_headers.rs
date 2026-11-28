@@ -272,7 +272,14 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
         &function,
     )
     .unwrap();
-    prepared_inline_header(selected, &[], &tree.arena, &function).unwrap();
+    prepared_inline_header(
+        selected,
+        &[],
+        &crate::libraries::EmptySymbolSource,
+        &tree.arena,
+        &function,
+    )
+    .unwrap();
     function
         .dispatch_receiver
         .as_mut()
@@ -292,7 +299,14 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
         expected
     );
     assert_eq!(
-        prepared_inline_header(selected, &[], &tree.arena, &function).err(),
+        prepared_inline_header(
+            selected,
+            &[],
+            &crate::libraries::EmptySymbolSource,
+            &tree.arena,
+            &function
+        )
+        .err(),
         expected
     );
     let mut flattened = function;
@@ -300,7 +314,14 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
     receiver.base.symbol.kind = KlibIrSymbolKind::ValueParameter;
     flattened.regular_parameters.insert(0, receiver);
     assert_eq!(
-        prepared_inline_header(selected, &[], &tree.arena, &flattened).err(),
+        prepared_inline_header(
+            selected,
+            &[],
+            &crate::libraries::EmptySymbolSource,
+            &tree.arena,
+            &flattened
+        )
+        .err(),
         expected
     );
 }

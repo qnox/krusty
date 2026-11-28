@@ -344,16 +344,22 @@ pub enum LanguageArgument {
     WithValue,
 }
 
+/// The reference release a krusty command reproduces when its arguments name none: the one
+/// [`krusty::kotlin_version::REFERENCE_VERSION_VARIABLE`] selects, or the newest supported one. Every
+/// command-line driver (the compiler, `kotlinc-native`, `cinterop`, the language server) chooses
+/// its release through this once, and an invalid environment is an error, never another release.
+pub fn configured_reference() -> Result<KotlinVersion, String> {
+    krusty::kotlin_version::configured_target()
+}
+
 /// Whether `argument` selects language settings in the reference release's argument table: the
 /// language or API version, `-progressive`, `-XXLanguage`, or an `@Enables`/`@Disables`
 /// argument. A caller that mixes its own options with kotlinc's uses this to hand exactly these to
 /// [`language_settings`].
-pub fn language_argument(argument: &str) -> Option<LanguageArgument> {
+pub fn language_argument(reference: KotlinVersion, argument: &str) -> Option<LanguageArgument> {
     if argument.starts_with("-XXLanguage:") {
         return Some(LanguageArgument::Alone);
     }
-    let reference =
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest());
     let catalog = Catalog::for_version(reference)
         .expect("every supported reference release has an argument table");
     let key = argument.split_once('=').map_or(argument, |(key, _)| key);
@@ -371,9 +377,7 @@ pub fn language_argument(argument: &str) -> Option<LanguageArgument> {
 /// How `argument`, any argument of the reference release's table, occupies a command line: as
 /// kotlinc's tokenizer reads it, an argument with a value that is not joined by `=` takes the
 /// next one, and a boolean stands alone. `None` for an argument the table does not list.
-pub fn argument_occupancy(argument: &str) -> Option<LanguageArgument> {
-    let reference =
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest());
+pub fn argument_occupancy(reference: KotlinVersion, argument: &str) -> Option<LanguageArgument> {
     let catalog = Catalog::for_version(reference)
         .expect("every supported reference release has an argument table");
     let key = argument.split_once('=').map_or(argument, |(key, _)| key);
@@ -401,9 +405,11 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     let expanded = kotlinc_arguments::argfile::expand(argv, &mut argfile_problems);
     let arguments = take_reference_version(expanded, &mut opts);
     let arguments = take_defect_fixes(arguments, &mut opts);
-    let reference_version = opts.kotlin_reference_version.unwrap_or_else(|| {
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest())
-    });
+    // An invalid environment is reported once, as a configuration error, by the driver that
+    // chooses the compilation's release (`main`); the arguments are still read in a release's table.
+    let reference_version = opts
+        .kotlin_reference_version
+        .unwrap_or_else(|| configured_reference().unwrap_or_else(|_| KotlinVersion::newest()));
     let catalog = Catalog::for_version(reference_version)
         .expect("every supported reference release has an argument table");
     let tokenized = kotlinc_arguments::tokenize(catalog, arguments, argfile_problems);
@@ -855,6 +861,41 @@ mod tests {
         parse(args.iter().map(|s| s.to_string()))
     }
 
+    /// A caller's options are read in the argument table of the release its driver chose, for
+    /// every supported release: language arguments are recognized with their occupancy, and an
+    /// argument of the compilation alone is not a language argument.
+    #[test]
+    fn language_arguments_are_read_in_the_chosen_release_table() {
+        for release in KotlinVersion::supported() {
+            assert_eq!(
+                language_argument(release, "-language-version"),
+                Some(LanguageArgument::WithValue),
+                "{release}"
+            );
+            assert_eq!(
+                language_argument(release, "-language-version=2.4"),
+                Some(LanguageArgument::Alone),
+                "{release}"
+            );
+            assert_eq!(
+                language_argument(release, "-XXLanguage:+ContextParameters"),
+                Some(LanguageArgument::Alone),
+                "{release}"
+            );
+            assert_eq!(language_argument(release, "-d"), None, "{release}");
+            assert_eq!(
+                argument_occupancy(release, "-d"),
+                Some(LanguageArgument::WithValue),
+                "{release}"
+            );
+            assert_eq!(
+                argument_occupancy(release, "-no-such-argument"),
+                None,
+                "{release}"
+            );
+        }
+    }
+
     /// `-progressive` accepts a release whose progressive features are all modeled, and turns
     /// them on; every supported release's are.
     #[test]
@@ -1240,6 +1281,22 @@ mod tests {
     }
 
     #[test]
+    fn when_expressions_selects_inline_only() {
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=inline", "x.kt"]).errors,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=indy", "x.kt"]).errors,
+            vec!["-Xwhen-expressions=indy selects an output shape krusty does not emit"]
+        );
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=sideways", "x.kt"]).errors,
+            vec!["unknown `-Xwhen-expressions` mode: sideways\nSupported modes: inline, indy"]
+        );
+    }
+
+    #[test]
     fn kotlinc_style_flags() {
         let o = parse_args(&[
             "-d",
@@ -1403,6 +1460,60 @@ mod tests {
         assert_eq!(
             parse_args(&["-something", "f.kt"]).argument_errors,
             vec!["Invalid argument: -something"]
+        );
+    }
+
+    /// Recorded from kotlinc: a level the release declares but no longer accepts is refused in
+    /// its own words, naming the first level still accepted; the language level alone when both
+    /// are retired, and only when every given level is a declared one.
+    #[test]
+    fn a_retired_language_or_api_version_names_the_first_accepted_one() {
+        let compiler = krusty::kotlin_version::environment_release();
+        let policy = krusty::features::LanguageVersionPolicy::for_release(compiler).unwrap();
+        let first = policy.supported()[0];
+        let retired = LanguageVersion::new(1, 9);
+        assert!(policy.language(retired).unwrap().unsupported);
+        let language = parse_args(&["-language-version", "1.9", "f.kt"]);
+        assert_eq!(
+            language.errors,
+            [format!(
+                "language version 1.9 is no longer supported; use version {first} or greater instead."
+            )]
+        );
+        let api = parse_args(&["-api-version", "1.9", "f.kt"]);
+        assert_eq!(
+            api.errors,
+            [format!(
+                "API version 1.9 is no longer supported; use version {first} or greater instead."
+            )]
+        );
+        let both = parse_args(&["-language-version", "1.9", "-api-version", "1.9", "f.kt"]);
+        assert_eq!(both.errors, language.errors);
+    }
+
+    /// An argument error reported before the levels leaves the retired-level refusal in place.
+    #[test]
+    fn a_retired_language_version_is_refused_beside_an_unrelated_argument_error() {
+        let compiler = krusty::kotlin_version::environment_release();
+        let policy = krusty::features::LanguageVersionPolicy::for_release(compiler).unwrap();
+        let first = policy.supported()[0];
+        let parsed = parse_args(&[
+            "-Xmetadata-version=bogus",
+            "-language-version",
+            "1.9",
+            "f.kt",
+        ]);
+        assert_eq!(
+            parsed.errors,
+            [
+                format!(
+                    "unknown metadata version: bogus\nSupported metadata versions: {}",
+                    LanguageVersion::supported_metadata_stamps_text()
+                ),
+                format!(
+                    "language version 1.9 is no longer supported; use version {first} or greater instead."
+                ),
+            ]
         );
     }
 
