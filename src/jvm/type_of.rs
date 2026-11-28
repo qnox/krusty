@@ -962,6 +962,7 @@ mod tests {
                     variance: TypeVariance::Invariant,
                     reified: false,
                     captured_from_enclosing: false,
+                    erased_upper_bound: crate::ir::erased_upper_bound(&[(bound, false)]),
                 }],
                 params: Vec::new(),
                 ret: Some(Ty::Unit),

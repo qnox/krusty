@@ -80,7 +80,7 @@ pub mod field_flags;
 pub mod fields;
 mod function_scope;
 mod generic_signature;
-pub use generic_signature::{IrGenericSig, IrTypeParameter};
+pub use generic_signature::{erased_upper_bound, IrGenericSig, IrTypeParameter};
 mod coroutine_runtime;
 mod inline_copies;
 pub use coroutine_runtime::IrCoroutineRuntime;

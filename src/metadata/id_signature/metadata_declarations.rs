@@ -231,12 +231,14 @@ pub fn package_function_signature(
 /// `package`, a member of the class `dispatch` (its internal name) when that is given. The copy is
 /// a package-level function whose every parameter is a regular one, in Kotlin IR's order: the
 /// dispatch receiver, the context parameters, the extension receiver, then the value parameters.
-/// Its value types name each non-reified type parameter by its first upper bound. `None` for a
+/// Its value types name each type parameter `erasures` erases (one entry per formal, `None` for a
+/// reified one) by that erasure, which the frontend records. `None` for a
 /// function without a dispatch receiver inside a class, whose copy this shape does not describe.
 pub fn prepared_inline_signature(
     package: &[String],
     function: &KotlinFunction,
     dispatch: Option<&str>,
+    erasures: &[Option<KotlinType>],
 ) -> Option<Result<KlibPublicIdSignature, ManglingError>> {
     if function.is_static {
         return None;
@@ -249,7 +251,15 @@ pub fn prepared_inline_signature(
             function.params.len()
         ))));
     };
-    let erase = |ty: &KotlinType| prepared_erasure(ty, &function.formals);
+    if erasures.len() != function.formals.len() {
+        return Some(Err(ManglingError::new(format!(
+            "function {} has {} type parameters but {} erasures",
+            function.name,
+            function.formals.len(),
+            erasures.len()
+        ))));
+    }
+    let erase = |ty: &KotlinType| prepared_erasure(ty, &function.formals, erasures);
     let params = dispatch
         .map(KotlinType::class)
         .into_iter()
@@ -281,22 +291,23 @@ pub fn prepared_inline_signature(
 
 /// `ty` with each non-reified type parameter of `formals` replaced by its first upper bound,
 /// `Any?` without one, nullable where the bound or the occurrence is.
-fn prepared_erasure(ty: &KotlinType, formals: &[KotlinTypeParameter]) -> KotlinType {
+/// `ty` with each occurrence of a formal that `erasures` erases (parallel to `formals`) replaced
+/// by that erasure, nullable where the occurrence is.
+fn prepared_erasure(
+    ty: &KotlinType,
+    formals: &[KotlinTypeParameter],
+    erasures: &[Option<KotlinType>],
+) -> KotlinType {
     match ty {
         KotlinType::Param { id, nullable, .. } => {
-            match formals.iter().find(|formal| formal.id == *id) {
-                Some(formal) if !formal.reified => {
-                    let bound = formal.bounds.first().map_or_else(
-                        || nullable_type(KotlinType::class("kotlin/Any")),
-                        |bound| prepared_erasure(bound, formals),
-                    );
-                    if *nullable {
-                        nullable_type(bound)
-                    } else {
-                        bound
-                    }
-                }
-                _ => ty.clone(),
+            let erased = formals
+                .iter()
+                .position(|formal| formal.id == *id)
+                .and_then(|index| erasures.get(index)?.clone());
+            match erased {
+                Some(erased) if *nullable => nullable_type(erased),
+                Some(erased) => erased,
+                None => ty.clone(),
             }
         }
         KotlinType::Class {
@@ -308,16 +319,16 @@ fn prepared_erasure(ty: &KotlinType, formals: &[KotlinTypeParameter]) -> KotlinT
             internal: internal.clone(),
             args: args
                 .iter()
-                .map(|arg| prepared_erasure(arg, formals))
+                .map(|arg| prepared_erasure(arg, formals, erasures))
                 .collect(),
             nullable: *nullable,
             shape: *shape,
         },
         KotlinType::InProjection(inner) => {
-            KotlinType::InProjection(Box::new(prepared_erasure(inner, formals)))
+            KotlinType::InProjection(Box::new(prepared_erasure(inner, formals, erasures)))
         }
         KotlinType::OutProjection(inner) => {
-            KotlinType::OutProjection(Box::new(prepared_erasure(inner, formals)))
+            KotlinType::OutProjection(Box::new(prepared_erasure(inner, formals, erasures)))
         }
         KotlinType::Star => KotlinType::Star,
     }

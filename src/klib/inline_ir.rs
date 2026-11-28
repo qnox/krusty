@@ -244,21 +244,12 @@ pub(super) fn prepared_function(
             &own_signature
         }
     };
-    // An inline function also owns a prepared copy, signed from the copy's own shape. Erasing a
-    // type parameter whose bound names a type parameter would need the bound erased in turn.
+    // An inline function also owns a prepared copy, signed from the copy's own shape.
     let prepared = if inline {
-        if generic.type_params.iter().any(|parameter| {
-            !parameter.reified
-                && parameter
-                    .bounds
-                    .iter()
-                    .any(|(bound, _)| bound.mentions_ty_param())
-        }) {
-            return None;
-        }
+        let erasures = super::prepared_inline::erasures(&generic.type_params)?;
         Some(Box::new(PreparedCopy {
             signature: declarations.prepared(function)?.clone(),
-            erasures: super::prepared_inline::erasures(&generic.type_params),
+            erasures,
         }))
     } else {
         None

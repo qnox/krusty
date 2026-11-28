@@ -516,8 +516,18 @@ fn package_exports(
             }
         };
         declarations.record(source.function, signature.clone(), None);
-        if declaration.is_inline {
-            match prepared_inline_signature(&package, declaration, None) {
+        let erasures = declaration
+            .is_inline
+            .then(|| {
+                super::prepared_inline::signature_erasures(
+                    ir,
+                    source.function,
+                    declaration.formals.len(),
+                )
+            })
+            .flatten();
+        if let Some(erasures) = erasures {
+            match prepared_inline_signature(&package, declaration, None, &erasures) {
                 Some(Ok(prepared)) => declarations.record_prepared(source.function, prepared),
                 Some(Err(error)) => {
                     diags.error(
@@ -831,10 +841,20 @@ fn record_class_function_exports(
             // root; do not publish a raw receiver that would erase that declaration contract.
             if source.type_params.is_empty() && source.captured_type_params.is_empty() {
                 declarations.record(function, signature.clone(), receiver);
-                if declaration.is_inline {
+                let erasures = declaration
+                    .is_inline
+                    .then(|| {
+                        super::prepared_inline::signature_erasures(
+                            ir,
+                            function,
+                            declaration.formals.len(),
+                        )
+                    })
+                    .flatten();
+                if let Some(erasures) = erasures {
                     let dispatch = (!declaration.is_static).then_some(name.as_str());
                     if let Some(prepared) =
-                        prepared_inline_signature(package, declaration, dispatch)
+                        prepared_inline_signature(package, declaration, dispatch, &erasures)
                     {
                         let prepared = prepared
                             .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;

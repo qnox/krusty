@@ -1,6 +1,6 @@
 //! The backend-agnostic generic signature of a declaration and its type-parameter entries.
 
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 /// Backend-agnostic generic-signature shape of a declaration (the data a JVM `Signature` / a future
 /// platform's equivalent needs). NO target descriptors here — each backend formats its own.
@@ -36,6 +36,10 @@ pub struct IrTypeParameter {
     /// enclosing declaration, signed ahead of its own. It keeps that declaration's identity and
     /// reified capability; the function whose signature lists it does not declare it.
     pub captured_from_enclosing: bool,
+    /// The type a use of this parameter erases to, by kotlinc's `eraseTypeParameters`: the class
+    /// of the first bound with every argument star-projected, nullable where the bound is.
+    /// `None` when the bound has no class erasure (a function type). See [`erased_upper_bound`].
+    pub erased_upper_bound: Option<Ty>,
 }
 
 impl IrTypeParameter {
@@ -59,5 +63,75 @@ impl IrGenericSig {
         self.type_params
             .iter()
             .filter(|parameter| !parameter.captured_from_enclosing)
+    }
+}
+
+/// kotlinc's erasure of a type parameter declared with `bounds` (`eraseTypeParameters` over the
+/// parameter's erased upper bound): the class of the first bound with every argument a star
+/// projection, so `T : Comparable<T>` erases to `Comparable<*>` without visiting its own use. A
+/// bound that is a type parameter erases as that parameter does. Without a bound it is `Any?`.
+/// `None` for a bound with no class erasure here: a function type.
+pub fn erased_upper_bound(bounds: &[(Ty, bool)]) -> Option<Ty> {
+    let first = bounds
+        .first()
+        .map_or(Ty::nullable(Ty::obj("kotlin/Any")), |(bound, _)| *bound);
+    erase_bound(first)
+}
+
+fn erase_bound(bound: Ty) -> Option<Ty> {
+    let mut nullable = false;
+    let mut current = bound;
+    // A bound naming a type parameter is followed to that parameter's own bound; Kotlin forbids a
+    // cycle of such bounds, and the walk stops after a bounded number of steps all the same.
+    for _ in 0..64 {
+        match current.kind() {
+            TyKind::Nullable(inner) => {
+                nullable = true;
+                current = inner;
+            }
+            TyKind::TyParam(_, bound) => current = bound,
+            TyKind::Obj(class, args) => {
+                let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
+                let erased = Ty::obj_args_name(class, &vec![star; args.len()]);
+                return Some(if nullable {
+                    Ty::nullable(erased)
+                } else {
+                    erased
+                });
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn any() -> Ty {
+        Ty::nullable(Ty::obj("kotlin/Any"))
+    }
+
+    /// `T : Comparable<T>` erases to `Comparable<*>` without visiting its own use, a bound naming
+    /// another parameter erases as that parameter, and no bound is `Any?`.
+    #[test]
+    fn a_type_parameter_erases_to_its_first_bound_s_star_projected_class() {
+        let comparable_star = Ty::obj_args("kotlin/Comparable", &[Ty::star_projection(any())]);
+        let recursive = Ty::obj_args("kotlin/Comparable", &[Ty::ty_param("T", any())]);
+        assert_eq!(
+            erased_upper_bound(&[(recursive, true)]),
+            Some(comparable_star)
+        );
+        let through = Ty::nullable(Ty::ty_param("U", Ty::obj("kotlin/CharSequence")));
+        assert_eq!(
+            erased_upper_bound(&[(through, false)]),
+            Some(Ty::nullable(Ty::obj("kotlin/CharSequence")))
+        );
+        assert_eq!(erased_upper_bound(&[]), Some(any()));
+        assert_eq!(
+            erased_upper_bound(&[(Ty::fun(Vec::new(), Ty::obj("kotlin/Unit")), true)]),
+            None
+        );
     }
 }

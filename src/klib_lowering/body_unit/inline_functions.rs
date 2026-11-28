@@ -287,6 +287,7 @@ fn sign_type_parameters(
             };
             bounds.push((bound, interface));
         }
+        let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
         type_params.push(crate::ir::IrTypeParameter {
             name: serialized.name.clone(),
             semantic_name: semantic.as_str().to_owned(),
@@ -295,6 +296,7 @@ fn sign_type_parameters(
             variance: crate::types::TypeVariance::Invariant,
             reified: reified.contains(&(index as u32)),
             captured_from_enclosing: false,
+            erased_upper_bound,
         });
     }
     let declared = &ir.functions[function as usize];

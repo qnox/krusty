@@ -69,6 +69,7 @@ mod tests {
     use crate::types::{wk, TypeVariance};
 
     fn formal(semantic_name: &str, bounds: Vec<(Ty, bool)>) -> IrTypeParameter {
+        let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
         IrTypeParameter {
             name: "T".to_string(),
             semantic_name: semantic_name.to_string(),
@@ -76,6 +77,7 @@ mod tests {
             variance: TypeVariance::Invariant,
             reified: false,
             captured_from_enclosing: false,
+            erased_upper_bound,
         }
     }
 

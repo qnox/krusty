@@ -122,6 +122,7 @@ pub(super) fn erased_callable_parameters(
         .map(|parameter| IrTypeParameter {
             name: parameter.semantic_name.clone(),
             semantic_name: parameter.semantic_name.clone(),
+            erased_upper_bound: krusty::ir::erased_upper_bound(&parameter.bounds),
             bounds: parameter.bounds.to_vec(),
             variance: krusty::types::TypeVariance::Invariant,
             reified: false,
@@ -218,6 +219,7 @@ mod tests {
         IrTypeParameter {
             name: source_name.to_owned(),
             semantic_name: semantic_name.to_owned(),
+            erased_upper_bound: krusty::ir::erased_upper_bound(&[(bound, false)]),
             bounds: vec![(bound, false)],
             variance: TypeVariance::Invariant,
             reified: false,

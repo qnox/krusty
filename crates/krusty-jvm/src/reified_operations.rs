@@ -736,6 +736,10 @@ mod tests {
             type_params: vec![IrTypeParameter {
                 name: "T".to_owned(),
                 semantic_name: identity.to_owned(),
+                erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                    Ty::obj("kotlin/Any"),
+                    false,
+                )]),
                 bounds: vec![(Ty::obj("kotlin/Any"), false)],
                 variance: Default::default(),
                 reified: true,
@@ -1233,6 +1237,10 @@ mod tests {
                 type_params: vec![IrTypeParameter {
                     name: "E".to_owned(),
                     semantic_name: identity.to_owned(),
+                    erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                        Ty::obj("kotlin/Throwable"),
+                        false,
+                    )]),
                     bounds: vec![(Ty::obj("kotlin/Throwable"), false)],
                     variance: Default::default(),
                     reified: true,
@@ -1294,6 +1302,10 @@ mod tests {
                 type_params: vec![IrTypeParameter {
                     name: "E".to_owned(),
                     semantic_name: identity.to_owned(),
+                    erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                        Ty::obj("kotlin/Throwable"),
+                        false,
+                    )]),
                     bounds: vec![(Ty::obj("kotlin/Throwable"), false)],
                     variance: Default::default(),
                     reified: true,
@@ -1362,6 +1374,10 @@ mod tests {
                 type_params: vec![IrTypeParameter {
                     name: "E".to_owned(),
                     semantic_name: identity.to_owned(),
+                    erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                        Ty::obj("kotlin/Throwable"),
+                        false,
+                    )]),
                     bounds: vec![(Ty::obj("kotlin/Throwable"), false)],
                     variance: Default::default(),
                     reified: true,
