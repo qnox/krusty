@@ -306,6 +306,12 @@ impl ReparseSource {
             .has("JvmSupportRecursiveTypeOf")
     }
 
+    pub(crate) fn wraps_tail_call_continuations(&self, module_features: &LangFeatures) -> bool {
+        module_features
+            .for_source(&self.text)
+            .has("WrapContinuationForTailCallFunctions")
+    }
+
     pub(crate) fn source_line_count(&self) -> u32 {
         crate::diag::line_breaks::line_count(&self.text)
     }

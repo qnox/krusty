@@ -273,6 +273,8 @@ fn emit_analyzed_into<B: Backend>(
         ir.set_same_module_inlining(backend.same_module_inlining());
         ir.set_target_representation(backend.dependency_classifier_representation());
         ir.recursive_type_of = source.recursive_type_of(reparse_sources.features());
+        ir.wraps_tail_call_continuations =
+            source.wraps_tail_call_continuations(reparse_sources.features());
         ir.reference = reparse_sources.features().reference();
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
