@@ -8,11 +8,9 @@ interface Cell {
     var amount: Int
 }
 
-fun readInLibrary(cell: Cell): Int {
-    return with(2) { cell.amount }
-}
-fun writeInLibrary(cell: Cell, value: Int) {
-    with(2) { cell.amount = value }
+fun readInLibrary(cell: Cell, scale: Int): Int = with(scale) { cell.amount }
+fun writeInLibrary(cell: Cell, scale: Int, value: Int) {
+    with(scale) { cell.amount = value }
 }
 
 // MODULE: main(lib)
@@ -38,8 +36,8 @@ fun box(): String {
     if (writes != 1 || reads != 0) return "setter: " + writes + "/" + reads
     if (with(3) { cell.amount } != 21 || reads != 1) return "getter at the same context"
     if (with(5) { cell.amount } != 35 || reads != 2) return "getter at another context"
-    if (readInLibrary(cell) != 14 || reads != 3) return "library getter"
-    writeInLibrary(cell, 50)
+    if (readInLibrary(cell, 2) != 14 || reads != 3) return "library getter"
+    writeInLibrary(cell, 2, 50)
     if (writes != 2 || with(1) { cell.amount } != 25 || reads != 4) return "library setter"
     return "OK"
 }

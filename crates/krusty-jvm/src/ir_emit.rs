@@ -4445,10 +4445,7 @@ struct Emitter<'a> {
     /// innermost last. A default evaluated ahead of the marker can run an inline call of its own,
     /// so each expansion keeps its own entry.
     copied_frames: block_scope::CopiedFrames,
-    /// The `&&`/`||` operand whose line is marked again before the jump that consumes it.
-    short_circuit_operand_line: Option<ExprId>,
-    /// A plain local operand of an unsigned bitwise member is being loaded, so it records no line.
-    suppress_unsigned_local_line: bool,
+    operand_lines: debug_lines::OperandLines,
     /// Slot 0 remains the verifier's special uninitialized receiver until the constructor delegates.
     this_uninitialized: bool,
     /// Independent realization strategies for plain lambdas and SAM conversions.
@@ -4577,8 +4574,7 @@ impl<'a> Emitter<'a> {
             inside_condition: false,
             copied_operand_binding: None,
             copied_frames: Default::default(),
-            short_circuit_operand_line: None,
-            suppress_unsigned_local_line: false,
+            operand_lines: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
             inline_string_concat: env.inline_string_concat,
