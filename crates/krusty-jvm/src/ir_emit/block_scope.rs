@@ -285,11 +285,11 @@ impl Emitter<'_> {
                     code.set_stack(base.max(0) as u16);
                     continue;
                 }
-                self.binds_external_operand = enclosing_operands.is_some()
+                self.operand_lines.binds_external_operand = enclosing_operands.is_some()
                     && !lambda_frame_open
                     && self.feeds_lambda_receiver(&stmts[index..], value);
                 self.emit(statement, code);
-                self.binds_external_operand = false;
+                self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
                     dead = true;
                     break;
@@ -1603,11 +1603,11 @@ impl Emitter<'_> {
             ) {
                 lambda_frame_open = true;
             }
-            self.binds_external_operand = enclosing_operands.is_some()
+            self.operand_lines.binds_external_operand = enclosing_operands.is_some()
                 && !lambda_frame_open
                 && self.feeds_lambda_receiver(&stmts[index..], value);
             self.emit(statement, code);
-            self.binds_external_operand = false;
+            self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 dead = true;
                 break;

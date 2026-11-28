@@ -13,7 +13,7 @@ impl Emitter<'_> {
     pub(super) fn mark_value_expression_start(&mut self, expression: u32, code: &mut CodeBuilder) {
         // A plain local operand of an inline-only unsigned member is loaded with no line of its
         // own (`genOrGetLocal`).
-        if self.suppress_unsigned_local_line {
+        if self.operand_lines.suppress_unsigned_local_line {
             return;
         }
         if let Some(line) = self.context_parameter_load_line(expression) {
@@ -263,9 +263,9 @@ impl Emitter<'_> {
     fn emit_unsigned_operand(&mut self, operand: u32, code: &mut CodeBuilder) {
         let plain_local = self.plain_local_operand(operand);
         let body_code = self.ir.is_positionless(operand);
-        let saved = self.suppress_unsigned_local_line;
+        let saved = self.operand_lines.suppress_unsigned_local_line;
         if plain_local {
-            self.suppress_unsigned_local_line = true;
+            self.operand_lines.suppress_unsigned_local_line = true;
         }
         if body_code {
             code.line_mapper().open_no_line_scope();
@@ -274,7 +274,7 @@ impl Emitter<'_> {
         if body_code {
             code.line_mapper().close_no_line_scope();
         }
-        self.suppress_unsigned_local_line = saved;
+        self.operand_lines.suppress_unsigned_local_line = saved;
     }
 
     pub(super) fn plain_local_operand(&self, mut expression: u32) -> bool {

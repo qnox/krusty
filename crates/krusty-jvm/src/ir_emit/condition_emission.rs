@@ -48,7 +48,7 @@ impl Emitter<'_> {
         jump_when_true: bool,
         code: &mut CodeBuilder,
     ) -> bool {
-        let operand_line = self.short_circuit_operand_line.take();
+        let operand_line = self.operand_lines.short_circuit_operand_line.take();
         // A constant condition folds: `while (true)` (a `Boolean(true)` pre-test, jump-out-when-false)
         // emits NO branch — a spurious `ifeq end` to the method end leaves a branch target with no
         // stack-map frame. An always-taken branch becomes an unconditional `goto`.
@@ -72,7 +72,7 @@ impl Emitter<'_> {
         // consumes it (`BooleanConjunction`/`BooleanDisjunction`). The operands are not branch
         // conditions of their own: an enclosing `when` condition's state carries through them.
         if let Some((first, second, kind)) = self.short_circuit_operands(cond) {
-            self.short_circuit_operand_line = None;
+            self.operand_lines.short_circuit_operand_line = None;
             self.mark_line_before_operands(first, code);
             let decided_by = matches!(kind, krusty::ir::IrShortCircuitKind::Or);
             if decided_by == jump_when_true {
@@ -92,7 +92,7 @@ impl Emitter<'_> {
         // sense. A Boolean `==`/`!=`, a literal operand included, is an ordinary comparison below,
         // which kotlinc's `BooleanComparison` materializes on both sides.
         if let Some(operand) = self.ir.negated_operand(cond) {
-            self.short_circuit_operand_line = operand_line;
+            self.operand_lines.short_circuit_operand_line = operand_line;
             return self.emit_cond_branch(operand, target, !jump_when_true, code);
         }
         // A non-null floating property in synthesized data-class `equals` uses the language's
@@ -228,9 +228,9 @@ impl Emitter<'_> {
         jump_when_true: bool,
         code: &mut CodeBuilder,
     ) -> bool {
-        self.short_circuit_operand_line = Some(operand);
+        self.operand_lines.short_circuit_operand_line = Some(operand);
         let diverges = self.emit_cond_branch(operand, target, jump_when_true, code);
-        self.short_circuit_operand_line = None;
+        self.operand_lines.short_circuit_operand_line = None;
         diverges
     }
 
