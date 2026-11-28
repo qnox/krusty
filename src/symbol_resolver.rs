@@ -4,10 +4,9 @@
 //! it returns every overload with its raw signature and flags ([`crate::libraries::FunctionSet`]). It
 //! does no overload selection and no type-variable binding.
 //!
-//! [`SymbolResolver`] is the arg-dependent layer on top: given the actual argument types at a call site
-//! it selects the right overload and binds generic receiver/parameter/return types. It uses
-//! [`crate::libraries::SemanticPlatform`] for source-level library facts; backend descriptors and runtime
-//! ABI are not part of resolution.
+//! [`SymbolResolver`] selects the overload for a call site's actual argument types and binds generic
+//! receiver/parameter/return types, using [`crate::libraries::SemanticPlatform`] for source-level
+//! library facts; backend descriptors and runtime ABI are not part of resolution.
 use crate::libraries::{
     CallSig, Callables, FnKind, FunctionInfo, FunctionSet, GenericSig, LibraryCallable,
     LibraryMember, Origin, PropKind, PropertyInfo, PropertySet, SemanticPlatform,
@@ -23,6 +22,7 @@ mod candidate_access;
 mod classifier_associated;
 mod classifier_scope;
 mod classifier_static_scope;
+pub(crate) mod contextual_call_parameters;
 
 pub(crate) use classifier_scope::{
     classifier_candidates_at_import_level, classifier_precedence_levels,
