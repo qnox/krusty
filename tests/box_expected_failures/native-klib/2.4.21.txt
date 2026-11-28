@@ -31,7 +31,6 @@ basics/unchecked_cast7.kt
 basics/unchecked_cast8.kt
 basics/unchecked_cast9.kt
 boxing/kt84727_if.kt
-boxingOptimization/maxMinByOrNull.kt
 bridges/delegationComplexWithList.kt
 bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideInOtherModule.kt
