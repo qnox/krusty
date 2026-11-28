@@ -8,6 +8,7 @@
 //! [`Checker::null_proof_or_decline`], and every consumer of a null proof through
 //! [`Checker::implied_null_narrowings`].
 
+use crate::ast::ExprId;
 use crate::diag::Span;
 use crate::types::{Ty, TyKind};
 
@@ -64,6 +65,36 @@ impl Checker<'_> {
         self.implied_null_check_facts(scope, path, true, &mut implied, &mut Vec::new(), site);
         for (path, ty) in implied {
             self.apply_narrowing_unchecked(scope, &path, ty);
+        }
+    }
+
+    /// Apply the proofs made by entering a safe call's selector.
+    pub(super) fn narrow_safe_call_selector(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        selector_scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        safe_rt: Ty,
+    ) {
+        if let Some(path) = self.expr_access_path(receiver).filter(|path| {
+            self.stable_path_ty(scope, path, self.span(receiver))
+                .is_some()
+        }) {
+            self.apply_narrowing_unchecked(selector_scope, &path, safe_rt);
+            // The same branch also proves the receiver's own safe-call ORIGIN non-null: a chain
+            // stored in a local (`val parent = explicit?.let { … }`) is null whenever its base
+            // is, so reaching the selector proves the base non-null too. Without it,
+            // `parent?.let { explicit.name }` reads `explicit` as still nullable.
+            self.apply_implied_non_null_narrowing(selector_scope, &path, self.span(receiver));
+        } else {
+            // A receiver that is itself a safe-call chain (`a?.f()?.g(a)`) is no access path,
+            // but reaching this selector proves it non-null, which is the `chain != null`
+            // proof: every link held, so the chain's stable root is non-null here too.
+            let mut proven = Vec::new();
+            self.null_check_narrowings(scope, receiver, &mut proven, &mut Vec::new());
+            for (path, ty) in proven {
+                self.apply_narrowing_unchecked(selector_scope, &path, ty);
+            }
         }
     }
 

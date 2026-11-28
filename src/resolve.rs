@@ -41858,26 +41858,7 @@ impl<'a> Checker<'a> {
             // temporary or unstable property has no stable access path and therefore contributes no
             // reusable narrowing.
             let selector_scope = scope.child(ScopeKind::Block);
-            if let Some(path) = self.expr_access_path(receiver).filter(|path| {
-                self.stable_path_ty(scope, path, self.span(receiver))
-                    .is_some()
-            }) {
-                self.apply_narrowing_unchecked(&selector_scope, &path, safe_rt);
-                // The same branch also proves the receiver's own safe-call ORIGIN non-null: a chain
-                // stored in a local (`val parent = explicit?.let { … }`) is null whenever its base
-                // is, so reaching the selector proves the base non-null too. Without it,
-                // `parent?.let { explicit.name }` reads `explicit` as still nullable.
-                self.apply_implied_non_null_narrowing(&selector_scope, &path, self.span(receiver));
-            } else {
-                // A receiver that is itself a safe-call chain (`a?.f()?.g(a)`) is no access path,
-                // but reaching this selector proves it non-null, which is the `chain != null`
-                // proof: every link held, so the chain's stable root is non-null here too.
-                let mut proven = Vec::new();
-                self.null_check_narrowings(scope, receiver, &mut proven, &mut Vec::new());
-                for (path, ty) in proven {
-                    self.apply_narrowing_unchecked(&selector_scope, &path, ty);
-                }
-            }
+            self.narrow_safe_call_selector(scope, &selector_scope, receiver, safe_rt);
             let scope = &selector_scope;
             // Diagnostic checkpoint for the "nothing resolved, nothing reported" report below. Taken
             // AFTER the receiver so a receiver-only diagnostic doesn't mask an unresolved member.
