@@ -56,7 +56,7 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
     let field = atomic
         .backing_field
         .expect("a recorded atomic property has a backing field");
-    let value = updater.value.jvm_storage();
+    let value = updater.value.storage();
     let volatile_name = format!("{}$volatile", atomic.name);
 
     // The atomic property stays the class's declaration, which its metadata describes; the
@@ -70,13 +70,14 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         .with_is_final(false)
         .with_compiler_generated(true);
     let (store, initial) = updater.initializer;
+    let stored_initial = updater.value.stored(ir, initial);
     let receiver = match &mut ir.exprs[store as usize] {
         IrExpr::SetField {
             receiver,
             value: stored,
             ..
         } => {
-            *stored = initial;
+            *stored = stored_initial;
             Some(*receiver)
         }
         _ => None,
@@ -218,15 +219,30 @@ fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &Update
         args: vec![],
     };
     let args = std::iter::once(operation.instance)
-        .chain(operation.arguments.iter().copied())
+        .chain(
+            operation
+                .arguments
+                .iter()
+                .map(|&argument| updater.value.stored(ir, argument)),
+        )
         .collect();
     // The backend realizes a plugin's runtime calls among the expressions the plugin adds, so the
     // operation becomes a block whose value is a new call.
-    let updated = call(ir, &operation.function, Some(operation.read), args);
-    // A reference updater's generic function returns the `Any?` it stores: the checked coercion
-    // over the atomic's read already narrows that declaration result to its use.
-    if updater.value.is_reference() {
+    let mut updated = call(ir, &operation.function, Some(operation.read), args);
+    // A reference updater's generic function returns the `Any?` it stores, which each use reads
+    // at its own type, as kotlinc reads it. A primitive type argument's value is unboxed where it
+    // is read, whatever its use.
+    if updater.value.is_reference() && operation.function.ret != Ty::Boolean {
         ir.call_declared_ret.insert(updated, operation.function.ret);
+        let value = updater.value.ty();
+        if value.is_jvm_scalar() {
+            updated = ir.add_expr(IrExpr::TypeOp {
+                op: crate::ir::IrTypeOp::ImplicitCoercion,
+                arg: updated,
+                type_operand: value,
+            });
+            ir.declaration_result_coercions.insert(updated);
+        }
     }
     if let Some(line) = ir.statement_line(operation.expression) {
         ir.set_statement_line(updated, line);

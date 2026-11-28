@@ -1,8 +1,8 @@
 // WITH_STDLIB
 // WITH_ATOMICFU
 // A class's reference atomics and every operation on them: a nullable one starting at null, a
-// non-null one, one of an interface type compared by identity, and one of the class's own type
-// parameter. kotlinc's atomicfu plugin lowers each to its platform's reference atomic (on the JVM,
+// non-null one, one of an interface type compared by identity, one of the class's own type
+// parameter, and ones whose type argument is a primitive, which are stored boxed. kotlinc's atomicfu plugin lowers each to its platform's reference atomic (on the JVM,
 // a volatile Object field and a static AtomicReferenceFieldUpdater, whose reads are cast back).
 // FILE: referenceAtomics.kt
 package references
@@ -32,6 +32,7 @@ class Holder {
     }
 
     fun label(): String = label.value
+    fun labelLength(): Int = label.value.length
     fun relabel(next: String): Boolean = label.compareAndSet(label.value, next)
     fun relabel(expected: String, next: String): Boolean = label.compareAndSet(expected, next)
 
@@ -47,6 +48,24 @@ class Box<T>(initial: T) {
     fun replace(expected: T, next: T): Boolean = content.compareAndSet(expected, next)
 }
 
+class Numbers {
+    private val count = atomic<Int?>(null)
+    private val ratio = atomic(0.5)
+    private val maybe = atomic<Long?>(null)
+
+    fun count(): Int? = count.value
+    fun recount(next: Int): Int? = count.getAndSet(next)
+    fun claim(next: Int): Boolean = count.compareAndSet(null, next)
+
+    fun ratio(): Double = ratio.value
+    fun scale(factor: Double) {
+        ratio.value = ratio.value * factor
+    }
+
+    fun maybe(): Long? = maybe.value
+    fun store(next: Long?): Long? = maybe.getAndSet(next)
+}
+
 fun box(): String {
     val holder = Holder()
     if (holder.name() != null) return "fail: initial name"
@@ -60,6 +79,7 @@ fun box(): String {
     if (holder.name() != null) return "fail: cleared name"
 
     if (holder.label() != "start") return "fail: initial label"
+    if (holder.labelLength() != 5) return "fail: label length"
     if (!holder.relabel("next")) return "fail: relabel"
     val equalLabel = StringBuilder().append("ne").append("xt").toString()
     if (holder.relabel(equalLabel, "again")) return "fail: relabel by equality"
@@ -81,5 +101,18 @@ fun box(): String {
     if (handles.replace(twin, Named(3))) return "fail: box compare by equality"
     if (!handles.replace(first, twin)) return "fail: box compare"
     if (handles.get() !== twin) return "fail: box handle"
+
+    val numbers = Numbers()
+    if (numbers.count() != null) return "fail: initial count"
+    if (!numbers.claim(300)) return "fail: claim"
+    if (numbers.claim(301)) return "fail: claim again"
+    if (numbers.count()!! + 1 != 301) return "fail: count arithmetic"
+    if (numbers.recount(7) != 300) return "fail: recount"
+    if (numbers.count() != 7) return "fail: recounted ${numbers.count()}"
+    numbers.scale(3.0)
+    if (numbers.ratio() != 1.5) return "fail: ratio ${numbers.ratio()}"
+    if (numbers.maybe() != null) return "fail: initial maybe"
+    if (numbers.store(5_000_000_000L) != null) return "fail: store maybe"
+    if (numbers.store(null) != 5_000_000_000L) return "fail: stored maybe"
     return "OK"
 }

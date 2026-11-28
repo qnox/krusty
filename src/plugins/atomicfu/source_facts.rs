@@ -126,9 +126,10 @@ impl AtomicValue {
         }
     }
 
-    /// The type of the JVM field that stores the value and of the field updater's operands:
-    /// a reference is stored as `Any?`, which an updater's reads return.
-    pub(super) fn jvm_storage(self) -> Ty {
+    /// The type of the field that stores the value: a reference is stored as the `Any?` it is
+    /// whatever its type argument, boxed when that is a primitive, as the atomicfu runtimes store
+    /// it, and an updater's reads return it.
+    pub(super) fn storage(self) -> Ty {
         match self {
             Self::Int | Self::Long => self.ty(),
             Self::Reference(_) => Ty::nullable(Ty::obj("kotlin/Any")),
@@ -154,6 +155,19 @@ impl AtomicValue {
                 Self::Reference(_) => "AtomicReferenceFieldUpdater",
             }
         ))
+    }
+
+    /// `value` as the field stores it: a reference atomic's value widened to the `Any?` it is
+    /// stored as, which boxes a primitive type argument.
+    pub(super) fn stored(self, ir: &mut IrFile, value: ExprId) -> ExprId {
+        if !self.is_reference() {
+            return value;
+        }
+        ir.add_expr(IrExpr::TypeOp {
+            op: crate::ir::IrTypeOp::ImplicitCoercion,
+            arg: value,
+            type_operand: self.storage(),
+        })
     }
 
     /// Whether the value is a number the arithmetic operations apply to.
@@ -679,6 +693,12 @@ refusal: false,
                 }
             }
         }
+        let mut parents = HashMap::default();
+        for parent in 0..ir.exprs.len() as ExprId {
+            for_each_child(&ir.exprs, parent, &mut |child| {
+                parents.insert(child, parent);
+            });
+        }
         let mut operations = Vec::new();
         let mut receivers = Vec::new();
         for expression in 0..self.ir.exprs.len() as ExprId {
@@ -686,7 +706,12 @@ refusal: false,
                 continue;
             };
             let span = self.source.expression_span(self.ir, expression);
-            let Some((updater, instance)) = self.atomic_read(receiver) else {
+            let bound = self.bound_atomic_read(&parents, expression, receiver);
+            if let Some((_, _, read)) = bound {
+                receivers.push(read);
+            }
+            let bound = bound.map(|(slot, instance, _)| (slot, instance));
+            let Some((updater, instance)) = bound.or_else(|| self.atomic_read(receiver)) else {
                 // An atomic property this implementation does not lower is rejected where it is
                 // declared.
                 if !self.atomic_read_of_any(receiver) {
@@ -790,6 +815,56 @@ refusal: false,
             }
         }
         operations
+    }
+
+    /// The atomic an operation's receiver temporary holds, when the call evaluates its operands
+    /// into temporaries first: `{ val t = this.n; val u = next; t.compareAndSet(null, u) }`. The
+    /// temporary then holds the instance instead, which the operation reads in the atomic's place.
+    /// Answers the atomic, the read of the instance, and the atomic's read the binding held.
+    fn bound_atomic_read(
+        &mut self,
+        parents: &HashMap<ExprId, ExprId>,
+        expression: ExprId,
+        receiver: ExprId,
+    ) -> Option<(usize, ExprId, ExprId)> {
+        let IrExpr::GetValue(temporary) = self.ir.exprs[receiver as usize] else {
+            return None;
+        };
+        let block = *parents.get(&expression)?;
+        let IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } = &self.ir.exprs[block as usize]
+        else {
+            return None;
+        };
+        if *value != expression {
+            return None;
+        }
+        let binding = stmts.iter().copied().find(|&statement| {
+            matches!(
+                self.ir.exprs[statement as usize],
+                IrExpr::Variable { index, named: false, .. } if index == temporary
+            )
+        })?;
+        let IrExpr::Variable {
+            init: Some(read), ..
+        } = self.ir.exprs[binding as usize]
+        else {
+            return None;
+        };
+        let (slot, instance) = self.atomic_read(read)?;
+        let class = if self.direct_representation.is_some() {
+            self.directs[slot].class
+        } else {
+            self.updaters[slot].class
+        };
+        let owner = Ty::obj_name(self.ir.classes[class as usize].fq_name);
+        if let IrExpr::Variable { ty, init, .. } = &mut self.ir.exprs[binding as usize] {
+            *ty = owner;
+            *init = Some(instance);
+        }
+        Some((slot, self.ir.add_expr(IrExpr::GetValue(temporary)), read))
     }
 
     /// A call of an atomic class's member, or an access of its `value`: the member's name, its
