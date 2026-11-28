@@ -33,7 +33,7 @@ test("a release range follows the table's rule: since ≤ release < fixed_in", (
     Open {
         since: None,
         fixed_in: None,
-        kind: QuirkKind::PlatformDivergence,
+        kind: QuirkKind::PlatformBehavior,
     }
 }`;
   const data = collectQuirks(table, "2.4.10 -\n2.4.21 abc\n2.5.0 def\n");

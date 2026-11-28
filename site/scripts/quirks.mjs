@@ -28,7 +28,7 @@ function release(expr, where) {
  * program wrongly) or "divergence" (a Native/Wasm behaviour that differs from the JVM's). The table
  * says it as `defect: bool` or as `kind: Kind::Name`.
  */
-const KINDS = { output: "output", outputdetail: "output", detail: "output", defect: "defect", divergence: "divergence", platformdivergence: "divergence" };
+const KINDS = { output: "output", outputdetail: "output", detail: "output", defect: "defect", divergence: "divergence", platformdivergence: "divergence", platformbehavior: "divergence" };
 function quirkKind(name, defect, kind) {
   if (kind !== undefined) {
     const k = KINDS[kind.split("::").pop().toLowerCase()];
