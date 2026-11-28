@@ -529,7 +529,7 @@ fn explicit_bound_lambda_rejection(
         let Some(signature) = candidate.generic_sig.as_ref() else {
             return false;
         };
-        signature.formals.len() == explicit_type_args.len()
+        signature.admits_explicit_type_arguments(explicit_type_args.len())
             && !crate::symbol_resolver::generic_bindings_satisfy_bounds(
                 signature,
                 &crate::symbol_resolver::seeded_gsig_binds(signature, explicit_type_args),

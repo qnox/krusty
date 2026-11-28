@@ -132,15 +132,13 @@ impl ProductionSignatureSemantics<'_> {
                     trailing_lambda,
                 )
             });
-            let any_type_arity_matches = extension_recovery_candidates.iter().any(|candidate| {
-                type_arguments.is_empty()
-                    || type_arguments.len() == candidate.semantic_signature().formals.len()
-            });
-            if any_type_arity_matches {
-                extension_recovery_candidates.retain(|candidate| {
-                    type_arguments.is_empty()
-                        || type_arguments.len() == candidate.semantic_signature().formals.len()
-                });
+            let admits = |candidate: &crate::libraries::FunctionInfo| {
+                candidate
+                    .semantic_signature()
+                    .admits_explicit_type_arguments(type_arguments.len())
+            };
+            if extension_recovery_candidates.iter().any(admits) {
+                extension_recovery_candidates.retain(admits);
             }
             self.retain_member_extension_dispatch_priority(
                 scope,
@@ -507,15 +505,13 @@ impl ProductionSignatureSemantics<'_> {
             mapped
                 .retain(|(_, candidate, ..)| Self::candidate_scope_rank(candidate) == nearest_rank);
         }
-        let any_type_arity_matches = mapped.iter().any(|(_, candidate, ..)| {
-            type_argument_count == 0
-                || type_argument_count == candidate.semantic_signature().formals.len()
-        });
-        if any_type_arity_matches {
-            mapped.retain(|(_, candidate, ..)| {
-                type_argument_count == 0
-                    || type_argument_count == candidate.semantic_signature().formals.len()
-            });
+        let admits = |candidate: &crate::libraries::FunctionInfo| {
+            candidate
+                .semantic_signature()
+                .admits_explicit_type_arguments(type_argument_count)
+        };
+        if mapped.iter().any(|(_, candidate, ..)| admits(candidate)) {
+            mapped.retain(|(_, candidate, ..)| admits(candidate));
         }
         if mapped.len() > 1 {
             let dominated = mapped
@@ -594,7 +590,7 @@ impl ProductionSignatureSemantics<'_> {
         expected: Option<Ty>,
     ) -> RejectedCandidateResult {
         let signature = candidate.semantic_signature();
-        if !type_arguments.is_empty() && type_arguments.len() != signature.formals.len() {
+        if !signature.admits_explicit_type_arguments(type_arguments.len()) {
             // The body checker owns the explicit-arity diagnostic, but signature inference still
             // needs a result that is already fixed independently of those invalid arguments. Do
             // not bind a partial explicit list or infer an unfixed declaration result here.
