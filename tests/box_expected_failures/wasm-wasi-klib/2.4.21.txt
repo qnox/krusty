@@ -51,7 +51,6 @@ basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
 basics/unchecked_cast13.kt
 basics/unchecked_cast2.kt
-basics/unchecked_cast3.kt
 basics/unchecked_cast4.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
@@ -168,7 +167,6 @@ controlStructures/forInCharSequenceWithIndex/forInStringWithIndexNameBasedDestru
 controlStructures/forInIterableWithIndex/forInListWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/forInSequenceWithIndex/forInSequenceWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/kt416.kt
-controlStructures/kt513.kt
 controlStructures/kt628.kt
 controlflow/for_loops.kt
 controlflow/for_loops_array_break_continue.kt
@@ -236,8 +234,6 @@ coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/callableReference/function/adapted.kt
 coroutines/featureIntersection/callableReference/function/genericCallableReferencesWithNullableTypes.kt
 coroutines/featureIntersection/funInterface.kt
-coroutines/featureIntersection/funInterface/kt47549.kt
-coroutines/featureIntersection/funInterface/kt47549_1.kt
 coroutines/featureIntersection/funInterface/kt49294.kt
 coroutines/featureIntersection/funInterface/kt50950.kt
 coroutines/featureIntersection/safeCallOnTwoReceivers.kt
@@ -420,21 +416,15 @@ fp/remainderVsModFloat.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 funInterface/equality/localFunctionReferences.kt
-funInterface/funInterfaceInheritance.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/kt41670.kt
 funInterface/kt49384.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt
-funInterface/kt79092-sam.kt
-funInterface/kt79092.kt
 funInterface/nonAbstractMethod.kt
 funInterface/nullableSam.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
-function/defaults.kt
-function/defaults1.kt
-function/defaults2.kt
 function/defaults4.kt
 function/defaults5.kt
 function/defaults7.kt
@@ -540,7 +530,6 @@ ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
 jdk/noStringToCharArray.kt
 jsAstOptimizations/inlineEmptyFunction.kt
-jvm8/defaults/enable/kt55083_indyLambdaForFunInterface.kt
 ktype/ktype1_basics1.kt
 ktype/ktype1_inner.kt
 ktype/nonReified_class.kt
@@ -593,7 +582,6 @@ nothingValue/nothingValueException.kt
 objects/companionObjectAccess/multipleCompanionsWithAccessors/fromAnonymousObjectInNestedClass.kt
 objects/companionObjectAccess/multipleCompanionsWithAccessors/fromInitBlock.kt
 objects/companionObjectAccess/multipleCompanionsWithAccessors/fromInitBlockOfNestedClass.kt
-objects/kt32749.kt
 objects/objectInLocalAnonymousObject.kt
 operatorConventions/kt20387.kt
 operatorConventions/kt44647.kt
@@ -623,7 +611,6 @@ properties/generalAccess.kt
 properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/kt78962.kt
-properties/lateinit/local/kt23260.kt
 properties/lateinit/overrideException.kt
 properties/lazyInitialization.kt
 properties/lazyInitializationCyclicImports.kt
@@ -668,7 +655,6 @@ reflection/typeOf/nonReifiedTypeParameters/upperBoundUsesOuterClassParameter.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBounds.kt
 reflection/typeOf/reifiedAsNestedArgument.kt
 reflection/typeOf/typeOfCapturedStar.kt
-regressions/kt15196.kt
 regressions/kt2017.kt
 regressions/kt2060.kt
 regressions/kt5056.kt
@@ -702,7 +688,6 @@ secondaryConstructors/innerClasses.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 serialization/serializedVararg.kt
-size/helloWorld.kt
 specialBuiltins/bridges.kt
 specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
@@ -762,7 +747,6 @@ underscoredTypeArguments/simple.kt
 unit/kt3634.kt
 unsignedTypes/generic.kt
 vararg/varargInTailrec.kt
-wasm-annotations/branchHint.kt
 wasm-new-exception-handling/finally5.kt
 wasm-new-exception-handling/finally6.kt
 wasm-new-exception-handling/finally7.kt

@@ -116,7 +116,6 @@ compileKotlinAgainstKotlin/secondaryConstructors.kt
 compileKotlinAgainstKotlin/useDeserializedFunInterface.kt
 constants/comparisonFalse.kt
 constants/comparisonTrue.kt
-constants/float.kt
 contextParameters/explicitPassing.kt
 contextParameters/kt65953.kt
 contracts/kt39374.kt
@@ -310,9 +309,6 @@ fakeOverride/substitutionInLocal.kt
 fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
-fp/atan2ZeroGuadrantsDouble.kt
-fp/powDouble.kt
-fp/powFloat.kt
 fullValueClasses/construction.kt
 funInterface/basicFunInterfaceConversionClash.kt
 funInterface/funInterfaceWithSuspendMethod.kt
@@ -350,7 +346,6 @@ initializers/object.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
-inline/sharedVar.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/kt49370.kt
@@ -516,7 +511,6 @@ regressions/floatingRangeContainsMixedWidths.kt
 regressions/kt2017.kt
 regressions/kt2060.kt
 regressions/kt2246.kt
-regressions/kt344.kt
 regressions/kt5056.kt
 regressions/kt6434.kt
 regressions/objectCaptureOuterConstructorProperty.kt
