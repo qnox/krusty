@@ -830,10 +830,6 @@ delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/capturePropertyInClosure.kt
-delegatedProperty/delegateByOtherProperty.kt
-delegatedProperty/delegateToFinalProperty/chain.kt
-delegatedProperty/delegateToFinalProperty/delegateToFinalInstanceProperty.kt
-delegatedProperty/delegateToFinalProperty/delegateToFinalObjectProperty.kt
 delegatedProperty/delegateToThis/delegateToOuterThis.kt
 delegatedProperty/delegateToThis/delegateToThis.kt
 delegatedProperty/delegateToThis/delegateToThisByExtension.kt
@@ -851,7 +847,6 @@ delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
 delegatedProperty/local/kt23117.kt
 delegatedProperty/local/kt78073.kt
-delegatedProperty/map.kt
 delegatedProperty/observable.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
