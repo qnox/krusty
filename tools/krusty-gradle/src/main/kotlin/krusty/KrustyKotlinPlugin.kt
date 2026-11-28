@@ -118,7 +118,7 @@ internal enum class QuirkFix(val property: String, val argument: String, val kep
 
     companion object {
         /** The fix an argument [argumentFor] produced asks for. */
-        fun of(argument: String): QuirkFix? = entries.firstOrNull { argument.substringBefore('=') == it.argument }
+        fun of(argument: String): QuirkFix? = values().firstOrNull { argument.substringBefore('=') == it.argument }
     }
 }
 
@@ -183,7 +183,7 @@ private fun replaceKotlinJvmCompiles(
     // `-Pkrusty.fixKotlincDefects=true` and `-Pkrusty.jvmPlatformBehavior=true` (or a list of quirk
     // names): krusty fixes those quirks of the reference release in the compiles it replaces
     // instead of reproducing them. A compile left to kotlinc keeps them.
-    val quirkFixes = QuirkFix.entries
+    val quirkFixes = QuirkFix.values()
         .map { fix ->
             project.providers.gradleProperty(fix.property)
                 .map { value -> listOfNotNull(fix.argumentFor(value)) }
