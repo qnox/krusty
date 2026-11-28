@@ -5550,11 +5550,6 @@ impl<'a> Emitter<'a> {
         self.ir.expr_discarding_diverges_by(e, &|_, _| false)
     }
 
-    /// The element `Ty` of an array-typed IR expression.
-    fn array_elem(&self, e: u32) -> Ty {
-        self.value_ty(e).array_elem().unwrap_or(Ty::Error)
-    }
-
     fn record_label_assignment_state(&mut self, label: Label, code: &CodeBuilder) {
         // A switch marks the linear stream dead before its case frames are registered. Its targets
         // are seeded at dispatch time, so later case emission must not merge the preceding case's
