@@ -34,6 +34,8 @@ enum Outcome {
     Rejected,
     /// `box()`'s answer.
     Answer(String),
+    /// The program dies of a signal instead of answering.
+    Crashed,
 }
 
 /// The platform a program is compiled for.
@@ -170,6 +172,10 @@ fun box(): String {
 }
 "#;
 
+/// `NullReceiverIsNotChecked`: an unchecked cast lets `null` through as an interface, and the
+/// program calls a member on it.
+const NULL_RECEIVER_MEMBER_CALL: &str = include_str!("kotlinc_defects/nullReceiverMemberCall.kt");
+
 /// The program that shows `quirk`, for a defect or a platform behavior. Every quirk is named, so a
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
@@ -213,6 +219,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Answer("raised [1, 2, 3, null, null]".to_string()),
             fixed: Outcome::Answer("appended [1, 2, 3, 1, 2]".to_string()),
+        }),
+        Quirk::NullReceiverIsNotChecked => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[Platform::Jvm],
+            source: NULL_RECEIVER_MEMBER_CALL,
+            java: &[],
+            with_defect: Outcome::Crashed,
+            fixed: Outcome::Answer("NullPointerException".to_string()),
         }),
         Quirk::JavaRenamedBuiltinEntryOverridesJavaMember => Some(Defect {
             platforms: &[Platform::Jvm],
@@ -356,7 +370,10 @@ fn kotlinc_outcome(platform: Platform, defect: &Defect) -> Option<Outcome> {
                 ))
             })
         }
-        Platform::Native => common::kotlin_native_box(source).map(Outcome::Answer),
+        Platform::Native => common::kotlin_native_box_run(source).map(|run| match run {
+            common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
+            common::NativeBoxRun::Signal(_) => Outcome::Crashed,
+        }),
         Platform::WasmJs => kotlinc_wasm_outcome(CompilationTarget::WasmJs, source),
         Platform::WasmWasi => kotlinc_wasm_outcome(CompilationTarget::WasmWasi, source),
     }
@@ -460,6 +477,9 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
         .output()
         .expect("run the krusty Native program");
     let _ = std::fs::remove_dir_all(&work);
+    if std::os::unix::process::ExitStatusExt::signal(&run.status).is_some() {
+        return Some(Outcome::Crashed);
+    }
     assert!(
         run.status.success(),
         "the krusty Native program exited with {}:\n{}",
