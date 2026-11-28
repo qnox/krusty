@@ -2000,16 +2000,16 @@ fn emit_class(
     // Computed once here: the pool seeder interns it and the `<init>` emission attaches it.
     let is_continuation = super::coroutine_classes::is_continuation_class(c);
     let state_machine = super::coroutine_classes::is_coroutine_state_machine(c);
-    let has_continuation_receiver = c.ctor_args.iter().any(|argument| {
+    let continuation_receiver = c.ctor_args.iter().find(|argument| {
         argument.provenance == krusty::ir::IrCtorParameterProvenance::ContinuationDispatchReceiver
     });
     let ctor_signature = continuation_metadata
-        .map(|metadata| {
-            if has_continuation_receiver {
-                format!(
-                    "(L{};Lkotlin/coroutines/Continuation<-L{fq_name};>;)V",
-                    metadata.enclosing_class
-                )
+        .map(|_| {
+            if let Some(receiver) = continuation_receiver {
+                let receiver = signature_formatter
+                    .parameter_ty(&receiver.ty)
+                    .expect("a continuation's receiver type has a signature form");
+                format!("({receiver}Lkotlin/coroutines/Continuation<-L{fq_name};>;)V")
             } else {
                 format!("(Lkotlin/coroutines/Continuation<-L{fq_name};>;)V")
             }
@@ -3009,7 +3009,10 @@ fn emit_interface_class(
             crate::parameter_names::function_locals(ir, fid, &physical_params),
         )
         .expect("an access bridge carries exact declaration parameter identities");
-        access_bridges::emit_jd_access_bridge(
+        // kotlinc declares the bridge with the member's Kotlin result and unboxes the result an
+        // override of a generic member is declared with on the JVM.
+        let physical_ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
+        access_bridges::emit_specialized_jd_access_bridge(
             &mut cw,
             c.fq_name,
             static_accessors::class_declaration_line(c),
@@ -3017,12 +3020,18 @@ fn emit_interface_class(
                 name: &f.name,
                 param_tys: &physical_params,
                 parameter_names: &parameter_names,
-                ret: jvm_declared_ty(&env.override_results.physical_result(ir, fid)),
+                ret: jvm_declared_ty(&f.ret),
                 varargs: method_access::varargs_access(ir, fid),
                 // A split interface member's declaration is the trampoline; `suspend_funs` stays
                 // with the coroutine transformer's `$suspendImpl` carrier. The copied declared
                 // signature is the exact fact this bridge needs, never the CPS descriptor.
                 suspend: ir.suspend_declared_sigs.contains_key(&fid),
+            },
+            inherited_member_target::InheritedMemberTarget {
+                params: &physical_params,
+                ret: physical_ret,
+                value_class_params: &[],
+                value_class_ret: None,
             },
         );
     }
