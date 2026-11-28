@@ -131,7 +131,7 @@ impl Checker<'_> {
         // The first candidate the use site cannot see. Each later level is still asked for a
         // visible one; this is the answer only when none has it, so its access is what is reported.
         let mut invisible = None;
-        if !receiver.is_nullable() {
+        if !crate::assignable::can_be_null(self, receiver) {
             let local = self.checked_body_local_property(receiver, name).cloned();
             if let Some(local) = local {
                 return Ok(Some(PropertyReadSelection::Member(Box::new(
@@ -319,18 +319,19 @@ impl Checker<'_> {
                     }
                 }
             }
-            match self.member_extension_property(scope, receiver, name) {
-                Ok(Some(property)) => {
-                    let member_extension =
-                        PropertyReadSelection::MemberExtension(Box::new(property));
-                    if self.property_read_visible(&member_extension, receiver) {
-                        return Ok(Some(member_extension));
-                    }
-                    invisible.get_or_insert(member_extension);
+        }
+        // A member extension is selected by its own declared receiver, which may admit null
+        // (`val <S> S.p`), so a receiver that can be null still reaches this level.
+        match self.member_extension_property(scope, receiver, name) {
+            Ok(Some(property)) => {
+                let member_extension = PropertyReadSelection::MemberExtension(Box::new(property));
+                if self.property_read_visible(&member_extension, receiver) {
+                    return Ok(Some(member_extension));
                 }
-                Err(()) => return Err(PropertyReadAmbiguity::MemberExtension),
-                Ok(None) => {}
+                invisible.get_or_insert(member_extension);
             }
+            Err(()) => return Err(PropertyReadAmbiguity::MemberExtension),
+            Ok(None) => {}
         }
         // Extension properties are a lower scope-tower level than members. Do not even collect
         // them while a member declaration can win: an ambiguous or inapplicable extension family
@@ -378,7 +379,7 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> bool {
-        if receiver.is_nullable() {
+        if crate::assignable::can_be_null(self, receiver) {
             return false;
         }
         let Some(member) = self.resolver().select_member_property(receiver, name) else {

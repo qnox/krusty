@@ -282,25 +282,17 @@ impl ProductionSignatureSemantics<'_> {
         receiver: Ty,
         spelling: &str,
     ) -> crate::fir::DiagnosticId {
-        let non_null_member = if matches!(receiver.kind(), TyKind::Nullable(_)) {
-            match self.with_resolver(scope, |resolver| {
-                Some(
-                    resolver
-                        .resolve_symbol(
-                            crate::symbol_resolver::SymRecv::Value(receiver.non_null()),
-                            spelling,
-                            &[],
-                            &[],
-                        )
-                        .is_some(),
-                )
-            }) {
-                Ok(exists) => exists,
-                Err(diagnostic) => return diagnostic,
-            }
-        } else {
-            false
-        };
+        let non_null_member =
+            if matches!(receiver.kind(), TyKind::Nullable(_) | TyKind::TyParam(..)) {
+                match self.with_resolver(scope, |resolver| {
+                    Some(resolver.unsafe_receiver_member_exists(receiver, spelling))
+                }) {
+                    Ok(exists) => exists,
+                    Err(diagnostic) => return diagnostic,
+                }
+            } else {
+                false
+            };
         let location = match self.headers.signature_origins.get(origin) {
             Some(crate::fir::Origin::Source { file, span }) => Some((file, span)),
             _ => None,

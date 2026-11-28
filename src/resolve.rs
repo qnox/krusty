@@ -4726,9 +4726,9 @@ impl<'a> Checker<'a> {
             }
             return ret;
         }
-        if rt.is_nullable() {
+        if crate::assignable::can_be_null(self, rt) {
             let exists_on_non_null = |this: &Self, recv: Ty| {
-                let non_null = recv.non_null();
+                let non_null = recv.non_null().definitely_non_null();
                 matches!((non_null, name), (Ty::String, "length"))
                     || (name == "size" && non_null.array_elem().is_some())
                     || !matches!(this.select_property_read(scope, non_null, name), Ok(None))
@@ -8943,7 +8943,7 @@ impl<'a> Checker<'a> {
                 // classpath fallbacks. Its arity and types come from `FnSig`; no FunctionN classifier
                 // name is decoded here.
                 if let Some(invoke_ty) = explicit_invoke_ty {
-                    if rt.is_nullable() {
+                    if crate::assignable::can_be_null(self, rt) {
                         self.report_nullable_receiver_call(call, rt);
                         return Ty::Error;
                     }
@@ -9206,8 +9206,8 @@ impl<'a> Checker<'a> {
                     }
                     return Ty::Error;
                 }
-                if rt.is_nullable() {
-                    let non_null = rt.non_null();
+                if crate::assignable::can_be_null(self, rt) {
+                    let non_null = rt.non_null().definitely_non_null();
                     let callable_property_exists =
                         match self.select_property_read(scope, non_null, &name) {
                             Ok(Some(selection)) if is_function_property_shape(selection.ty()) => {

@@ -263,7 +263,7 @@ impl ReceiverMro {
         {
             return accepts_nullable.then_some((0, self.recv));
         }
-        if self.recv.is_nullable() && !accepts_nullable {
+        if !accepts_nullable && crate::assignable::can_be_null(&SourceOracle(src), self.recv) {
             return None;
         }
         // Function types have no classifier hierarchy to walk. A generic extension receiver such as

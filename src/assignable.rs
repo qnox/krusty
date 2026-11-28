@@ -315,6 +315,21 @@ pub fn is_subtype(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
     assignable_inner(cx, oracle, sub, sup)
 }
 
+/// Whether a value of type `ty` can be null, so that a member reached through it needs a safe
+/// call (kotlinc's `canBeNull`): a nullable type, or a type parameter that is not a subtype of
+/// `Any` because none of its bounds excludes null (`T : String?`, `U : T`). A definitely-non-null
+/// occurrence (`T & Any`, after `!!` or a null check) and a flexible platform type cannot.
+pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
+    match ty.kind() {
+        TyKind::Nullable(_) => true,
+        TyKind::TyParam(..) => {
+            let any = Ty::obj_name(crate::types::wk::any());
+            !is_subtype(&TyCtx::new(), oracle, ty, any)
+        }
+        _ => false,
+    }
+}
+
 fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
     if sub == sup {
         return true;
