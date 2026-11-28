@@ -138,6 +138,7 @@ impl BodyLowering<'_> {
             FirExprKind::ArrayLiteral {
                 array_type,
                 elements,
+                ..
             } => self.array_literal(*array_type, elements)?,
             FirExprKind::ArrayConstruction {
                 array_type,
@@ -920,21 +921,30 @@ impl BodyLowering<'_> {
                 end,
                 end_type,
                 declaration,
-                ..
+                ends_inlined_call,
             } => {
                 let start = self.expression(*start)?;
                 let end = self.expression(*end)?;
-                self.ir.add_expr(IrExpr::Checked(Box::new(
-                    crate::ir::IrCheckedOperation::RangeConstruction {
-                        operation: *operation,
-                        start,
-                        start_type: start_type.get(),
-                        end,
-                        end_type: end_type.get(),
-                        result: expression.ty.get(),
-                        declaration: *declaration,
-                    },
-                )))
+                if let Some(expanded) = self.library_range_expansion(
+                    (*ends_inlined_call, *declaration),
+                    [start, end],
+                    [start_type.get(), end_type.get()],
+                    expression.ty.get(),
+                )? {
+                    expanded
+                } else {
+                    self.ir.add_expr(IrExpr::Checked(Box::new(
+                        crate::ir::IrCheckedOperation::RangeConstruction {
+                            operation: *operation,
+                            start,
+                            start_type: start_type.get(),
+                            end,
+                            end_type: end_type.get(),
+                            result: expression.ty.get(),
+                            declaration: *declaration,
+                        },
+                    )))
+                }
             }
             FirExprKind::InRange {
                 operation,
@@ -1504,13 +1514,14 @@ impl BodyLowering<'_> {
         let debug = self.expression_position(expression_id, &expression.kind);
         // The array instructions take the first element's line. The factory call's own line stays
         // on the vararg: the JVM lambda-offset pass still moves a lambda argument onto that call,
-        // which ran while the factory was a call. An empty factory keeps its own position.
+        // which ran while the factory was a call. An empty factory (`arrayOf()`) keeps its own
+        // position too, and the line says its array is a factory's vararg, which `emptyArray()`'s
+        // is not.
         let factory_line = match &expression.kind {
-            FirExprKind::ArrayLiteral { elements, .. }
-                if !elements.is_empty() && call_line != 0 =>
-            {
-                Some(call_line)
-            }
+            FirExprKind::ArrayLiteral {
+                vararg_factory: true,
+                ..
+            } if call_line != 0 => Some(call_line),
             _ => None,
         };
         // The builtin call this node realizes, when lowering made a node of its own for it.
@@ -1552,14 +1563,14 @@ impl BodyLowering<'_> {
                 .callable_reference_provenance
                 .contains_key(&(raw as u32));
             unnamed
-                && matches!(
+                && (matches!(
                     self.ir.exprs[raw],
                     crate::ir::IrExpr::CallableReference(_)
                 ) || matches!(
                     &self.ir.exprs[raw],
                     crate::ir::IrExpr::Checked(checked_op)
                         if matches!(&**checked_op, crate::ir::IrCheckedOperation::PropertyReference { .. })
-                )
+                ))
         });
         let (Some(reference), None) = (references.next(), references.next()) else {
             return;

@@ -611,6 +611,21 @@ fn native_official_dependency_interfaces_installed_by_two_files_keep_distinct_nu
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
+/// A library lambda calls an abstract member of its receiver's class before anything constructs
+/// the class: the call is the class's dispatch slot, which the private subclass implements.
+#[test]
+fn native_official_dependency_abstract_member_called_before_construction_dispatches() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/dependencyAbstractMemberCalledBeforeConstruction.kt"
+        ),
+        "dependencyAbstractMemberCalledBeforeConstruction",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
 /// A library lambda's parameter is a class private to the library's file: the lambda's header
 /// names the class as the body that creates it does.
 #[test]
@@ -618,6 +633,19 @@ fn native_official_dependency_lambda_over_file_private_class_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyLambdaOverFilePrivateClass.kt"),
         "dependencyLambdaOverFilePrivateClass",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library body reads and writes a property a class private to its file inherits: the
+/// accessors link to the inherited property's.
+#[test]
+fn native_official_dependency_file_private_class_inherited_property_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyFilePrivateClassInheritedProperty.kt"),
+        "dependencyFilePrivateClassInheritedProperty",
     );
 }
 
@@ -1155,10 +1183,9 @@ fn native_string_comparison_runs_the_whole_portable_program_through_klib() {
     );
 }
 
-#[test]
-fn native_links_a_library_s_top_level_function_bodies_from_its_klib() {
-    let source = include_str!("box_regressions/multimodule/libraryTopLevelFunctionBodies.kt");
-    let stem = "nativeLibraryTopLevelFunctionBodies";
+/// Native runs `source`'s main module linked against the KLIB krusty writes for its library
+/// module, after the exact Kotlin compiler runs the whole program.
+fn expect_native_klib_route(source: &str, stem: &str) {
     super::box_reference_classes::checked_box(source, stem)
         .expect("the exact Kotlin compiler must run the whole library-bodies program");
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
@@ -1173,17 +1200,57 @@ fn native_links_a_library_s_top_level_function_bodies_from_its_klib() {
 
 #[test]
 fn native_links_a_library_s_class_bodies_from_its_klib() {
-    let source = include_str!("box_regressions/multimodule/libraryClassBodies.kt");
-    let stem = "nativeLibraryClassBodies";
-    super::box_reference_classes::checked_box(source, stem)
-        .expect("the exact Kotlin compiler must run the whole library-classes program");
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
-    let lane = NativeLane { target: host() };
-    assert_eq!(lane.unavailable(), None);
-    assert_eq!(
-        lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
-        Outcome::Pass
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
+        "nativeLibraryClassBodies",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_function_typed_property_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryFunctionTypedProperty.kt"),
+        "nativeLibraryFunctionTypedProperty",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_top_level_function_bodies_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryTopLevelFunctionBodies.kt"),
+        "nativeLibraryTopLevelFunctionBodies",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_loops_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryLoopBodies.kt"),
+        "nativeLibraryLoopBodies",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_try_and_throw_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryTryBodies.kt"),
+        "nativeLibraryTryBodies",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_varargs_and_arrays_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryVarargBodies.kt"),
+        "nativeLibraryVarargBodies",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_lambdas_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryLambdaBodies.kt"),
+        "nativeLibraryLambdaBodies",
     );
 }
 

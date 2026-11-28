@@ -1344,10 +1344,7 @@ pub fn map_call_args<T: Copy>(
     if errors.is_empty() {
         Ok(slots)
     } else {
-        Err(CallArgMappingFailure {
-            errors,
-            recovery_argument,
-        })
+        Err(CallArgMappingFailure { errors })
     }
 }
 
@@ -1913,6 +1910,17 @@ impl PropertyReadStability {
             Self::StableOnFinalReceiver
         } else {
             Self::Stable
+        }
+    }
+
+    /// What a module other than the declaring one may rely on: kotlinc treats another module's
+    /// property as unstable, except a final default-getter component of a value class, which it
+    /// smart-casts under `AllowSmartCastsOnValueClassUnderlyingProperties`.
+    pub(crate) fn across_modules(self, value_class_component: bool) -> Self {
+        if value_class_component && self == Self::Stable {
+            Self::ValueClassComponentOfOtherModule
+        } else {
+            Self::Unstable
         }
     }
 
