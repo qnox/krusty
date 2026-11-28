@@ -5550,27 +5550,6 @@ impl<'a> Emitter<'a> {
         self.ir.expr_discarding_diverges_by(e, &|_, _| false)
     }
 
-    /// The element `Ty` of an array-typed IR expression.
-    fn array_elem(&self, e: u32) -> Ty {
-        self.array_operand_ty(e).array_elem().unwrap_or(Ty::Error)
-    }
-
-    /// The JVM array an array operand holds. A read of an erased slot, such as a library inline
-    /// function's `T` receiver returned by `also`, still holds the checked array: kotlinc's
-    /// inliner leaves that array on the stack and loads its elements without a cast, so the
-    /// operand's checked type names the array.
-    pub(super) fn array_operand_ty(&self, e: u32) -> Ty {
-        let physical = self.value_ty(e);
-        if physical.array_elem().is_some() {
-            return physical;
-        }
-        self.ir
-            .logical_type(e)
-            .map(|checked| ir_ty_to_jvm(&checked))
-            .filter(|checked| checked.array_elem().is_some())
-            .unwrap_or(physical)
-    }
-
     fn record_label_assignment_state(&mut self, label: Label, code: &CodeBuilder) {
         // A switch marks the linear stream dead before its case frames are registered. Its targets
         // are seeded at dispatch time, so later case emission must not merge the preceding case's
