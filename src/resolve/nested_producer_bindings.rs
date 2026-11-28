@@ -30,6 +30,24 @@ pub(super) fn open_variable<'a>(
     (!fixed).then(|| signature.formals[index].as_str())
 }
 
+/// Whether `formal` declares a bound beyond the implicit `Any?`: a concrete bound (`S : Int?`) or
+/// one on another variable (`C : MutableCollection<in R>`) constrains it on its own.
+pub(super) fn has_declared_bound(signature: &GenericSig, formal: &str) -> bool {
+    let Some(index) = signature
+        .formals
+        .iter()
+        .position(|declared| *declared == formal)
+    else {
+        return false;
+    };
+    signature
+        .formal_bounds
+        .get(index)
+        .into_iter()
+        .flatten()
+        .any(|bound| *bound != Ty::nullable(Ty::obj("kotlin/Any")))
+}
+
 /// Solve a nested producer passed for an open outer variable with lower bound `lower`.
 ///
 /// When the expected result also bounds the variable from above, the producer's result must fit

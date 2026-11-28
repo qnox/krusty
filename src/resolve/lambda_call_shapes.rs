@@ -65,6 +65,20 @@ impl Checker<'_> {
             .unwrap_or(ty)
     }
 
+    /// The function shape a lambda argument takes from its parameter's type. A parameter typed by
+    /// the callee's own still open variable (`fun <A : (Int) -> Unit> take(x: A)`) offers the
+    /// variable's declared function bound, as kotlinc shapes a postponed lambda from the
+    /// variable's upper constraints; a written function classifier is its function type.
+    pub(super) fn lambda_parameter_shape(&self, scope: &CheckerScope<'_>, parameter: Ty) -> Ty {
+        let shape = match parameter.non_null().kind() {
+            TyKind::TyParam(_, bound) if !Self::type_is_lexically_fixed(scope, parameter) => {
+                parameter.rewrap_nullability(bound)
+            }
+            _ => parameter,
+        };
+        self.declared_function_semantic_type(shape)
+    }
+
     /// A lambda argument's shape before a candidate supplies its function type. Written
     /// parameters, or an explicit `->` with none, fix the arity. A lambda that omits its parameter
     /// list has no arity of its own: it fits `() -> R` and, with an implicit `it`, any
