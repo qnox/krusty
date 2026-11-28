@@ -49,7 +49,7 @@ impl ResolvedModuleIndex {
         self.declared_receiver(property.declaration, property.extension_receiver)
     }
 
-    fn declared_receiver(
+    pub(super) fn declared_receiver(
         &self,
         declaration: DeclarationId,
         receiver: Option<ResolvedTy>,

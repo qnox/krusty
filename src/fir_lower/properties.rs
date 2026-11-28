@@ -270,12 +270,9 @@ fn publish_foreign_accessor_layouts(
             .ok_or(FirFileLoweringFailure::MissingProperty(
                 DeclarationId::from_raw(property_id.raw()),
             ))?;
-        let header = index
-            .declaration_header(shape.declaration)
-            .ok_or(FirFileLoweringFailure::MissingProperty(shape.declaration))?;
-        let extension = (!header.flags.has(DeclarationFlags::COMPANION))
-            .then_some(shape.extension_receiver)
-            .flatten()
+        let extension = index
+            .property_receiver(shape)
+            .and_then(crate::fir::DeclaredReceiver::value)
             .map(crate::fir::ResolvedTy::get);
         let context_parameters = index
             .signature(shape.declaration)
@@ -371,9 +368,9 @@ pub(super) fn finalize_properties(
             ir.checked_properties.remove(&property_id);
             continue;
         }
-        let extension_receiver = (!property.flags.has(crate::fir::DeclarationFlags::COMPANION))
-            .then_some(shape.extension_receiver)
-            .flatten()
+        let extension_receiver = index
+            .property_receiver(shape)
+            .and_then(crate::fir::DeclaredReceiver::value)
             .map(crate::fir::ResolvedTy::get);
         match property.class {
             Some(class) if extension_receiver.is_some() => materialize_member_extension_property(

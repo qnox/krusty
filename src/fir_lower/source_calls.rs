@@ -1717,14 +1717,15 @@ impl BodyLowering<'_> {
         }
         let signature = self.index.signature(callable.declaration)?;
         let declaration_flags = self.index.declaration_header(callable.declaration)?.flags;
-        let companion_associated = declaration_flags.has(crate::fir::DeclarationFlags::COMPANION);
+        let declared_receiver = self.index.callable_receiver(callable);
+        let companion_associated =
+            declared_receiver.is_some_and(|receiver| receiver.value().is_none());
         let suspend = declaration_flags.has(crate::fir::DeclarationFlags::SUSPEND);
         if companion_associated && extension_receiver.is_some() {
             return None;
         }
-        let declared_extension_receiver = (!companion_associated)
-            .then_some(callable.shape.extension_receiver)
-            .flatten();
+        let declared_extension_receiver =
+            declared_receiver.and_then(crate::fir::DeclaredReceiver::value);
         let function = self.ir.checked_callable_functions.get(&target).copied();
         let enum_entry_class = declaration
             .owner
