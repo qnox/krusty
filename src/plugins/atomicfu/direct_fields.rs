@@ -1,4 +1,4 @@
-//! Wasm and Native realizations of a class's `Int` and `Long` atomics.
+//! Wasm and Native realizations of a class's `Int`, `Long` and reference atomics.
 //!
 //! Wasm atomicfu stores the value in an ordinary field and updates it with a plain
 //! read-modify-write, which is what its runtime does (`AtomicInt.incrementAndGet` is `++value`).
@@ -104,9 +104,14 @@ impl Lowering<'_> {
         match self.representation {
             FieldRepresentation::WasmValue => {
                 let current = self.read(instance);
-                let equal =
-                    self.ir
-                        .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, current, expected));
+                // The runtime compares a reference by identity, `value === expect`.
+                let op = match self.operation.value {
+                    AtomicValue::Reference(_) => IrBinOp::RefEq,
+                    AtomicValue::Int | AtomicValue::Long => IrBinOp::Eq,
+                };
+                let equal = self
+                    .ir
+                    .add_expr(IrExpr::primitive_bin_op(op, current, expected));
                 let store = self.write(instance, update);
                 let yes = self.bool(true);
                 let then_branch = self.ir.add_expr(IrExpr::Block {
@@ -250,6 +255,7 @@ impl Lowering<'_> {
         self.ir.add_expr(match value {
             AtomicValue::Int => IrExpr::Const(IrConst::Int(i32::from(sign))),
             AtomicValue::Long => IrExpr::Const(IrConst::Long(i64::from(sign))),
+            AtomicValue::Reference(_) => unreachable!("a reference atomic has no arithmetic"),
         })
     }
 

@@ -112,13 +112,35 @@ pub(super) struct UpdaterOperation {
 pub(super) enum AtomicValue {
     Int,
     Long,
+    /// An `AtomicRef<T>`'s value, of the type argument `T`.
+    Reference(Ty),
 }
 
 impl AtomicValue {
+    /// The type of the atomic's value, as the source reads and writes it.
     pub(super) fn ty(self) -> Ty {
         match self {
             Self::Int => Ty::Int,
             Self::Long => Ty::Long,
+            Self::Reference(value) => value,
+        }
+    }
+
+    /// The type of the JVM field that stores the value and of the field updater's operands:
+    /// a reference is stored as `Any?`, which an updater's reads return.
+    pub(super) fn jvm_storage(self) -> Ty {
+        match self {
+            Self::Int | Self::Long => self.ty(),
+            Self::Reference(_) => Ty::nullable(Ty::obj("kotlin/Any")),
+        }
+    }
+
+    /// The type a field updater's functions take and return the value as: a reference updater's
+    /// are generic Java functions, whose value is a platform `Any`.
+    fn updater_operand(self) -> Ty {
+        match self {
+            Self::Int | Self::Long => self.ty(),
+            Self::Reference(_) => Ty::platform_nullable(Ty::obj("kotlin/Any")),
         }
     }
 
@@ -129,8 +151,19 @@ impl AtomicValue {
             match self {
                 Self::Int => "AtomicIntegerFieldUpdater",
                 Self::Long => "AtomicLongFieldUpdater",
+                Self::Reference(_) => "AtomicReferenceFieldUpdater",
             }
         ))
+    }
+
+    /// Whether the value is a number the arithmetic operations apply to.
+    fn is_numeric(self) -> bool {
+        !self.is_reference()
+    }
+
+    /// Whether this is an `AtomicRef<T>`, whose updater stores an erased `Any?`.
+    pub(super) fn is_reference(self) -> bool {
+        matches!(self, Self::Reference(_))
     }
 }
 
@@ -139,6 +172,24 @@ enum AtomicType {
     Lowered(AtomicValue),
     /// An atomic this implementation does not lower yet.
     Unsupported(&'static str),
+}
+
+/// The atomic classes of `kotlinx.atomicfu`.
+const ATOMIC_CLASSES: [&str; 8] = [
+    "AtomicInt",
+    "AtomicLong",
+    "AtomicBoolean",
+    "AtomicRef",
+    "AtomicIntArray",
+    "AtomicLongArray",
+    "AtomicBooleanArray",
+    "AtomicArray",
+];
+
+fn is_atomic_class(classifier: TypeName) -> bool {
+    ATOMIC_CLASSES
+        .into_iter()
+        .any(|name| classifier == type_name(&format!("{PACKAGE}/{name}")))
 }
 
 fn atomic_type(ty: Ty) -> Option<AtomicType> {
@@ -151,7 +202,10 @@ fn atomic_type(ty: Ty) -> Option<AtomicType> {
     } else if atomic("AtomicBoolean") {
         AtomicType::Unsupported("an AtomicBoolean")
     } else if atomic("AtomicRef") {
-        AtomicType::Unsupported("an AtomicRef")
+        match ty.type_args() {
+            [value] => AtomicType::Lowered(AtomicValue::Reference(*value)),
+            _ => return None,
+        }
     } else if [
         "AtomicIntArray",
         "AtomicLongArray",
@@ -222,16 +276,27 @@ const SURFACE_OPERATIONS: [(&str, usize); 11] = [
     ("addAndGet", 1),
 ];
 
-/// `newUpdater(Class, String)` of the updater class for `value`.
+/// The operations of an `AtomicRef`, which has no arithmetic.
+const REFERENCE_OPERATIONS: [(&str, usize); 5] = [
+    ("value", 0),
+    ("value", 1),
+    ("lazySet", 1),
+    ("compareAndSet", 2),
+    ("getAndSet", 1),
+];
+
+/// `newUpdater(Class, String)` of the updater class for `value`, or a reference updater's
+/// `newUpdater(Class, Class, String)`, whose second class is the field's.
 fn new_updater_function(value: AtomicValue) -> RuntimeFunction {
     let updater = value.updater();
+    let class = Ty::platform_nullable(Ty::obj("java/lang/Class"));
+    let classes = if value.is_numeric() { 1 } else { 2 };
     RuntimeFunction {
         declaration: RuntimeDeclaration::Static(updater),
         name: "newUpdater",
-        params: vec![
-            Ty::platform_nullable(Ty::obj("java/lang/Class")),
-            Ty::platform_nullable(Ty::String),
-        ],
+        params: std::iter::repeat_n(class, classes)
+            .chain([Ty::platform_nullable(Ty::String)])
+            .collect(),
         ret: Ty::platform_nullable(Ty::obj_name(updater)),
         appended: Vec::new(),
     }
@@ -243,7 +308,10 @@ fn updater_member_function(
     name: &str,
     arguments: usize,
 ) -> Option<RuntimeFunction> {
-    let (function, params, ret) = updater_function(name, arguments, value.ty())?;
+    if !value.is_numeric() && !REFERENCE_OPERATIONS.contains(&(name, arguments)) {
+        return None;
+    }
+    let (function, params, ret) = updater_function(name, arguments, value.updater_operand())?;
     Some(RuntimeFunction {
         declaration: RuntimeDeclaration::Member(value.updater()),
         name: function,
@@ -258,11 +326,14 @@ fn updater_member_function(
 /// Every runtime function the lowering through field updaters may call.
 pub(super) fn requirements() -> Vec<RuntimeRequirement> {
     let mut required = Vec::new();
-    for value in [AtomicValue::Int, AtomicValue::Long] {
+    // A reference updater's functions take and return `Any?`, whatever the atomic's type argument.
+    let reference = AtomicValue::Reference(Ty::nullable(Ty::obj("kotlin/Any")));
+    for value in [AtomicValue::Int, AtomicValue::Long, reference] {
         required.push(new_updater_function(value).requirement());
         for (name, arguments) in SURFACE_OPERATIONS {
-            let function = updater_member_function(value, name, arguments)
-                .expect("every surface operation names an updater function");
+            let Some(function) = updater_member_function(value, name, arguments) else {
+                continue;
+            };
             let requirement = function.requirement();
             if !required.contains(&requirement) {
                 required.push(requirement);
@@ -761,7 +832,7 @@ refusal: false,
             _ => return None,
         };
         let owner = declaration.owner;
-        (owner.parent() == Some(type_name(PACKAGE)) && atomic_type(Ty::obj_name(owner)).is_some())
+        (owner.parent() == Some(type_name(PACKAGE)) && is_atomic_class(owner))
             .then(|| (declaration.name.to_string(), receiver, arguments))
     }
 
@@ -822,12 +893,20 @@ mod requirement_tests {
     fn the_requirements_are_every_updater_function_the_lowering_binds() {
         let required = requirements();
         // `newUpdater` plus the ten distinct updater functions the surface operations name, for
-        // each of the two atomic value types.
-        assert_eq!(required.len(), 2 * (1 + 10));
-        for value in [AtomicValue::Int, AtomicValue::Long] {
+        // each of the two numeric value types, and a reference updater's `newUpdater` with its
+        // `get`, `set`, `compareAndSet` and `getAndSet`.
+        assert_eq!(required.len(), 2 * (1 + 10) + (1 + 4));
+        let reference = AtomicValue::Reference(Ty::String);
+        for value in [AtomicValue::Int, AtomicValue::Long, reference] {
             assert!(required.contains(&new_updater_function(value).requirement()));
             for (name, arguments) in SURFACE_OPERATIONS {
-                let function = updater_member_function(value, name, arguments).unwrap();
+                let Some(function) = updater_member_function(value, name, arguments) else {
+                    assert!(
+                        !value.is_numeric(),
+                        "{name}/{arguments} has no updater function"
+                    );
+                    continue;
+                };
                 assert!(
                     required.contains(&function.requirement()),
                     "undeclared: {}",
