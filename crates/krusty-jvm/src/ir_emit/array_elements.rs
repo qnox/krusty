@@ -43,7 +43,7 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let element = self.array_elem(array);
-        let reference_array = self.value_ty(array).is_reference_array();
+        let reference_array = self.array_operand_ty(array).is_reference_array();
         if self.must_spill_across(index) {
             self.emit_operands(&[array, index], code);
         } else {
@@ -78,7 +78,7 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let element = self.array_elem(array);
-        let reference_array = self.value_ty(array).is_reference_array();
+        let reference_array = self.array_operand_ty(array).is_reference_array();
         if self.must_spill_across(index) || self.must_spill_across(value) {
             self.emit_operands(&[array, index, value], code);
         } else {
