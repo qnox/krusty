@@ -41489,7 +41489,7 @@ impl<'a> Checker<'a> {
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
             // A reified parameter is specialized at its inline site, so it is checked as written.
-            let erased = tt.cast_erasure(|_| scope.reified_tparam(&ty.name).is_some());
+            let erased = crate::ir::cast_erasure(tt, |_| scope.reified_tparam(&ty.name).is_some());
             self.expr_lowers
                 .insert(e, ExprLowering::RuntimeCast { erased });
             if nullable {

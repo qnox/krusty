@@ -76,9 +76,11 @@ pub(crate) use expression_copy::{
 };
 mod expression_provenance;
 pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+mod cast_erasure;
 pub mod field_flags;
 pub mod fields;
 mod function_scope;
+pub use cast_erasure::cast_erasure;
 mod generic_signature;
 pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,

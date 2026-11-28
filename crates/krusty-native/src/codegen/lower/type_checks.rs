@@ -386,13 +386,21 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         &mut self,
         value: Value,
         ty: Ty,
+        owner: ErasureOwner,
     ) -> Result<Value, Unsupported> {
-        // A value read as a type parameter is checked against its erasure, the one operation a
-        // cast to the parameter uses; a parameter that erases to `Any?` has nothing to check.
-        let ty = match ty.cast_erasure(|_| false) {
-            Some(erasure) => erasure,
-            None if ty.non_null().is_ty_param() => return Ok(value),
-            None => ty,
+        // A value read as a type parameter is checked against the erasure recorded on that
+        // parameter's declaration; a parameter that erases to `Any?` has nothing to check.
+        let ty = if ty.non_null().is_ty_param() {
+            match self
+                .file
+                .ir
+                .declared_parameter_erasure(ty, owner.function, owner.class)
+            {
+                Some(erasure) => erasure,
+                None => return Ok(value),
+            }
+        } else {
+            ty
         };
         let Some(descriptor) = self.checked_cast_target(ty)? else {
             return Ok(value);
@@ -1172,4 +1180,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         self.runtime_call(symbol, &[any()], any(), &[value])
     }
+}
+
+/// The declarations whose type parameters a value read through a property reference may be typed
+/// by: the setter or accessor function, and the class that declares the property.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ErasureOwner {
+    pub(super) function: Option<u32>,
+    pub(super) class: Option<krusty::types::TypeName>,
 }

@@ -1158,7 +1158,19 @@ impl<'a> Body<'a> {
 
     /// Emit `id`, leaving its value on the stack when it has one.
     fn expression(&mut self, id: u32) -> Result<(), Unsupported> {
-        let node = self.ir.expr(id).clone();
+        // `as R` for a type parameter `R`: the checker recorded the erasure the cast tests, so the
+        // cast is the one a written cast to that erasure is and takes the same arms (a class, an
+        // interface or an array is tested; a primitive and a function type go through their own
+        // checked casts; a library class reads as a written cast to it does).
+        let node = match self.ir.expr(id).clone() {
+            IrExpr::TypeOp {
+                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
+                arg,
+                erased: Some(erased),
+                ..
+            } => IrExpr::type_op(op, arg, erased),
+            node => node,
+        };
         if let Some(result) = self.class_is_instance_expression(id, &node) {
             return result;
         }
@@ -1721,15 +1733,6 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
                 self.intrinsic(*operation, dispatch_receiver, &args)?
-            }
-            // `as R` for a type parameter `R`: the checker recorded the erasure the cast tests.
-            IrExpr::TypeOp {
-                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
-                arg,
-                erased: Some(erased),
-                ..
-            } if self.is_testable_cast_target(erased)? => {
-                self.cast(arg, erased, op == IrTypeOp::CastNonNull)?
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
