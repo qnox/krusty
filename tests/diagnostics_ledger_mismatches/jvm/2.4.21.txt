@@ -4715,7 +4715,6 @@ compiler/testData/diagnostics/tests/regressions/kt701.kt
 compiler/testData/diagnostics/tests/regressions/kt716.kt
 compiler/testData/diagnostics/tests/regressions/kt7585/base.kt
 compiler/testData/diagnostics/tests/regressions/kt7585/java.kt
-compiler/testData/diagnostics/tests/regressions/kt7585/twoparents.kt
 compiler/testData/diagnostics/tests/regressions/kt7804.kt
 compiler/testData/diagnostics/tests/regressions/kt847.kt
 compiler/testData/diagnostics/tests/regressions/kt9384.kt
