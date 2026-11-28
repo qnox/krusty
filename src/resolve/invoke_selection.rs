@@ -1086,8 +1086,9 @@ impl Checker<'_> {
             ) else {
                 continue;
             };
-            if !type_args.is_empty()
-                && overload.semantic_signature().formals.len() != type_args.len()
+            if !overload
+                .semantic_signature()
+                .admits_explicit_type_arguments(type_args.len())
             {
                 continue;
             }

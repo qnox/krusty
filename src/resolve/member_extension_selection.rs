@@ -168,8 +168,8 @@ pub(super) fn mapped_rejected_candidate(
     }
     let candidate = shape.diagnostic_candidate.clone();
     let signature = candidate.semantic_signature();
-    let type_arity_matches = call.explicit_type_args.is_empty()
-        || signature.formals.len() == call.explicit_type_args.len();
+    let type_arity_matches =
+        signature.admits_explicit_type_arguments(call.explicit_type_args.len());
     let visible = match contextual_call_shape_with(
         probes.explicit_context_arguments,
         probes.select_context_arguments,

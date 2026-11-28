@@ -177,7 +177,8 @@ impl SymbolResolver<'_> {
             })
             // Explicit type arguments apply only to a declaration with that many type parameters.
             .filter(|(o, ..)| {
-                type_args.is_empty() || o.semantic_signature().formals.len() == type_args.len()
+                o.semantic_signature()
+                    .admits_explicit_type_arguments(type_args.len())
             })
             .filter(|(o, args, _)| top_level_exact_parameters_admit(o, args, type_args))
             .filter_map(|(o, args, call)| {

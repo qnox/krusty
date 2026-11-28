@@ -5670,8 +5670,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let signature = candidate.semantic_signature();
-            if !generics.type_args.is_empty() && signature.formals.len() != generics.type_args.len()
-            {
+            if !signature.admits_explicit_type_arguments(generics.type_args.len()) {
                 continue;
             }
             let Some(indices) = call_argument_parameter_indices(
@@ -28106,8 +28105,9 @@ impl<'a> Checker<'a> {
         let mut failures = Vec::new();
         for candidate in overloads.iter().filter(|candidate| {
             self.source_callable_visible(candidate)
-                && (type_args.is_empty()
-                    || candidate.semantic_signature().formals.len() == type_args.len())
+                && candidate
+                    .semantic_signature()
+                    .admits_explicit_type_arguments(type_args.len())
         }) {
             let signature = candidate.semantic_signature();
             let Some(shape) = self.contextual_call_shape(
