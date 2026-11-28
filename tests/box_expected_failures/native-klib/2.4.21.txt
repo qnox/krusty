@@ -390,7 +390,6 @@ objects/companionObjectAccess/multipleCompanionsWithAccessors/fromInitBlock.kt
 objects/companionObjectAccess/multipleCompanionsWithAccessors/fromInitBlockOfNestedClass.kt
 operatorConventions/kt20387.kt
 operatorConventions/kt44647.kt
-operatorConventions/plusAssignWithComplexRHS.kt
 package/packageLocalClassNotImportedWithDefaultImport.kt
 primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt3517.kt
