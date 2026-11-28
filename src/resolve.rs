@@ -19234,7 +19234,7 @@ fun box(): String {
             fun extension(): Int = \"\".mixExt(b = 2, 1)";
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(FakeMemberPlatform));
         let mixing = "mixing named and positional arguments is not allowed unless the order of the arguments matches the order of the parameters.";
-        let missing = "no value passed for parameter 'a'.";
+        let missing = "No value passed for parameter 'a'.";
         // kotlinc reports in source order: the missing argument anchors on the callee, so it
         // precedes the mixing error at the positional `1`.
         let expected = ["knownPair", "known", "mixExt"]
@@ -21997,7 +21997,7 @@ fun use() {
         ok("fun a(x: Int): Int = x\nfun b(): Int = a(1)");
         err_contains(
             "fun a(x: Int): Int = x\nfun b(): Int = a()",
-            "no value passed for parameter 'x'.",
+            "No value passed for parameter 'x'.",
         );
         err_contains(
             "fun a(x: Int): Int = x\nfun b(): Int = a(\"s\")",
@@ -22013,7 +22013,7 @@ fun use() {
 
         assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
         let diagnostic = &diagnostics.diags[0];
-        assert_eq!(diagnostic.msg, "no value passed for parameter 'right'.");
+        assert_eq!(diagnostic.msg, "No value passed for parameter 'right'.");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
             "pair"
@@ -22033,7 +22033,7 @@ fun use() {
 
         assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
         let diagnostic = &diagnostics.diags[0];
-        assert_eq!(diagnostic.msg, "no value passed for parameter 'right'.");
+        assert_eq!(diagnostic.msg, "No value passed for parameter 'right'.");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
             "namedPair"
@@ -22291,7 +22291,7 @@ fun use() {
         );
         err_contains(
             "class Point(val x: Int)\nfun f(): Point = Point()",
-            "no value passed for parameter 'x'.",
+            "No value passed for parameter 'x'.",
         );
         err_contains(
             "fun f(p: TextOnly): Int = 0",
@@ -29202,7 +29202,7 @@ impl<'a> Checker<'a> {
         // in the order mapping found them.
         let reported_from = self.diags.diags.len();
         for error in failure.errors {
-            let message = error.to_string();
+            let finding = error.finding();
             let compiler_span = match &error {
                 CallArgMappingError::NoParameterNamed { argument, .. }
                 | CallArgMappingError::AlreadyPassed { argument } => self
@@ -29220,10 +29220,10 @@ impl<'a> Checker<'a> {
                 self.diags.error_with_editor_span(
                     compiler_span,
                     self.call_callee_name_span(call),
-                    message,
+                    finding,
                 );
             } else {
-                self.diags.error(compiler_span, message);
+                self.diags.report_finding(compiler_span, finding);
             }
         }
         self.diags.sort_source_order_from(reported_from);
@@ -36919,7 +36919,7 @@ impl<'a> Checker<'a> {
                 self.diags.error_with_editor_span(
                     span,
                     editor_span,
-                    format!("no value passed for parameter '{parameter}'."),
+                    crate::diagnostic_wording::no_value_for_parameter(parameter),
                 );
                 return;
             }

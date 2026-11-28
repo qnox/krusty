@@ -552,6 +552,26 @@ class D { fun m(a: Int): Int = 1; fun m(a: Int) {}; fun m(a: Int): String = \"\"
             ],
             errors: 5,
         },
+        // A parameter without a default that the call leaves unpassed: source, constructor,
+        // annotation and library callees all report it at the callee's name.
+        Case {
+            file: "Missing.kt",
+            source: "\
+fun two(a: Int, b: Int) = a + b
+class P(val x: Int, val y: Int)
+annotation class Tag(val value: String)
+@Tag fun tagged() {}
+fun use() { two(1); P(y = 2); listOf(1).subList(0) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Missing.kt:4:2: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'value'.",
+                "Missing.kt:5:13: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'b'.",
+                "Missing.kt:5:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'x'.",
+                "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
+            ],
+            errors: 4,
+        },
         Case {
             file: "Forbidden.kt",
             source: "\

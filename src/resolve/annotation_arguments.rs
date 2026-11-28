@@ -104,7 +104,7 @@ impl Checker<'_> {
             let span = argument
                 .and_then(|index| arguments.get(index).copied())
                 .map_or(application_span, |argument| self.span(argument));
-            self.diags.error(span, error.to_string());
+            self.diags.report_finding(span, error.finding());
         }
     }
 
