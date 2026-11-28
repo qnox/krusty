@@ -11540,7 +11540,7 @@ impl<'a> Checker<'a> {
                             };
                             // A written function classifier (`Function1<Any?, *>`) is the same
                             // function shape as its `(Any?) -> Any?` spelling.
-                            self.declared_function_semantic_type(parameter)
+                            self.lambda_parameter_shape(scope, parameter)
                         });
                         if let (Some(TyKind::Fun(expected_function)), true) = (
                             lambda_parameter.map(|ty| ty.non_null().kind()),
