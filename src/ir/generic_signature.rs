@@ -66,34 +66,57 @@ impl IrGenericSig {
     }
 }
 
-/// kotlinc's erasure of a type parameter declared with `bounds` (`eraseTypeParameters` over the
-/// parameter's erased upper bound): the class of the first bound with every argument a star
-/// projection, so `T : Comparable<T>` erases to `Comparable<*>` without visiting its own use. A
-/// bound that is a type parameter erases as that parameter does. Without a bound it is `Any?`.
-/// `None` for a bound with no class erasure here: a function type.
-pub fn erased_upper_bound(bounds: &[(Ty, bool)]) -> Option<Ty> {
-    let first = bounds
-        .first()
-        .map_or(Ty::nullable(Ty::obj("kotlin/Any")), |(bound, _)| *bound);
-    erase_bound(first)
+/// The position of the bound a type parameter erases through (kotlinc's `erasedUpperBound`): the
+/// first written class bound, otherwise the first written bound. `None` for a parameter with no
+/// written bound.
+pub fn primary_bound(bounds: &[(Ty, bool)]) -> Option<usize> {
+    bounds
+        .iter()
+        .position(|(bound, is_interface)| !*is_interface && !bound.non_null().is_ty_param())
+        .or_else(|| (!bounds.is_empty()).then_some(0))
 }
 
-fn erase_bound(bound: Ty) -> Option<Ty> {
+/// kotlinc's erasure of a type parameter declared with `bounds` (`eraseTypeParameters` over the
+/// parameter's erased upper bound): its primary bound ([`primary_bound`]) erased by
+/// [`erased_occurrence`], or `Any?` without a bound.
+pub fn erased_upper_bound(bounds: &[(Ty, bool)]) -> Option<Ty> {
+    match primary_bound(bounds) {
+        Some(index) => erased_occurrence(bounds[index].0),
+        None => Some(Ty::nullable(Ty::obj("kotlin/Any"))),
+    }
+}
+
+/// The class type `ty` erases to: a class with every argument a star projection, so a bound
+/// naming its own parameter (`Comparable<T>`) erases to `Comparable<*>` without visiting the use.
+/// A type-parameter occurrence erases as the primary bound it carries does. The result is nullable
+/// when a nullable type lies on that chain, unless a definitely-non-null one does. `None` for a
+/// type with no class erasure (a function type), or a chain that returns to a parameter.
+pub fn erased_occurrence(ty: Ty) -> Option<Ty> {
     let mut nullable = false;
-    let mut current = bound;
-    // A bound naming a type parameter is followed to that parameter's own bound; Kotlin forbids a
-    // cycle of such bounds, and the walk stops after a bounded number of steps all the same.
-    for _ in 0..64 {
+    let mut definitely_non_null = false;
+    let mut visited = Vec::new();
+    let mut current = ty;
+    loop {
         match current.kind() {
             TyKind::Nullable(inner) => {
                 nullable = true;
                 current = inner;
             }
-            TyKind::TyParam(_, bound) => current = bound,
+            TyKind::DefinitelyNotNull(inner) => {
+                definitely_non_null = true;
+                current = inner;
+            }
+            TyKind::TyParam(name, bound) => {
+                if visited.contains(&name) {
+                    return None;
+                }
+                visited.push(name);
+                current = bound;
+            }
             TyKind::Obj(class, args) => {
                 let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
                 let erased = Ty::obj_args_name(class, &vec![star; args.len()]);
-                return Some(if nullable {
+                return Some(if nullable && !definitely_non_null {
                     Ty::nullable(erased)
                 } else {
                     erased
@@ -102,7 +125,6 @@ fn erase_bound(bound: Ty) -> Option<Ty> {
             _ => return None,
         }
     }
-    None
 }
 
 #[cfg(test)]
@@ -129,6 +151,14 @@ mod tests {
             Some(Ty::nullable(Ty::obj("kotlin/CharSequence")))
         );
         assert_eq!(erased_upper_bound(&[]), Some(any()));
+        // `where T : Marker, T : Base` erases to the class bound, whichever is written first.
+        let marker = (Ty::obj("lib/Marker"), true);
+        let base = (Ty::obj("lib/Base"), false);
+        assert_eq!(
+            erased_upper_bound(&[marker, base]),
+            Some(Ty::obj("lib/Base"))
+        );
+        assert_eq!(erased_upper_bound(&[marker]), Some(Ty::obj("lib/Marker")));
         assert_eq!(
             erased_upper_bound(&[(Ty::fun(Vec::new(), Ty::obj("kotlin/Unit")), true)]),
             None

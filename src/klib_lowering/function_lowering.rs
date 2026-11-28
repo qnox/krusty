@@ -224,6 +224,7 @@ pub(super) fn function_header(
 pub(super) fn prepared_inline_header(
     selected: KlibBodyCallable<'_>,
     formals: &[Ty],
+    classifiers: &dyn crate::symbol_source::SymbolSource,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
@@ -297,14 +298,21 @@ pub(super) fn prepared_inline_header(
                 "a class type parameter is selected as {formal:?}"
             )));
         };
-        let erasure = crate::types::ty_subst_keep_unbound(bound, &erasures);
+        let Some(erasure) = erased_upper_bound(classifiers, &[bound])? else {
+            return Err(mismatch(format!(
+                "a class type parameter bounded by {bound:?} has no class erasure"
+            )));
+        };
         if erasures.insert(name.as_str().to_owned(), erasure).is_some() {
             return Err(mismatch(
                 "a class repeats a type parameter identity".to_owned(),
             ));
         }
     }
-    for (parameter, formal) in function.type_parameters.iter().zip(formals) {
+    let declared_bounds = selected
+        .generic_signature()
+        .map(|signature| &signature.formal_bounds);
+    for (index, (parameter, formal)) in function.type_parameters.iter().zip(formals).enumerate() {
         let TyKind::TyParam(name, bound) = formal.kind() else {
             return Err(mismatch(format!(
                 "the type parameter `{}` is selected as {formal:?}",
@@ -319,8 +327,18 @@ pub(super) fn prepared_inline_header(
                 parameter.name
             )));
         }
-        // A bound names only earlier formals here; a later one stays and fails the comparison.
-        let erasure = crate::types::ty_subst_keep_unbound(bound, &erasures);
+        // The copy names this parameter by its erasure: the class of its first class bound, or
+        // else of its first bound, star-projected.
+        let bounds = match declared_bounds.and_then(|bounds| bounds.get(index)) {
+            Some(bounds) => bounds.as_slice(),
+            None => std::slice::from_ref(&bound),
+        };
+        let Some(erasure) = erased_upper_bound(classifiers, bounds)? else {
+            return Err(mismatch(format!(
+                "the type parameter `{}` bounded by {bound:?} has no class erasure",
+                parameter.name
+            )));
+        };
         if erasures.insert(name.as_str().to_owned(), erasure).is_some() {
             return Err(mismatch(format!(
                 "the type parameter `{}` repeats a class type parameter's identity",
@@ -493,6 +511,32 @@ pub(super) fn prepared_inline_header(
         erasures,
         erased_result,
     })
+}
+
+/// The erasure kotlinc's prepared copy gives a type parameter with the declared `bounds`, each
+/// classifier's kind read from the calling compilation's declaration records.
+fn erased_upper_bound(
+    classifiers: &dyn crate::symbol_source::SymbolSource,
+    bounds: &[Ty],
+) -> Result<Option<Ty>, KlibBodyDeclineReason> {
+    let flagged = bounds
+        .iter()
+        .map(|&bound| {
+            let is_interface = match bound.non_null().obj_parts() {
+                Some((class, _)) => classifiers
+                    .classifier(class)
+                    .ok_or_else(|| {
+                        mismatch(format!(
+                            "the type-parameter bound {bound:?} is not a selected classifier"
+                        ))
+                    })?
+                    .is_interface(),
+                None => false,
+            };
+            Ok((bound, is_interface))
+        })
+        .collect::<Result<Vec<_>, KlibBodyDeclineReason>>()?;
+    Ok(crate::ir::erased_upper_bound(&flagged))
 }
 
 /// Cross-check a header linked to an earlier support unit. That unit's selected singleton is part

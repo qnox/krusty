@@ -180,38 +180,6 @@ fn type_parameters_are_referenced_by_container_and_index() {
     assert_eq!(member_id(&signature), -5_030_133_889_946_118_250);
 }
 
-/// A prepared copy's signature names each erased type parameter by the erasure it is given, and
-/// a reified one as itself: `<T : Comparable<T>> identity(T)` with `T` erased to
-/// `Comparable<*>` signs as `identity(Comparable<*>)`.
-#[test]
-fn a_prepared_copy_signs_its_type_parameters_by_their_erasures() {
-    let comparable_bound = || {
-        vec![type_parameter(
-            0,
-            "T",
-            vec![class("kotlin/Comparable", vec![param(0, "T")])],
-        )]
-    };
-    let comparable_star = class("kotlin/Comparable", vec![KotlinType::Star]);
-    let mut identity = function("identity", None, vec![param(0, "T")], comparable_bound());
-    identity.is_inline = true;
-    let mut erased = function(
-        "identity",
-        None,
-        vec![comparable_star.clone()],
-        comparable_bound(),
-    );
-    erased.is_inline = true;
-    let lib = package(&["lib"]);
-    let sign = |function: &KotlinFunction, erasure: Option<KotlinType>| {
-        prepared_inline_signature(&lib, function, None, &[erasure])
-            .expect("an inline function has a prepared copy")
-            .expect("its erasure is signable")
-    };
-    assert_eq!(sign(&identity, Some(comparable_star)), sign(&erased, None));
-    assert_ne!(sign(&identity, None), sign(&erased, None));
-}
-
 #[test]
 fn a_star_projection_and_an_unbounded_type_parameter() {
     let kotlin_sequences = package(&["kotlin", "sequences"]);

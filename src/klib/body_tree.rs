@@ -1093,12 +1093,12 @@ impl Translation<'_, '_> {
         let Some(receiver) = receiver else {
             return Some(target);
         };
-        let TyKind::Obj(class, arguments) = self.ty(receiver).kind() else {
-            return None;
+        let class = match self.ty(receiver).kind() {
+            TyKind::Obj(class, arguments) if arguments.is_empty() => class,
+            // A type parameter's member is its bound's own: no class inherits it here.
+            TyKind::TyParam(..) => return Some(target),
+            _ => return None,
         };
-        if !arguments.is_empty() {
-            return None;
-        }
         let class = &self
             .scope
             .exports
@@ -1504,7 +1504,11 @@ pub(super) fn supported_type(ty: Ty, parameters: &[IrTypeParameter]) -> bool {
         | TyKind::OutProjection(_)
         | TyKind::StarProjection(_)
         | TyKind::RawProjection(_) => false,
-        TyKind::TyParam(..) => parameters.iter().any(|parameter| parameter.ty() == ty),
+        // A parameter is named by its identity: the bound an occurrence carries may be written
+        // to a different depth than the declaration's (`T : Comparable<T>`).
+        TyKind::TyParam(name, _) => parameters
+            .iter()
+            .any(|parameter| parameter.semantic_name == name.as_str()),
         TyKind::Fun(_) => {
             function_type_class(ty).is_some_and(|class| supported_type(class, parameters))
         }

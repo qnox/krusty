@@ -10,20 +10,11 @@
 
 use super::default_parameter_representation::primitive_wrapper;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{IrFile, IrTypeParameter};
+use krusty::ir::{primary_bound, IrFile, IrTypeParameter};
 use krusty::types::{wk, Ty, TyKind};
 
 pub(super) fn declared_primary_bound(parameter: &IrTypeParameter) -> Option<Ty> {
     primary_bound(&parameter.bounds).map(|index| parameter.bounds[index].0)
-}
-
-/// The position of the bound a type parameter erases through: the first written class bound,
-/// otherwise the first written bound. `None` for a parameter with no written bound.
-pub(super) fn primary_bound(bounds: &[(Ty, bool)]) -> Option<usize> {
-    bounds
-        .iter()
-        .position(|(bound, is_interface)| !*is_interface && !bound.non_null().is_ty_param())
-        .or_else(|| (!bounds.is_empty()).then_some(0))
 }
 
 fn parameter_named<'a>(

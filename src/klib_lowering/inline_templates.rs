@@ -208,7 +208,13 @@ fn lower(
         })
         .transpose()?
         .unwrap_or_default();
-    let header = prepared_inline_header(callable, declaration.formals, arena, function)?;
+    let header = prepared_inline_header(
+        callable,
+        declaration.formals,
+        calls.callees.source,
+        arena,
+        function,
+    )?;
     let modes = expansion_modes(
         header.params(),
         header.extension_receiver_index(),

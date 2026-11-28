@@ -256,7 +256,7 @@ fn prepared_class(
         name: class_name(class)?,
         flags: crate::metadata::declaration_flags::class_flags(ir, class),
         self_type,
-        supertypes: supertypes(class)?,
+        supertypes: supertypes(ir, class),
         members,
     })
 }
@@ -389,16 +389,21 @@ fn class_name(class: &IrClass) -> Option<String> {
     }
 }
 
-/// The supertypes Kotlin records: the ones the class names, or `kotlin.Any` when it names none.
-/// `None` when it names both a superclass and an interface, whose source order common IR keeps
-/// only in its supertype list.
-fn supertypes(class: &IrClass) -> Option<Vec<Ty>> {
-    let superclass = !class.superclass.matches("kotlin/Any");
-    match (superclass, class.interfaces.is_empty()) {
-        (_, true) => Some(vec![Ty::obj_name(class.superclass)]),
-        (false, false) => Some(class.interfaces.iter().map(Ty::obj_name).collect()),
-        (true, false) => None,
+/// The supertypes Kotlin records, in source order: the interfaces the class names with its
+/// superclass where the source wrote it, or `kotlin.Any` when it names none.
+fn supertypes(ir: &IrFile, class: &IrClass) -> Vec<Ty> {
+    let mut supertypes: Vec<Ty> = class.interfaces.iter().map(Ty::obj_name).collect();
+    if !class.superclass.matches("kotlin/Any") || supertypes.is_empty() {
+        let position = ir
+            .class_superclass_positions
+            .get(&class.fq_name_id())
+            .map_or(0, |position| *position as usize);
+        supertypes.insert(
+            position.min(supertypes.len()),
+            Ty::obj_name(class.superclass),
+        );
     }
+    supertypes
 }
 
 /// The superclass constructor a constructor of `class` delegates to.

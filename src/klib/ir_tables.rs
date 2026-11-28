@@ -57,10 +57,10 @@ impl IrTables {
             TyKind::Obj(classifier, arguments) => {
                 (self.class_symbol(classifier), arguments.as_slice())
             }
-            TyKind::TyParam(..) => {
+            TyKind::TyParam(name, _) => {
                 let (_, symbol) = parameters
                     .iter()
-                    .find(|(parameter, _)| *parameter == inner)
+                    .find(|(parameter, _)| parameter.ty_param_name() == Some(name.as_str()))
                     .expect("supported type parameter is declared by the function");
                 (*symbol, &[][..])
             }

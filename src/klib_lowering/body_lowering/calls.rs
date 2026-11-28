@@ -1889,11 +1889,11 @@ fn binary_operands(access: &KlibIrMemberAccess, ty: Ty) -> Lowered<(KlibIrExprId
 
 /// The type an argument for the parameter `declared` is checked against, where `parameter` is
 /// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
-/// class type parameter the receiver reads through an `in` projection (`E` on a
-/// `MutableCollection<in T>`) has a captured type. kotlinc approximates every occurrence of that
-/// captured type in the parameter to the type parameter's bound when it places the argument's
-/// implicit casts: at the top (`add(element: E)` takes an `Any?`) and inside the parameter type
-/// (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
+/// class type parameter the receiver reads through an `in` or a star projection (`E` on a
+/// `MutableCollection<in T>`, `T` on a `Comparable<*>`) has a captured type. kotlinc approximates
+/// every occurrence of that captured type in the parameter to the type parameter's bound when it
+/// places the argument's implicit casts: at the top (`add(element: E)` takes an `Any?`) and
+/// inside the parameter type (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
 fn argument_expectation(
     declared: Ty,
     parameter: Ty,
@@ -1901,7 +1901,12 @@ fn argument_expectation(
 ) -> Ty {
     let approximations = bindings
         .iter()
-        .filter(|(_, binding)| matches!(binding.kind(), crate::types::TyKind::InProjection(_)))
+        .filter(|(_, binding)| {
+            matches!(
+                binding.kind(),
+                crate::types::TyKind::InProjection(_) | crate::types::TyKind::StarProjection(_)
+            )
+        })
         .filter_map(|(name, _)| {
             let bound = declared.type_parameter_occurrence_bound(name)?;
             Some((name.clone(), bound.substitute_erased(bindings)))

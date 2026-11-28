@@ -65,6 +65,7 @@ impl<'s> super::Linker<'_, 's> {
                             prepared_inline_header(
                                 selected,
                                 selected.type_parameters(),
+                                self.sources.declarations,
                                 arena,
                                 copy,
                             )?;
@@ -80,8 +81,13 @@ impl<'s> super::Linker<'_, 's> {
                 let selected = selected.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
                     "a call of a suspend inline function without a selected declaration",
                 ))?;
-                let header =
-                    prepared_inline_header(selected, selected.type_parameters(), arena, copy)?;
+                let header = prepared_inline_header(
+                    selected,
+                    selected.type_parameters(),
+                    self.sources.declarations,
+                    arena,
+                    copy,
+                )?;
                 self.declare_with_header(ir, identity, Some(selected), arena, copy, header)
             }
             (None, None) => self.declare_callee(ir, identity, selected, arena, declaration),

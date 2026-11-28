@@ -18,7 +18,7 @@ use crate::metadata::class_declarations::{ClassTailOptions, FunctionOrigin, Prop
 use crate::metadata::declaration_records;
 use crate::metadata::id_signature::{
     constructor_signature, package_function_signature, package_property_accessor_signature,
-    prepared_inline_signature, MetadataAccessor, MetadataClass, MetadataContainer,
+    MetadataAccessor, MetadataClass, MetadataContainer,
 };
 use crate::metadata::klib_fragment::{
     package_fragment_with_classifier_applications, KlibClass, KlibFileMembers,
@@ -516,18 +516,14 @@ fn package_exports(
             }
         };
         declarations.record(source.function, signature.clone(), None);
-        let erasures = declaration
-            .is_inline
-            .then(|| {
-                super::prepared_inline::signature_erasures(
-                    ir,
-                    source.function,
-                    declaration.formals.len(),
-                )
-            })
-            .flatten();
-        if let Some(erasures) = erasures {
-            match prepared_inline_signature(&package, declaration, None, &erasures) {
+        if declaration.is_inline {
+            match super::prepared_inline::prepared_signature(
+                ir,
+                &package,
+                source.function,
+                None,
+                declaration.vararg,
+            ) {
                 Some(Ok(prepared)) => declarations.record_prepared(source.function, prepared),
                 Some(Err(error)) => {
                     diags.error(
@@ -841,21 +837,15 @@ fn record_class_function_exports(
             // root; do not publish a raw receiver that would erase that declaration contract.
             if source.type_params.is_empty() && source.captured_type_params.is_empty() {
                 declarations.record(function, signature.clone(), receiver);
-                let erasures = declaration
-                    .is_inline
-                    .then(|| {
-                        super::prepared_inline::signature_erasures(
-                            ir,
-                            function,
-                            declaration.formals.len(),
-                        )
-                    })
-                    .flatten();
-                if let Some(erasures) = erasures {
-                    let dispatch = (!declaration.is_static).then_some(name.as_str());
-                    if let Some(prepared) =
-                        prepared_inline_signature(package, declaration, dispatch, &erasures)
-                    {
+                if declaration.is_inline && !declaration.is_static {
+                    let dispatch = crate::types::Ty::obj_name(source.fq_name_id());
+                    if let Some(prepared) = super::prepared_inline::prepared_signature(
+                        ir,
+                        package,
+                        function,
+                        Some(dispatch),
+                        declaration.vararg,
+                    ) {
                         let prepared = prepared
                             .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
                         declarations.record_prepared(function, prepared);
