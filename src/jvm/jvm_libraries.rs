@@ -1617,9 +1617,8 @@ impl JvmLibraries {
                 }
                 let value_arity = member.params.len();
                 if member.suspend() {
-                    // The EMIT descriptor is the LOGICAL (continuation-stripped) form — the coroutine pass
-                    // re-threads the CPS `Continuation` at the call. `physical_params` retains the classfile
-                    // shape while `params` is the normalized source-semantic shape used by resolution.
+                    // The coroutine pass adds the JVM continuation to the logical descriptor.
+                    // `physical_params` retains the classfile shape, while `params` is semantic.
                     member.descriptor =
                         parameter_plans::logical_suspend_descriptor(&member.descriptor);
                     if let Some(holder) = member.nonvirtual_realization.as_deref_mut() {
@@ -1641,8 +1640,13 @@ impl JvmLibraries {
                         },
                     );
                 }
-                if !has_kotlin_metadata && declaration.is_none() {
-                    declared_parameter_names::publish(&mut member, m, constructor_enclosing_prefix);
+                if uses_java_type_semantics {
+                    self.publish_java_parameter_names(
+                        ci.this_class,
+                        &mut member,
+                        m,
+                        constructor_enclosing_prefix,
+                    );
                 }
                 if let Some(java_nullable) = platform_nullable_params {
                     member.call_sig.platform_nullable_params = java_nullable.into();

@@ -8,6 +8,7 @@
 use super::{
     Classpath, ExternalCallableKind, ExternalCallableRealization, ExternalPropertyRealization,
 };
+use crate::fx_hash::HashMap;
 use crate::libraries::LibraryCallable;
 use crate::types::{SemanticCallableOwner, Ty, TypeName};
 
@@ -29,7 +30,59 @@ pub(super) struct ExternalCallableKey {
     declaration_owner: Option<SemanticCallableOwner>,
 }
 
+pub(super) type DeclaredJavaMemberNames = HashMap<TypeName, Vec<JavaMemberParameterNames>>;
+
+pub(super) struct JavaMemberParameterNames {
+    method: String,
+    descriptor: String,
+    names: Vec<String>,
+}
+
 impl Classpath {
+    /// Record provider-normalized names for one exact JVM method.
+    pub(in crate::jvm) fn publish_java_member_parameter_names(
+        &self,
+        owner: TypeName,
+        method: &str,
+        descriptor: &str,
+        names: &[String],
+    ) {
+        let mut declarations = self.declared_java_member_names.borrow_mut();
+        let members = declarations.entry(owner).or_default();
+        if let Some(previous) = members
+            .iter()
+            .find(|member| member.method == method && member.descriptor == descriptor)
+        {
+            assert_eq!(
+                previous.names.as_slice(),
+                names,
+                "one method has one declaration"
+            );
+            return;
+        }
+        members.push(JavaMemberParameterNames {
+            method: method.to_owned(),
+            descriptor: descriptor.to_owned(),
+            names: names.to_vec(),
+        });
+    }
+
+    /// Parameter names previously published for a selected physical declaration. Reading this
+    /// record never loads or normalizes a declaration.
+    pub fn java_member_parameter_names(
+        &self,
+        owner: TypeName,
+        method: &str,
+        descriptor: &str,
+    ) -> Option<Vec<String>> {
+        self.declared_java_member_names
+            .borrow()
+            .get(&owner)?
+            .iter()
+            .find(|member| member.method == method && member.descriptor == descriptor)
+            .map(|member| member.names.clone())
+    }
+
     /// Intern one provider-normalized callable and return the stable identity passed through FIR.
     /// The key joins the exact physical realization with the semantic declaration owner; neither
     /// component is a source lookup key. One JVM method can realize distinct Kotlin declarations.
@@ -148,6 +201,9 @@ impl Classpath {
         self.external_callable_ids
             .borrow_mut()
             .retain(|key, _| !owners.contains(&key.owner));
+        self.declared_java_member_names
+            .borrow_mut()
+            .retain(|owner, _| !owners.contains(owner));
     }
 
     pub fn external_property(
