@@ -1725,11 +1725,8 @@ impl<'a> Body<'a> {
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
                 arg,
-                type_operand, .. } if type_operand.non_null().is_array()
-                || self.class_structure(type_operand)?.is_some()
-                || self.interface_of_type(type_operand).is_some()
-                || self.library_interface_of_type(type_operand).is_some() =>
-            {
+                type_operand, ..
+            } if self.is_classifier_cast(type_operand) => {
                 self.cast(arg, type_operand, op == IrTypeOp::CastNonNull)?
             }
             // `as Int` and `as Int?` on a reference check it against the primitive's box.

@@ -190,10 +190,10 @@ pub fn link_constructor_reads<V: Clone>(
     reads
 }
 
-/// The link of each type test against another file's class that `ir` emits: an `is` or `!is`
-/// whose class `ir` does not declare and `module` certifies a file declares. One `module` does
-/// not certify has no link, and the target declines it. A class literal names its class, and so
-/// does a call of `KClass.isInstance` on one, whose receiver is that literal.
+/// The link of each type test against another file's class that `ir` emits: an `is`, `!is`,
+/// `as?` or checked `as` whose class `ir` does not declare and `module` certifies a file declares.
+/// One `module` does not certify has no link, and the target declines it. A class literal names
+/// its class, and so does a call of `KClass.isInstance` on one, whose receiver is that literal.
 pub fn link_type_test_reads<V: Clone>(
     ir: &IrFile,
     module: &BackendModuleFacts,
@@ -207,7 +207,12 @@ pub fn link_type_test_reads<V: Clone>(
     {
         let tested = match ir.expr(expression) {
             IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::InstanceOf | crate::ir::IrTypeOp::NotInstanceOf,
+                op:
+                    crate::ir::IrTypeOp::InstanceOf
+                    | crate::ir::IrTypeOp::NotInstanceOf
+                    | crate::ir::IrTypeOp::SafeCast
+                    | crate::ir::IrTypeOp::Cast
+                    | crate::ir::IrTypeOp::CastNonNull,
                 type_operand,
                 ..
             } => *type_operand,

@@ -716,7 +716,6 @@ impl BackendModuleFacts {
                 self.classifiers.get(classifier).is_some_and(|fact| {
                     fact.source
                         && !fact.is_interface()
-                        && !fact.is_enum()
                         && fact.kind != crate::libraries::TypeKind::Object
                 })
             }
