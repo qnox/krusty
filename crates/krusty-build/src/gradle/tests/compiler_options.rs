@@ -12,13 +12,20 @@ const KOTLINC_COMPILATION_FAILURE: [&str; 2] = [
 ];
 /// How kotlinc fails a compile whose API version it no longer supports on Gradle 9, where KGP
 /// reports the diagnostic as a Gradle problem that fails the work. Older Gradle fails it
-/// generically, as [`KOTLINC_COMPILATION_FAILURE`].
-const KOTLINC_UNSUPPORTED_API_VERSION_PROBLEM: [&str; 4] = [
-    "A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
-    " > Kotlin compiler: UNSUPPORTED_LANGUAGE_VERSION",
-    "     Kotlin compiler error",
-    "       API version 1.9 is no longer supported; use version 2.0 or greater instead.",
-];
+/// generically, as [`KOTLINC_COMPILATION_FAILURE`]. kotlinc names the oldest level `kgp` still
+/// supports.
+fn kotlinc_unsupported_api_version_problem(kgp: &str) -> Vec<String> {
+    let release = krusty::kotlin_version::KotlinVersion::parse(kgp).expect("a KGP release");
+    let oldest = krusty::language_version::LanguageVersion::supported_for(release)
+        .first()
+        .expect("the release supports an API version");
+    vec![
+        "A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork".to_string(),
+        " > Kotlin compiler: UNSUPPORTED_LANGUAGE_VERSION".to_string(),
+        "     Kotlin compiler error".to_string(),
+        format!("       API version 1.9 is no longer supported; use version {oldest} or greater instead."),
+    ]
+}
 
 /// Run every compiler-option scenario against the compiler-slice `fixture`, whose `compiler/util`
 /// module writes its Kotlin classes to `kotlin_classes`.
@@ -337,23 +344,27 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
             std::fs::read_to_string(refusals_record).expect("refusals record"),
             format!(
                 "krusty rejects the command line\nkrusty: error: unknown {kind} version: 1.9\n\
-                 Supported {kind} versions: 2.0 (deprecated), 2.1 (deprecated), 2.2, 2.3, 2.4, \
-                 2.5 (experimental), 2.6 (experimental)\n"
+                 Supported {kind} versions: {}\n",
+                krusty::language_version::LanguageVersion::supported_text_for(
+                    krusty::kotlin_version::KotlinVersion::parse(&fixture.kgp)
+                        .expect("a KGP release")
+                )
             ),
             "{case}: {rendered}",
         );
+        let expected_failure = if gradle_version()
+            .split('.')
+            .next()
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 9)
+        {
+            kotlinc_unsupported_api_version_problem(&fixture.kgp)
+        } else {
+            KOTLINC_COMPILATION_FAILURE.map(str::to_string).to_vec()
+        };
         assert_eq!(
             task_failure(&rendered, ":compiler:util:compileKotlin"),
-            if gradle_version()
-                .split('.')
-                .next()
-                .and_then(|major| major.parse::<u32>().ok())
-                .is_some_and(|major| major >= 9)
-            {
-                &KOTLINC_UNSUPPORTED_API_VERSION_PROBLEM[..]
-            } else {
-                &KOTLINC_COMPILATION_FAILURE[..]
-            },
+            expected_failure,
             "{case}: {rendered}",
         );
         assert!(!log.exists(), "krusty never compiles {case}");
