@@ -317,6 +317,12 @@ impl Slot {
         }
     }
 
+    /// A default body (or a bridge to one) a `fun interface` supplies to an object a lambda
+    /// becomes. Such a body is never one of `kotlin.Any`'s members, the only slots `root` decides.
+    pub(super) fn lambda_object_body(slot: class_tables::Slot) -> Self {
+        Self::realized(slot, Root::LaidOut)
+    }
+
     /// A shared table's slot as Native realizes it, where `kotlin.Any`'s members are those of the
     /// base the hierarchy's `root` extends.
     fn realized(slot: class_tables::Slot, root: Root<'_>) -> Self {
@@ -380,6 +386,10 @@ impl Slot {
     }
 }
 
+/// `kotlin.Any`'s own members, in their fixed slot order, by runtime symbol.
+pub(super) const KOTLIN_ANY_SLOTS: [&str; 3] =
+    ["kt_any_equals", "kt_any_hash_code", "kt_any_to_string"];
+
 /// Where the hierarchy of a class starts, as its `kotlin.Any` members read it.
 #[derive(Clone, Copy)]
 enum Root<'a> {
@@ -412,7 +422,7 @@ fn any_member_symbol(root: &IrClass, member: AnyMember) -> &'static str {
     }
     let defaults = match external_base(root.superclass) {
         Some(base) => base.any_slots,
-        None => ["kt_any_equals", "kt_any_hash_code", "kt_any_to_string"],
+        None => KOTLIN_ANY_SLOTS,
     };
     defaults[member.slot() as usize]
 }
