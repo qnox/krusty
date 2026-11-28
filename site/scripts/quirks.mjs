@@ -1,0 +1,147 @@
+// Reads krusty's quirk table and supported releases straight from the repository, so the
+// compatibility page is regenerated from them at every site build and has no copy to go stale:
+//   - the `quirks!` table in crates/krusty-core/src/kotlin_version/quirks.rs: each entry's doc
+//     comment, its `since`/`fixed_in` releases and whether it is a defect;
+//   - the `kotlin-versions` manifest: the supported reference releases.
+// Anything the reader does not understand fails the build instead of being left off the page.
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+// The repository root. The site is built from site/ (`npm run build`), and Astro bundles this
+// module before running it, so the root comes from the working directory, not from this file.
+const root = resolve(process.cwd(), "..");
+export const QUIRKS_RS = "crates/krusty-core/src/kotlin_version/quirks.rs";
+export const VERSIONS = "kotlin-versions";
+
+/** `None` → null; `Some(KotlinVersion::V2_5_0)` / `Some(KotlinVersion::new(2, 5, 0))` → "2.5.0". */
+function release(expr, where) {
+  const text = expr.trim();
+  if (text === "None") return null;
+  let m = text.match(/^Some\(\s*KotlinVersion::V(\d+)_(\d+)_(\d+)\s*\)$/);
+  if (!m) m = text.match(/^Some\(\s*KotlinVersion::new\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)\s*\)$/);
+  if (!m) throw new Error(`${where}: cannot read the release \`${text}\``);
+  return `${m[1]}.${m[2]}.${m[3]}`;
+}
+
+/**
+ * What a quirk is: "output" (an output detail, always reproduced), "defect" (kotlinc compiles the
+ * program wrongly) or "divergence" (a Native/Wasm behaviour that differs from the JVM's). The table
+ * says it as `defect: bool` or as `kind: Kind::Name`.
+ */
+const KINDS = { output: "output", outputdetail: "output", detail: "output", defect: "defect", divergence: "divergence", platformdivergence: "divergence" };
+function quirkKind(name, defect, kind) {
+  if (kind !== undefined) {
+    const k = KINDS[kind.split("::").pop().toLowerCase()];
+    if (!k) throw new Error(`${QUIRKS_RS}: ${name}: unknown kind \`${kind}\``);
+    return k;
+  }
+  if (defect === "true") return "defect";
+  if (defect === "false") return "output";
+  throw new Error(`${QUIRKS_RS}: ${name} has neither \`kind\` nor \`defect: true|false\``);
+}
+
+/** Splits `a: x, b: Some(y(1, 2)), c: true` at top-level commas. */
+function fields(body, where) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (c === "," && depth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(body.slice(start));
+  const out = {};
+  for (const part of parts.map((p) => p.trim()).filter(Boolean)) {
+    const m = part.match(/^(\w+)\s*:\s*([\s\S]+)$/);
+    if (!m) throw new Error(`${where}: cannot read the field \`${part}\``);
+    out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+
+/** The entries of the `quirks! { … }` invocation, in declaration order. */
+export function parseQuirks(source) {
+  const start = source.search(/^quirks!\s*\{/m);
+  if (start === -1) throw new Error(`${QUIRKS_RS}: no \`quirks! {\` table`);
+  const lines = source.slice(source.indexOf("{", start) + 1).split("\n");
+  const quirks = [];
+  let doc = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line === "}") break;
+    if (line === "") continue;
+    if (line.startsWith("///")) {
+      doc.push(line.replace(/^\/\/\/ ?/, ""));
+      continue;
+    }
+    const head = line.match(/^([A-Z]\w*)\s*\{(.*)$/);
+    if (!head) throw new Error(`${QUIRKS_RS}: cannot read the table line \`${line}\``);
+    const name = head[1];
+    let body = head[2];
+    while (!body.includes("}")) {
+      i++;
+      if (i >= lines.length) throw new Error(`${QUIRKS_RS}: ${name} is not closed`);
+      body += " " + lines[i].trim();
+    }
+    const f = fields(body.slice(0, body.lastIndexOf("}")), name);
+    for (const key of ["since", "fixed_in"]) {
+      if (!(key in f)) throw new Error(`${QUIRKS_RS}: ${name} has no \`${key}\``);
+    }
+    if (doc.length === 0) throw new Error(`${QUIRKS_RS}: ${name} has no doc comment`);
+    const text = doc.join(" ").replace(/\s+/g, " ").trim();
+    const { since, fixed_in, defect, kind, ...rest } = f;
+    quirks.push({
+      name,
+      doc: text,
+      issues: [...new Set(text.match(/\bKT-\d+\b/g) ?? [])],
+      since: release(since, `${name}.since`),
+      fixedIn: release(fixed_in, `${name}.fixed_in`),
+      kind: quirkKind(name, defect, kind),
+      // Fields the table may gain later; shown as written.
+      extra: rest,
+    });
+    doc = [];
+  }
+  if (quirks.length === 0) throw new Error(`${QUIRKS_RS}: the table is empty`);
+  return quirks;
+}
+
+/** The supported reference releases of the `kotlin-versions` manifest, oldest first. */
+export function parseVersions(source) {
+  const versions = source
+    .split("\n")
+    .map((l) => l.replace(/#.*/, "").trim())
+    .filter(Boolean)
+    .map((l) => l.split(/\s+/)[0]);
+  if (versions.length === 0) throw new Error(`${VERSIONS}: no release`);
+  return versions.sort(compare);
+}
+
+const parts = (v) => v.split(/[.-]/).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
+export function compare(a, b) {
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+
+/** Whether `release` has `quirk`, by the table's rule: since ≤ release < fixed_in. */
+export function affects(quirk, release) {
+  return (quirk.since === null || compare(release, quirk.since) >= 0) && (quirk.fixedIn === null || compare(release, quirk.fixedIn) < 0);
+}
+
+/** The page's data: every quirk, and for each supported release (newest first) the quirks it has. */
+export function collectQuirks(quirksSource, versionsSource) {
+  const quirks = parseQuirks(quirksSource);
+  const supported = parseVersions(versionsSource);
+  const byRelease = supported.map((version) => ({ version, quirks: quirks.filter((q) => affects(q, version)) })).reverse();
+  return { quirks, supported, byRelease };
+}
+
+export function readQuirks() {
+  return collectQuirks(readFileSync(join(root, QUIRKS_RS), "utf8"), readFileSync(join(root, VERSIONS), "utf8"));
+}
