@@ -2,6 +2,48 @@
 
 use super::{PrimitiveBinaryIntrinsic, PrimitiveUnaryIntrinsic};
 
+/// The exceptional outcome of a checked integral division or remainder with a zero divisor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZeroDivisorCheck(());
+
+impl ZeroDivisorCheck {
+    pub(crate) fn for_primitive(
+        operation: PrimitiveBinaryIntrinsic,
+        result: crate::types::Ty,
+    ) -> Option<Self> {
+        match operation {
+            PrimitiveBinaryIntrinsic::Divide | PrimitiveBinaryIntrinsic::Remainder => {
+                Self::for_integral_result(result)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn for_integral_result(result: crate::types::Ty) -> Option<Self> {
+        use crate::types::Ty;
+        matches!(
+            result,
+            Ty::Byte
+                | Ty::Short
+                | Ty::Int
+                | Ty::Long
+                | Ty::UByte
+                | Ty::UShort
+                | Ty::UInt
+                | Ty::ULong
+        )
+        .then_some(Self(()))
+    }
+
+    pub fn exception(self) -> crate::libraries::RuntimeExceptionKind {
+        crate::libraries::RuntimeExceptionKind::Arithmetic
+    }
+
+    pub fn message(self) -> &'static str {
+        "/ by zero"
+    }
+}
+
 /// The exact library helper used to construct or inspect a failed `Result`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultFailureIntrinsic {
@@ -219,7 +261,7 @@ pub enum CompilerIntrinsic {
     /// `Double.rem`, and their mixed-operand overloads). Kotlin publishes these as semantic members,
     /// but the JVM has no corresponding virtual method; checked FIR turns the provider fact into its
     /// source-level binary operation after overload selection has fixed the declaration.
-    PrimitiveBinary(PrimitiveBinaryIntrinsic),
+    PrimitiveBinary(PrimitiveBinaryIntrinsic, Option<ZeroDivisorCheck>),
     /// Exact builtin scalar `compareTo` declaration. Its selected receiver and parameter determine
     /// the common comparison carrier; checked FIR publishes that carrier so backends implement the
     /// declaration without inventing a virtual wrapper method.
@@ -398,6 +440,16 @@ impl IndicesReceiver {
             Self::Array => None,
             Self::Collection => Some(crate::types::wk::collection()),
             Self::CharSequence => Some(crate::types::wk::char_sequence()),
+        }
+    }
+}
+
+impl CompilerIntrinsic {
+    /// The zero-divisor outcome recorded when the provider authenticated this primitive operation.
+    pub fn zero_divisor_check(self) -> Option<ZeroDivisorCheck> {
+        match self {
+            Self::PrimitiveBinary(_, check) => check,
+            _ => None,
         }
     }
 }

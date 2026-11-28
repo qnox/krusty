@@ -772,6 +772,25 @@ impl BodyLowering<'_, '_, '_> {
         Ok(())
     }
 
+    pub(super) fn emit_zero_divisor_check(
+        &mut self,
+        divisor: Value,
+        check: krusty::ir::ZeroDivisorCheck,
+    ) -> Result<(), Unsupported> {
+        let descriptor =
+            super::super::super::intrinsics::throwable_descriptor(check.exception().classifier())
+                .ok_or("a divisor exception without a runtime descriptor")?;
+        let zero = self.builder.ins().icmp_imm(IntCC::Equal, divisor, 0);
+        let fail = self.builder.create_block();
+        let proceed = self.builder.create_block();
+        self.builder.ins().brif(zero, fail, &[], proceed, &[]);
+        self.continue_in(fail);
+        let message = self.string_literal(check.message().as_bytes())?;
+        self.raise(descriptor, message)?;
+        self.continue_in(proceed);
+        Ok(())
+    }
+
     /// Build the named exception around a message and throw it, leaving the builder terminated.
     pub(super) fn raise(
         &mut self,

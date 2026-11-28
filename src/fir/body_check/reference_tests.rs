@@ -283,6 +283,7 @@ fn top_level_lateinit_initialization_test_keeps_the_selected_property_identity()
         operation: FirBinaryOperation::ReferentialNotEqual,
         lhs,
         rhs: _,
+        ..
     } = body
         .expr(root_expression(&body))
         .expect("lateinit initialization test")
@@ -318,6 +319,7 @@ fn inherited_lateinit_initialization_test_uses_the_current_subclass_receiver() {
         operation: FirBinaryOperation::ReferentialNotEqual,
         lhs,
         rhs: _,
+        ..
     } = body
         .expr(root_expression(&body))
         .expect("lateinit initialization test")

@@ -147,6 +147,7 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 pub use crate::fir::{
     CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, SourceFileId,
 };
+pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
 pub use crate::types::EqualityMode;
 pub(crate) use annotations::PackagePropertyAnnotations;
@@ -491,14 +492,12 @@ pub enum IrExpr {
         /// suspension unless the value is still needed.
         named: bool,
     },
-    /// A built-in primitive binary operator (`+`/`-`/`<`/`==`/…) on numeric/boolean operands. One
-    /// parameterized node (not one-per-intrinsic): Kotlin IR models these as `IrCall` to the
-    /// operator function, but the built-in numeric/boolean ops are universal across backends, so a
-    /// single node lets each emit the native instruction (JVM `iadd`, JS `+`).
+    /// A built-in operator over primitive operands, carrying its checked zero-divisor outcome.
     PrimitiveBinOp {
         op: IrBinOp,
         lhs: ExprId,
         rhs: ExprId,
+        zero_divisor: Option<ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` whose mode was fixed by checking. Inlining copies `mode` unchanged; a
     /// backend realizes it and does not choose IEEE versus structural equality from the operand

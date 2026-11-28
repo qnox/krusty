@@ -1485,6 +1485,7 @@ fn builtin_floating_relational_operator_keeps_ieee_ordering() {
         operation: FirBinaryOperation::Less,
         lhs,
         rhs,
+        ..
     } = &body
         .expr(root_expression(&body))
         .expect("primitive floating relation")

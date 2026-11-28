@@ -6,7 +6,7 @@ use crate::types::{AssertionCompilation, Ty};
 
 pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinaryOperation> {
     Some(match intrinsic {
-        CompilerIntrinsic::PrimitiveBinary(operation) => match operation {
+        CompilerIntrinsic::PrimitiveBinary(operation, _) => match operation {
             crate::libraries::PrimitiveBinaryIntrinsic::Add => FirBinaryOperation::Add,
             crate::libraries::PrimitiveBinaryIntrinsic::Subtract => FirBinaryOperation::Subtract,
             crate::libraries::PrimitiveBinaryIntrinsic::Multiply => FirBinaryOperation::Multiply,

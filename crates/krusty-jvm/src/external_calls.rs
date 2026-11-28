@@ -1238,7 +1238,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::PrimitiveHashCode
                 | krusty::libraries::CompilerIntrinsic::PrimitiveEquals
                 | krusty::libraries::CompilerIntrinsic::PrimitiveBitNot
-                | krusty::libraries::CompilerIntrinsic::PrimitiveBinary(_),
+                | krusty::libraries::CompilerIntrinsic::PrimitiveBinary(..),
             )
             | None => None,
         };

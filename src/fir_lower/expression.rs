@@ -705,6 +705,7 @@ impl BodyLowering<'_> {
                 operation,
                 lhs,
                 rhs,
+                zero_divisor,
             } => {
                 let lhs = self.expression(*lhs)?;
                 match operation {
@@ -740,9 +741,13 @@ impl BodyLowering<'_> {
                         if op.yields_boolean() {
                             self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
                         } else {
-                            // The checked type of the operator call is the selected operator's
-                            // declared result: `Int.plus(Long): Long`, `Char.minus(Char): Int`.
-                            self.ir.add_arithmetic(op, lhs, rhs, expression.ty.get())
+                            self.ir.add_checked_arithmetic(
+                                op,
+                                lhs,
+                                rhs,
+                                expression.ty.get(),
+                                *zero_divisor,
+                            )
                         }
                     }
                 }

@@ -2849,6 +2849,7 @@ impl BodyFirChecker<'_> {
                 operation: FirBinaryOperation::ReferentialNotEqual,
                 lhs: field,
                 rhs: null,
+                zero_divisor: None,
             });
         }
         let selected = self

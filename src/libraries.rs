@@ -127,6 +127,7 @@ pub(crate) use class_name_property::{realize_class_is_instance, realize_class_na
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
     IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
+    ZeroDivisorCheck,
 };
 pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};

@@ -684,8 +684,8 @@ impl Runtime {
     }
 
     /// Kotlin's integer division: as `div_s`, except that `MIN_VALUE / -1` answers `MIN_VALUE`
-    /// (two's complement wraparound) where wasm traps. Division by zero still traps; Kotlin throws
-    /// `ArithmeticException` there, which needs exceptions this backend does not have yet.
+    /// (two's complement wraparound) where Wasm traps. Callers emit their checked divisor guard
+    /// before entering this helper when the exception class is available.
     fn define_division(&self, module: &mut Module) {
         for (index, value, minus_one, sub, div) in [
             (

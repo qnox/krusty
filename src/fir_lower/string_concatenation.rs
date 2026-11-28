@@ -56,6 +56,7 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
             operation: FirBinaryOperation::Add,
             lhs,
             rhs,
+            ..
         } if node.ty.get().canonical_semantic() == Ty::String => Some(vec![
             ConcatenationPart {
                 value: *lhs,
