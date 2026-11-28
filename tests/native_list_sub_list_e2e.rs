@@ -104,7 +104,7 @@ fn a_change_of_the_root_list_invalidates_every_range_and_walk() {
 /// A list appending a range of itself differs by platform: kotlinc-native's library grows the list
 /// before reading the range and raises `ConcurrentModificationException`. That program is the
 /// `ArrayListAddAllGrowsBeforeReadingItsArgument` entry of `tests/kotlinc_defects_e2e.rs`, which
-/// pins each platform's kotlinc and krusty's fix mode.
+/// pins each platform's kotlinc and krusty under `-Xjvm-platform-behavior`.
 #[test]
 fn a_list_appends_itself_and_a_range_of_another_list() {
     every_backend_agrees_with_kotlinc(
