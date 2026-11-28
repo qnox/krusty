@@ -139,10 +139,9 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
             })
             .collect::<Vec<_>>();
         // Kotlin/Native coalesces equal internal linker symbols from distinct KLIBs by library
-        // order even though frontend selection correctly admits only the friend. Releases before
-        // 2.4.20 and from 2.5.0-RC on select the first definition while 2.4.20 and 2.4.21
-        // select the last, so put the friend at the precedence position used by the pinned
-        // compiler.
+        // order even though frontend selection correctly admits only the friend. 2.4.21 selects the
+        // last definition while 2.5.0-RC on selects the first, so put the friend at the precedence
+        // position used by the pinned compiler.
         order_libraries_for_native_linker(
             &mut libraries,
             &friend_paths,
@@ -228,12 +227,14 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
     Some(BTreeMap::from([("stdout".to_string(), run.stdout)]))
 }
 
+/// kotlinc-native's linker gives a friend library the lowest precedence before 2.5.0-RC and the
+/// highest from it on.
 fn order_libraries_for_native_linker(
     libraries: &mut [PathBuf],
     friends: &[PathBuf],
     version: KotlinVersion,
 ) {
-    if (KotlinVersion::V2_4_20..KotlinVersion::V2_5_0_RC2).contains(&version) {
+    if version < KotlinVersion::V2_5_0_RC2 {
         libraries.sort_by_key(|library| friends.contains(library));
     } else {
         libraries.sort_by_key(|library| !friends.contains(library));
@@ -504,34 +505,25 @@ mod tests {
     }
 
     #[test]
-    fn friend_library_precedence_follows_the_native_linker_version() {
+    fn friend_libraries_link_last() {
         let friend = PathBuf::from("/work/friend.klib");
         let sibling = PathBuf::from("/work/sibling.klib");
         let transitive = PathBuf::from("/work/transitive.klib");
         let other = PathBuf::from("/work/other.klib");
-        let original = vec![
+        let mut libraries = vec![
             friend.clone(),
             sibling.clone(),
             transitive.clone(),
             other.clone(),
         ];
-
-        let mut before_2_4_20 = original.clone();
+        let original = libraries.clone();
         order_libraries_for_native_linker(
-            &mut before_2_4_20,
+            &mut libraries,
             std::slice::from_ref(&friend),
-            KotlinVersion::V2_4_10,
-        );
-        assert_eq!(before_2_4_20, original);
-
-        let mut since_2_4_20 = original;
-        order_libraries_for_native_linker(
-            &mut since_2_4_20,
-            std::slice::from_ref(&friend),
-            KotlinVersion::V2_4_20,
+            KotlinVersion::V2_4_21,
         );
         assert_eq!(
-            since_2_4_20,
+            libraries,
             [
                 sibling.clone(),
                 transitive.clone(),
@@ -540,7 +532,6 @@ mod tests {
             ]
         );
 
-        let original = vec![friend.clone(), sibling, transitive, other];
         let mut since_2_5 = original.clone();
         order_libraries_for_native_linker(
             &mut since_2_5,
