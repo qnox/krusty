@@ -131,11 +131,10 @@ impl Checker<'_> {
         let Expr::Lambda { params, .. } = self.file.expr(lambda) else {
             return;
         };
-        let params = params.clone();
         let uninferrable = self.uncovered_lambda_parameters(lambda, coverage);
         let as_argument = as_argument || matches!(coverage, LambdaShapeCoverage::Shaped(_));
+        let lambda_span = self.span(lambda);
         let spans = self.file.lambda_param_spans.get(&lambda.0);
-        let mut errors = Vec::new();
         for (index, parameter) in params.iter().enumerate() {
             if !uninferrable[index] {
                 continue;
@@ -143,20 +142,22 @@ impl Checker<'_> {
             let span = spans
                 .and_then(|spans| spans.get(index))
                 .copied()
-                .unwrap_or_else(|| self.span(lambda));
-            errors.push((
+                .unwrap_or(lambda_span);
+            let message = if as_argument {
+                format!(
+                    "cannot infer type for value parameter '{parameter}'. Specify it explicitly."
+                )
+            } else {
+                "an explicit type is required on a value parameter.".to_string()
+            };
+            self.diags.error_with_identity(
                 span,
-                if as_argument {
-                    format!(
-                        "cannot infer type for value parameter '{parameter}'. Specify it explicitly."
-                    )
-                } else {
-                    "an explicit type is required on a value parameter.".to_string()
+                DiagnosticIdentity::UninferrableLambdaParameter {
+                    lambda: lambda_span,
+                    parameter: index,
                 },
-            ));
-        }
-        for (span, message) in errors {
-            self.diags.error(span, message);
+                message,
+            );
         }
     }
 

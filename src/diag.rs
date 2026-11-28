@@ -51,6 +51,9 @@ pub enum DiagnosticIdentity {
     /// A classifier or typealias applied with the wrong number of type arguments. The source
     /// occurrence identifies the report however many times its declaration's types are resolved.
     TypeArgumentCount { reference: Span },
+    /// One written parameter of an unshaped lambda may be reported by call rejection and by
+    /// checking the lambda itself. The first surviving report gives the parameter's diagnostic.
+    UninferrableLambdaParameter { lambda: Span, parameter: usize },
 }
 
 impl DiagnosticIdentity {

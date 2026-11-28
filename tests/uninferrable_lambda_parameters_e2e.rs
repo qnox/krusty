@@ -155,3 +155,13 @@ fn a_sam_converted_lambda_takes_its_parameter_types_from_the_interface() {
         0,
     );
 }
+
+#[test]
+fn a_rejected_lambda_in_an_anonymous_object_reports_its_parameter_once() {
+    let source = "fun <T : Number> pick(block: (T) -> Int): String = \"number\"\n\
+                  fun <T : List<Int>> pick(block: (T, T) -> Int): String = \"list\"\n\
+                  fun use(): String = object {\n\
+                  \x20   fun choose(): String = pick<String> { v -> v.length }\n\
+                  }.choose()\n";
+    common::assert_error_blocks_match_kotlinc(&[("NestedOverload.kt", source)], &[]);
+}
