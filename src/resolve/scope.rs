@@ -395,6 +395,8 @@ pub(crate) struct Scope<'p, B> {
     current_receiver_name: Option<String>,
     /// A receiver lambda's label (explicit, or the called function's name) when this rung is one.
     lambda_label: Option<String>,
+    /// Whether this receiver lambda rung is a suspend lambda's.
+    lambda_suspend: bool,
     lambda_expression: Option<Span>,
     /// Runtime ownership of a `Function` rung's receiver. Scratch declaration checks still have a
     /// class dispatch receiver even though they cannot use `ScopeKind::Class` (that would cut the
@@ -442,6 +444,7 @@ impl<'p, B> Scope<'p, B> {
             context_receivers: RefCell::new(Vec::new()),
             current_receiver_name: None,
             lambda_label: None,
+            lambda_suspend: false,
             lambda_expression: None,
             function_receiver_kind: FunctionReceiverKind::Capturable,
             current_receiver_context: None,
@@ -1304,6 +1307,20 @@ impl<'p, B> Scope<'p, B> {
         self.ancestors()
             .find(|scope| (*scope as *const Self as usize, 0) == identity)
             .and_then(|scope| scope.lambda_label.clone())
+    }
+
+    /// Whether the receiver lambda whose rung introduced the receiver `identity` is a suspend
+    /// lambda's.
+    pub(crate) fn implicit_receiver_lambda_suspend(&self, identity: (usize, usize)) -> bool {
+        self.ancestors()
+            .find(|scope| (*scope as *const Self as usize, 0) == identity)
+            .is_some_and(|scope| scope.lambda_suspend)
+    }
+
+    /// Mark this receiver lambda rung as a suspend lambda's.
+    pub(crate) fn with_lambda_suspend(mut self, suspend: bool) -> Self {
+        self.lambda_suspend = suspend;
+        self
     }
 
     /// This receiver lambda rung's label.

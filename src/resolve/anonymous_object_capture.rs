@@ -325,10 +325,14 @@ impl Checker<'_> {
             return published_context_receiver(kind, context.types, context.index);
         }
         let Some(declaration) = extension else {
-            let label = scope.implicit_receiver_lambda_label(identity);
-            return Some(FirCapturedReceiver::Lambda(
-                label.map(String::into_boxed_str),
-            ));
+            let label = scope
+                .implicit_receiver_lambda_label(identity)
+                .map(String::into_boxed_str);
+            return Some(if scope.implicit_receiver_lambda_suspend(identity) {
+                FirCapturedReceiver::SuspendLambda(label)
+            } else {
+                FirCapturedReceiver::Lambda(label)
+            });
         };
         let (index, _) = self
             .extension_receiver_labels
