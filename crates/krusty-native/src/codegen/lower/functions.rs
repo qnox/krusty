@@ -23,6 +23,8 @@
 use super::super::super::captures::carried_parameters;
 use super::super::ReferenceDeclaration;
 use super::*;
+use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
+use krusty::backend::class_tables::module_slots::PlanKey;
 
 /// A declaration marker is shared only within the scope that authenticates its identity.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -666,132 +668,81 @@ impl<'a> FileLowering<'a> {
         if target.suspend {
             return Err("a suspend functional interface".into());
         }
-        let Some(interface) = self.ir.class_id_by_name(target.classifier) else {
-            return Err(declined!(
-                "a functional interface declared outside this file (`{}`)",
-                target.classifier.render()
-            ));
-        };
-        let (method, entry) = match target.method_target {
-            krusty::ir::IrSamMethod::Module(callable) => {
-                let method = self
-                    .ir
-                    .checked_callable_functions
-                    .get(&callable)
-                    .copied()
-                    .ok_or_else(|| "a functional interface method outside this file".to_string())?;
-                // A member the interface numbers, or a `kotlin.Any` member it redeclares, which
-                // keeps its class slot.
-                let key = model::function_key(self.ir, interface, method);
-                let entry = self.dispatch_of(interface, &key).ok_or_else(|| {
-                    "a functional interface method with no dispatch entry".to_string()
-                })?;
-                (Some(method), entry)
-            }
-            krusty::ir::IrSamMethod::External(_) => {
-                return Err("a functional interface declared outside this file".into());
-            }
-            krusty::ir::IrSamMethod::FunctionTypeInvoke => {
-                let operands = target.declared_parameters.len();
-                (None, model::Dispatch::Function(operands))
-            }
-        };
-
-        // The thunk wears the interface member's own signature, because that is what the call site
+        let numbers = self.model.numbers();
+        let object =
+            lambda_object(self.ir, numbers, target).map_err(|reason| declined!("{reason}"))?;
+        // The thunk wears the converted member's own carriers, because that is what the call site
         // dispatches with — not the boxed one an ordinary function value's invoke slot uses.
-        let (parameters, result) = method.map_or_else(
-            || (target.declared_parameters.clone(), target.declared_result),
-            |method| {
-                let method = &self.ir.functions[method as usize];
-                (method.params.clone(), method.ret)
-            },
-        );
+        let (parameters, result) = match object.method {
+            Some(callable) => numbers
+                .function_carriers(PlanKey::Callable(callable))
+                .map(|(parameters, result)| (parameters.to_vec(), result))
+                .ok_or("a functional interface method with no module-wide carriers")?,
+            None => (target.declared_parameters.clone(), target.declared_result),
+        };
         let mut signature = vec![any()];
         signature.extend(parameters.iter().copied());
         let thunk = self.declare_local_function(&format!("{base}_invoke"), &signature, result)?;
         self.define_sam_thunk(thunk, base, impl_fn, captures, &parameters, result)?;
 
-        // Start from the tables the interface itself defines — its default methods, and any
-        // `kotlin.Any` member it overrides — so a SAM object answers `result()` or `toString()`
-        // the way an ordinary implementor would, and only then fill in the member the lambda is.
-        let layout = self.model.layout(interface).clone();
-        let mut vtable = self.table_functions(&layout.vtable, None)?;
-        let itable_template = layout.itable;
-        let mut function_invokes = Vec::new();
-        let sam_number = match entry {
-            model::Dispatch::Function(operands) => {
-                function_invokes.push((operands, thunk));
-                None
-            }
-            model::Dispatch::Class(slot) => {
-                let slot = slot as usize;
-                if slot >= vtable.len() {
-                    return Err("a functional interface member outside the vtable".into());
+        // The object extends `kotlin.Any`; a converted member redeclaring one of its members
+        // answers at that member's slot.
+        let any_slots = model::KOTLIN_ANY_SLOTS.map(model::Slot::Runtime);
+        let mut vtable = self.table_functions(&any_slots, None)?;
+        if let Some(slot) = object.any_slot {
+            vtable[slot as usize] = thunk;
+        }
+        let mut itable_template = vec![
+            model::Slot::Abstract;
+            object
+                .entries
+                .last()
+                .map_or(0, |(number, _)| *number as usize + 1)
+        ];
+        let mut lambda_numbers = Vec::new();
+        for (number, entry) in object.entries {
+            itable_template[number as usize] = match entry {
+                LambdaEntry::Lambda => {
+                    lambda_numbers.push(number);
+                    continue;
                 }
-                vtable[slot] = thunk;
-                None
-            }
-            model::Dispatch::Interface(number) => {
-                if number as usize >= itable_template.len() {
-                    return Err("a functional interface member outside its interface table".into());
-                }
-                Some(number)
-            }
-        };
-        // Every other member the interface has must answer with a body. The interface's own table
-        // leaves abstract only a body of another file it cannot name: a property default, or one
-        // reached through a bridge.
-        let implemented = self.model.implemented[interface as usize]
-            .iter()
-            .copied()
-            .collect();
-        let inherited_default = self
-            .model
-            .numbers()
-            .numbers_of(&implemented)
-            .into_iter()
-            .any(|other| {
-                Some(other) != sam_number
-                    && itable_template[other as usize] == model::Slot::Abstract
-            });
-        if inherited_default {
-            return Err(
-                "a functional interface inheriting a body of another file it cannot name".into(),
-            );
+                LambdaEntry::Body(slot) => model::Slot::lambda_object_body(slot),
+                LambdaEntry::ModuleFunction(callable) => model::Slot::ModuleFunction(callable),
+            };
         }
         let mut itable = self.table_functions(&itable_template, None)?;
-        if let Some(number) = sam_number {
+        for number in lambda_numbers {
             itable[number as usize] = thunk;
         }
         // A functional interface that is itself a function type (`fun interface F : (Int) -> String`)
         // is also called through the one invoke slot every function value declares, whose entry
-        // takes and returns references. The member above wears the interface's own signature, so
+        // takes and returns references. A converted member wears the interface's own signature, so
         // the slot gets an entry of its own over the same lambda body.
-        if let Some(method) = method.filter(|method| {
-            self.ir.overrides_function_invoke(
-                self.ir.classes[interface as usize].fq_name_id(),
-                *method,
-            )
-        }) {
-            let arity = self.ir.functions[method as usize].params.len();
-            let boxed = self.declare_local_function(
-                &format!("{base}_function_invoke"),
-                &vec![any(); arity + 1],
-                any(),
-            )?;
-            self.define_sam_thunk(
-                boxed,
-                &format!("{base}_function"),
-                impl_fn,
-                captures,
-                &vec![any(); arity],
-                any(),
-            )?;
-            function_invokes.push((arity, boxed));
+        let mut function_invokes = Vec::new();
+        if object.function_invoke {
+            if object.method.is_none() {
+                function_invokes.push((parameters.len(), thunk));
+            } else {
+                let arity = parameters.len();
+                let boxed = self.declare_local_function(
+                    &format!("{base}_function_invoke"),
+                    &vec![any(); arity + 1],
+                    any(),
+                )?;
+                self.define_sam_thunk(
+                    boxed,
+                    &format!("{base}_function"),
+                    impl_fn,
+                    captures,
+                    &vec![any(); arity],
+                    any(),
+                )?;
+                function_invokes.push((arity, boxed));
+            }
         }
 
         let mut interfaces: Vec<DataId> = Vec::new();
-        for name in self.model.implemented[interface as usize].clone() {
+        for name in object.interfaces {
             let descriptor = self
                 .type_descriptor(Ty::obj_name(name))?
                 .ok_or("an interface of the module with no descriptor")?;
@@ -799,13 +750,12 @@ impl<'a> FileLowering<'a> {
                 interfaces.push(descriptor);
             }
         }
-        let kotlin_name = target.classifier.render().replace(['/', '$'], ".");
         Ok(SamTables {
             vtable,
             itable,
             function_invokes,
             interfaces,
-            kotlin_name,
+            kotlin_name: target.classifier.render().replace(['/', '$'], "."),
         })
     }
 

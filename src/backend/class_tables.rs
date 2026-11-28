@@ -47,6 +47,7 @@ mod class_vtable;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 mod hierarchy;
+pub mod lambda_object;
 mod members;
 pub mod module_classes;
 pub mod module_interfaces;

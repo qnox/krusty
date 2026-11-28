@@ -93,11 +93,16 @@ impl ProductionSignatureSemantics<'_> {
                     Self::uniquely_mapped_candidate(&candidates, arguments, trailing_lambda)?
                 }
             };
-            let parameters = crate::symbol_resolver::specialized_function_params(
+            let beside_reference = arguments.iter().any(|argument| {
+                matches!(argument, crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
+            });
+            let parameters = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
                 &selected,
                 &kinds,
                 &resolved_type_arguments,
-            );
+                beside_reference,
+            )
+            .unwrap_or_else(|| selected.applied_params().to_vec());
             let parameters = parameters
                 .get(selected.context_count.min(parameters.len())..)
                 .unwrap_or_default()

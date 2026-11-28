@@ -323,8 +323,10 @@ mod operator_declarations;
 mod operator_of_declarations;
 mod opt_in_usage;
 mod primitive_reference;
+mod synthetic_property_references;
 use operator_calls::{
-    range_operator, OperatorOperand, ResolvedInRangeComparison, SelectedBuiltinOperatorAccess,
+    builtin_inc_dec_result, builtin_unary_result, is_builtin_operator_method, range_operator,
+    OperatorOperand, ResolvedInRangeComparison, SelectedBuiltinOperatorAccess,
 };
 mod declaration_publication;
 mod declaring_receivers;
@@ -1181,57 +1183,6 @@ fn fun_body_expr(body: &FunBody) -> Option<ExprId> {
     }
 }
 
-/// Best-effort type of a simple literal initializer (for an unannotated top-level property).
-/// Names of Kotlin's primitive operator/bitwise/conversion-overloadable methods. An explicit call
-/// of one of these on a primitive receiver binds to the builtin operator, not a user extension.
-fn is_builtin_operator_method(name: &str) -> bool {
-    matches!(
-        name,
-        "plus"
-            | "minus"
-            | "times"
-            | "div"
-            | "rem"
-            | "inc"
-            | "dec"
-            | "unaryPlus"
-            | "unaryMinus"
-            | "and"
-            | "or"
-            | "xor"
-            | "inv"
-            | "shl"
-            | "shr"
-            | "ushr"
-            | "compareTo"
-            | "rangeTo"
-    )
-}
-
-fn builtin_unary_result(
-    platform: &dyn SemanticPlatform,
-    operand: Ty,
-    operator: UnOp,
-) -> Option<Ty> {
-    let operand = operand
-        .platform_lower_bound()
-        .unboxed_primitive()
-        .or_else(|| platform.boxed_primitive(operand))
-        .unwrap_or(operand);
-    match operator {
-        UnOp::Neg | UnOp::Plus if operand.is_numeric() => Some(match operand {
-            Ty::Byte | Ty::Short => Ty::Int,
-            _ => operand,
-        }),
-        UnOp::Not if operand == Ty::Boolean => Some(Ty::Boolean),
-        UnOp::Neg | UnOp::Not | UnOp::Plus => None,
-    }
-}
-
-fn builtin_inc_dec_result(operand: Ty) -> Option<Ty> {
-    operand.is_numeric_or_char().then_some(operand)
-}
-
 /// An EXTENSION property reference asserts no type arguments yet. Its value type is written in terms
 /// of the property's OWN type parameters (`var <T> T.foo: T.() -> String`), and the use site's
 /// substitution (`T := Int` at `Int::foo`) is not applied here — recording the unsubstituted type
@@ -1419,8 +1370,8 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
-    /// Member accesses (an assignment by its receiver) that dispatch on their smart-cast receiver's
-    /// unnarrowed type, with that type; FIR drops the cast. See `unnarrowed_member_receiver`.
+    /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
+    /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
     pub(crate) unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     /// Context-selected conversion of a folded integer constant expression to its declaration or
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
@@ -16048,7 +15999,7 @@ fun rejected(owner: Owner) { owner.hidden() }
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.contains("null cannot be a value of a non-null type")),
+                    .any(|error| error.contains("Null cannot be a value of a non-null type")),
                 "{source}: {errors:?}"
             );
         }
@@ -16830,7 +16781,7 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["argument type mismatch: actual type is '() -> Unit', but '(Int) -> Unit' was expected."]
+            ["Argument type mismatch: actual type is '() -> Unit', but '(Int) -> Unit' was expected."]
         );
     }
 
@@ -19347,11 +19298,11 @@ fun box(): String {
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(FakeMemberPlatform));
         let expected = [
             (
-                "argument type mismatch: actual type is 'String', but 'Int' was expected.",
+                "Argument type mismatch: actual type is 'String', but 'Int' was expected.",
                 "\"x\"",
             ),
             (
-                "argument type mismatch: actual type is 'Int', but 'String' was expected.",
+                "Argument type mismatch: actual type is 'Int', but 'String' was expected.",
                 "1",
             ),
         ]
@@ -21843,7 +21794,7 @@ fun use() {
         ok("fun max(a: Int, b: Int): Int = if (a > b) a else b");
         err_contains(
             "fun f(a: Int, b: String): Int = if (a > 0) a else b",
-            "return type mismatch: expected 'Int', actual 'Any'.",
+            "Return type mismatch: expected 'Int', actual 'Any'.",
         );
     }
 
@@ -21851,7 +21802,7 @@ fun use() {
     fn return_type_mismatch() {
         err_contains(
             "fun f(a: Int): String = a",
-            "return type mismatch: expected 'String', actual 'Int'.",
+            "Return type mismatch: expected 'String', actual 'Int'.",
         );
     }
 
@@ -22049,7 +22000,7 @@ fun use() {
         );
         err_contains(
             "fun a(x: Int): Int = x\nfun b(): Int = a(\"s\")",
-            "argument type mismatch: actual type is 'String', but 'Int' was expected.",
+            "Argument type mismatch: actual type is 'String', but 'Int' was expected.",
         );
     }
 
@@ -22104,8 +22055,8 @@ fun use() {
         assert_eq!(
             errors,
             [
-                "condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.",
-                "condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.",
+                "Condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.",
+                "Condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.",
             ]
         );
     }
@@ -22120,7 +22071,7 @@ fun use() {
         // the Java-only member set in `mapped_string_scope_e2e`, which checks against a real stdlib.)
         err_contains(
             "fun f(s: String): String = s.substring(\"x\")",
-            "argument type mismatch: actual type is 'String', but 'Int' was expected.",
+            "Argument type mismatch: actual type is 'String', but 'Int' was expected.",
         );
         let (errors, _) = check("fun f(a: Int): Int = a.substring(1)");
         assert_eq!(
@@ -23547,6 +23498,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         expected: None,
         callable_reference_literal_constraints: HashMap::default(),
         active_callable_reference: None,
+        active_reference_rejects_functions: false,
         reference_type_variable_inputs: HashMap::default(),
         active_postponed_callable_reference_recheck: None,
         completed_failed_postponed_callable_rechecks: crate::fx_hash::HashSet::default(),
@@ -25549,6 +25501,8 @@ struct Checker<'a> {
     /// during that one reference's selection and is discarded with the bounded checker.
     callable_reference_literal_constraints: HashMap<ExprId, HashMap<String, Vec<CallArgKind>>>,
     active_callable_reference: Option<ExprId>,
+    /// No function reference of the active reference's shape is a subtype of its expected type.
+    active_reference_rejects_functions: bool,
     /// Per callable-reference argument, the inputs its selected parameter declares as call type
     /// variables, as `reference_type_variable_inputs` records them.
     reference_type_variable_inputs:
@@ -26916,7 +26870,7 @@ impl<'a> Checker<'a> {
             receiver,
             unbound,
             expected,
-            self.file.reference.quirks(),
+            self.file.reference,
             self,
         ) {
             ExtensionReferenceChoice::Selected(selected) => {
@@ -27618,7 +27572,7 @@ impl<'a> Checker<'a> {
             if callable_reference_selection::select_adapted_instance_candidate(
                 callable_reference_selection::ReferenceSource {
                     source: &source,
-                    quirks: self.file.reference.quirks(),
+                    profile: self.file.reference,
                 },
                 &candidates,
                 self.file.language.callable_references_to_contextual,
@@ -28291,6 +28245,9 @@ impl<'a> Checker<'a> {
                 ),
             );
         }
+        if self.rejects_synthetic_property_reference(expression, &property) {
+            return Some(Ty::Error);
+        }
         if !self.property_reference_exposes_setter(&property, receiver) {
             property.setter = None;
         }
@@ -28377,7 +28334,7 @@ impl<'a> Checker<'a> {
             callable_reference_selection::select_adapted_instance_candidate(
                 callable_reference_selection::ReferenceSource {
                     source: &source,
-                    quirks: self.file.reference.quirks(),
+                    profile: self.file.reference,
                 },
                 overloads,
                 self.file.language.callable_references_to_contextual,
@@ -28426,28 +28383,28 @@ impl<'a> Checker<'a> {
             Some(TyKind::Fun(function)) => Some(function),
             _ => None,
         };
-        if let Some(property) =
-            self.select_callable_property_ref(candidates.property.as_ref(), &[], expected)
-        {
+        let (declared, synthetic) = synthetic_property_references::by_level(
+            self.select_callable_property_ref(candidates.property.as_ref(), &[], expected),
+        );
+        if let Some(property) = declared {
             return Some(BoundCallableRefSelection::Property(Box::new(property)));
         }
-        if let Some(expected) = expected_function {
-            if let Some((member, argument_mapping, type_arguments)) =
-                self.select_adapted_instance_ref(&candidates.overloads, expected)
-            {
-                return Some(BoundCallableRefSelection::AdaptedMember {
-                    member: Box::new(member),
-                    argument_mapping,
-                    type_arguments,
-                    expected,
-                });
-            }
-            return None;
-        }
-        candidates
-            .method
-            .clone()
-            .map(|member| BoundCallableRefSelection::Member(Box::new(member)))
+        let member = match expected_function {
+            _ if self.active_reference_rejects_functions => None,
+            Some(expected) => self
+                .select_adapted_instance_ref(&candidates.overloads, expected)
+                .map(|(member, argument_mapping, type_arguments)| {
+                    BoundCallableRefSelection::AdaptedMember {
+                        member: Box::new(member),
+                        argument_mapping,
+                        type_arguments,
+                        expected,
+                    }
+                }),
+            None => (candidates.method.clone())
+                .map(|member| BoundCallableRefSelection::Member(Box::new(member))),
+        };
+        member.or_else(|| synthetic.map(|p| BoundCallableRefSelection::Property(Box::new(p))))
     }
 
     fn record_bound_callable_ref(
@@ -37723,10 +37680,9 @@ impl<'a> Checker<'a> {
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&actual));
         // A narrowing shadow carries the same runtime slot as its declaration. Record the chosen
-        // parameter view when that slot's declared type would not have been applicable on its own.
-        // This record is intentionally made at the selected call boundary: later incidental checks
-        // of the same parser expression may restore its shared expression-type cache to the declared
-        // nullable type, but they cannot invalidate the overload that was already selected here.
+        // parameter view when that slot's declared type would not have been applicable on its own,
+        // at the selected call boundary: later incidental checks of the same parser expression may
+        // restore its shared expression-type cache, but cannot invalidate the selected overload.
         let selected_local_projection = self.expr_access_path(argument).and_then(|path| {
             let scope::PathRoot::Value(identity) = path.root else {
                 return None;
@@ -37744,6 +37700,7 @@ impl<'a> Checker<'a> {
         {
             self.selected_value_smartcasts.insert(argument, projected);
         }
+        self.record_unnarrowed_argument(scope, argument, actual, expected);
         if call_arg_kind(self.file, argument, actual).adapts_integer_literal_to(expected) {
             return;
         }
@@ -38322,7 +38279,7 @@ impl<'a> Checker<'a> {
                 );
             }
             if let Some((expected, constraint, argument)) = violation {
-                self.expect_assignable(expected, constraint, self.span(argument), "type argument");
+                self.expect_assignable(expected, constraint, self.span(argument), "bound argument");
             } else {
                 self.expect_assignable(bound, binding, self.span(call), "type argument");
             }
@@ -38959,8 +38916,8 @@ impl<'a> Checker<'a> {
             "resolve",
             "assignability failure context={ctx} expected={expected:?} actual={actual:?} span={span:?}"
         );
-        if let Some(message) = self.assignability_error_message(expected, actual, ctx) {
-            self.diags.error(span, message);
+        if let Some(finding) = self.assignability_error_message(expected, actual, ctx) {
+            self.diags.report_finding(span, finding);
         }
     }
 
@@ -40357,7 +40314,7 @@ impl<'a> Checker<'a> {
                 if t == Ty::Null {
                     return self.set(e, Ty::Nothing);
                 }
-                let narrowed = t.not_null_operator_result(self.file.reference.quirks());
+                let narrowed = t.not_null_operator_result(self.file.reference);
                 // A successful assertion proves the same stable access path non-null for the rest
                 // of this lexical flow (`x!!.let { use(x) }`, and later statements). Reassignments
                 // invalidate the fact through the ordinary scope machinery; temporaries and
@@ -44423,9 +44380,7 @@ impl<'a> Checker<'a> {
             let missing = if has_else {
                 None
             } else {
-                self.when_sealed_missing_branches(scope, subject, subj_ty, &arms)
-                    .or_else(|| self.when_enum_missing_branches(scope, subject, subj_ty, &arms))
-                    .or_else(|| self.when_boolean_missing_branches(scope, subject, subj_ty, &arms))
+                self.when_missing_branches(scope, subject, subj_ty, &arms)
             };
             let exhaustive =
                 has_else || missing.as_ref().is_some_and(|branches| branches.is_empty());
@@ -44619,7 +44574,13 @@ impl<'a> Checker<'a> {
             }
         });
         let previous_callable_reference = self.active_callable_reference.replace(e);
+        let rejects_functions = self.rejects_function_reference(expected, selection_expected);
+        let previous_rejects_functions = std::mem::replace(
+            &mut self.active_reference_rejects_functions,
+            rejects_functions,
+        );
         let nominal = self.callable_ref_function_type(scope, e, selection_expected, receiver, name);
+        self.active_reference_rejects_functions = previous_rejects_functions;
         self.active_callable_reference = previous_callable_reference;
         let misfit = self.misfit_callable_references.remove(&e);
         self.publish_callable_reference_constraints(e);
@@ -44794,7 +44755,7 @@ impl<'a> Checker<'a> {
             )
         };
         if let Some(ty) = self.associated_callable_ref(expression, name, associated, expected) {
-            return UnboundRefSelection::Selected(ty);
+            return UnboundRefSelection::Selected(self.checked_static_reference_lhs(receiver, ty));
         }
         if self.reject_inaccessible_associated_reference(expression, internal, name) {
             return UnboundRefSelection::Selected(Ty::Error);
@@ -44848,7 +44809,7 @@ impl<'a> Checker<'a> {
                         callable_reference_selection::select_adapted_instance_candidate(
                             callable_reference_selection::ReferenceSource {
                                 source: &source,
-                                quirks: self.file.reference.quirks(),
+                                profile: self.file.reference,
                             },
                             &candidates,
                             self.file.language.callable_references_to_contextual,
@@ -45132,11 +45093,13 @@ impl<'a> Checker<'a> {
                 &receiver_candidates,
                 Some(receiver_ty),
             );
-            if let Some(property) = self.select_callable_property_ref(
-                receiver_candidates.property.as_ref(),
-                &[receiver_ty],
-                expected,
-            ) {
+            let (declared, synthetic) =
+                synthetic_property_references::by_level(self.select_callable_property_ref(
+                    receiver_candidates.property.as_ref(),
+                    &[receiver_ty],
+                    expected,
+                ));
+            if let Some(property) = declared {
                 return self.record_callable_property_ref(
                     expression,
                     CallableReferenceBinding::Unbound,
@@ -45145,13 +45108,16 @@ impl<'a> Checker<'a> {
                     expected,
                 );
             }
-            if let Some(TyKind::Fun(expected)) = expected.map(|ty| ty.kind()) {
+            let expected_member_function = expected
+                .filter(|_| !self.active_reference_rejects_functions)
+                .map(|ty| ty.kind());
+            if let Some(TyKind::Fun(expected)) = expected_member_function {
                 let source = self.fed_source();
                 if let Some((selected, argument_mapping, type_arguments)) =
                     callable_reference_selection::select_adapted_instance_candidate(
                         callable_reference_selection::ReferenceSource {
                             source: &source,
-                            quirks: self.file.reference.quirks(),
+                            profile: self.file.reference,
                         },
                         &receiver_candidates.overloads,
                         self.file.language.callable_references_to_contextual,
@@ -45203,6 +45169,16 @@ impl<'a> Checker<'a> {
                         return Some(ty);
                     }
                 }
+            }
+            if let Some(property) = synthetic {
+                let unbound = CallableReferenceBinding::Unbound;
+                return self.record_callable_property_ref(
+                    expression,
+                    unbound,
+                    receiver_ty,
+                    property,
+                    expected,
+                );
             }
             let extension_candidates = if extension_receiver_ty == receiver_ty {
                 receiver_candidates.clone()

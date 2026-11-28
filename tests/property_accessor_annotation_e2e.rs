@@ -115,13 +115,7 @@ class Subject(
         krusty::language_version::LanguageVersion::V2_3,
         krusty::language_version::LanguageVersion::V2_4,
     ] {
-        let settings = krusty::language_settings::LanguageSettings::for_release(
-            krusty::kotlin_version::environment_release(),
-            language,
-            None,
-            &[],
-        )
-        .expect("valid language settings");
+        let settings = common::lane_language_settings(language, &[]);
         let classes = common::classes_against_kotlinc_lib_language_settings(
             "ConfiguredDefaultTargets",
             &[("Policies.kt", policies)],
@@ -644,7 +638,6 @@ const WRONG_TARGETS: &str = "package accessors\n\
 /// annotation's applicable targets in their declared order.
 #[test]
 fn an_annotation_on_a_wrong_accessor_target_is_rejected_like_kotlinc() {
-    use krusty::kotlin_version::KotlinVersion;
     const LEDGER: &[&str] = &[
         "Wrong.kt:26:9: this annotation is not applicable to target 'getter'. Applicable targets: \
          function",
@@ -667,7 +660,7 @@ fn an_annotation_on_a_wrong_accessor_target_is_rejected_like_kotlinc() {
         "Wrong.kt:38:9: this annotation is not applicable to target 'value parameter'. \
          Applicable targets: getter",
     ];
-    let ledger: &[&str] = common::for_reference(&[(KotlinVersion::V2_4_21, LEDGER)]);
+    let ledger: &[&str] = LEDGER;
     let sources = [("Wrong.kt", WRONG_TARGETS)];
     assert_eq!(common::reference_error_ledger(&sources, &[]), ledger);
     common::assert_errors_match_kotlinc(&sources, &[]);
@@ -1002,14 +995,13 @@ fn an_imported_target_entry_is_applied_like_kotlinc() {
 /// `PROPERTY_SETTER`.
 #[test]
 fn an_imported_target_entry_is_checked_by_the_entry_it_selects_like_kotlinc() {
-    use krusty::kotlin_version::KotlinVersion;
     const LEDGER: &[&str] = &[
         "Uses.kt:5:9: this annotation is not applicable to target 'setter'. Applicable targets: \
          getter",
         "Uses.kt:6:16: this annotation is not applicable to target 'getter'. Applicable targets: \
          setter",
     ];
-    let ledger: &[&str] = common::for_reference(&[(KotlinVersion::V2_4_21, LEDGER)]);
+    let ledger: &[&str] = LEDGER;
     let sources = [
         ("Targets.kt", IMPORTED_TARGETS),
         (
@@ -1034,7 +1026,6 @@ fn an_imported_target_entry_is_checked_by_the_entry_it_selects_like_kotlinc() {
 /// That recovery is diagnostic-only (see `frontend::tests::annotation_publication`).
 #[test]
 fn a_same_named_entry_of_another_enum_is_rejected_like_kotlinc() {
-    use krusty::kotlin_version::KotlinVersion;
     const LEDGER: &[&str] = &[
         "Mismatch.kt:5:9: argument type mismatch: actual type is 'MyTarget', but \
          'AnnotationTarget' was expected.",
@@ -1045,7 +1036,7 @@ fn a_same_named_entry_of_another_enum_is_rejected_like_kotlinc() {
         "Mismatch.kt:16:9: this annotation is not applicable to target 'getter'. Applicable \
          targets:",
     ];
-    let ledger: &[&str] = common::for_reference(&[(KotlinVersion::V2_4_21, LEDGER)]);
+    let ledger: &[&str] = LEDGER;
     let sources = [(
         "Mismatch.kt",
         "package accessors\n\

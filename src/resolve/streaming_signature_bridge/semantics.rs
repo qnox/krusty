@@ -2021,29 +2021,16 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 // arguments instead of rebuilding inference in the signature graph. The
                 // unique-candidate branch is only a provisional shape used when postponed
                 // arguments prevent applicability from being decided yet.
-                if let Some(generic) = selected.generic_sig.as_ref() {
-                    let mut bindings = crate::symbol_resolver::seeded_gsig_binds(
-                        generic,
-                        &resolved_type_arguments,
-                    );
-                    let beside_reference = arguments.iter().any(|argument| {
-                        matches!(argument, crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
-                    });
-                    let inferred = crate::symbol_resolver::infer_generic_call_bindings(
-                        generic,
-                        typed_argument_evidence(&kinds, generic, beside_reference),
-                        selected.call_sig.vararg_index,
-                    );
-                    for (parameter, actual) in inferred {
-                        bindings.entry(parameter).or_insert(actual);
-                    }
-                    specialized_parameters = selected
-                        .semantic_params()
-                        .iter()
-                        .map(|parameter| {
-                            crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings)
-                        })
-                        .collect();
+                let beside_reference = arguments.iter().any(|argument| {
+                    matches!(argument, crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
+                });
+                if let Some(parameters) = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
+                    &selected,
+                    &kinds,
+                    &resolved_type_arguments,
+                    beside_reference,
+                ) {
+                    specialized_parameters = parameters;
                 }
                 crate::trace_compiler!(
                     "signature",
