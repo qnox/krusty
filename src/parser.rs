@@ -5,7 +5,7 @@
 mod file_headers;
 
 use crate::ast::*;
-use crate::diag::{DiagSink, Span};
+use crate::diag::{unsupported_feature, DiagSink, Span};
 use crate::features::LangFeatures;
 use crate::fx_hash::HashMap;
 use crate::kt_string::{KtString, KtStringBuf};
@@ -824,15 +824,9 @@ impl<'a> Parser<'a> {
             diags,
             name_based_destructuring: features.has("NameBasedDestructuring"),
             short_form_destructuring: features.has("EnableNameBasedDestructuringShortForm"),
-            unsupported_multi_dollar: crate::diag::unsupported_feature(
-                features,
-                "MultiDollarInterpolation",
-            ),
+            unsupported_multi_dollar: unsupported_feature(features, "MultiDollarInterpolation"),
             explicit_backing_fields: features.has("ExplicitBackingFields"),
-            unsupported_context_parameters: crate::diag::unsupported_feature(
-                features,
-                "ContextParameters",
-            ),
+            unsupported_context_parameters: unsupported_feature(features, "ContextParameters"),
             context_receivers: features.has("ContextReceivers"),
             when_guards: features.has("WhenGuards"),
             no_trailing_lambda: false,
