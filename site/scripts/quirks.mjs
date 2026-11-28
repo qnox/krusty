@@ -119,19 +119,43 @@ export function parseVersions(source) {
     .filter(Boolean)
     .map((l) => l.split(/\s+/)[0]);
   if (versions.length === 0) throw new Error(`${VERSIONS}: no release`);
+  versions.forEach(parseRelease);
   return versions.sort(compare);
 }
 
-const parts = (v) => v.split(/[.-]/).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
+/**
+ * A release identity as `KotlinVersion::parse` reads it: `major.minor.patch` with an optional
+ * `-BetaN`, `-RC` or `-RCN`. The qualifier is part of the identity.
+ */
+export function parseRelease(text) {
+  const m = text.match(/^(\d+)\.(\d+)\.(\d+)(?:-(Beta|RC)(\d*))?$/);
+  if (!m || (m[4] === "Beta" && m[5] === "")) throw new Error(`cannot read the Kotlin release \`${text}\``);
+  // Beta, then release candidate, then stable, as `PreRelease` orders them.
+  const stage = m[4] === "Beta" ? 0 : m[4] === "RC" ? 1 : 2;
+  return [Number(m[1]), Number(m[2]), Number(m[3]), stage, Number(m[5] || 0)];
+}
+
+/** `KotlinVersion`'s order: numbers, then Beta before RC before the stable release. */
 export function compare(a, b) {
-  const [x, y] = [parts(a), parts(b)];
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  const [x, y] = [parseRelease(a), parseRelease(b)];
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i];
   return 0;
 }
 
-/** Whether `release` has `quirk`, by the table's rule: since ≤ release < fixed_in. */
+/**
+ * `left < right` as the quirk table's `precedes` decides it: by `major.minor.patch` alone. A
+ * table bound such as `KotlinVersion::V2_5_0` is the boundary of its release family, so a quirk
+ * `fixed_in` 2.5.0 is already fixed in 2.5.0-RC2, and one `since` 2.5.0 is already in it.
+ */
+function precedes(left, right) {
+  const [x, y] = [parseRelease(left), parseRelease(right)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+
+/** Whether `release` has `quirk`, by the table's `Affected::contains`: since ≤ release < fixed_in. */
 export function affects(quirk, release) {
-  return (quirk.since === null || compare(release, quirk.since) >= 0) && (quirk.fixedIn === null || compare(release, quirk.fixedIn) < 0);
+  return (quirk.since === null || !precedes(release, quirk.since)) && (quirk.fixedIn === null || precedes(release, quirk.fixedIn));
 }
 
 /** The page's data: every quirk, and for each supported release (newest first) the quirks it has. */

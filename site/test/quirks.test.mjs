@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { affects, collectQuirks, parseQuirks, readQuirks } from "../scripts/quirks.mjs";
+import { affects, collectQuirks, parseQuirks, parseVersions, readQuirks } from "../scripts/quirks.mjs";
 
 const source = readFileSync(new URL("../../crates/krusty-core/src/kotlin_version/quirks.rs", import.meta.url), "utf8");
 const html = readFileSync(new URL("../dist/compatibility/index.html", import.meta.url), "utf8");
@@ -49,4 +49,23 @@ test("an entry the reader cannot read fails the build", () => {
   assert.throws(() => parseQuirks("quirks! {\n    /// Doc.\n    Odd { since: Some(2.5), fixed_in: None, defect: true }\n}"), /cannot read the release/);
   assert.throws(() => parseQuirks("quirks! {\n    Undocumented { since: None, fixed_in: None, defect: true }\n}"), /no doc comment/);
   assert.throws(() => parseQuirks("quirks! {\n    /// Doc.\n    NoKind { since: None, fixed_in: None }\n}"), /neither/);
+});
+
+test("releases order as KotlinVersion orders them: Beta, then RC, then stable", () => {
+  const manifest = "2.5.0 a\n2.5.0-RC2 b\n2.4.21 c\n2.5.0-RC d\n2.5.0-Beta1 e\n2.10.0 f\n";
+  assert.deepEqual(parseVersions(manifest), ["2.4.21", "2.5.0-Beta1", "2.5.0-RC", "2.5.0-RC2", "2.5.0", "2.10.0"]);
+  assert.throws(() => parseVersions("2.5.0-M1 a\n"), /cannot read the Kotlin release/);
+});
+
+test("a pre-release has a quirk as the table's numeric bounds say", () => {
+  // The table's `precedes` compares major.minor.patch only: a quirk fixed in 2.5.0 is fixed in
+  // the 2.5.0 pre-releases too, and one since 2.5.0 is already in them.
+  const fixed = { since: null, fixedIn: "2.5.0" };
+  const introduced = { since: "2.5.0", fixedIn: null };
+  for (const rc of ["2.5.0-Beta1", "2.5.0-RC", "2.5.0-RC2"]) {
+    assert.equal(affects(fixed, rc), false, `fixed_in 2.5.0 on ${rc}`);
+    assert.equal(affects(introduced, rc), true, `since 2.5.0 on ${rc}`);
+  }
+  assert.equal(affects(fixed, "2.4.21"), true);
+  assert.equal(affects(introduced, "2.4.21"), false);
 });
