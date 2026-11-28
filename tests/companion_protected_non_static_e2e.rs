@@ -208,9 +208,8 @@ class Sub : Base() {
 
 /// Without `AllowAccessToProtectedFieldFromSuperCompanion` a static field exposes nothing: the
 /// `@JvmField` and `const` uses are reported and only the `@JvmStatic` members stay usable.
-/// Known gap: a dependency's companion `const` and `@JvmField` properties are still
-/// read as static properties of the outer class, so the same uses of a compiled superclass are
-/// not reported yet.
+/// A compiled superclass keeps those properties' storage on the outer class, and they are still
+/// its companion's members.
 #[test]
 fn without_its_feature_a_static_field_exposes_no_companion_member() {
     let arguments = [
@@ -224,6 +223,18 @@ fn without_its_feature_a_static_field_exposes_no_companion_member() {
         [
             "Use.kt:11:23: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
             "Use.kt:11:45: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+        ]
+    );
+    let library = common::kotlinc_library(DEPENDENCY).expect("kotlinc builds the dependency");
+    let (krusty, kotlinc) = reports_with(DEPENDENCY_USE, &[library], &arguments);
+    assert_eq!(krusty, kotlinc);
+    assert_eq!(
+        kotlinc,
+        [
+            "Use.kt:3:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+            "Use.kt:4:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+            "Use.kt:7:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+            "Use.kt:8:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
         ]
     );
 }
