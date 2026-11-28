@@ -846,12 +846,19 @@ impl Checker<'_> {
         if let Some(owner) = owner.filter(|_| class.is_annotation()) {
             self.fold_annotation_element_defaults(scope, class, owner);
         }
+        // An entry's applications fold under its own lexical policies, and only the ones Pass 1
+        // bound, as every sibling member's.
         for entry in &class.enum_entries {
+            let bound = self.bound_annotation_spans(&entry.annotations);
+            if bound.is_empty() {
+                continue;
+            }
             self.check_non_property_annotation_applications_in_declaration_scope(
                 scope,
                 &entry.annotations,
                 &entry.annotation_args,
-                "enum entry",
+                AnnotationHostKind::EnumEntry,
+                &|annotation| bound.contains(&annotation.span),
             );
         }
         for method in &class.methods {

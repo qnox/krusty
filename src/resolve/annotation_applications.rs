@@ -944,6 +944,7 @@ impl Checker<'_> {
                 &constructor.annotations,
                 &constructor.annotation_args,
                 AnnotationHostKind::Constructor,
+                &|_| true,
             );
         }
     }
