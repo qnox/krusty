@@ -213,6 +213,15 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
     }
+    /// Kotlin/Native checks no receiver for `null`: a member call, property access or array access
+    /// on a `null` that an unchecked cast let through as a non-null type reads through address
+    /// zero, so the program dies of a segmentation fault where the JVM throws a catchable
+    /// `NullPointerException`. A platform quirk, which only the Native backend tests.
+    NullReceiverIsNotChecked {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
     /// `get(int)`) gets the builtin's entry under the Kotlin name, delegating to the renamed

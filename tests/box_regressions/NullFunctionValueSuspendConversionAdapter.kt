@@ -1,4 +1,5 @@
 // KOTLINC_VERSION: [2.4.20,2.5.0)
+// JVM_PLATFORM_BEHAVIOR: NullReceiverIsNotChecked
 // From Kotlin 2.4.20 until 2.5 a null value of a nullable function type converted to a nullable suspend
 // function type becomes an adapter: calling it yields null, or, for a type parameter with a
 // nullable function bound, throws NullPointerException, since that adapter invokes the value
