@@ -73,7 +73,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrExpr, IrFile, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -1925,11 +1925,9 @@ pub(crate) fn lower_value_classes(
                         if repr_ctx.unboxed_value_class(argument_value, &callable_under)
                             == Some(*owner)
                         {
-                            Some(Rw::Ctor(IrExpr::PrimitiveBinOp {
-                                op: krusty::ir::IrBinOp::Eq,
-                                lhs: *receiver,
-                                rhs: argument_value,
-                            }))
+                            let eq =
+                                IrExpr::primitive_bin_op(IrBinOp::Eq, *receiver, argument_value);
+                            Some(Rw::Ctor(eq))
                         } else {
                             let underlying = callable_under
                                 .get(owner)
@@ -2099,6 +2097,7 @@ pub(crate) fn lower_value_classes(
                 op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
                 lhs,
                 rhs,
+                ..
             }
             | IrExpr::Equality {
                 op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
@@ -2825,6 +2824,7 @@ pub(crate) fn lower_value_classes(
                 op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
                 lhs,
                 rhs,
+                ..
             }
             | IrExpr::Equality {
                 op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
