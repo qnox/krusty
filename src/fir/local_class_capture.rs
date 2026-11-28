@@ -106,6 +106,10 @@ pub enum FirCapturedReceiver {
     },
     /// A lambda's or anonymous function's receiver, with the lambda's label when it has one.
     Lambda(Option<Box<str>>),
+    /// A suspend lambda's receiver, with the lambda's label when it has one. kotlinc turns a
+    /// suspend lambda into a class whose receiver is an ordinary value parameter, so a capture of
+    /// it is spelled as a captured value's.
+    SuspendLambda(Option<Box<str>>),
     /// A context parameter that is an implicit receiver: its kind, the declared types of its
     /// rung's context parameters of that kind, in order, and its own position among them.
     Context {
@@ -135,8 +139,10 @@ impl FirCapturedReceiver {
 
     pub(super) fn storage_payload_bytes(&self) -> usize {
         match self {
-            Self::Enclosing { .. } | Self::Lambda(None) => 0,
-            Self::Callable { label, .. } | Self::Lambda(Some(label)) => label.len(),
+            Self::Enclosing { .. } | Self::Lambda(None) | Self::SuspendLambda(None) => 0,
+            Self::Callable { label, .. }
+            | Self::Lambda(Some(label))
+            | Self::SuspendLambda(Some(label)) => label.len(),
             Self::Context { types, .. } => types.len() * std::mem::size_of::<ResolvedTy>(),
         }
     }

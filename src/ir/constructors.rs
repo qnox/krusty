@@ -251,6 +251,9 @@ pub enum IrCapturedReceiver {
     },
     /// A lambda's or anonymous function's receiver, with the lambda's label when it has one.
     Lambda(Option<Box<str>>),
+    /// A suspend lambda's receiver, with the lambda's label when it has one: an ordinary value
+    /// parameter of the class kotlinc makes of the lambda.
+    SuspendLambda(Option<Box<str>>),
     /// A context parameter that is an implicit receiver: its kind, the declared types of its
     /// rung's context parameters of that kind, in order, and its own position among them.
     Context {

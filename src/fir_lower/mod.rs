@@ -987,6 +987,9 @@ fn lower_captured_receiver(
         crate::fir::FirCapturedReceiver::Lambda(label) => {
             crate::ir::IrCapturedReceiver::Lambda(label.clone())
         }
+        crate::fir::FirCapturedReceiver::SuspendLambda(label) => {
+            crate::ir::IrCapturedReceiver::SuspendLambda(label.clone())
+        }
         crate::fir::FirCapturedReceiver::Context { kind, types, index } => {
             crate::ir::IrCapturedReceiver::Context {
                 kind: *kind,

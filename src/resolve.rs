@@ -48119,7 +48119,7 @@ impl<'a> Checker<'a> {
                 let lambda_scope = scope
                     .function_child(current_receiver, current_receiver_name, &outer_receivers)
                     .with_lambda_expression(lambda_expression)
-                    .with_lambda_label(receiver_label.map(str::to_string))
+                    .with_receiver_lambda(receiver_label.map(str::to_string), mode.suspend)
                     .with_current_receiver_context(current_context);
                 let scope = &lambda_scope;
                 // Only an extension receiver's properties are lexical dispatch bindings. A
