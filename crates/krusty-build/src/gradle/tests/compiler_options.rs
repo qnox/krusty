@@ -110,13 +110,19 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
         );
     }
 
-    // `-Pkrusty.fixKotlincDefects=true` asks krusty to fix kotlinc's defects: the compile stays
-    // krusty's and carries krusty's own switch once, right after the reference version.
+    // `-Pkrusty.fixKotlincDefects=true` asks krusty to fix kotlinc's defects, and
+    // `-Pkrusty.jvmPlatformBehavior=<quirks>` to behave as the JVM in the quirks named: the compile
+    // stays krusty's and carries krusty's own switches once, right after the reference version.
     {
-        let case = "fix-kotlinc-defects";
+        let case = "fix-kotlinc-quirks";
+        let platform = "-Xjvm-platform-behavior=ArrayListAddAllGrowsBeforeReadingItsArgument";
         clear_invocation_log(log);
         build()
             .property("krusty.fixKotlincDefects", "true")
+            .property(
+                "krusty.jvmPlatformBehavior",
+                "ArrayListAddAllGrowsBeforeReadingItsArgument",
+            )
             .tasks([":compiler:util:compileKotlin"])
             .run()
             .unwrap_or_else(|error| panic!("{case}: {error}"));
@@ -124,40 +130,47 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
         let reference = format!("-Xkotlin-reference-version={}", fixture.kgp);
         assert_eq!(
             invocation
-                .windows(2)
-                .filter(|pair| pair == &[reference.as_str(), "-Xfix-kotlinc-defects"])
+                .windows(3)
+                .filter(|run| run == &[reference.as_str(), "-Xfix-kotlinc-defects", platform])
                 .count(),
             1,
             "{case}: {invocation:?}"
         );
-        assert_eq!(
-            invocation
-                .iter()
-                .filter(|argument| argument.as_str() == "-Xfix-kotlinc-defects")
-                .count(),
-            1,
-            "{case}: {invocation:?}"
-        );
+        for switch in ["-Xfix-kotlinc-defects", platform] {
+            assert_eq!(
+                invocation
+                    .iter()
+                    .filter(|argument| argument.as_str() == switch)
+                    .count(),
+                1,
+                "{case}: {switch}: {invocation:?}"
+            );
+        }
     }
 
-    // A compile left to kotlinc keeps kotlinc's defects, and the check says so.
+    // A compile left to kotlinc keeps kotlinc's quirks, and the check says so for each property.
     {
         let case = "jspecify-free-argument";
         clear_invocation_log(log);
         let output = build()
             .property("krusty.negative", case)
             .property("krusty.fixKotlincDefects", "true")
+            .property("krusty.jvmPlatformBehavior", "true")
             .tasks([":compiler:util:compileKotlin"])
             .run_output()
-            .unwrap_or_else(|error| panic!("{case} with defect fixes: {error}"));
+            .unwrap_or_else(|error| panic!("{case} with quirk fixes: {error}"));
+        let kept = output
+            .lines()
+            .filter(|line| line.starts_with("krusty: task ':compiler:util:compileKotlin' keeps "))
+            .collect::<Vec<_>>();
         assert_eq!(
-            output
-                .lines()
-                .filter(|line| *line
-                    == "krusty: task ':compiler:util:compileKotlin' keeps kotlinc's defects: \
-                        krusty.fixKotlincDefects applies only to compiles krusty runs")
-                .count(),
-            1,
+            kept,
+            [
+                "krusty: task ':compiler:util:compileKotlin' keeps kotlinc's defects: \
+                 krusty.fixKotlincDefects applies only to compiles krusty runs",
+                "krusty: task ':compiler:util:compileKotlin' keeps kotlinc's platform behavior: \
+                 krusty.jvmPlatformBehavior applies only to compiles krusty runs",
+            ],
             "{case}: {output}"
         );
         assert!(

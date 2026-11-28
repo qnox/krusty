@@ -1,8 +1,8 @@
-//! krusty's Kotlin/Wasm programs reproduce kotlinc-wasm's defects by default.
+//! krusty's Kotlin/Wasm programs reproduce kotlinc-wasm's defects and platform behaviors by default.
 //!
-//! PLATFORM-SPECIFIC: `ArrayListAddAllGrowsBeforeReadingItsArgument` is a defect of the Kotlin/Native
-//! and Kotlin/Wasm standard library, whose `ArrayList.addAll` grows the list before it reads the
-//! argument. `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on
+//! PLATFORM-SPECIFIC: `ArrayListAddAllGrowsBeforeReadingItsArgument` is a platform behavior of the
+//! Kotlin/Native and Kotlin/Wasm standard library, whose `ArrayList.addAll` grows the list before it
+//! reads the argument. `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on
 //! the JVM and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this
 //! owning test runs the same program under each target's exact kotlinc-wasm and requires the
 //! product program to observe what it observes.
