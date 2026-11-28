@@ -2866,19 +2866,6 @@ impl IrFile {
         })
     }
 
-    /// Preserve the source meaning of a value-class construction after the JVM pass replaces its
-    /// generic `New` node with a target helper call. The safety gate uses this pass-produced fact instead
-    /// of trusting generated method names, which are neither semantic identities nor reserved names.
-    pub fn record_erased_value_construction(
-        &mut self,
-        expression: ExprId,
-        owner: TypeName,
-        underlying: Ty,
-    ) {
-        self.erased_value_constructions
-            .insert(expression, (owner, underlying));
-    }
-
     /// The in-IR (same-file) `ClassId` for `internal`, or `None` when the name is an external/other-module
     /// class not compiled in this file. The bridge from the unified [`IrExpr::New`]'s owner name back to a
     /// `ClassId` for consumers that need the in-IR class (emit, function/property-reference detection).
