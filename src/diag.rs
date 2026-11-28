@@ -490,15 +490,15 @@ impl DiagSink {
         &mut self,
         span: Span,
         editor_span: Span,
-        msg: impl Into<String>,
+        finding: impl Into<Finding>,
     ) {
         if !self.accepts(span) {
             return;
         }
-        let msg = msg.into();
+        let Finding { name, message: msg } = finding.into();
         crate::trace_compiler!(
             "diagnostic",
-            "file={} span={span:?} editor_span={editor_span:?} kind={:?} message={msg}",
+            "file={} span={span:?} editor_span={editor_span:?} kind={:?} name={name:?} message={msg}",
             self.current_file,
             DiagnosticKind::Compiler,
         );
@@ -506,7 +506,7 @@ impl DiagSink {
             span,
             editor_span: Some(editor_span),
             severity: Severity::Error,
-            name: None,
+            name,
             kind: DiagnosticKind::Compiler,
             msg,
             identity: None,

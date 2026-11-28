@@ -77,6 +77,14 @@ pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
     }
 }
 
+/// `NO_VALUE_FOR_PARAMETER`: a call that passes no argument to a parameter without a default.
+pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::NO_VALUE_FOR_PARAMETER,
+        message: format!("No value passed for parameter '{parameter}'."),
+    }
+}
+
 /// `UNINITIALIZED_VARIABLE`: a read of a local that no path has definitely assigned yet.
 pub fn uninitialized_variable(name: &str) -> NamedMessage {
     NamedMessage {

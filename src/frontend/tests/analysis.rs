@@ -536,7 +536,7 @@ fn checked_prefix_reports_cross_file_conflicting_overloads_and_candidates() {
             "Conflicting overloads:\n\
                  fun namedPair(left: Int, right: String): String\n\
                  fun namedPair(left: Int, right: String): String",
-            "no value passed for parameter 'right'.",
+            "No value passed for parameter 'right'.",
             "none of the following candidates is applicable:\n\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String\n\
@@ -814,7 +814,7 @@ fn conflict_recovery_uses_alias_and_qualified_scopes() {
     assert_eq!(
         messages
             .iter()
-            .filter(|message| message.starts_with("no value passed"))
+            .filter(|message| message.starts_with("No value passed"))
             .count(),
         2,
         "target diagnostics: {messages:?}"
@@ -995,7 +995,7 @@ fn cross_file_private_top_level_function_conflicts_with_public_but_does_not_esca
             .filter(|diagnostic| diagnostic.file == 0)
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
-        ["no value passed for parameter 'right'."]
+        ["No value passed for parameter 'right'."]
     );
     assert_eq!(
         diagnostics
