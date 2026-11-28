@@ -79,10 +79,11 @@ pub(super) fn set_accessor_parameter_identities(
         .map(super::resolved_parameter_identity)
         .collect::<Vec<_>>();
     // A companion extension's classifier receiver is a scope qualifier, not an accessor parameter.
-    let companion = index
-        .declaration_header(property)
-        .is_some_and(|header| header.flags.has(DeclarationFlags::COMPANION));
-    if property_header.extension_receiver.is_some() && !companion {
+    if index
+        .property_receiver(property_header)
+        .and_then(crate::fir::DeclaredReceiver::value)
+        .is_some()
+    {
         let source_name = index
             .declaration_name(property)
             .ok_or(FirFileLoweringFailure::MissingCallable(property))?;

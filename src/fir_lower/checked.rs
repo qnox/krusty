@@ -582,15 +582,11 @@ impl BodyLowering<'_> {
         // The declaration's own parameter list: its extension receiver follows its context
         // parameters, as the declaration takes them. A companion-associated declaration's receiver
         // names the classifier whose static scope it joins; it is not a physical parameter.
-        let companion_associated = self
-            .index
-            .declaration_header(callable.declaration)
-            .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::COMPANION));
         let mut declaration_parameters = signature_parameters;
-        if let Some(receiver) = callable
-            .shape
-            .extension_receiver
-            .filter(|_| !companion_associated)
+        if let Some(receiver) = self
+            .index
+            .callable_receiver(callable)
+            .and_then(crate::fir::DeclaredReceiver::value)
         {
             let position =
                 (callable.shape.context_parameter_count as usize).min(declaration_parameters.len());
