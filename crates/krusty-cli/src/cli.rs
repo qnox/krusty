@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use krusty::jvm::classpath::Classpath;
-use krusty::jvm::compilation_inputs::{JdkApi, JvmCompilationInputInventory};
+use krusty::jvm::compilation_inputs::{JdkApi, JdkReleaseError, JvmCompilationInputInventory};
 use krusty::kotlin_version::KotlinVersion;
 use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
@@ -30,6 +30,7 @@ use arguments::{
     take_reference_version, unsupported, ParsedSettings,
 };
 pub use arguments::{CLASSPATH_SEPARATOR, FIX_KOTLINC_DEFECTS};
+pub use source_roots::diagnostic_path;
 use source_roots::{duplicate_source_root, SourceRoots};
 pub use warning_policy::{WarningDisposition, WarningLevel, WarningPolicy};
 
@@ -343,16 +344,22 @@ pub enum LanguageArgument {
     WithValue,
 }
 
+/// The reference release a krusty command reproduces when its arguments name none: the one
+/// [`krusty::kotlin_version::REFERENCE_VERSION_VARIABLE`] selects, or the newest supported one. Every
+/// command-line driver (the compiler, `kotlinc-native`, `cinterop`, the language server) chooses
+/// its release through this once, and an invalid environment is an error, never another release.
+pub fn configured_reference() -> Result<KotlinVersion, String> {
+    krusty::kotlin_version::configured_target()
+}
+
 /// Whether `argument` selects language settings in the reference release's argument table: the
 /// language or API version, `-progressive`, `-XXLanguage`, or an `@Enables`/`@Disables`
 /// argument. A caller that mixes its own options with kotlinc's uses this to hand exactly these to
 /// [`language_settings`].
-pub fn language_argument(argument: &str) -> Option<LanguageArgument> {
+pub fn language_argument(reference: KotlinVersion, argument: &str) -> Option<LanguageArgument> {
     if argument.starts_with("-XXLanguage:") {
         return Some(LanguageArgument::Alone);
     }
-    let reference =
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest());
     let catalog = Catalog::for_version(reference)
         .expect("every supported reference release has an argument table");
     let key = argument.split_once('=').map_or(argument, |(key, _)| key);
@@ -370,9 +377,7 @@ pub fn language_argument(argument: &str) -> Option<LanguageArgument> {
 /// How `argument`, any argument of the reference release's table, occupies a command line: as
 /// kotlinc's tokenizer reads it, an argument with a value that is not joined by `=` takes the
 /// next one, and a boolean stands alone. `None` for an argument the table does not list.
-pub fn argument_occupancy(argument: &str) -> Option<LanguageArgument> {
-    let reference =
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest());
+pub fn argument_occupancy(reference: KotlinVersion, argument: &str) -> Option<LanguageArgument> {
     let catalog = Catalog::for_version(reference)
         .expect("every supported reference release has an argument table");
     let key = argument.split_once('=').map_or(argument, |(key, _)| key);
@@ -400,9 +405,11 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     let expanded = kotlinc_arguments::argfile::expand(argv, &mut argfile_problems);
     let arguments = take_reference_version(expanded, &mut opts);
     let arguments = take_defect_fixes(arguments, &mut opts);
-    let reference_version = opts.kotlin_reference_version.unwrap_or_else(|| {
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest())
-    });
+    // An invalid environment is reported once, as a configuration error, by the driver that
+    // chooses the compilation's release (`main`); the arguments are still read in a release's table.
+    let reference_version = opts
+        .kotlin_reference_version
+        .unwrap_or_else(|| configured_reference().unwrap_or_else(|_| KotlinVersion::newest()));
     let catalog = Catalog::for_version(reference_version)
         .expect("every supported reference release has an argument table");
     let tokenized = kotlinc_arguments::tokenize(catalog, arguments, argfile_problems);
@@ -521,12 +528,18 @@ impl Options {
             .iter()
             .map(|entry| entry.display().to_string())
             .collect::<Vec<_>>();
+        let supported = KotlinVersion::supported()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
         let resolved = PluginRegistry::with_builtins().resolve(&Activation {
             config: &self.plugins,
             classpath: &classpath,
             module_name: &self.module_name,
             codegen_host: false,
             module_ir_host: false,
+            reproduced_releases: &reproduced_releases,
         });
         let (errors, notes) = resolved
             .diagnostics
@@ -565,7 +578,7 @@ fn plugin_jar_problems(plugins: &PluginConfig) -> Vec<String> {
 impl Options {
     /// The errors kotlinc reports for an `-Xjdk-release` whose API the selected JDK cannot provide
     /// (see [`JdkApi::for_release`]). Kept out of `parse` so parsing stays env-independent.
-    pub fn check_jdk_release(&self) -> Result<(), Vec<String>> {
+    pub fn check_jdk_release(&self) -> Result<(), Vec<JdkReleaseError>> {
         if self.no_jdk {
             return Ok(());
         }
@@ -613,8 +626,14 @@ impl Options {
         if self.no_jdk {
             return Ok(JvmCompilationInputInventory::from_effective_classpath(&cp));
         }
-        let api = JdkApi::for_release(self.jdk_home.as_deref(), self.jdk_release)
-            .map_err(|errors| errors.join("\n"))?;
+        let api =
+            JdkApi::for_release(self.jdk_home.as_deref(), self.jdk_release).map_err(|errors| {
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })?;
         Ok(JvmCompilationInputInventory::from_explicit_classpath_and_jdk_api(&cp, api))
     }
 
@@ -842,6 +861,41 @@ mod tests {
         parse(args.iter().map(|s| s.to_string()))
     }
 
+    /// A caller's options are read in the argument table of the release its driver chose, for
+    /// every supported release: language arguments are recognized with their occupancy, and an
+    /// argument of the compilation alone is not a language argument.
+    #[test]
+    fn language_arguments_are_read_in_the_chosen_release_table() {
+        for release in KotlinVersion::supported() {
+            assert_eq!(
+                language_argument(release, "-language-version"),
+                Some(LanguageArgument::WithValue),
+                "{release}"
+            );
+            assert_eq!(
+                language_argument(release, "-language-version=2.4"),
+                Some(LanguageArgument::Alone),
+                "{release}"
+            );
+            assert_eq!(
+                language_argument(release, "-XXLanguage:+ContextParameters"),
+                Some(LanguageArgument::Alone),
+                "{release}"
+            );
+            assert_eq!(language_argument(release, "-d"), None, "{release}");
+            assert_eq!(
+                argument_occupancy(release, "-d"),
+                Some(LanguageArgument::WithValue),
+                "{release}"
+            );
+            assert_eq!(
+                argument_occupancy(release, "-no-such-argument"),
+                None,
+                "{release}"
+            );
+        }
+    }
+
     /// `-progressive` accepts a release whose progressive features are all modeled, and turns
     /// them on; every supported release's are.
     #[test]
@@ -861,7 +915,7 @@ mod tests {
                 "kotlinc {release}"
             );
         }
-        let o = parse_args(&["-Xkotlin-reference-version=2.4.20", "-progressive", "f.kt"]);
+        let o = parse_args(&["-Xkotlin-reference-version=2.4.21", "-progressive", "f.kt"]);
         for feature in [
             "ReportReificationProblemsInDnnAndFlexible",
             "ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier",
@@ -874,13 +928,13 @@ mod tests {
     /// silently reproducing a different kotlinc than the one asked for.
     #[test]
     fn the_reference_version_flag_accepts_only_supported_releases() {
-        let parsed = parse_args(&["-Xkotlin-reference-version=2.4.10", "x.kt"]);
+        let parsed = parse_args(&["-Xkotlin-reference-version=2.4.21", "x.kt"]);
         assert_eq!(
             parsed.kotlin_reference_version,
-            Some(KotlinVersion::V2_4_10)
+            Some(KotlinVersion::V2_4_21)
         );
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-        for bad in ["2.3.0", "2.4", "latest", ""] {
+        for bad in ["2.3.0", "2.4", "2.4.20", "latest", ""] {
             let parsed = parse_args(&[&format!("-Xkotlin-reference-version={bad}"), "x.kt"]);
             assert_eq!(parsed.kotlin_reference_version, None, "{bad:?}");
             assert_eq!(parsed.errors.len(), 1, "{bad:?}: {:?}", parsed.errors);
@@ -1227,6 +1281,22 @@ mod tests {
     }
 
     #[test]
+    fn when_expressions_selects_inline_only() {
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=inline", "x.kt"]).errors,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=indy", "x.kt"]).errors,
+            vec!["-Xwhen-expressions=indy selects an output shape krusty does not emit"]
+        );
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=sideways", "x.kt"]).errors,
+            vec!["unknown `-Xwhen-expressions` mode: sideways\nSupported modes: inline, indy"]
+        );
+    }
+
+    #[test]
     fn kotlinc_style_flags() {
         let o = parse_args(&[
             "-d",
@@ -1393,6 +1463,60 @@ mod tests {
         );
     }
 
+    /// Recorded from kotlinc: a level the release declares but no longer accepts is refused in
+    /// its own words, naming the first level still accepted; the language level alone when both
+    /// are retired, and only when every given level is a declared one.
+    #[test]
+    fn a_retired_language_or_api_version_names_the_first_accepted_one() {
+        let compiler = krusty::kotlin_version::environment_release();
+        let policy = krusty::features::LanguageVersionPolicy::for_release(compiler).unwrap();
+        let first = policy.supported()[0];
+        let retired = LanguageVersion::new(1, 9);
+        assert!(policy.language(retired).unwrap().unsupported);
+        let language = parse_args(&["-language-version", "1.9", "f.kt"]);
+        assert_eq!(
+            language.errors,
+            [format!(
+                "language version 1.9 is no longer supported; use version {first} or greater instead."
+            )]
+        );
+        let api = parse_args(&["-api-version", "1.9", "f.kt"]);
+        assert_eq!(
+            api.errors,
+            [format!(
+                "API version 1.9 is no longer supported; use version {first} or greater instead."
+            )]
+        );
+        let both = parse_args(&["-language-version", "1.9", "-api-version", "1.9", "f.kt"]);
+        assert_eq!(both.errors, language.errors);
+    }
+
+    /// An argument error reported before the levels leaves the retired-level refusal in place.
+    #[test]
+    fn a_retired_language_version_is_refused_beside_an_unrelated_argument_error() {
+        let compiler = krusty::kotlin_version::environment_release();
+        let policy = krusty::features::LanguageVersionPolicy::for_release(compiler).unwrap();
+        let first = policy.supported()[0];
+        let parsed = parse_args(&[
+            "-Xmetadata-version=bogus",
+            "-language-version",
+            "1.9",
+            "f.kt",
+        ]);
+        assert_eq!(
+            parsed.errors,
+            [
+                format!(
+                    "unknown metadata version: bogus\nSupported metadata versions: {}",
+                    LanguageVersion::supported_metadata_stamps_text()
+                ),
+                format!(
+                    "language version 1.9 is no longer supported; use version {first} or greater instead."
+                ),
+            ]
+        );
+    }
+
     /// Public `-language-version` selects source semantics. `-Xmetadata-version` remains an
     /// independent internal emission override on the same bounded 2.0–2.4 version domain.
     #[test]
@@ -1509,17 +1633,15 @@ mod tests {
     #[test]
     fn xxlanguage_uses_the_selected_releases_feature_table() {
         let modeled = parse_args(&[
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "-XXLanguage:+FullValueClasses",
             "f.kt",
         ]);
         assert!(modeled.errors.is_empty(), "{:?}", modeled.errors);
         assert!(modeled.language_settings.features.has("FullValueClasses"));
 
-        for (release, feature) in [
-            ("2.4.20", "ShapeKrustyDoesNotModel"),
-            ("2.4.0", "FullValueClasses"),
-        ] {
+        let (release, feature) = ("2.4.21", "ShapeKrustyDoesNotModel");
+        {
             let unknown = parse_args(&[
                 &format!("-Xkotlin-reference-version={release}"),
                 &format!("-XXLanguage:+{feature}"),
@@ -1545,7 +1667,7 @@ mod tests {
     #[test]
     fn xxlanguage_applies_a_release_known_feature_without_a_second_capability_list() {
         let enabled = parse_args(&[
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "-XXLanguage:+ErrorAboutDataClassCopyVisibilityChange",
             "f.kt",
         ]);
@@ -1556,7 +1678,7 @@ mod tests {
             .features
             .has("ErrorAboutDataClassCopyVisibilityChange"));
         let disabled = parse_args(&[
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "-XXLanguage:-ErrorAboutDataClassCopyVisibilityChange",
             "f.kt",
         ]);
@@ -1580,7 +1702,7 @@ mod tests {
 
     #[test]
     fn accepted_levels_and_no_option_default_follow_the_selected_kotlinc_release() {
-        let no_option = parse_args(&["-Xkotlin-reference-version=2.4.10", "f.kt"]);
+        let no_option = parse_args(&["-Xkotlin-reference-version=2.4.21", "f.kt"]);
         assert!(no_option.errors.is_empty(), "{:?}", no_option.errors);
         assert_eq!(
             no_option.language_settings.language_version,
@@ -1591,19 +1713,19 @@ mod tests {
             LanguageVersion::V2_4
         );
 
-        let older_release = parse_args(&[
-            "-Xkotlin-reference-version=2.4.10",
+        let unknown = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
-            "2.6",
+            "2.7",
             "f.kt",
         ]);
         assert_eq!(
-            older_release.errors,
-            ["unknown language version: 2.6\nSupported language versions: 2.0 (deprecated), 2.1 (deprecated), 2.2, 2.3, 2.4, 2.5 (experimental)".to_owned()]
+            unknown.errors,
+            ["unknown language version: 2.7\nSupported language versions: 2.0 (deprecated), 2.1 (deprecated), 2.2, 2.3, 2.4, 2.5 (experimental), 2.6 (experimental)".to_owned()]
         );
 
         let current_release = parse_args(&[
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
             "2.6",
             "f.kt",
@@ -1671,7 +1793,7 @@ mod tests {
             "-language-version",
             "2.6",
             "-Xsuppress-version-warnings",
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "f.kt",
         ]);
         assert!(
@@ -1862,7 +1984,7 @@ mod tests {
     }
 
     #[test]
-    fn warning_level_rejects_names_absent_from_the_selected_release() {
+    fn warning_level_accepts_the_selected_releases_migration_warnings() {
         const NAMES: &[(&str, krusty::diag::DiagnosticName)] = &[
             (
                 "DEPRECATION_ERROR_MIGRATION_PERIOD_WARNING",
@@ -1881,21 +2003,6 @@ mod tests {
                 krusty::diag::names::TYPE_ARGUMENTS_NOT_ALLOWED_IN_PACKAGE_QUALIFIER_WARNING,
             ),
         ];
-        for &(name, _) in NAMES {
-            for release in ["2.4.0", "2.4.10"] {
-                let parsed = parse_args(&[
-                    &format!("-Xkotlin-reference-version={release}"),
-                    &format!("-Xwarning-level={name}:warning"),
-                    "f.kt",
-                ]);
-                assert_eq!(
-                    parsed.errors,
-                    [format!("warning with name \"{name}\" does not exist")],
-                    "{release}: {name}"
-                );
-            }
-        }
-
         for &(name, identity) in NAMES {
             for (level, expected) in [
                 ("disabled", WarningLevel::Disabled),
@@ -1903,7 +2010,7 @@ mod tests {
                 ("error", WarningLevel::Error),
             ] {
                 let parsed = parse_args(&[
-                    "-Xkotlin-reference-version=2.4.20",
+                    "-Xkotlin-reference-version=2.4.21",
                     &format!("-Xwarning-level={name}:{level}"),
                     "f.kt",
                 ]);

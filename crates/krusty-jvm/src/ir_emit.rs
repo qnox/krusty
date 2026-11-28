@@ -74,6 +74,8 @@ mod declared_property_access;
 mod declared_property_accessor;
 use declared_property_accessor::accessor_jvm_names;
 mod default_impls;
+mod default_masks;
+use default_masks::{default_mask_bit, default_mask_count, full_default_masks};
 mod delegated_property_array;
 mod field_nullability;
 use field_nullability::{
@@ -525,8 +527,6 @@ pub(super) struct EmitEnv<'a> {
     /// The `@kotlin.Metadata` `mv` (`-language-version`, or [`DEFAULT_METADATA_VERSION`]) and
     /// pre-release flag this emission writes.
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
-    /// The kotlinc profile the compilation reproduces.
-    quirks: krusty::kotlin_version::Quirks,
 }
 
 use crate::override_results::boxes_sam_result;
@@ -717,7 +717,7 @@ fn attach_synth_nullability(
     }
     // The USER annotations written on the primary-constructor parameters, per source parameter
     // (the same slots `ctor_params` above describes).
-    if !c.ctor_param_annotations.is_empty() {
+    if constructor_accessors::primary_parameters_keep_annotations(ir, c) {
         let user: Vec<krusty::ir::DeclarationAnnotations> = source_parameters
             .iter()
             .map(|parameter| {
@@ -1955,16 +1955,16 @@ fn emit_class(
     // Computed once here: the pool seeder interns it and the `<init>` emission attaches it.
     let is_continuation = super::coroutine_classes::is_continuation_class(c);
     let state_machine = super::coroutine_classes::is_coroutine_state_machine(c);
-    let has_continuation_receiver = c.ctor_args.iter().any(|argument| {
+    let continuation_receiver = c.ctor_args.iter().find(|argument| {
         argument.provenance == krusty::ir::IrCtorParameterProvenance::ContinuationDispatchReceiver
     });
     let ctor_signature = continuation_metadata
-        .map(|metadata| {
-            if has_continuation_receiver {
-                format!(
-                    "(L{};Lkotlin/coroutines/Continuation<-L{fq_name};>;)V",
-                    metadata.enclosing_class
-                )
+        .map(|_| {
+            if let Some(receiver) = continuation_receiver {
+                let receiver = signature_formatter
+                    .parameter_ty(&receiver.ty)
+                    .expect("a continuation's receiver type has a signature form");
+                format!("({receiver}Lkotlin/coroutines/Continuation<-L{fq_name};>;)V")
             } else {
                 format!("(Lkotlin/coroutines/Continuation<-L{fq_name};>;)V")
             }
@@ -2415,17 +2415,7 @@ fn emit_class(
         }
         // Declared PRIMARY-constructor annotations (`class C @Mark constructor(…)`), with the same
         // `Deprecated` / `ACC_SYNTHETIC` companions a secondary constructor's carry.
-        let primary_annotations = &c.primary_ctor_annotations;
-        if !primary_annotations.retains_none() {
-            let ctor_desc = method_descriptor(&param_tys, Ty::Unit);
-            cw.set_method_annotations("<init>", &ctor_desc, primary_annotations);
-            if primary_annotations.deprecated() {
-                cw.mark_method_deprecated("<init>", &ctor_desc);
-            }
-            if function_annotations::hidden_realization_is_synthetic(primary_annotations) {
-                cw.set_method_synthetic("<init>", &ctor_desc);
-            }
-        }
+        constructor_accessors::emit_primary_declared_annotations(&mut cw, ir, c, &param_tys);
         // A default on any primary-ctor parameter → kotlinc's synthetic
         // `<init>(params…, int mask, DefaultConstructorMarker)` overload (fills the masked slots from the
         // defaults, then `invokespecial` the real `<init>`).
@@ -2934,7 +2924,10 @@ fn emit_interface_class(
             crate::parameter_names::function_locals(ir, fid, &physical_params),
         )
         .expect("an access bridge carries exact declaration parameter identities");
-        access_bridges::emit_jd_access_bridge(
+        // kotlinc declares the bridge with the member's Kotlin result and unboxes the result an
+        // override of a generic member is declared with on the JVM.
+        let physical_ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
+        access_bridges::emit_specialized_jd_access_bridge(
             &mut cw,
             c.fq_name,
             static_accessors::class_declaration_line(c),
@@ -2942,12 +2935,18 @@ fn emit_interface_class(
                 name: &f.name,
                 param_tys: &physical_params,
                 parameter_names: &parameter_names,
-                ret: jvm_declared_ty(&env.override_results.physical_result(ir, fid)),
+                ret: jvm_declared_ty(&f.ret),
                 varargs: method_access::varargs_access(ir, fid),
                 // A split interface member's declaration is the trampoline; `suspend_funs` stays
                 // with the coroutine transformer's `$suspendImpl` carrier. The copied declared
                 // signature is the exact fact this bridge needs, never the CPS descriptor.
                 suspend: ir.suspend_declared_sigs.contains_key(&fid),
+            },
+            inherited_member_target::InheritedMemberTarget {
+                params: &physical_params,
+                ret: physical_ret,
+                value_class_params: &[],
+                value_class_ret: None,
             },
         );
     }
@@ -2972,7 +2971,7 @@ fn emit_interface_class(
         });
         // A compiler-generated implementation class carries the minimal synthetic-class metadata
         // record. Kotlin reflection and downstream metadata readers rely on `k=3` to classify it.
-        let xi = synthetic_class_xi(env.quirks, SYNTHETIC_PUBLIC);
+        let xi = synthetic_class_xi(SYNTHETIC_PUBLIC);
         di.set_kotlin_metadata(3, opts.metadata_stamp(), xi, &[], &[]);
         extra.push((holder, env.run.finish_class(di)));
     }
@@ -3175,7 +3174,7 @@ fn emit_enum_class(
                 defaults,
                 secondary_lines: None,
                 target_uses_marker_accessor: false,
-                deprecated: false,
+                deprecated: c.primary_ctor_annotations.deprecated(),
                 access: ACC_SYNTHETIC,
             },
             &mut cw,
@@ -4225,24 +4224,6 @@ fn property_jvm_signatures(
     formatter.property_signatures(ty, type_parameter)
 }
 
-fn default_mask_count(param_count: usize) -> usize {
-    param_count.div_ceil(32).max(1)
-}
-
-fn default_mask_bit(param_index: usize) -> i32 {
-    (1u32 << (param_index % 32)) as i32
-}
-
-fn full_default_masks(param_count: usize) -> Vec<i32> {
-    (0..default_mask_count(param_count))
-        .map(|chunk| {
-            let start = chunk * 32;
-            let end = ((chunk + 1) * 32).min(param_count);
-            (start..end).fold(0i32, |mask, i| mask | default_mask_bit(i))
-        })
-        .collect()
-}
-
 /// The owner and JVM carrier of a value class adapted through its own `box-impl`/`unbox-impl`.
 /// The carrier comes from the IR's value-class facts, which cover a value class declared in
 /// another file of the module or in a dependency as well as one this file declares.
@@ -4384,6 +4365,9 @@ struct Emitter<'a> {
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
     /// Function-value invocations whose consumer takes `invoke`'s erased `Object` as it is.
     erased_invocations: HashSet<krusty::ir::ExprId>,
+    /// Signature-polymorphic calls being emitted as statements, which the JVM resolves against a
+    /// `void` result.
+    discarded_polymorphic_calls: HashSet<krusty::ir::ExprId>,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
     boxed_scalar_values: HashMap<u32, Ty>,
@@ -4562,6 +4546,7 @@ impl<'a> Emitter<'a> {
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_invocations: HashSet::default(),
+            discarded_polymorphic_calls: HashSet::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
                 roots.iter().copied(),

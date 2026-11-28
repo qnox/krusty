@@ -617,6 +617,25 @@ fn member_bridges(
     ) {
         return BridgeSelection::default();
     }
+    // The Java superclass's own method under the builtin's Kotlin name is an unrelated member
+    // that the renamed face does not override (`CharBuffer.get(int)` beside `charAt(int)`).
+    // kotlinc still emits the face's entry under that name, which overrides the Java method, or
+    // fails to load when it is final ([`Quirk::JavaRenamedBuiltinEntryOverridesJavaMember`]).
+    //
+    // [`Quirk::JavaRenamedBuiltinEntryOverridesJavaMember`]: krusty::kotlin_version::Quirk::JavaRenamedBuiltinEntryOverridesJavaMember
+    if specialized_name != specification.physical_name
+        && !ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JavaRenamedBuiltinEntryOverridesJavaMember)
+        && inherits_method(
+            classpath,
+            class.superclass,
+            &specialized_name,
+            &specialized_descriptor,
+        )
+    {
+        return BridgeSelection::default();
+    }
 
     let physical_signature = if specification.kind == MappedBuiltinMemberKind::Property {
         Some(InheritedBridgeSignature {
@@ -863,7 +882,25 @@ fn declares(
     })
 }
 
-fn inherits_final(classpath: &Classpath, mut next: TypeName, name: &str, descriptor: &str) -> bool {
+fn inherits_final(classpath: &Classpath, next: TypeName, name: &str, descriptor: &str) -> bool {
+    inherits_matching(classpath, next, name, descriptor, MethodSig::is_final)
+}
+
+/// Whether a superclass from `next` up declares an instance method `name` `descriptor` a subclass
+/// would override.
+fn inherits_method(classpath: &Classpath, next: TypeName, name: &str, descriptor: &str) -> bool {
+    inherits_matching(classpath, next, name, descriptor, |method| {
+        !method.is_private() && !method.is_static()
+    })
+}
+
+fn inherits_matching(
+    classpath: &Classpath,
+    mut next: TypeName,
+    name: &str,
+    descriptor: &str,
+    matches: impl Fn(&MethodSig) -> bool,
+) -> bool {
     for _ in 0..64 {
         if next == krusty::types::wk::java_object() {
             return false;
@@ -871,9 +908,11 @@ fn inherits_final(classpath: &Classpath, mut next: TypeName, name: &str, descrip
         let Some(info) = classpath.find_name(next) else {
             return false;
         };
-        if info.methods.iter().any(|method| {
-            method.is_final() && method.name == name && method.descriptor == descriptor
-        }) {
+        if info
+            .methods
+            .iter()
+            .any(|method| method.name == name && method.descriptor == descriptor && matches(method))
+        {
             return true;
         }
         match info.super_class {
@@ -955,24 +994,10 @@ fn erase_type_parameters(ty: Ty) -> Ty {
     }
 }
 
-/// kotlinc's `erasedUpperBound` of a type-parameter occurrence, star-projected. Each occurrence
-/// already carries its declaration's primary bound, so the chain is followed through the carried
-/// bounds; a chain that returns to a parameter it visited erases to `Any`.
+/// kotlinc's `erasedUpperBound` of a type-parameter occurrence, star-projected and non-null: the
+/// common erasure ([`krusty::ir::erased_occurrence`]), `Any` where it has none.
 fn erased_upper_bound(ty: Ty) -> Ty {
-    let mut current = ty.non_null();
-    let mut visited = HashSet::default();
-    loop {
-        match current.kind() {
-            TyKind::TyParam(name, bound) if visited.insert(name) => current = bound.non_null(),
-            TyKind::DefinitelyNotNull(inner) => current = inner.non_null(),
-            TyKind::Obj(name, arguments) => {
-                let stars =
-                    vec![Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))); arguments.len()];
-                return Ty::obj_args_name(name, &stars);
-            }
-            _ => return Ty::obj("kotlin/Any"),
-        }
-    }
+    krusty::ir::erased_occurrence(ty).map_or(Ty::obj("kotlin/Any"), Ty::non_null)
 }
 
 fn reference_of(ty: Ty) -> Ty {

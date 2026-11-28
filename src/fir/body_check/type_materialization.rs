@@ -407,7 +407,13 @@ impl BodyFirChecker<'_> {
         // legacy checker can leave an `Error` cache entry for a nested function-type spelling even
         // though Pass 1 has already published the complete parameter type. Do not copy that stale
         // cache marker into FIR; use the selected binding type. Pending types remain hard errors.
-        let semantic = self.info.semantic_ty(source);
+        // A smart-cast argument whose parameter accepts the declared type keeps its own value.
+        let semantic = self
+            .info
+            .unnarrowed_dispatch_calls
+            .get(&source)
+            .copied()
+            .unwrap_or_else(|| self.info.semantic_ty(source));
         let result_ty = if semantic.mentions_error() {
             storage_ty
         } else {

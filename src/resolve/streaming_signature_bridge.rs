@@ -86,7 +86,7 @@ pub(crate) use local_signatures::{
     publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
     publish_checked_local_signatures_in_pass_two_root,
 };
-use postponed_argument_mapping::{typed_argument_evidence, MappedTopLevelSelection};
+use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
 use type_resolution::SelectedTypeSite;
 
@@ -581,12 +581,8 @@ impl ProductionSignatureSemantics<'_> {
         span: Span,
         spelling: &str,
     ) -> crate::fir::DiagnosticId {
-        self.record_source_diagnostic_at(
-            declaration,
-            source,
-            span,
-            format!("unresolved reference '{spelling}'."),
-        )
+        let report = crate::diagnostic_wording::unresolved_reference(spelling);
+        self.record_source_finding_at(declaration, (source.raw(), span), report.into(), None)
     }
 
     fn record_top_level_context_call_failure(
@@ -746,10 +742,9 @@ impl ProductionSignatureSemantics<'_> {
                     return Some(self.record_source_diagnostic(
                         scope.owner,
                         argument_origin,
-                        format!(
-                            "argument type mismatch: actual type is '{}', but '{}' was expected.",
-                            actual.source_name(),
-                            expected.source_name(),
+                        crate::diagnostic_wording::argument_type_mismatch(
+                            &actual.source_name(),
+                            &expected.source_name(),
                         ),
                     ));
                 }
@@ -783,20 +778,7 @@ impl ProductionSignatureSemantics<'_> {
         span: Span,
         message: String,
     ) -> crate::fir::DiagnosticId {
-        let file = source.raw();
-        let mut diagnostics = self.diagnostics.borrow_mut();
-        if let Some(index) = diagnostics.iter().position(|diagnostic| {
-            diagnostic.file == file && diagnostic.span == span && diagnostic.message == message
-        }) {
-            return crate::fir::DiagnosticId::from_raw(index as u32 + 1);
-        }
-        diagnostics.push(ProductionSignatureDiagnostic::conditional(
-            declaration,
-            file,
-            span,
-            message,
-        ));
-        crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
+        self.record_source_finding_at(declaration, (source.raw(), span), message.into(), None)
     }
 
     /// A finding reported on every exit, once per `identity`.
@@ -2188,7 +2170,7 @@ impl ProductionSignatureSemantics<'_> {
                                 .find(|function| {
                                     function.signature().stable_declaration == Some(scope.owner)
                                 })
-                                .map(|function| function.receiver_ty())
+                                .map(stable_function_index::member_extension_receiver)
                             {
                                 receivers.push(SignatureImplicitReceiver::ordinary(extension));
                             }

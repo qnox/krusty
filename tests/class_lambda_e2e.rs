@@ -280,19 +280,9 @@ fn assert_refused_as_kotlinc_refuses(arguments: &[&str]) {
         .expect("run krusty CLI");
     assert_eq!(result.status.code(), Some(code), "krusty {arguments:?}");
     assert_eq!(String::from_utf8_lossy(&result.stdout), "");
-    let expected = kotlinc_stderr
-        .lines()
-        .map(|line| {
-            if line.starts_with("error: ") {
-                format!("krusty: {line}\n")
-            } else {
-                format!("{line}\n")
-            }
-        })
-        .collect::<String>();
     assert_eq!(
         String::from_utf8_lossy(&result.stderr),
-        expected,
+        kotlinc_stderr,
         "{arguments:?}"
     );
     assert!(!output.exists(), "krusty wrote output for {arguments:?}");

@@ -491,6 +491,11 @@ kt_boolean kt_list_is_empty(KRef list);
 /* `Collection.size`: a list's, a set's or a map view's, decided by the descriptor. */
 kt_int kt_collection_size(KRef collection);
 kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback);
+/* Whether `value` is a collection this runtime made -- a list, a view of one, a list's iterator, a
+   map, a set or a view of a map -- rather than an object of a class of the program, whichever unit laid that
+   class out. A call through a collection interface asks this first: the runtime's entry point
+   answers for what the runtime made, and the interface's own dispatch for everything else. */
+kt_boolean kt_is_runtime_collection(KRef value);
 kt_boolean kt_collection_is_empty(KRef collection);
 kt_boolean kt_collection_contains_all(KRef self, KRef elements);
 /* `MutableCollection`'s members over a growable list or a set (or a map view, which removes and
@@ -1234,6 +1239,7 @@ KRef kt_class_literal(const KType *type);
    fails loudly and names itself. */
 KRef kt_class_simple_name(KRef self);
 KRef kt_class_qualified_name(KRef self);
+kt_boolean kt_class_is_instance(KRef self, KRef value);
 
 /* `typeOf<T>()`: a `kotlin.reflect.KType`. Each is a static object the generator emits whole
    (see `krusty_rt.c` for its layout) wearing `kt_type_ktype_impl`, which names the `KType` marker
@@ -1332,6 +1338,16 @@ kt_int kt_abs_int(kt_int value);
 kt_long kt_abs_long(kt_long value);
 kt_float kt_abs_float(kt_float value);
 kt_double kt_abs_double(kt_double value);
+
+/* The `kotlin.math` functions Kotlin/Native answers from the platform's libm, which this runtime
+   does not link: `krusty_math_*.c` carries them under the entry names the standard library binds
+   them to with `@GCUnsafeCall`. Each takes and answers its own width. */
+kt_double Kotlin_math_exp(kt_double x);
+kt_float Kotlin_math_expf(kt_float x);
+kt_double Kotlin_math_Double_pow(kt_double x, kt_double y);
+kt_float Kotlin_math_Float_pow(kt_float x, kt_float y);
+kt_double Kotlin_math_atan(kt_double x);
+kt_double Kotlin_math_atan2(kt_double y, kt_double x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);

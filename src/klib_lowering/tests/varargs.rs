@@ -79,6 +79,7 @@ fn a_declared_vararg_authenticates_its_packed_array_and_element() {
     super::super::function_lowering::prepared_inline_header(
         unnamed.klib_body_callable().unwrap(),
         &[],
+        &crate::libraries::EmptySymbolSource,
         &arena,
         &function,
     )

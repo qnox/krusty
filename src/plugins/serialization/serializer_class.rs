@@ -275,7 +275,7 @@ pub(super) fn complete(
         )
         .expect("a plain serializable class has its declared $serializer");
     assert_eq!(ir.classes[ser_id as usize].fq_name_id(), serializer_name);
-    if plugin.serializer_type_parameters_are_bounded() && !type_params.is_empty() {
+    if !type_params.is_empty() {
         let bounded = ir
             .class_signature_name(ir.classes[class_id as usize].fq_name_id())
             .map(|signature| signature.type_params.clone())
@@ -513,11 +513,11 @@ pub(super) fn complete(
         // type is `Foo$serializer`, and kotlinc narrows at the return with a `checkcast` to
         // the interface. The JVM would verify the method without it — which is why this was
         // invisible to every round-trip test — but the bytes differ from kotlinc's.
-        let inst = ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::Cast,
-            arg: inst,
-            type_operand: kserializer_of(serialized_ty),
-        });
+        let inst = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::Cast,
+            inst,
+            kserializer_of(serialized_ty),
+        ));
         let inst_ret = ir.add_expr(IrExpr::Return(Some(inst)));
         ir.add_expr(IrExpr::Block {
             stmts: vec![inst_ret],
@@ -726,6 +726,7 @@ fn add_write_self(
             // kotlinc's copy is bounded by `Any?` whatever the class parameter's bound, and
             // records that bound explicitly.
             bounds: vec![(any, false)],
+            erased_upper_bound: crate::ir::erased_upper_bound(&[(any, false)]),
             variance: crate::types::TypeVariance::Invariant,
             reified: false,
             captured_from_enclosing: false,

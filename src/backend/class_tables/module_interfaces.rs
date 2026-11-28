@@ -70,6 +70,13 @@ pub(crate) enum Carriers {
     Property,
 }
 
+impl NumberedInterface {
+    /// The module interfaces it extends, transitively, itself first.
+    pub fn closure(&self) -> &[TypeName] {
+        &self.closure
+    }
+}
+
 impl ModuleInterfaces {
     /// Number every interface of `classes`, extended interfaces first.
     pub(crate) fn build(classes: &ModuleClasses, representation: &dyn Representation) -> Self {

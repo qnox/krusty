@@ -622,7 +622,8 @@ fn fails_kotlinc_too(opts: &cli::Options) -> bool {
         .any(|error| !opts.refusals.contains(error))
 }
 
-/// The options krusty reports and exits on before compiling: invalid ones, and ones it refuses.
+/// The options krusty reports and exits on before compiling: invalid ones, as kotlinc's `error:`
+/// lines, and ones krusty refuses, as `krusty: error:` lines.
 fn error_report(opts: &cli::Options) -> Option<String> {
     if opts.errors.is_empty() {
         return None;
@@ -630,7 +631,13 @@ fn error_report(opts: &cli::Options) -> Option<String> {
     Some(
         opts.errors
             .iter()
-            .map(|error| format!("krusty: error: {error}\n"))
+            .map(|error| {
+                if opts.refusals.contains(error) {
+                    format!("krusty: error: {error}\n")
+                } else {
+                    format!("error: {error}\n")
+                }
+            })
             .collect(),
     )
 }
@@ -736,7 +743,7 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     opts.check_jdk_release().map_err(|errors| {
         errors
             .iter()
-            .map(|error| format!("krusty: error: {error}\n"))
+            .map(krusty::jvm::compilation_inputs::JdkReleaseError::report_line)
             .collect::<String>()
     })?;
     let inputs = opts
@@ -826,8 +833,12 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
 
     // Render each diagnostic against ITS OWN source file (by `Diagnostic::file`), once — not the
     // whole list against every file, which mis-attributed multi-file errors to the wrong source.
-    let rendered: Vec<(&str, &str)> = opts
+    let display_paths: Vec<String> = opts
         .sources
+        .iter()
+        .map(|path| cli::diagnostic_path(path))
+        .collect();
+    let rendered: Vec<(&str, &str)> = display_paths
         .iter()
         .zip(&sources)
         .map(|(p, s)| (p.as_str(), s.as_str()))

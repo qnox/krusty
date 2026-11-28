@@ -9,18 +9,11 @@ use super::Under;
 use krusty::fx_hash::HashSet;
 use krusty::types::{Ty, TyKind, TypeName};
 
-/// kotlinc's `erasedUpperBound`: the classifier a type stands for once erased. A type parameter
-/// stands for whatever its bound erases to, whatever the nullability along the way.
+/// kotlinc's `erasedUpperBound`: the classifier a type stands for once erased
+/// ([`krusty::ir::erased_occurrence`]), whatever the nullability along the way.
 fn erased_upper_bound(t: &Ty) -> Option<TypeName> {
-    let mut current = t.non_null();
-    let mut seen = HashSet::default();
-    loop {
-        match current.kind() {
-            TyKind::Obj(fq_name, _) => return Some(fq_name),
-            TyKind::TyParam(name, bound) if seen.insert(name) => current = bound.non_null(),
-            _ => return None,
-        }
-    }
+    let (classifier, _) = krusty::ir::erased_occurrence(*t)?.non_null().obj_parts()?;
+    Some(classifier)
 }
 
 /// A type-parameter occurrence whose erased upper bound is a value class, as the value-class type
