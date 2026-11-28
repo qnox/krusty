@@ -2347,7 +2347,6 @@ typeMapping/nothing.kt
 typeMapping/nullNothing.kt
 typeMapping/nullableNothing.kt
 typealias/abbreviationWithCapturedType.kt
-typealias/callTypeAliasWithInnerRhsInStaticScope.kt
 typealias/importNestedTypealiasFromAnotherModule.kt
 typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndStaticScope.kt
