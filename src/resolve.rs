@@ -1416,8 +1416,8 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
-    /// Member accesses (an assignment by its receiver) that dispatch on their smart-cast receiver's
-    /// unnarrowed type, with that type; FIR drops the cast. See `unnarrowed_member_receiver`.
+    /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
+    /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
     pub(crate) unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     /// Context-selected conversion of a folded integer constant expression to its declaration or
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
@@ -37804,10 +37804,9 @@ impl<'a> Checker<'a> {
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&actual));
         // A narrowing shadow carries the same runtime slot as its declaration. Record the chosen
-        // parameter view when that slot's declared type would not have been applicable on its own.
-        // This record is intentionally made at the selected call boundary: later incidental checks
-        // of the same parser expression may restore its shared expression-type cache to the declared
-        // nullable type, but they cannot invalidate the overload that was already selected here.
+        // parameter view when that slot's declared type would not have been applicable on its own,
+        // at the selected call boundary: later incidental checks of the same parser expression may
+        // restore its shared expression-type cache, but cannot invalidate the selected overload.
         let selected_local_projection = self.expr_access_path(argument).and_then(|path| {
             let scope::PathRoot::Value(identity) = path.root else {
                 return None;
@@ -37825,6 +37824,7 @@ impl<'a> Checker<'a> {
         {
             self.selected_value_smartcasts.insert(argument, projected);
         }
+        self.record_unnarrowed_argument(scope, argument, actual, expected);
         if call_arg_kind(self.file, argument, actual).adapts_integer_literal_to(expected) {
             return;
         }
