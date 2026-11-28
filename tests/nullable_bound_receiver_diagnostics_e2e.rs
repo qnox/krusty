@@ -16,6 +16,8 @@ fun <T : String?> memberCall(t: T) { t.get(0) }
 fun <T : String?> nonNullExtension(t: T) { t.trim() }
 fun <T, U : T> chainedBound(u: U) where T : CharSequence? { u.length }
 class NonNullMemberExtension { val Any.q: Int get() = 2; fun <T : String?> read(t: T) { t.q } }
+class Mutable(var n: Int)
+fun <T : Mutable?> write(t: T) { t.n = 1 }
 ";
 
 const ACCEPTED: &str = "\
@@ -26,9 +28,13 @@ fun <T : String?> nullChecked(t: T) { if (t != null) t.length }
 fun <T : String?> T.nullCheckedThis() { if (this != null) length }
 fun <T : String?> safeCall(t: T) { t?.length }
 fun <T> nonNullLaterBound(t: T) where T : CharSequence?, T : Comparable<T> { t.length }
+fun <T> callWithNonNullLaterBound(t: T) where T : CharSequence?, T : Comparable<T> { t.get(0) }
 fun <T : String?> nullableExtension(t: T) { t.hashCode() }
 fun <T : CharSequence?> nullableAsserted(x: T?) { x!!.length }
 class NullableMemberExtension { val <S> S.self: S get() = this; fun <T : String?> read(t: T): T = t.self }
+class Mutable(var n: Int)
+fun <T : Mutable?> safeWrite(t: T) { t?.n = 1 }
+fun <T : Mutable?> definitelyNonNullWrite(t: T & Any) { t.n = 1 }
 ";
 
 #[test]
@@ -67,6 +73,7 @@ fn member_on_nullable_bounded_type_parameter_receiver_is_unsafe_call() {
         unsafe_call(5, 45, "T (of fun <T : String?> nonNullExtension)"),
         unsafe_call(6, 62, "U (of fun <T : CharSequence?, U : T> chainedBound)"),
         unsafe_call(7, 90, "T (of fun <T : String?> read)"),
+        unsafe_call(9, 35, "T (of fun <T : Mutable?> write)"),
     ];
     assert_eq!(
         expected, pinned,

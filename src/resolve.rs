@@ -4764,11 +4764,7 @@ impl<'a> Checker<'a> {
                 if report_diagnostics {
                     let nullable_member_span =
                         Span::new(diagnostic_span.lo.saturating_sub(1), diagnostic_span.lo);
-                    let receiver = self.diagnostic_type_name(rt, &[rt]);
-                    self.diags.report_error(
-                        nullable_member_span,
-                        crate::diagnostic_wording::unsafe_call(&receiver),
-                    );
+                    self.report_nullable_receiver(nullable_member_span, rt);
                 }
                 return Ty::Error;
             }
@@ -14391,19 +14387,17 @@ impl<'a> Checker<'a> {
             receiver_ty = projected;
         }
         let rt = if safe {
-            receiver_ty.non_null()
+            receiver_ty.non_null().definitely_non_null()
         } else {
             receiver_ty
         };
-        // A body-local classifier's inferred property is finalized in this active Pass-2 unit.
-        // Its checked overlay must shadow the immutable provider's deliberately unresolved local
-        // placeholder for explicit writes just as it already does for reads and implicit writes.
-        // Falling through below preserves the overlay's exact mutability and stable declaration.
-        let checked_local_member = !rt.is_nullable()
+        // The checked body-local overlay shadows the provider's unresolved placeholder.
+        let member_dispatch = !crate::assignable::can_be_null(self, rt);
+        let checked_local_member = member_dispatch
             && self
                 .checked_body_local_property_for_write(rt, &name)
                 .is_some();
-        let selected_member_property = (!rt.is_nullable() && !checked_local_member)
+        let selected_member_property = (member_dispatch && !checked_local_member)
             .then(|| {
                 self.resolver()
                     .select_member_property_write_applicable_where(rt, &name, |property| {
@@ -29106,11 +29100,7 @@ impl<'a> Checker<'a> {
     }
 
     fn report_nullable_receiver_call(&mut self, call: ExprId, receiver: Ty) {
-        let receiver = self.diagnostic_type_name(receiver, &[receiver]);
-        self.diags.report_error(
-            self.nullable_receiver_call_span(call),
-            crate::diagnostic_wording::unsafe_call(&receiver),
-        );
+        self.report_nullable_receiver(self.nullable_receiver_call_span(call), receiver);
     }
 
     /// The declined smart cast a receiver use needed, if any: `probe` is the report site's own
