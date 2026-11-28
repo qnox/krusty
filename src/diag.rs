@@ -568,7 +568,8 @@ fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> 
 /// diagnostic on an empty line has no excerpt.
 fn source_excerpt(src: &str, span: Span) -> String {
     let lo = char_boundary_at_or_before(src, span.lo as usize);
-    let start = src[..lo].rfind('\n').map_or(0, |at| at + 1);
+    let starts = line_breaks::line_starts(src);
+    let start = starts[starts.partition_point(|&start| start as usize <= lo) - 1] as usize;
     let end = src[lo..].find(['\n', '\r']).map_or(src.len(), |at| lo + at);
     if start == end {
         return String::new();
@@ -796,6 +797,12 @@ mod tests {
             rendered("fun b() = zzz\r\nfun c()\r\n", 10, 13),
             "F.kt:1:11: error: boom\nfun b() = zzz\n          ^^^\n"
         );
+    }
+
+    #[test]
+    fn a_lone_carriage_return_starts_the_excerpt_line() {
+        // kotlinc reads a lone `\r` as a line break, so `c` is on line 2 at column 2.
+        assert_eq!(rendered("a\rbc", 3, 4), "F.kt:2:2: error: boom\nbc\n ^\n");
     }
 
     #[test]
