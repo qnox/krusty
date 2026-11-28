@@ -42,17 +42,31 @@ impl super::super::Emitter<'_> {
             let static_owner = match (module_target, target) {
                 (Some(target), _) => {
                     jvm_static_members::module_singleton_static_owner(self.ir, *target)
+                        .map(|owner| (owner, false))
+                        .or_else(|| {
+                            jvm_static_members::module_protected_companion_static_proxy(
+                                self.ir, *target,
+                            )
+                            .map(|outer| (outer, true))
+                        })
                 }
                 (None, Some(target)) => {
                     module_property_accessor(target).and_then(|(property, side)| {
                         jvm_static_members::module_singleton_static_accessor(
                             self.ir, property, side,
                         )
+                        .map(|owner| (owner, false))
+                        .or_else(|| {
+                            jvm_static_members::module_protected_companion_accessor_proxy(
+                                self.ir, property, side,
+                            )
+                            .map(|outer| (outer, true))
+                        })
                     })
                 }
                 (None, None) => None,
             };
-            if let Some(owner) = static_owner {
+            if let Some((owner, companion_proxy)) = static_owner {
                 let call = jvm_static_members::ModuleStaticCall {
                     owner,
                     name,
@@ -60,6 +74,7 @@ impl super::super::Emitter<'_> {
                     result: ret_ty,
                     receiver: recv,
                     args,
+                    companion_proxy,
                 };
                 self.emit_module_singleton_static_call(e, call, code);
                 return;

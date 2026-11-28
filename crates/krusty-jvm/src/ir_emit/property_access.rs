@@ -12,6 +12,9 @@ use super::*;
 pub(super) enum PropertyReceiverUse {
     Read,
     Write,
+    /// A read through the static proxy the companion's outer class declares for a protected
+    /// `@JvmStatic` accessor: a call, whose receiver kotlinc keeps as a statement.
+    ProxyRead,
 }
 
 /// Exact field selected for a property declared in this compilation.
@@ -105,6 +108,10 @@ impl Emitter<'_> {
         // (for example `Outer.Companion` or `self()`), then discards its value before the
         // receiverless outer-field bridge; an implicit `this` runs no code and remains omitted.
         if lookup_owner != access_owner {
+            if use_ == PropertyReceiverUse::ProxyRead {
+                self.emit_evaluated_companion_receiver(receiver, access_owner, code);
+                return;
+            }
             if use_ == PropertyReceiverUse::Write
                 && !krusty::ir::expr_runs_no_code(self.ir, receiver)
             {
@@ -250,6 +257,15 @@ impl Emitter<'_> {
         };
         let takes_receiver = accessor_takes_receiver(&access);
         let receiver_ty = accessor_receiver_ty(&access, access_owner);
+        let proxy_read = matches!(
+            &access,
+            PropertyAccess::Accessor {
+                is_static: true,
+                ..
+            }
+        ) && self.ir.classes.iter().any(|class| {
+            class.fq_name == access_owner && class.companion_class == Some(operation.owner)
+        });
         if exact_field {
             self.mark_expression_start(operation.expression, code);
         }
@@ -262,7 +278,11 @@ impl Emitter<'_> {
                 },
                 takes_receiver,
                 &receiver_ty,
-                PropertyReceiverUse::Read,
+                if proxy_read {
+                    PropertyReceiverUse::ProxyRead
+                } else {
+                    PropertyReceiverUse::Read
+                },
                 code,
             );
         } else if takes_receiver {
