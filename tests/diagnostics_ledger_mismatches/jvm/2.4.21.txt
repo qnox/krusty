@@ -748,7 +748,6 @@ compiler/testData/diagnostics/tests/classLiteral/parameterizedTypeAlias.kt
 compiler/testData/diagnostics/tests/classLiteral/reifiedWithoutUpperBound.kt
 compiler/testData/diagnostics/tests/classLiteral/reifiedWithoutUpperBoundAfter.kt
 compiler/testData/diagnostics/tests/classLiteral/smartCast.kt
-compiler/testData/diagnostics/tests/classLiteral/typealiases.kt
 compiler/testData/diagnostics/tests/classLiteral/unresolvedClass.kt
 compiler/testData/diagnostics/tests/classObjects/ClassObjectCannotAccessClassFields.kt
 compiler/testData/diagnostics/tests/classObjects/ClassObjectVisibility.kt
@@ -810,7 +809,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisable
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inWhenConditions.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/kt34515.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/noCollectionLiterals.kt
-compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/outerTypeVariableInExpectedType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsWithCsrInAnnotaions.kt
 compiler/testData/diagnostics/tests/collectionLiterals/deprecatedCompanionObject.kt
 compiler/testData/diagnostics/tests/collectionLiterals/fallbackIsImpossibleMessages.kt
@@ -3000,10 +2998,8 @@ compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigat
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/FunctionCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericCallableReference.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericFunctionCall.kt
-compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericInnerClassConstructorCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericPropertyAccess.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericPropertyAssignment.kt
-compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/InnerClassConstructorCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/CompareToOperatorCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/ContainsOperatorCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/DestructuringDeclaration.kt
@@ -3011,8 +3007,6 @@ compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/ForLoopContainerExpression.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/IndexingAssignment.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/IndexingOperatorCall.kt
-compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/IndexingPlusAssignOperatorCall.kt
-compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/IndexingPlusOperatorAssignment.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/InfixFunctionCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/InvokeOperatorCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/LogicalNotOperatorCall.kt
@@ -3920,7 +3914,6 @@ compiler/testData/diagnostics/tests/labels/labelsMustBeNamed.kt
 compiler/testData/diagnostics/tests/labels/multipleLabels.kt
 compiler/testData/diagnostics/tests/labels/unknownLabel.kt
 compiler/testData/diagnostics/tests/lambdaArgInScopeFunction.kt
-compiler/testData/diagnostics/tests/lambdaInCallInAnnotation.kt
 compiler/testData/diagnostics/tests/lambdaInLhsOfTypeOperatorCall.kt
 compiler/testData/diagnostics/tests/lambdaPropertyTypeInference.kt
 compiler/testData/diagnostics/tests/lateinit/local/inapplicableLateinitModifier.kt
@@ -4271,7 +4264,6 @@ compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAna
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsIncorrectExpect.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsIncorrectNonExpect.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/recursiveActualTypealiasExpansion_1.kt
-compiler/testData/diagnostics/tests/multiplatform/hmpp/recursiveActualTypealiasExpansion_2.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/actualWithoutExpect.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/defaultParameters.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/doubleActuals.kt
