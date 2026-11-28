@@ -1,7 +1,8 @@
 //! A subclass using a protected member of its superclass's companion object that is not exposed as
 //! a static member: kotlinc reports `SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC` instead of
-//! an access error. `@JvmStatic`, `@JvmField` and `const` members are exposed on the superclass
-//! and stay usable; a use outside any subclass is still an access error.
+//! an access error. `@JvmStatic` members are exposed on the superclass, and so are `@JvmField` and
+//! `const` members under `AllowAccessToProtectedFieldFromSuperCompanion`. Exposed members stay
+//! usable; a use outside any subclass is still an access error.
 
 use super::common;
 
@@ -118,28 +119,13 @@ class GenericSub : GenericBase<String>() {
 }
 ";
 
-/// A generic superclass is reported only once
-/// `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics` is on.
+/// A generic superclass is not reported: kotlinc reports it only from the 2.5 language feature
+/// `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`.
 #[test]
-fn a_generic_superclass_is_reported_only_under_its_feature() {
+fn a_generic_superclass_is_not_reported() {
     let (krusty, kotlinc) = reports(GENERIC, &["-no-reflect"]);
     assert_eq!(krusty, kotlinc);
     assert!(kotlinc.is_empty());
-    if krusty::kotlin_version::target() < krusty::kotlin_version::KotlinVersion::V2_5_0_RC {
-        return;
-    }
-    let (krusty, kotlinc) = reports(
-        GENERIC,
-        &[
-            "-no-reflect",
-            "-XXLanguage:+ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
-        ],
-    );
-    assert_eq!(krusty, kotlinc);
-    assert_eq!(
-        kotlinc,
-        ["9:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported."]
-    );
 }
 
 const QUALIFIED_AND_CONSTANT: &str = "open class Base {
@@ -207,6 +193,42 @@ fn a_dependency_superclass_exposes_its_static_companion_members() {
         [
             "3:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
             "4:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+        ]
+    );
+}
+
+const FIELDS: &str = "open class Base {
+    companion object {
+        @JvmField protected val field = 1
+        @JvmStatic protected val jsv = 1
+        @JvmStatic protected fun gav(): Int = 1
+        protected const val konst = 1
+    }
+}
+
+class Sub : Base() {
+    fun read(): Int = field + jsv + gav() + konst
+}
+";
+
+/// Without `AllowAccessToProtectedFieldFromSuperCompanion` a static field exposes nothing: the
+/// `@JvmField` and `const` uses are reported and only the `@JvmStatic` members stay usable.
+/// Known gap: a dependency's companion `const` and `@JvmField` properties are still
+/// read as static properties of the outer class, so the same uses of a compiled superclass are
+/// not reported yet.
+#[test]
+fn without_its_feature_a_static_field_exposes_no_companion_member() {
+    let arguments = [
+        "-no-reflect",
+        "-XXLanguage:-AllowAccessToProtectedFieldFromSuperCompanion",
+    ];
+    let (krusty, kotlinc) = reports(FIELDS, &arguments);
+    assert_eq!(krusty, kotlinc);
+    assert_eq!(
+        kotlinc,
+        [
+            "11:23: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+            "11:45: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
         ]
     );
 }

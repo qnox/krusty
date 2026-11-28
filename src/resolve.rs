@@ -21494,7 +21494,9 @@ fun use() {
 
     #[test]
     fn a_subclass_reads_a_protected_const_of_its_superclass_companion() {
-        // A `const` is a static member of the superclass, the form the JVM supports.
+        // A `const` is a static field of the superclass. Without
+        // `AllowAccessToProtectedFieldFromSuperCompanion` it is reported instead, which
+        // `companion_protected_non_static_e2e` compares with kotlinc.
         ok(
             "open class Base { companion object { protected const val secret: Int = 1 } }\n\
             class Derived : Base() { fun read(): Int = secret }",

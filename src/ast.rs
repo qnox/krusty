@@ -1944,10 +1944,10 @@ pub struct File {
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
-    /// `+ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`: a subclass's use of a
-    /// protected, non-static companion member of a generic superclass is reported like the
-    /// non-generic case.
-    pub report_subclass_cant_call_companion_protected_with_generics: bool,
+    /// `+AllowAccessToProtectedFieldFromSuperCompanion`: a protected `const` or `@JvmField`
+    /// property of a superclass's companion is a static field of the superclass, which a subclass
+    /// may use. Without it only a `@JvmStatic` member is exposed.
+    pub protected_super_companion_fields_exposed: bool,
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,

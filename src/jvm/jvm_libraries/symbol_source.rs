@@ -70,14 +70,20 @@ impl SymbolSource for JvmLibraries {
         &self,
         member: crate::symbol_source::CompanionMember<'_>,
     ) -> Option<bool> {
+        let fields: &[String] = if member.fields_exposed {
+            &[member.name.to_string()]
+        } else {
+            &[]
+        };
         Some(
-            member.is_const
+            (member.fields_exposed && member.is_const)
                 || member.annotations.iter().any(|annotation| {
                     annotation.matches("kotlin/jvm/JvmStatic")
-                        || annotation.matches("kotlin/jvm/JvmField")
+                        || (member.fields_exposed && annotation.matches("kotlin/jvm/JvmField"))
                 })
                 || self.cp.has_static_member(
                     member.outer,
+                    fields,
                     &[
                         member.name.to_string(),
                         crate::names::property_getter_name(member.name),

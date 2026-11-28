@@ -92,6 +92,9 @@ pub struct CompanionMember<'a> {
     /// The resolved annotations of the member's source declaration, empty for a dependency's.
     pub annotations: &'a [TypeName],
     pub is_const: bool,
+    /// Whether a static field exposes the member (`AllowAccessToProtectedFieldFromSuperCompanion`):
+    /// a `const` or `@JvmField` property. A static method (`@JvmStatic`) always does.
+    pub fields_exposed: bool,
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
