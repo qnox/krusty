@@ -483,7 +483,7 @@ impl Emitter<'_> {
                         .is_none()
                     && !matches!(ret, Ty::Unit | Ty::Nothing)
                     && self.transformed_result(expression).is_none()
-                    && !self.erased_invocations.contains(&expression) =>
+                    && !self.erased_results.contains(&expression) =>
             {
                 Some(CopiedFrameResult::Invocation {
                     invocation: expression,
@@ -499,7 +499,7 @@ impl Emitter<'_> {
                         .is_some()
                     && !matches!(ret, Ty::Unit | Ty::Nothing)
                     && self.transformed_result(expression).is_none()
-                    && !self.erased_invocations.contains(&expression) =>
+                    && !self.erased_results.contains(&expression) =>
             {
                 let caller_line = self
                     .ir
@@ -722,11 +722,11 @@ impl Emitter<'_> {
     ) -> Option<u16> {
         let erased = matches!(self.ir.expr(result), IrExpr::InvokeFunction { .. });
         if erased {
-            self.erased_invocations.insert(result);
+            self.erased_results.insert(result);
         }
         let before = code.stack_height();
         self.emit_value(value, code);
-        self.erased_invocations.remove(&result);
+        self.erased_results.remove(&result);
         let words = code.stack_height() - before;
         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16)
     }
@@ -805,7 +805,7 @@ impl Emitter<'_> {
                 ret,
                 adapts_before_lambda_close,
             } => {
-                self.erased_invocations.insert(invocation);
+                self.erased_results.insert(invocation);
                 let enclosing = self.inline_coercions.pre_close.take();
                 self.inline_coercions.pre_close = adapts_before_lambda_close
                     .then_some(PendingPreCloseCopiedResult { invocation, ret });
@@ -821,7 +821,7 @@ impl Emitter<'_> {
                 result
             }
             CopiedFrameResult::ProviderInvocation { invocation, .. } => {
-                self.erased_invocations.insert(invocation);
+                self.erased_results.insert(invocation);
                 self.emit_value(value, code);
                 result
             }
@@ -870,10 +870,10 @@ impl Emitter<'_> {
                 adapts_before_lambda_close,
             } => {
                 if adapts_before_lambda_close {
-                    self.erased_invocations.remove(&invocation);
+                    self.erased_results.remove(&invocation);
                     return;
                 }
-                if !self.erased_invocations.remove(&invocation) && !code.is_dead() {
+                if !self.erased_results.remove(&invocation) && !code.is_dead() {
                     self.narrow_invocation_result(ret, code);
                 }
             }

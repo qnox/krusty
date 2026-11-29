@@ -228,7 +228,7 @@ impl Emitter<'_> {
                     && self.transformed_result(expression).is_none()
         );
         if discarded_erased_invocation {
-            self.erased_invocations.insert(expression);
+            self.erased_results.insert(expression);
         }
         let suspension = self.machine_before(expression, code);
         self.open_transformed_suspension(expression, code);
@@ -237,7 +237,7 @@ impl Emitter<'_> {
         self.mark_after_inlined_call(expression, code);
         // `emit_value_node` normally consumes this marker at the invocation. Remove it defensively
         // for aliases whose emission bypasses the ordinary `InvokeFunction` result path.
-        self.erased_invocations.remove(&expression);
+        self.erased_results.remove(&expression);
         // A statement still suspends. The probe reads the result before it is popped, the same
         // way a used result is probed before its consumer.
         self.probe_intrinsic_suspension(expression, code);

@@ -20,6 +20,13 @@ pub(super) enum ErasedResult {
     /// consumer, which narrows it only if it needs a narrower type. `result` is the copied body's
     /// coercion of the point to the callee's declared result.
     CopiedSuspension { result: krusty::ir::ExprId },
+    /// A block of no statements whose value is a generic call's erased result under its coercion
+    /// (a lambda body `{ id(x) }`): kotlinc's block yields that value unmaterialized, so the
+    /// block's consumer narrows it. `result` is that coercion and `slot` the call's.
+    BlockValue {
+        result: krusty::ir::ExprId,
+        slot: Ty,
+    },
 }
 
 /// How a reference value reaches a consumer's reference type.
@@ -52,13 +59,13 @@ impl Emitter<'_> {
                 IrExpr::InvokeFunction { ret, .. } if *ret != Ty::Nothing
             );
         if keep_erased_invoke {
-            self.erased_invocations.insert(value);
+            self.erased_results.insert(value);
         }
         // Any other value reaches the slot as a declaration's initializer does,
         // in the slot an erased result leaves.
         let source = if keep_erased_invoke {
             self.emit_value(value, code);
-            self.erased_invocations.remove(&value);
+            self.erased_results.remove(&value);
             self.value_ty(value)
         } else {
             self.emit_consumed_operand(value, code)
@@ -235,17 +242,23 @@ impl Emitter<'_> {
                 Ty::obj("java/lang/Object")
             }
             Some(ErasedResult::CopiedSuspension { result }) => {
-                self.erased_copied_results.insert(result);
+                self.erased_results.insert(result);
                 self.emit_value(expression, code);
-                self.erased_copied_results.remove(&result);
+                self.erased_results.remove(&result);
                 Ty::obj("java/lang/Object")
+            }
+            Some(ErasedResult::BlockValue { result, slot }) => {
+                self.erased_results.insert(result);
+                self.emit_value(expression, code);
+                self.erased_results.remove(&result);
+                slot
             }
             Some(ErasedResult::Invocation) => {
                 // Scoped to this one emission: a copy of the node emitted elsewhere (a `finally`
                 // body) narrows as usual.
-                self.erased_invocations.insert(expression);
+                self.erased_results.insert(expression);
                 self.emit_value(expression, code);
-                self.erased_invocations.remove(&expression);
+                self.erased_results.remove(&expression);
                 Ty::obj("java/lang/Object")
             }
             None => {
@@ -314,6 +327,16 @@ impl Emitter<'_> {
             return Some(ErasedResult::CopiedSuspension { result });
         }
         match self.ir.expr(expression) {
+            IrExpr::Block {
+                stmts,
+                value: Some(result),
+            } if stmts.is_empty() => match self.erased_reference_result(*result) {
+                Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
+                    result: *result,
+                    slot,
+                }),
+                _ => None,
+            },
             krusty::ir::IrExpr::TypeOp {
                 op: krusty::ir::IrTypeOp::ImplicitCoercion,
                 arg,
