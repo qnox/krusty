@@ -3,22 +3,20 @@
 // flexible where a signature writes them as a classifier argument. `Class<? extends T>` with
 // `T = File` is `Class<out File!>`, so an override may state `Class<out File?>` or
 // `Class<out File>`. Through a raw Java supertype the slot is erased: `RawImpl`'s own
-// `read(String, Class)` overrides it, and a Kotlin override states `Class<*>?`. The Java
-// parameters are spelled `p0`, `p1` because a bridge names its locals after the overridden
-// declaration, which kotlinc reads from the Java source and krusty from its compiled class.
+// `read(String, Class)` overrides it, and a Kotlin override states `Class<*>?`.
 // FILE: Ser.java
 public abstract class Ser<T> {
     public Ser(boolean b) {}
-    public abstract void write(String p0, T p1);
-    public abstract T read(String p0, Class<? extends T> p1);
+    public abstract void write(String key, T value);
+    public abstract T read(String key, Class<? extends T> type);
 }
 
 // FILE: RawImpl.java
 @SuppressWarnings({"rawtypes", "unchecked"})
 public class RawImpl extends Ser {
     public RawImpl() { super(true); }
-    public void write(String p0, Object p1) {}
-    public Object read(String p0, Class p1) { return p0; }
+    public void write(String key, Object value) {}
+    public Object read(String key, Class type) { return key; }
 }
 
 // FILE: box.kt
