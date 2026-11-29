@@ -38812,13 +38812,13 @@ impl<'a> Checker<'a> {
     }
 
     fn report_assignability_error(&mut self, expected: Ty, actual: Ty, span: Span, ctx: &str) {
+        if expected.mentions_pending() || actual.mentions_pending() {
+            return;
+        }
         if actual.is_nullable()
             && !expected.is_nullable()
             && self.report_declined_read(span, expected)
         {
-            return;
-        }
-        if expected.mentions_pending() || actual.mentions_pending() {
             return;
         }
         crate::trace_compiler!(
