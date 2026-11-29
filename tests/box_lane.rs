@@ -564,8 +564,11 @@ pub fn analyze_module(
         .with_native_plugins(atomicfu_plugins(directive_source, backend_target));
     let features = module_features(directive_source, unit.common_file_count);
     let diagnostics_start = diags.diags.len();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
-        &inputs, platform, &features, &unit.name, diags,
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        platform,
+        &krusty::features::Session::new(features, &unit.name),
+        diags,
     );
     if let Some(first) = first_error(diags, diagnostics_start) {
         return Err(Outcome::Frontend(first.msg.clone()));

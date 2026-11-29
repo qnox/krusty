@@ -46,14 +46,13 @@ pub(super) fn compile(
             .iter()
             .map(|(stem, _)| stem.clone())
             .collect::<Vec<_>>();
-        let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+        let analysis = krusty::frontend::analyze_source_set_streaming(
             &inputs,
             krusty::frontend::PlatformProvider::new(
                 target.compilation_target(),
                 Box::new(declarations),
             ),
-            &module_features,
-            &unit.name,
+            &krusty::features::Session::new(module_features, &unit.name),
             &mut diags,
         );
         let artifacts =

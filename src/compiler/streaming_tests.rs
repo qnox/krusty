@@ -96,7 +96,10 @@ fn empty_signature_recovery_analysis() -> StreamingSourceSetAnalysis {
     StreamingSourceSetAnalysis {
         target: CompilationTarget::Jvm,
         symbols,
-        reparse_sources: crate::frontend::ReparseSources::new(crate::features::LangFeatures::new()),
+        reparse_sources: crate::frontend::ReparseSources::new(crate::features::Session::new(
+            crate::features::LangFeatures::new(),
+            crate::frontend::DEFAULT_MODULE_NAME,
+        )),
         streamed: Some(crate::frontend::StreamedPassState {
             module: crate::fir::FrontendModule::new(
                 crate::fir::ResolvedModuleIndex::default(),

@@ -805,11 +805,12 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
         .collect::<Vec<_>>();
     // The module name reaches diagnostics that spell it (an `expect` with no `actual` names the
     // module it looked in), never resolution.
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+    let session =
+        krusty::features::Session::new(opts.language_settings.features.clone(), &opts.module_name);
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
         platform,
-        &opts.language_settings.features,
-        &opts.module_name,
+        &session,
         &mut diags,
     );
 
@@ -824,7 +825,7 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
         analysis,
         &stems,
         &backend,
-        &opts.module_name,
+        session.module_name(),
         &mut diags,
         &mut |(rel, bytes)| {
             if rel.ends_with(".class") {

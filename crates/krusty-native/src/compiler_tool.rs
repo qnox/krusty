@@ -174,6 +174,7 @@ pub fn compile_native(
             .filter(|stem| !stem.is_empty())
             .ok_or_else(|| failed(format!("`{}` names no program", output.display())))?,
     };
+    let session = krusty::features::Session::new(options.features.clone(), &module_name);
     let stdlib =
         krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::Native).ok_or_else(|| {
             failed(
@@ -192,12 +193,9 @@ pub fn compile_native(
         stdlib,
         KlibStdlibSemantics::Native,
     ));
-    let opened = NativeKlibInputs::open(
-        &inputs,
-        options.target,
-        signature_link(options.features.reference()),
-    )
-    .map_err(|error| failed(error.to_string()))?;
+    let opened =
+        NativeKlibInputs::open(&inputs, options.target, signature_link(session.reference()))
+            .map_err(|error| failed(error.to_string()))?;
     let dependencies = options
         .libraries
         .iter()
@@ -257,7 +255,7 @@ pub fn compile_native(
     let plugins = krusty::plugins::command_line::resolve(
         &options.plugins,
         &[],
-        &module_name,
+        session.module_name(),
         &reproduced_releases,
     );
     if !plugins.errors.is_empty() {
@@ -270,32 +268,43 @@ pub fn compile_native(
         .collect::<String>();
 
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
         krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries))
             .with_native_plugins(plugins.native),
-        &options.features,
-        &module_name,
+        &session,
         &mut diags,
     );
     let artifacts = match options.produce {
         NativeProduct::Program => {
             let backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
-            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &module_name, &mut diags)
+            krusty::compiler::emit_analyzed(
+                analysis,
+                &stems,
+                &backend,
+                session.module_name(),
+                &mut diags,
+            )
         }
         NativeProduct::Library { .. } => {
             let backend = KlibBackend::new(
                 KlibPlatform::Native,
                 KlibStamp::new(
-                    options.features.release(),
-                    options.features.language_version(),
+                    session.features().release(),
+                    session.features().language_version(),
                 ),
             )
             .with_native_target(options.target)
             .map_err(|error| failed(error.to_string()))?
             .with_dependencies(dependencies)
             .requiring_executable_ir();
-            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &module_name, &mut diags)
+            krusty::compiler::emit_analyzed(
+                analysis,
+                &stems,
+                &backend,
+                session.module_name(),
+                &mut diags,
+            )
         }
     };
     let rendered = paths
