@@ -5178,7 +5178,6 @@ compiler/testData/diagnostics/tests/smartCasts/loops/elvisIfBreakInsideWhileTrue
 compiler/testData/diagnostics/tests/smartCasts/loops/elvisInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/endlessLoops.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/forLoopWithAssignment.kt
-compiler/testData/diagnostics/tests/smartCasts/loops/loopInInitBlock.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedDoWhileWithLongContinue.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedLoops.kt
@@ -5282,7 +5281,6 @@ compiler/testData/diagnostics/tests/smartCasts/variables/reassignment.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/staticJavaFieldFromOtherModule.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/staticJavaFieldFromSameModule.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/unstableAliasing.kt
-compiler/testData/diagnostics/tests/smartCasts/variables/varChangedInLoop.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/whileTrue.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/boundInitializer.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/boundInitializerWrong.kt
