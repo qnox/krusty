@@ -366,9 +366,13 @@ fn open_klib_inputs(
     if target == krusty::compilation_target::CompilationTarget::Native {
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
-        return krusty_native::NativeKlibInputs::open(inputs, native_target)
-            .map(krusty_native::NativeKlibInputs::into_parts)
-            .map_err(|error| error.to_string());
+        return krusty_native::NativeKlibInputs::open(
+            inputs,
+            native_target,
+            krusty::klib_libraries::KlibSignatureLink::default(),
+        )
+        .map(krusty_native::NativeKlibInputs::into_parts)
+        .map_err(|error| error.to_string());
     }
     krusty::klib_libraries::KlibLibraries::open(inputs)
         .map(|libraries| (libraries, Vec::new()))

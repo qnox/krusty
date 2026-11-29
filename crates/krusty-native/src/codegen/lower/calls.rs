@@ -391,6 +391,23 @@ impl BodyLowering<'_, '_, '_> {
                 };
                 self.direct_call(target, receiver, args)
             }
+            // Only a reified declaration's own template reads the constants of its unsubstituted
+            // parameter. It keeps the arguments' effects, then raises Kotlin's direct-call failure.
+            Callee::Intrinsic { operation, .. }
+                if operation
+                    .enum_reflection_classifier()
+                    .is_some_and(|classifier| {
+                        self.is_unresolved_reified_operation(site, classifier)
+                    }) =>
+            {
+                for argument in args {
+                    let _ = self.expression(*argument)?;
+                    if self.terminated {
+                        return Ok(None);
+                    }
+                }
+                self.reified_direct_call_failure()
+            }
             Callee::Intrinsic { operation, ret } => {
                 self.intrinsic(*operation, *ret, dispatch_receiver, args)
             }

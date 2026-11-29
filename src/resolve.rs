@@ -255,6 +255,7 @@ mod function_value_conversions;
 mod generic_argument_bounds;
 mod generic_call_bindings;
 mod if_expression;
+mod ignorability_annotations;
 mod implicit_receiver_calls;
 mod implicit_rungs;
 mod imported_singleton_members;
@@ -366,6 +367,7 @@ mod receiver_function_values;
 use receiver_function_values::ImplicitReceiverFunctionInvoke;
 pub use receiver_function_values::ReceiverFunctionPropertyCallee;
 mod dsl_markers;
+mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
@@ -373,6 +375,8 @@ mod receiver_uses;
 mod reflection_locals;
 mod reified_type_arguments;
 mod resolved_type_occurrences;
+mod return_value_status;
+mod return_value_usage;
 mod safe_call_flow;
 mod safe_index;
 mod sam_argument_fit;
@@ -5298,7 +5302,7 @@ impl<'a> Checker<'a> {
             }
             TopLevelPropertySelection::None => return None,
         };
-        self.record_associated_property_read(expression, &property.property);
+        self.record_static_scope_property_read(expression, name, &property.property);
         if let Some(ty) = self.record_top_level_source_constant(expression, &property.property) {
             return Some(ty);
         }
@@ -5562,7 +5566,7 @@ impl<'a> Checker<'a> {
         arg_names: Option<&[Option<String>]>,
     ) -> Result<ContextualCallShape, MissingContextParameter> {
         contextual_call_shape_with(
-            self.file.explicit_context_arguments,
+            self.file.language.explicit_context_arguments,
             &|parameters| self.select_context_arguments_with_types(scope, parameters),
             semantic_params,
             call_sig,
@@ -10945,7 +10949,7 @@ impl<'a> Checker<'a> {
                             self.fix_postponed_lambda_inputs(
                                 &selected_lambda_formals,
                                 inputs,
-                                &postponed_constraints,
+                                &mut postponed_constraints,
                                 &mut known_generic_bindings,
                             );
                         }
@@ -11389,6 +11393,14 @@ impl<'a> Checker<'a> {
                         // is inlined into the caller, so it may capture a mutable local (like the stdlib
                         // `repeat`/`forEach`). This also covers zero-parameter lambdas (`() -> Unit`),
                         // whose `lambda_param_types[i]` is empty.
+                        let declared_parameter = self.declared_lambda_parameter(sig, pi, a);
+                        self.fix_declared_lambda_inputs(
+                            sig,
+                            a,
+                            declared_parameter,
+                            &mut postponed_constraints,
+                            &mut known_generic_bindings,
+                        );
                         let semantic_parameter = sig
                             .generic_sig
                             .as_ref()
@@ -11455,23 +11467,18 @@ impl<'a> Checker<'a> {
                                 );
                             let open_callee_result =
                                 sig.generic_sig.as_ref().is_some_and(|generic| {
-                                    let declared =
-                                        generic.params.get(pi).copied().map(|parameter| {
-                                            if sig.vararg_index == Some(pi) {
-                                                parameter.array_read_elem().unwrap_or(parameter)
-                                            } else {
-                                                parameter
-                                            }
-                                        });
-                                    declared.and_then(Ty::fun_ret).is_some_and(|result| {
-                                        generic.formals.iter().any(|formal| {
-                                            !known_generic_bindings.contains_key(formal.as_str())
-                                                && ty_mentions_param(
-                                                    result,
-                                                    std::slice::from_ref(formal),
-                                                )
+                                    declared_parameter
+                                        .and_then(Ty::fun_ret)
+                                        .is_some_and(|result| {
+                                            generic.formals.iter().any(|formal| {
+                                                !known_generic_bindings
+                                                    .contains_key(formal.as_str())
+                                                    && ty_mentions_param(
+                                                        result,
+                                                        std::slice::from_ref(formal),
+                                                    )
+                                            })
                                         })
-                                    })
                                 });
                             // A caller's `<T>` is fixed; a surrounding generic call's symbolic
                             // result (`getResult(...): B1`) remains postponed with that call.
@@ -11510,12 +11517,21 @@ impl<'a> Checker<'a> {
                                     inferred.lower,
                                     inferred.upper,
                                 );
-                                self.merge_postponed_function_argument(
+                                let checked = self.merge_postponed_function_argument(
                                     a,
                                     checked,
                                     &mut postponed_constraints,
                                     inferred,
-                                )
+                                );
+                                self.constrain_declared_lambda_result(
+                                    &mut postponed_constraints,
+                                    a,
+                                    call_site,
+                                    &postponed_formals,
+                                    declared_parameter,
+                                    checked,
+                                );
+                                checked
                             } else {
                                 checked
                             };
@@ -14510,46 +14526,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-    }
-
-    /// Check one value leaving a labelled lambda against that lambda's result position. A fixed
-    /// expectation both contextualizes generic inference and validates the produced value at the
-    /// return expression itself; after that boundary the contribution has the expected type, so a
-    /// diagnosed mismatch cannot cascade into an unrelated aggregate lambda-result error.
-    fn check_lambda_return_value(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        lambda: ExprId,
-    ) -> Ty {
-        let Some(expected) = self.lambda_returns.expected_type(lambda) else {
-            return self.expr(scope, expression);
-        };
-        let returned = self.expr_expected(scope, expression, expected);
-        let actual =
-            self.recorded_expression_type_for_expected(scope, expression, returned, expected);
-        self.narrow_platform_value(expected, expression, PlatformNarrowing::Declaration);
-        self.expect_assignable(expected, actual, self.span(expression), "return");
-        if returned == Ty::Error {
-            Ty::Error
-        } else {
-            expected
-        }
-    }
-
-    /// Validate a valueless exit at the resolved lambda boundary. A fixed `Unit` or `Unit?` result
-    /// preserves Kotlin's implicit Unit value (and nullable widening); ordinary assignability to a
-    /// wider type such as `Any` does not turn the source construct into a value-returning exit. Open
-    /// results retain `Unit` as an inference contribution, which is what permits a bare exit to make
-    /// an otherwise-generic lambda `Unit`.
-    fn check_lambda_valueless_return(&mut self, lambda: ExprId, span: Span) -> Ty {
-        let Some(expected) = self.lambda_returns.expected_type(lambda) else {
-            return Ty::Unit;
-        };
-        if expected != Ty::Error && expected.non_null() != Ty::Unit {
-            self.report_assignability_error(expected, Ty::Unit, span, "return");
-        }
-        expected
     }
 
     /// Type-check a local function declaration (`fun` inside a function body). Non-capturing local
@@ -20429,7 +20405,7 @@ fun box(): String {
     }
 
     #[test]
-    fn applied_common_supertype_rejects_equal_depth_semantic_owners() {
+    fn applied_common_supertype_keeps_equal_depth_semantic_owners_as_an_intersection() {
         let mut diagnostics = DiagSink::new();
         let file = parse_file(
             "interface First\n\
@@ -20455,12 +20431,12 @@ fun box(): String {
                 Ty::obj("Left"),
                 Ty::obj("Right")
             ),
-            None
+            Some(Ty::intersection(&[Ty::obj("First"), Ty::obj("Second")]))
         );
     }
 
     #[test]
-    fn applied_common_supertype_rejects_incomparable_owners_at_different_depths() {
+    fn applied_common_supertype_keeps_incomparable_depths_as_an_intersection() {
         let mut diagnostics = DiagSink::new();
         let file = parse_file(
             "interface First\n\
@@ -20487,7 +20463,7 @@ fun box(): String {
                 Ty::obj("Left"),
                 Ty::obj("Right")
             ),
-            None
+            Some(Ty::intersection(&[Ty::obj("First"), Ty::obj("ViaSecond")]))
         );
     }
 
@@ -23457,6 +23433,8 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         stmt_return_targets: HashMap::default(),
         expr_return_targets: HashMap::default(),
         discarded_exprs: crate::fx_hash::HashSet::default(),
+        return_value_suppressed: crate::fx_hash::HashSet::default(),
+        safe_call_selector_types: crate::fx_hash::HashMap::default(),
         narrowed_read_base: HashMap::default(),
         declined_read_targets: HashMap::default(),
         silent_error_exprs: crate::fx_hash::HashSet::default(),
@@ -25564,6 +25542,10 @@ struct Checker<'a> {
     stmt_return_targets: HashMap<StmtId, ReturnTarget>,
     expr_return_targets: HashMap<ExprId, ReturnTarget>,
     discarded_exprs: crate::fx_hash::HashSet<ExprId>,
+    return_value_suppressed: crate::fx_hash::HashSet<ExprId>,
+    /// A safe call's selector type, before the safe call makes it nullable: the unused return
+    /// value checker asks whether nobody can use the selector's own value.
+    safe_call_selector_types: crate::fx_hash::HashMap<ExprId, Ty>,
     /// Declared type of a local read whose type a narrowing shadow replaced (a `t = null` write
     /// narrows the flow type to `Nothing?`). kotlinc still resolves a member against the DECLARED
     /// type before rejecting the access on the narrowed nullable receiver, so the nullable-receiver
@@ -26539,7 +26521,10 @@ impl<'a> Checker<'a> {
         expected: Ty,
         marked_parameter: bool,
     ) -> bool {
-        if !self.file.implicit_signed_to_unsigned_integer_conversion
+        if !self
+            .file
+            .language
+            .implicit_signed_to_unsigned_integer_conversion
             || !marked_parameter
             || !expected.non_null().is_unsigned()
         {
@@ -27860,9 +27845,9 @@ impl<'a> Checker<'a> {
                     let display = self
                         .source_callable_display(candidate)
                         .unwrap_or_else(|| Self::callable_candidate_display(name, candidate));
-                    self.diags.error(
+                    self.diags.report_error(
                         self.member_name_span(expression, name),
-                        format!("inapplicable candidate(s): {display}"),
+                        crate::diagnostic_wording::inapplicable_candidate(&display),
                     );
                 }
                 return Some(Ty::Error);
@@ -29483,6 +29468,12 @@ impl<'a> Checker<'a> {
         if !implicit.is_empty() {
             self.mark_context_extension_receiver_used(scope, call, &implicit);
         }
+        let context_count = selected.context_count.min(selected.callable.params.len());
+        self.constrain_postponed_context_arguments(
+            self.call_callee_name_span(call),
+            &selected.callable.params[..context_count],
+            &shape.context_actual_types,
+        );
         self.mark_top_level_call(call, &selected, ret, shape.context_sources);
         ret
     }
@@ -31137,14 +31128,14 @@ impl<'a> Checker<'a> {
                 "resolve",
                 "classifier entries owner={owner} enum={} enabled={} prioritized={}",
                 classifier.is_enum(),
-                self.file.enum_entries_enabled,
-                self.file.prioritized_enum_entries,
+                self.file.language.enum_entries_enabled,
+                self.file.language.prioritized_enum_entries,
             );
         }
         if classifier.is_enum_entry(name) {
             return None;
         }
-        if name == "entries" && classifier.is_enum() && !self.file.enum_entries_enabled {
+        if name == "entries" && classifier.is_enum() && !self.file.language.enum_entries_enabled {
             return None;
         }
         Some((owner, classifier.classifier_property(owner, name)?))
@@ -38695,18 +38686,6 @@ impl<'a> Checker<'a> {
         self.expr_with_context(scope, e, self.file.script_result != Some(e))
     }
 
-    fn expr_statement(&mut self, scope: &CheckerScope<'_>, e: ExprId) -> Ty {
-        self.discarded_exprs.insert(e);
-        let ty = self.expr_with_context(scope, e, false);
-        if !self.joined_branch_values.contains(&e)
-            && self.report_unbound_call_result_type_parameter(scope, e)
-        {
-            Ty::Error
-        } else {
-            ty
-        }
-    }
-
     fn expr_with_context(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -38757,6 +38736,7 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         expression_finalization::finalize(self, scope, e, t);
+        self.finish_return_value_check(e, t);
         self.active_lexical_policies.truncate(policy_depth);
         self.expectation_frames.pop();
         self.expr_depth -= 1;
@@ -39272,28 +39252,6 @@ impl<'a> Checker<'a> {
                     .any(|formal| ty_mentions_param(*input, std::slice::from_ref(*formal)))
             })
         })
-    }
-
-    /// Publish an ordinary argument passed through a bare callable type variable so arguments that
-    /// follow it see the same shared call constraint. A structured parameter is left to ordinary
-    /// overload inference; only a bare variable gives this argument a complete, non-contextualized
-    /// value type at this point.
-    fn publish_uncontextualized_argument_binding(
-        formals: &[crate::types::TyParamName],
-        parameter: Option<Ty>,
-        actual: Ty,
-        bindings: &mut crate::symbol_resolver::GSigBinds,
-    ) {
-        let Some(TyKind::TyParam(formal, _) | TyKind::Var(formal, _)) =
-            parameter.map(|ty| ty.non_null().kind())
-        else {
-            return;
-        };
-        if formals.contains(&formal) {
-            bindings
-                .entry(crate::types::TyParamName::new(&formal))
-                .or_insert(actual);
-        }
     }
 
     /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
@@ -40680,6 +40638,7 @@ impl<'a> Checker<'a> {
                 )
             };
             let (bret, unit_from_exits) = bret;
+            self.expect_anonymous_expression_body(scope, e, body, bret);
             // Parameter types: an explicit annotation (`{ x: Int -> … }`) drives the function type so a
             // direct call (`f(3)`) type-checks; an unannotated parameter erases to `Object`. The return
             // type comes from the body.
@@ -41048,7 +41007,10 @@ impl<'a> Checker<'a> {
                 checker.runtime_type_ref_ty(scope, &ty)
             });
             if tt == Ty::Error
-                && self.file.context_sensitive_resolution_using_expected_type
+                && self
+                    .file
+                    .language
+                    .context_sensitive_resolution_using_expected_type
                 && !ty.name.contains(['.', '/', '$'])
             {
                 let source = self.fed_source();
@@ -42139,6 +42101,7 @@ impl<'a> Checker<'a> {
             if !rt.is_reference() {
                 return self.set(e, result);
             }
+            self.safe_call_selector_types.insert(e, result);
             // The safe-call result is nullable: `T` becomes `T?`; scalar member values are boxed
             // (or `null`) in lowering. A non-boxable primitive (unsigned/value) stays unsupported.
             if !result.is_reference() && result != Ty::Error {
@@ -42193,7 +42156,11 @@ impl<'a> Checker<'a> {
         name: &str,
         expected: Option<Ty>,
     ) -> Option<Ty> {
-        if !self.file.context_sensitive_resolution_using_expected_type {
+        if !self
+            .file
+            .language
+            .context_sensitive_resolution_using_expected_type
+        {
             return None;
         }
         let expected = expected?.non_null();
@@ -42269,7 +42236,11 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         expression: ExprId,
     ) -> Option<&str> {
-        if !self.file.context_sensitive_resolution_using_expected_type {
+        if !self
+            .file
+            .language
+            .context_sensitive_resolution_using_expected_type
+        {
             return None;
         }
         let Expr::Name(name) = self.file.expr(expression) else {
@@ -42794,6 +42765,7 @@ impl<'a> Checker<'a> {
                             {
                                 self.silent_error_exprs.insert(e);
                             }
+                            self.constrain_postponed_property_context(self.span(e), &property);
                             self.expr_lowers
                                 .insert(e, ExprLowering::TopLevelPropertyGet(property));
                             ty
@@ -43000,7 +42972,10 @@ impl<'a> Checker<'a> {
             let rt = if equality
                 && lt != Ty::Error
                 && !lt.mentions_pending()
-                && self.file.context_sensitive_resolution_using_expected_type
+                && self
+                    .file
+                    .language
+                    .context_sensitive_resolution_using_expected_type
                 && matches!(self.file.expr(rhs), Expr::Name(_))
             {
                 self.expr_expected(scope, rhs, lt)
@@ -43408,7 +43383,7 @@ impl<'a> Checker<'a> {
             // an unresolved reference for an enum that has no companion instance. Only a receiver
             // that resolved as a value can be that companion, or a local that shadows the enum.
             let entries_owner = if name == "entries"
-                && self.file.prioritized_enum_entries
+                && self.file.language.prioritized_enum_entries
                 && matches!(receiver_qualifier, Ok(ResolvedQualifier::Value))
             {
                 self.enum_entries_value_classifier(scope, receiver)
@@ -43423,7 +43398,7 @@ impl<'a> Checker<'a> {
                 .or(entries_owner)
             {
                 let legacy_enum_entries = name == "entries"
-                    && !self.file.prioritized_enum_entries
+                    && !self.file.language.prioritized_enum_entries
                     && self
                         .resolved_type_name(owner)
                         .is_some_and(|classifier| classifier.is_enum());
@@ -49301,7 +49276,7 @@ impl<'a> Checker<'a> {
     ) -> R {
         let deferred_type_variables = self.active_postponed_type_variables();
         f(MemberExtensionProbes {
-            explicit_context_arguments: self.file.explicit_context_arguments,
+            explicit_context_arguments: self.file.language.explicit_context_arguments,
             deferred_type_variables: &deferred_type_variables,
             select_context_arguments: &|parameters| {
                 self.select_context_arguments_with_types(scope, parameters)

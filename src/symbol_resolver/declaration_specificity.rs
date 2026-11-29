@@ -220,6 +220,99 @@ pub(crate) fn retain_most_specific_declarations<T>(
     });
 }
 
+struct ApplicableExtension {
+    candidate: usize,
+    receiver: Option<Ty>,
+    supplied: Vec<Ty>,
+    generic: bool,
+}
+
+/// Resolve equal instantiated shapes after a receiver-call pass has proved applicability.
+pub(super) fn retain_equivalent_applicable_extensions(
+    source: &dyn SymbolSource,
+    candidates: &mut Vec<(Vec<Ty>, &FunctionInfo)>,
+    arguments: &[super::CallArgKind],
+    at_least_as_specific: impl Fn(usize, Ty, Ty) -> bool,
+) {
+    if candidates.len() < 2 {
+        return;
+    }
+    let supplied = arguments
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, argument)| (!argument.is_omitted_default()).then_some(slot))
+        .collect::<Vec<_>>();
+    if supplied.is_empty() {
+        return;
+    }
+    let equivalent = |left: &[Ty], right: &[Ty]| {
+        supplied.iter().all(|&slot| {
+            at_least_as_specific(slot, left[slot], right[slot])
+                && at_least_as_specific(slot, right[slot], left[slot])
+        })
+    };
+    let open = crate::types::TyParamBindings::default();
+    let mut entries = Vec::new();
+    // This caller's common argument slots are already in value-parameter order. An expanded
+    // vararg is a different mapping and remains with the vararg selector's own comparison.
+    for (index, (applied, candidate)) in candidates.iter().enumerate() {
+        if !candidate.is_extension()
+            || candidate.call_sig.vararg
+            || applied.len() != arguments.len()
+        {
+            continue;
+        }
+        let signature = candidate.semantic_signature();
+        let context = candidate.context_count.min(signature.params.len());
+        let declared = &signature.params[context..];
+        if declared.len() != arguments.len() {
+            continue;
+        }
+        let receiver = signature
+            .receiver
+            .map(|ty| crate::types::ty_subst(ty, &open));
+        let params = supplied
+            .iter()
+            .map(|&slot| crate::types::ty_subst(declared[slot], &open))
+            .collect::<Vec<_>>();
+        entries.push(ApplicableExtension {
+            candidate: index,
+            receiver,
+            supplied: params,
+            generic: !signature.formals.is_empty(),
+        });
+    }
+    let mut groups: Vec<Vec<&ApplicableExtension>> = Vec::new();
+    for entry in &entries {
+        let applied = &candidates[entry.candidate].0;
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| equivalent(applied, &candidates[group[0].candidate].0))
+        {
+            group.push(entry);
+        } else {
+            groups.push(vec![entry]);
+        }
+    }
+    let mut keep = vec![true; candidates.len()];
+    for mut group in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        for entry in &group {
+            keep[entry.candidate] = false;
+        }
+        retain_most_specific_declarations(source, None, &mut group, |entry| {
+            (entry.receiver, &entry.supplied, entry.generic, None)
+        });
+        for entry in group {
+            keep[entry.candidate] = true;
+        }
+    }
+    let mut keep = keep.into_iter();
+    candidates.retain(|_| keep.next().expect("one verdict per candidate"));
+}
+
 /// Several intersection components can contribute one member slot, including inherited
 /// declarations with distinct default arguments. Specificity does not choose among them. The
 /// canonical component order is the type's identity, so the earliest component whose hierarchy

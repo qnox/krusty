@@ -496,6 +496,29 @@ impl<'a> Checker<'a> {
         )
     }
 
+    /// Record a property read selected from a static scope. That scope also holds the outer-class
+    /// storage of a superclass companion's `const` or `@JvmField` property, which is accessed as
+    /// that companion's member and reported like one.
+    pub(super) fn record_static_scope_property_read(
+        &mut self,
+        expression: ExprId,
+        name: &str,
+        property: &crate::libraries::PropertyInfo,
+    ) {
+        if let Some(companion) = property.associated_access_owner {
+            let span = self.member_name_span(expression, name);
+            self.report_companion_protected_subclass_use(
+                property.visibility,
+                companion,
+                property.stable_declaration,
+                property.getter.external_identity,
+                property.is_const || property.metadata_constant_read,
+                span,
+            );
+        }
+        self.record_associated_property_read(expression, property);
+    }
+
     /// kotlinc's `SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC`: a class extending another
     /// class uses a protected member of that superclass's companion object, which the platform
     /// compiles only when the member is also a static member of the superclass. A use through a
@@ -538,7 +561,7 @@ impl<'a> Checker<'a> {
             crate::symbol_source::CompanionMember {
                 outer,
                 declaration,
-                fields_exposed: self.file.protected_super_companion_fields_exposed,
+                fields_exposed: self.file.language.protected_super_companion_fields_exposed,
             },
         ) != Some(false)
         {

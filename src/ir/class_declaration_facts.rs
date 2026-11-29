@@ -1,7 +1,8 @@
 //! Declaration facts a file records about its classes: synthetic and deprecated marks, constructor
 //! defaults, generic and field signatures. Lowering records them once; backends read them by class.
 
-use super::{ExprId, IrClass, IrFile, IrGenericSig, IrTypeParameter};
+use super::{ClassId, ExprId, IrClass, IrFile, IrGenericSig, IrTypeParameter};
+use crate::kt_string::KtString;
 use crate::types::{Ty, TyKind, TypeName};
 
 /// The Kotlin visibility a plugin gives a class it generates without a declaration. No declaration
@@ -22,6 +23,51 @@ impl IrFile {
             .entry(function)
             .or_default()
             .push(class);
+    }
+
+    pub(crate) fn record_class_source_qualified_name(
+        &mut self,
+        class: ClassId,
+        name: impl Into<String>,
+    ) {
+        assert!(
+            self.class_source_qualified_names
+                .insert(class, KtString::from(name.into()))
+                .is_none(),
+            "a source classifier has one qualified declaration name"
+        );
+    }
+
+    pub(crate) fn class_source_qualified_name(&self, class: ClassId) -> Option<KtString> {
+        self.class_source_qualified_names.get(&class).cloned()
+    }
+
+    pub fn record_class_source_order(&mut self, class: ClassId, source_order: u32) {
+        assert!(
+            self.class_source_orders
+                .insert(class, source_order)
+                .is_none(),
+            "a source classifier has one stable declaration order"
+        );
+    }
+
+    pub fn class_source_order(&self, class: ClassId) -> Option<u32> {
+        self.class_source_orders.get(&class).copied()
+    }
+
+    pub(crate) fn record_class_diagnostic_span(&mut self, class: ClassId, span: crate::diag::Span) {
+        if let Some(recorded) = self.class_diagnostic_spans.get(&class) {
+            assert_eq!(
+                *recorded, span,
+                "a source classifier has one exact diagnostic span"
+            );
+        } else {
+            self.class_diagnostic_spans.insert(class, span);
+        }
+    }
+
+    pub fn class_diagnostic_span(&self, class: ClassId) -> Option<crate::diag::Span> {
+        self.class_diagnostic_spans.get(&class).copied()
     }
 
     /// The class and method index of `function` when it is a method of an open class, which a

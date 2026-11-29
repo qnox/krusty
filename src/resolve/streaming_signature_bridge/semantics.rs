@@ -1737,6 +1737,11 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     callable.name,
                     callable.ret,
                 );
+                let open_result = crate::symbol_resolver::CallArgKind::open_producer_result(
+                    selection.signature.as_ref(),
+                    &resolved_type_arguments,
+                    expected.map(crate::fir::ResolvedTy::get),
+                );
                 let publication = CompactSelectedResultPublication::callable(
                     &callable,
                     *selection,
@@ -1803,7 +1808,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 }
                 let inputs = SelectionInputs::new(None, &selected_argument_types);
                 self.record_selected_result_publication(origin, publication, inputs);
-                crate::fir::ResolvedTy::new(callable.ret).map_err(|_| Self::failure())
+                crate::fir::ResolvedTy::new(open_result.unwrap_or(callable.ret))
+                    .map_err(|_| Self::failure())
             }
             SelectedTopLevelCall::Value(property) => {
                 let callee = match self.demanded_source_signature(
@@ -3336,7 +3342,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 .ok()
                 .flatten()
         }) {
-            self.commit_postponed_property_receiver(scope, &property, receiver.get());
+            self.commit_postponed_assignability(scope, property.receiver, receiver.get());
             if let Some(signature) =
                 self.demanded_source_signature(None, property.stable_declaration, demand)?
             {

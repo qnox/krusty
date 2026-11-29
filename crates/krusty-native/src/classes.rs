@@ -214,7 +214,7 @@ pub(super) fn external_base(superclass: TypeName) -> Option<ExternalBase> {
             descriptor: "kt_type_number",
             fields_end: HEADER_SIZE,
             reference_offsets: &[],
-            any_slots: ["kt_any_equals", "kt_any_hash_code", "kt_any_to_string"],
+            any_slots: KOTLIN_ANY_SLOTS,
         });
     }
     // Each of these wears `KThrowable`'s layout and `Throwable`'s own `toString`; only the
