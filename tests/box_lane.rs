@@ -1268,11 +1268,14 @@ fn outcome(
         return Outcome::NotApplicable(reason);
     }
     // An owned program is portable: the lane's own kotlinc must answer what the JVM answered,
-    // whether the case is one file or a module graph. A program that names the keys giving the
-    // JVM's behaviour asserts what kotlinc has no key for; `tests/kotlinc_defects_e2e.rs` pins
-    // kotlinc's own behaviour for each of those quirks instead.
+    // whether the case is one file or a module graph. A program that names a key giving the
+    // JVM's behaviour where this lane's kotlinc has the quirk asserts what that kotlinc has no
+    // key for; `tests/kotlinc_defects_e2e.rs` pins kotlinc's own behaviour for each quirk instead.
     if super::box_inventory::owned(file)
-        && !krusty::kotlin_version::QuirkFixes::named_by_test(&source)
+        && !krusty::kotlin_version::QuirkFixes::changes_answer_on(
+            &source,
+            lane.test_target().kotlinc_platform(),
+        )
     {
         let oracle = timed(Stage::TargetOracle, || {
             super::box_klib_bytes::reference_answer(lane.test_target(), file, &source)

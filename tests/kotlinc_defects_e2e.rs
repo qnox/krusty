@@ -23,7 +23,7 @@
 use std::path::Path;
 
 use krusty::compilation_target::CompilationTarget;
-use krusty::kotlin_version::{Quirk, QuirkKind, ReferenceProfile};
+use krusty::kotlin_version::{KotlincPlatform, Quirk, QuirkKind, ReferenceProfile};
 
 use super::common;
 
@@ -38,22 +38,11 @@ enum Outcome {
     Signal(i32),
 }
 
-/// The platform a program is compiled for.
-#[derive(Clone, Copy, Debug)]
-enum Platform {
-    Jvm,
-    Native,
-    WasmJs,
-    WasmWasi,
-}
-
 /// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
 /// platform's kotlinc compile otherwise than kotlinc on the JVM.
 struct Defect {
-    /// The platforms whose kotlinc has the defect.
-    platforms: &'static [Platform],
     /// Platforms whose own kotlinc and library already give the fixed outcome.
-    fixed_on: &'static [Platform],
+    fixed_on: &'static [KotlincPlatform],
     /// One `Main.kt`, its `// LANGUAGE:` directives included.
     source: &'static str,
     /// Java sources `Main.kt` compiles against (JVM only), compiled by javac first.
@@ -220,23 +209,20 @@ const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
-            platforms: &[Platform::Native],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
             java: &[],
             with_defect: Outcome::Answer("<null>".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
         }),
         Quirk::WasmIntegerDivisionByZeroHasPlatformMessage => Some(Defect {
-            platforms: &[Platform::WasmJs, Platform::WasmWasi],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
             java: &[],
             with_defect: Outcome::Answer("Division by zero".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
         }),
         Quirk::VarargReferenceTakesTypeVariableInputAsElement => Some(Defect {
-            platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: VARARG_REFERENCE,
             java: &[],
@@ -244,7 +230,6 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("2".to_string()),
         }),
         Quirk::NullFunctionValueConvertsToAdapter => Some(Defect {
-            platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: NULL_FUNCTION_VALUE_CONVERSION,
             java: &[],
@@ -252,7 +237,6 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("null".to_string()),
         }),
         Quirk::NullTypeParameterFunctionValueIsDereferenced => Some(Defect {
-            platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: NULL_TYPE_PARAMETER_FUNCTION_VALUE_CONVERSION,
             java: &[],
@@ -260,7 +244,6 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("null".to_string()),
         }),
         Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver => Some(Defect {
-            platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: CONTEXT_ARGUMENT_ORDER,
             java: &[],
@@ -268,39 +251,34 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("rcv".to_string()),
         }),
         Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument => Some(Defect {
-            platforms: &[Platform::Native, Platform::WasmJs, Platform::WasmWasi],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: LIST_ADD_ALL_OF_ITS_RANGE,
             java: &[],
             with_defect: Outcome::Answer("raised [1, 2, 3, null, null]".to_string()),
             fixed: Outcome::Answer("appended [1, 2, 3, 1, 2]".to_string()),
         }),
         Quirk::NullReceiverIsNotChecked => Some(Defect {
-            platforms: &[Platform::Native],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/nullReceiverMemberCall.kt"),
             java: &[],
             with_defect: Outcome::Signal(libc::SIGSEGV),
             fixed: Outcome::Answer("NullPointerException".to_string()),
         }),
         Quirk::NativeClassInitializesAlone => Some(Defect {
-            platforms: &[Platform::Native],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: CLASS_INITIALIZATION_ORDER,
             java: &[],
             with_defect: Outcome::Answer("aDB".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
         }),
         Quirk::WasmClassInitializesInItsConstructor => Some(Defect {
-            platforms: &[Platform::WasmJs, Platform::WasmWasi],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: CLASS_INITIALIZATION_ORDER,
             java: &[],
             with_defect: Outcome::Answer("aBD".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
         }),
         Quirk::JavaRenamedBuiltinEntryOverridesJavaMember => Some(Defect {
-            platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: RENAMED_BUILTIN_OVER_JAVA_MEMBER,
             java: &[("Both.java", BOTH_GET_AND_CHAR_AT)],
@@ -308,7 +286,6 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("ggc".to_string()),
         }),
         Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt => Some(Defect {
-            platforms: &[Platform::Native],
             fixed_on: &[],
             source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
             java: &[],
@@ -316,7 +293,6 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("first/first second/second".to_string()),
         }),
         Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice => Some(Defect {
-            platforms: &[Platform::Native],
             fixed_on: &[],
             source: ATOMIC_ADD_AND_GET,
             java: &[],
@@ -324,48 +300,42 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
         }),
         Quirk::ArrayLiteralReadsSpreadsWhenFilled => Some(Defect {
-            platforms: &[Platform::Native, Platform::WasmJs, Platform::WasmWasi],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: SPREAD_CHANGED_BY_A_LATER_OPERAND,
             java: &[],
             with_defect: Outcome::Answer("after, tail".to_string()),
             fixed: Outcome::Answer("before, tail".to_string()),
         }),
         Quirk::StringCompareToAnswersOnlyTheSign => Some(Defect {
-            platforms: &[Platform::Native, Platform::WasmJs],
-            fixed_on: &[Platform::Jvm, Platform::WasmWasi],
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::WasmWasi],
             source: STRING_ORDER_MAGNITUDE,
             java: &[],
             with_defect: Outcome::Answer("-1 1".to_string()),
             fixed: Outcome::Answer("-2 3".to_string()),
         }),
         Quirk::StringBuilderReversedRangeIsIllegalArgument => Some(Defect {
-            platforms: &[Platform::Native, Platform::WasmJs, Platform::WasmWasi],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: BUILDER_REVERSED_RANGE,
             java: &[],
             with_defect: Outcome::Answer("illegal argument".to_string()),
             fixed: Outcome::Answer("out of bounds".to_string()),
         }),
         Quirk::SuspendFunctionCastChecksSuspendInterface => Some(Defect {
-            platforms: &[Platform::Native, Platform::WasmJs, Platform::WasmWasi],
-            fixed_on: &[Platform::Jvm],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: ORDINARY_FUNCTION_AS_SUSPEND,
             java: &[],
             with_defect: Outcome::Answer("rejected".to_string()),
             fixed: Outcome::Answer("cast".to_string()),
         }),
         Quirk::NullCastToNonNullTypeIsClassCast => Some(Defect {
-            platforms: &[Platform::WasmJs, Platform::WasmWasi],
-            fixed_on: &[Platform::Jvm, Platform::Native],
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
             source: NULL_CAST_TO_NON_NULL_TYPE,
             java: &[],
             with_defect: Outcome::Answer("class cast, class cast, class cast".to_string()),
             fixed: Outcome::Answer("null pointer, read null, accepted".to_string()),
         }),
         Quirk::FunctionReferenceEqualityAsksItsReceiver => Some(Defect {
-            platforms: &[Platform::Native],
-            fixed_on: &[Platform::Jvm, Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::WasmJs, KotlincPlatform::WasmWasi],
             source: REFERENCE_SELF_EQUALITY,
             java: &[],
             with_defect: Outcome::Answer("unequal".to_string()),
@@ -414,7 +384,7 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
 #[test]
 fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
     for (quirk, defect, reference) in defects() {
-        for &platform in defect.platforms {
+        for &platform in quirk.platforms() {
             if let Some(outcome) = kotlinc_outcome(platform, &defect) {
                 assert_eq!(
                     outcome,
@@ -430,7 +400,7 @@ fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
 #[test]
 fn krusty_reproduces_each_defect_by_default() {
     for (quirk, defect, reference) in defects() {
-        for &platform in defect.platforms {
+        for &platform in quirk.platforms() {
             if let Some(outcome) = krusty_outcome(platform, &defect, &[]) {
                 assert_eq!(outcome, reference, "{quirk:?} on {platform:?}");
             }
@@ -452,7 +422,7 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
             .and_then(QuirkKind::fix_argument)
             .expect("the other fixable kind has a flag");
         let named = format!("{flag}={}", quirk.name());
-        for &platform in defect.platforms {
+        for &platform in quirk.platforms() {
             for arguments in [flag, named.as_str()] {
                 if let Some(outcome) = krusty_outcome(platform, &defect, &[arguments]) {
                     assert_eq!(
@@ -490,25 +460,24 @@ fn the_fix_is_what_the_platforms_without_the_defect_give() {
 #[test]
 fn a_null_unsigned_array_carrier_follows_the_platform_oracle() {
     let defect = Defect {
-        platforms: &[Platform::Native],
-        fixed_on: &[Platform::Jvm],
+        fixed_on: &[KotlincPlatform::Jvm],
         source: include_str!("kotlinc_defects/nullUnsignedArrayCarrier.kt"),
         java: &[],
         with_defect: Outcome::Answer("null carrier".to_string()),
         fixed: Outcome::Answer("NullPointerException".to_string()),
     };
     assert_eq!(
-        kotlinc_outcome(Platform::Jvm, &defect),
+        kotlinc_outcome(KotlincPlatform::Jvm, &defect),
         Some(defect.fixed.clone())
     );
-    if let Some(reference) = kotlinc_outcome(Platform::Native, &defect) {
+    if let Some(reference) = kotlinc_outcome(KotlincPlatform::Native, &defect) {
         assert_eq!(reference, defect.with_defect);
     }
-    if let Some(default) = krusty_outcome(Platform::Native, &defect, &[]) {
+    if let Some(default) = krusty_outcome(KotlincPlatform::Native, &defect, &[]) {
         assert_eq!(default, defect.with_defect);
         let key = "-Xjvm-platform-behavior=NullReceiverIsNotChecked";
         assert_eq!(
-            krusty_outcome(Platform::Native, &defect, &[key]),
+            krusty_outcome(KotlincPlatform::Native, &defect, &[key]),
             Some(defect.fixed)
         );
     }
@@ -516,10 +485,10 @@ fn a_null_unsigned_array_carrier_follows_the_platform_oracle() {
 
 /// kotlinc's outcome for `source` on `platform`; `None` where kotlinc-native is neither provisioned
 /// nor recorded, or the kotlinc distribution has no Kotlin/Wasm compiler.
-fn kotlinc_outcome(platform: Platform, defect: &Defect) -> Option<Outcome> {
+fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome> {
     let source = defect.source;
     match platform {
-        Platform::Jvm => {
+        KotlincPlatform::Jvm => {
             let java = java_classes(defect);
             let mut arguments = common::language_directives::kotlinc_args(source);
             if let Some(java) = &java {
@@ -535,19 +504,19 @@ fn kotlinc_outcome(platform: Platform, defect: &Defect) -> Option<Outcome> {
                 ))
             })
         }
-        Platform::Native if source.contains("// MODULE:") => {
+        KotlincPlatform::Native if source.contains("// MODULE:") => {
             common::kotlin_native_multimodule_outcome(source).map(|outcome| match outcome {
                 common::NativeModulesOutcome::Answer(answer) => Outcome::Answer(answer),
                 common::NativeModulesOutcome::Rejected(_) => Outcome::Rejected,
             })
         }
-        Platform::Native => common::kotlin_native_box_run_with(source, &language_arguments(source))
+        KotlincPlatform::Native => common::kotlin_native_box_run_with(source, &language_arguments(source))
             .map(|run| match run {
                 common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
                 common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
             }),
-        Platform::WasmJs => kotlinc_wasm_outcome(CompilationTarget::WasmJs, source),
-        Platform::WasmWasi => kotlinc_wasm_outcome(CompilationTarget::WasmWasi, source),
+        KotlincPlatform::WasmJs => kotlinc_wasm_outcome(CompilationTarget::WasmJs, source),
+        KotlincPlatform::WasmWasi => kotlinc_wasm_outcome(CompilationTarget::WasmWasi, source),
     }
 }
 
@@ -578,11 +547,11 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
 /// Compile `source` for `platform` with the krusty CLI under `arguments` and run its `box()`;
 /// `None` for Native where this host links no Native program, and for Kotlin/Wasm, which the Wasm
 /// lane checks (see the module documentation).
-fn krusty_outcome(platform: Platform, defect: &Defect, arguments: &[&str]) -> Option<Outcome> {
+fn krusty_outcome(platform: KotlincPlatform, defect: &Defect, arguments: &[&str]) -> Option<Outcome> {
     match platform {
-        Platform::Jvm => Some(krusty_jvm_outcome(defect, arguments)),
-        Platform::Native => krusty_native_outcome(defect.source, arguments),
-        Platform::WasmJs | Platform::WasmWasi => None,
+        KotlincPlatform::Jvm => Some(krusty_jvm_outcome(defect, arguments)),
+        KotlincPlatform::Native => krusty_native_outcome(defect.source, arguments),
+        KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi => None,
     }
 }
 
