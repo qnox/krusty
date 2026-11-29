@@ -8,20 +8,31 @@ use std::process::Command;
 use crate::reference_invocation_support::run_reference;
 
 /// Compile `paths` with the exact Kotlin/Wasm reference compiler for `target` into an executable
-/// and run its `main` under Node.js, returning its standard output. The program is linked from the
-/// KLIB the reference compiler first produces, as a Kotlin/Wasm build does. `None` when the
+/// and run its `main` under Node.js, returning its standard output. The program is linked from
+/// the KLIB the reference compiler first produces, as a Kotlin/Wasm build does. `None` when the
 /// reference compiler is not provisioned; `Err` with the step's output when a step fails.
 pub fn run_wasm_reference_program(
     target: CompilationTarget,
     work: &Path,
     paths: &[PathBuf],
 ) -> Option<Result<String, String>> {
+    run_wasm_reference_program_with(target, work, paths, &[])
+}
+
+/// Run the Kotlin/Wasm reference with explicit KLIB compilation arguments, for example language
+/// settings and the common sources of a multiplatform module.
+pub fn run_wasm_reference_program_with(
+    target: CompilationTarget,
+    work: &Path,
+    paths: &[PathBuf],
+    args: &[String],
+) -> Option<Result<String, String>> {
     let flag = match target {
         CompilationTarget::WasmJs => "-Xwasm-target=wasm-js",
         CompilationTarget::WasmWasi => "-Xwasm-target=wasm-wasi",
         other => panic!("{other:?} is not a Kotlin/Wasm target"),
     };
-    let (library, klib) = run_reference(target, work, paths, &[], false)?;
+    let (library, klib) = run_reference(target, work, paths, args, false)?;
     if library.status != 0 {
         return Some(Err(format!("reference KLIB: {}", library.stderr)));
     }

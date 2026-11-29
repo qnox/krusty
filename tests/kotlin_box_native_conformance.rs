@@ -848,6 +848,18 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
     std::fs::remove_dir_all(work).expect("remove the producer directory");
 }
 
+// PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
+#[test]
+fn native_class_initialization_follows_kotlin_native() {
+    let source =
+        super::class_initialization_order::program(super::class_initialization_order::NATIVE);
+    assert_eq!(
+        run_native_abi_case(&source, "classInitializationOrder"),
+        Outcome::Pass,
+        "each class initializes alone, on entry to its constructor"
+    );
+}
+
 #[test]
 fn native_class_properties_export_their_checked_accessors() {
     for (source, stem) in [

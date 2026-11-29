@@ -6,12 +6,32 @@
 
 use krusty::ir::{ExprId, IrExpr, IrFile, IrLocalPropertyLayout};
 
-/// Select the JVM `@JvmField` storage realization for top-level declarations.
+/// Select the JVM `@JvmField` storage realization for top-level declarations and
+/// `companion { … }` block properties.
 ///
 /// The package declaration carries the resolved annotation and stable property identity; the
 /// common-IR layout carries that property's exact storage coordinate. Joining those identities
-/// here avoids both syntax inspection and `(owner, name)` rebinding.
+/// here avoids both syntax inspection and `(owner, name)` rebinding. A block property records
+/// its own storage; its checked receiver is the class that declared the block, not an
+/// extension receiver.
 pub fn realize_top_level_jvm_fields(ir: &mut IrFile) {
+    let block_fields = ir
+        .companion_blocks
+        .properties()
+        .filter(|property| {
+            crate::property_realizations::jvm_field_eligible(
+                &property.annotations,
+                property.visibility,
+                property.flags,
+                false,
+                false,
+            )
+        })
+        .filter_map(|property| property.storage)
+        .collect::<Vec<_>>();
+    for field in block_fields {
+        ir.mark_jvm_field_static(field);
+    }
     let fields = ir
         .package_properties
         .iter()
@@ -246,6 +266,7 @@ mod tests {
             accessor_lines: krusty::ir::IrAccessorLines::default(),
             source_order: 0,
             property_delegate: false,
+            deferred: false,
         });
         let declaration = ir.add_expr(IrExpr::SetStatic {
             index: 0,

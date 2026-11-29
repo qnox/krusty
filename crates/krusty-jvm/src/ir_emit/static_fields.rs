@@ -1494,6 +1494,42 @@ impl Emitter<'_> {
         self.emit_static_initializer_store(owner, static_index, init, code);
     }
 
+    /// Store interface `c`'s static `static_index` in its `<clinit>`, collecting its line entries
+    /// into `lines`. A hoisted companion property opens on its declaration's line in the
+    /// companion. A `companion { … }` block property is the interface's own static, placed as a
+    /// class's is: its store opens on its initializer's line, followed by the lines its value
+    /// marks.
+    pub(super) fn emit_interface_clinit_store(
+        &mut self,
+        c: &IrClass,
+        static_index: u32,
+        init: krusty::ir::ExprId,
+        code: &mut CodeBuilder,
+        lines: &mut Vec<(u16, u32)>,
+    ) {
+        let owner = c.fq_name();
+        if self.ir.companion_blocks.is_storage(static_index) {
+            let first = code.line_marks().len();
+            self.emit_clinit_static_store(&owner, static_index, init, code);
+            let marks = code.line_marks()[first..]
+                .iter()
+                .map(|&(pc, line)| (pc, u32::from(line)));
+            lines.extend(marks);
+            lines.dedup();
+            return;
+        }
+        let name = &self.ir.statics[static_index as usize].name;
+        let line = c
+            .companion_class
+            .and_then(|companion| self.ir.prop_decl_lines.get(&(companion, name.clone())))
+            .copied()
+            .filter(|&line| line != 0);
+        if let Some(line) = line {
+            lines.push((code.bytes.len() as u16, line));
+        }
+        self.emit_static_initializer_store(&owner, static_index, init, code);
+    }
+
     pub(super) fn emit_static_initializer_store(
         &mut self,
         owner: &str,
@@ -1549,7 +1585,8 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
     }
 
     // A hoisted `@JvmField` property is the public static field itself. Its declaration annotations
-    // remain owned by the companion in common IR and are copied onto this target field here.
+    // remain owned by the companion in common IR and are copied onto this target field here; a
+    // `companion { … }` block property's travel with its block record.
     for (static_index, s) in ir
         .statics
         .iter()
@@ -1566,17 +1603,10 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
         });
         cw.add_field_late(0x0019, &s.name, &descriptor, None, nullability);
         deprecate_moved_interface_field(ir, c, static_index, cw);
-        if let Some(annotations) = c
-            .companion_class
-            .and_then(|companion| ir.class_id_by_name(companion))
-            .and_then(|companion| {
-                ir.classes[companion as usize]
-                    .field_annotations
-                    .iter()
-                    .find(|annotations| annotations.field == s.name)
-            })
-        {
-            cw.set_last_late_field_annotations(&annotations.annotations);
+        let static_index =
+            u32::try_from(static_index).expect("too many statics for a packed index");
+        if let Some(annotations) = static_field_annotations(ir, c, static_index) {
+            cw.set_last_late_field_annotations(annotations);
         }
     }
 }

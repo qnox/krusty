@@ -48,16 +48,26 @@ pub(super) fn jvm_field_storage(
     property: &IrModuleProperty,
     facades: &[FacadeClass],
 ) -> Option<(TypeName, bool)> {
+    // A `companion { … }` block member is a static of the classifier that declared the block,
+    // whatever kind of classifier encloses it: an interface's block field is a public static
+    // field of the interface. Its checked receiver is that declaring class, not an extension
+    // receiver.
+    let block_class = match property.placement {
+        IrStaticPlacement::CompanionBlock { declaring_class } => Some(declaring_class),
+        IrStaticPlacement::Package => None,
+    };
     if !crate::property_realizations::jvm_field_eligible(
         &property.annotations,
         property.visibility,
         property.flags,
-        property.extension_receiver.is_some(),
+        block_class.is_none() && property.extension_receiver.is_some(),
         !property.context_parameters.is_empty(),
     ) {
         return None;
     }
-    let (owner, is_static) = if let Some(outer) = property.companion_owner {
+    let (owner, is_static) = if let Some(declaring_class) = block_class {
+        (declaring_class, true)
+    } else if let Some(outer) = property.companion_owner {
         (outer, true)
     } else if let Some(owner) = property.owner {
         if owner_is_jvm_interface(property) && !owner_is_singleton(property) {

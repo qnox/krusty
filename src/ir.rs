@@ -54,6 +54,7 @@ mod callee;
 mod cast_targets;
 mod catches;
 mod checked_types;
+mod class_activation;
 mod companion_blocks;
 mod compiled_inline_calls;
 pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
@@ -166,9 +167,10 @@ pub use bridges::{
 };
 pub use callee::{Callee, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
 pub use catches::IrCatch;
+pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};
 pub use constants::IrConst;
-pub use constructors::IrSecondaryConstructorRole;
+pub use constructors::{CtorDelegateTarget, IrSecondaryConstructorRole};
 pub use constructors::{
     IrCapturedReceiver, IrConstructorCapture, IrCtorParameterProvenance,
     IrJvmValueClassSecondaryCtor,
@@ -1201,6 +1203,8 @@ pub struct IrClass {
     /// `Some(companion_fq)` on a class with a `companion object`: emit a `public static final
     /// <companion> Companion` field, initialized in this class's `<clinit>`.
     pub companion_class: Option<TypeName>,
+    /// What initializing this class initializes, and when ([`IrClassActivation`]).
+    pub activation: IrClassActivation,
     /// Kotlin names of compiler-generated classifiers this class publishes as direct nested
     /// declarations, in declaration order. Source-declared nested classifiers are represented by
     /// their own [`IrClass`] ownership; this list is only for generated declarations whose producer
@@ -1330,29 +1334,6 @@ impl IrClass {
     pub fn is_singleton(&self) -> bool {
         self.is_object || self.is_companion
     }
-}
-
-/// The delegation target of a secondary constructor.
-#[derive(Clone, Debug)]
-pub enum CtorDelegateTarget {
-    /// `this(args)` → `invokespecial` an own `<init>(target_params)` (the primary, or a sibling
-    /// secondary). The class init body runs in the reached constructor, not here.
-    This {
-        target_params: Vec<Ty>,
-        target: IrConstructorTarget,
-        default_masks: Vec<i32>,
-    },
-    /// `super(args)` (or implicit) → the exact checker-selected superclass constructor.
-    Super {
-        owner: TypeName,
-        target_params: Vec<Ty>,
-        target: IrConstructorTarget,
-        default_masks: Vec<i32>,
-    },
-    /// An enum secondary constructor with no written `this(…)` delegation. Kotlin implicitly
-    /// initializes the language enum base with the compiler-supplied entry name and ordinal; a
-    /// target backend chooses that base and its physical constructor prefix.
-    ImplicitEnumBase,
 }
 
 /// A JVM call bound to one synthesized property accessor.
