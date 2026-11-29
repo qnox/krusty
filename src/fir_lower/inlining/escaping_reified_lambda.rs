@@ -860,3 +860,65 @@ fn a_reified_check_beside_a_specialized_object_keeps_the_call_site_lambda() {
         .expect("the call-site lambda records its expansion");
     assert_eq!(specialization.source, declaration[0]);
 }
+
+const RETURNED_NESTED: &str = "\
+inline fun <reified T : Any> functionInFunction(): () -> () -> String = { { T::class.simpleName!! } }\n\
+fun box(): String = functionInFunction<Short>()()()\n";
+
+/// Every class literal of the unsubstituted parameter in the lambdas `declaration` declares,
+/// with the scope of the lambda that holds it.
+fn parameter_class_literals(
+    ir: &crate::ir::IrFile,
+    implementations: &[u32],
+) -> Vec<(crate::ir::IrEnclosure, u32)> {
+    let mut literals = Vec::new();
+    for function in implementations {
+        let mut pending = vec![ir.functions[*function as usize]
+            .body
+            .expect("a lambda body")];
+        let mut seen = crate::fx_hash::HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if let IrExpr::KClassLiteral {
+                classifier: Some(classifier),
+                ..
+            } = ir.expr(expression)
+            {
+                if classifier.is_ty_param() {
+                    literals.push((crate::ir::IrEnclosure::Lambda(*function), expression));
+                }
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+    }
+    literals
+}
+
+#[test]
+fn a_lambda_returned_from_an_escaping_reified_lambda_is_a_template() {
+    let ir = lower(RETURNED_NESTED, "ReturnedNested");
+    let declaration = lambda_implementations(&ir, function_named(&ir, "functionInFunction"));
+    let call = lambda_implementations(&ir, function_named(&ir, "box"));
+    let literals = parameter_class_literals(&ir, &declaration);
+    assert_eq!(
+        literals.len(),
+        2,
+        "the outer and the nested template name `T`"
+    );
+    for (scope, literal) in literals {
+        let parameter = match ir.expr(literal) {
+            IrExpr::KClassLiteral {
+                classifier: Some(classifier),
+                ..
+            } => *classifier,
+            other => panic!("{other:?}"),
+        };
+        assert!(ir.is_reified_template_operation(scope, literal, parameter));
+    }
+    assert!(
+        parameter_class_literals(&ir, &call).is_empty(),
+        "every call-site lambda names the call's type argument"
+    );
+}

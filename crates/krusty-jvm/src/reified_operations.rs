@@ -219,6 +219,40 @@ pub(super) fn splice_arguments(
     krusty::jvm::reified_arguments::ReifiedArguments { classes, type_of }
 }
 
+/// The reified parameters of this file's declarations, for deciding which bodies execute a
+/// reified operation before the markers themselves are realized.
+pub(super) struct ReifiedBodies(HashMap<String, ReifiedParameter>);
+
+impl ReifiedBodies {
+    pub(super) fn new(ir: &IrFile) -> Self {
+        Self(collect_reified_parameters(ir))
+    }
+
+    /// Whether the expression DAG under `root`, nested lambdas included, performs an operation
+    /// that needs a reified type parameter's run-time type. A lambda declared in an inline function whose body does is
+    /// a class: the inliner regenerates it per call site, which a method of the facade or an
+    /// `invokedynamic` target cannot be.
+    pub(super) fn executes_in(&self, ir: &IrFile, root: ExprId) -> bool {
+        let mut pending = vec![root];
+        let mut seen = HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if !expression_reified_parameters(ir, expression, &self.0).is_empty() {
+                return true;
+            }
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+            // A lambda nested in the body is a class that needs reification, which makes the
+            // lambda holding its construction one too.
+            if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+                pending.extend(ir.functions[*impl_fn as usize].body);
+            }
+        }
+        false
+    }
+}
+
 fn collect_reified_parameters(ir: &IrFile) -> HashMap<String, ReifiedParameter> {
     let signatures = ir
         .signatures

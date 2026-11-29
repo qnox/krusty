@@ -18,6 +18,7 @@ use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall
 
 mod callable_reference_name;
 
+pub(super) use callable_reference_name::reference_name_reads;
 use callable_reference_name::{selected_reference_name, ReferenceReceiver};
 
 /// Extract a literal's value after checking has fixed its semantic type.

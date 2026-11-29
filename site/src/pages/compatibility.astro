@@ -1,0 +1,107 @@
+---
+// The compatibility page: the repository's policy (docs/COMPATIBILITY.md, rendered as written) and
+// the quirks of every supported Kotlin release, read from the quirk table at build time
+// (scripts/quirks.mjs). Neither has a copy here, so the page changes with the table.
+import Base from "../layouts/Base.astro";
+import { Content as Policy } from "../../../docs/COMPATIBILITY.md";
+import { readQuirks, QUIRKS_RS } from "../../scripts/quirks.mjs";
+
+const repo = "https://github.com/qnox/krusty";
+const title = "krusty compatibility: kotlinc's behavior and its quirks per Kotlin release";
+const description =
+  "What krusty reproduces from each platform's kotlinc, which kotlinc quirks every supported Kotlin release has, and the switches that fix them.";
+const { byRelease } = readQuirks();
+
+// What each kind of quirk is, and the key that switches one quirk of that kind off.
+const kinds = {
+  defect: { label: "Defect", key: (name: string) => `-Xfix-kotlinc-defects=${name}`, gradle: "krusty.fixKotlincDefects" },
+  divergence: { label: "Platform behavior", key: (name: string) => `-Xjvm-platform-behavior=${name}`, gradle: "krusty.jvmPlatformBehavior" },
+  output: { label: "Output detail", key: null, gradle: null },
+} as const;
+
+// A doc comment as HTML: escaped, `code` spans kept, KT-nnnnn linked to YouTrack.
+const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const docHtml = (text: string) =>
+  text
+    .split("`")
+    .map((part, i) => (i % 2 === 1 ? `<code>${escape(part)}</code>` : escape(part).replace(/\bKT-\d+\b/g, (id) => `<a href="https://youtrack.jetbrains.com/issue/${id}">${id}</a>`)))
+    .join("");
+const span = (q: { since: string | null; fixedIn: string | null }) =>
+  q.fixedIn ? `fixed in ${q.fixedIn}${q.since ? `; since ${q.since}` : ""}` : q.since ? `since ${q.since}; not fixed yet` : "not fixed yet";
+---
+<Base title={title} description={description}>
+  <section class="band">
+    <div class="wrap">
+      <div class="prose policy">
+        <Policy />
+      </div>
+    </div>
+  </section>
+
+  {byRelease.map((release) => (
+    <section class="band" id={`kotlin-${release.version}`}>
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Supported release · generated from the quirk table</p>
+          <h2>Kotlin {release.version}: {release.quirks.length} {release.quirks.length === 1 ? "quirk" : "quirks"}</h2>
+          <p>With <code>-Xkotlin-reference-version={release.version}</code> krusty reproduces each of these as kotlinc {release.version} has it. The <a href={`${repo}/blob/master/${QUIRKS_RS}`}>quirk table</a> is the source of this list.</p>
+        </div>
+        {release.quirks.length === 0 ? <p class="na">kotlinc {release.version} has no quirk krusty models.</p> : (
+          <ol class="quirks">
+            {release.quirks.map((q) => {
+              const kind = kinds[q.kind as keyof typeof kinds];
+              return (
+                <li class="quirk" id={`kotlin-${release.version}-${q.name}`}>
+                  <h3><code>{q.name}</code></h3>
+                  <p class="quirk-facts"><span>{kind.label}</span><span>{span(q)}</span></p>
+                  <p set:html={docHtml(q.doc)} />
+                  <p class="quirk-key">{kind.key ? <>Switch it off: <code>{kind.key(q.name)}</code>, or <code>-P{kind.gradle}={q.name}</code> in Gradle</> : <span class="na">Always reproduced: no key changes it.</span>}</p>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+    </section>
+  ))}
+</Base>
+
+<style>
+  .quirks {
+    list-style: none;
+    padding: 0;
+    display: grid;
+    gap: 1rem;
+    max-width: var(--measure);
+  }
+  .quirk {
+    display: grid;
+    gap: 0.5rem;
+    padding: 1rem 1.1rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    min-width: 0;
+  }
+  .quirk h3 code {
+    overflow-wrap: anywhere;
+  }
+  .quirk-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+    font: 600 0.78rem / 1.2 var(--font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .quirk-key code {
+    overflow-wrap: anywhere;
+  }
+  .na {
+    color: var(--muted);
+  }
+  .policy :global(code) {
+    overflow-wrap: anywhere;
+  }
+</style>

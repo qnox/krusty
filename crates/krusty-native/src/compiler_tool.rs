@@ -15,6 +15,7 @@ use krusty::compilation_target::CompilationTarget;
 use krusty::diag::DiagSink;
 use krusty::features::LangFeatures;
 use krusty::klib_libraries::{KlibLibraryInput, KlibSignatureLink, KlibStdlibSemantics};
+use krusty::plugins::cli::PluginConfig;
 use krusty::source::{SourceFragment, SourceInput};
 
 /// One program compilation, as Kotlin/Native's `kotlinc-native` takes it.
@@ -32,6 +33,8 @@ pub struct NativeCompileOptions {
     pub module_name: Option<String>,
     /// The language features the language settings select.
     pub features: LangFeatures,
+    /// `-Xplugin`, `-P`: the compiler plugins, which krusty runs as its own implementations.
+    pub plugins: PluginConfig,
 }
 
 /// One Kotlin source file of a compilation, with its place in a multiplatform source set.
@@ -65,6 +68,7 @@ impl NativeCompileOptions {
             target,
             module_name: None,
             features: LangFeatures::new(),
+            plugins: PluginConfig::default(),
         }
     }
 
@@ -202,10 +206,31 @@ pub fn compile_native(
         })
         .collect::<Vec<_>>();
 
+    let supported = krusty::kotlin_version::KotlinVersion::supported()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
+    let plugins = krusty::plugins::command_line::resolve(
+        &options.plugins,
+        &[],
+        &module_name,
+        &reproduced_releases,
+    );
+    if !plugins.errors.is_empty() {
+        return Err(failed(plugins.errors.join("\nerror: ")));
+    }
+    let notes = plugins
+        .notes
+        .iter()
+        .map(|note| format!("info: {note}\n"))
+        .collect::<String>();
+
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
         &source_inputs,
-        krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries)),
+        krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries))
+            .with_native_plugins(plugins.native),
         &options.features,
         &module_name,
         &mut diags,
@@ -247,7 +272,7 @@ pub fn compile_native(
     }
     Ok(NativeCompiled {
         output,
-        warnings: report,
+        warnings: notes + &report,
     })
 }
 

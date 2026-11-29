@@ -58,11 +58,12 @@ pub(super) fn publish_flexible_result(enhancement: &mut ResultEnhancement, rigid
     };
 }
 
-/// Whether `inherited` is a declaration `implementation` overrides in this receiver-ranked family.
-pub(super) fn overrides(
+/// Whether `implementation` and `other` declare the same override slot: the same callable kind,
+/// context parameters, suspension and override input types.
+fn same_override_slot(
     source: &dyn SymbolSource,
     implementation: &FunctionInfo,
-    inherited: &FunctionInfo,
+    other: &FunctionInfo,
 ) -> bool {
     let formals = |function: &FunctionInfo| {
         function
@@ -71,22 +72,49 @@ pub(super) fn overrides(
             .map(|signature| signature.formals.clone())
             .unwrap_or_default()
     };
-    inherited.receiver_rank > implementation.receiver_rank
-        && inherited.kind == implementation.kind
-        && inherited.context_count == implementation.context_count
-        && inherited.flags.suspend == implementation.flags.suspend
+    other.kind == implementation.kind
+        && other.context_count == implementation.context_count
+        && other.flags.suspend == implementation.flags.suspend
         && override_parameter_types_match(
             source,
-            &inherited.semantic_params(),
-            &formals(inherited),
+            &other.semantic_params(),
+            &formals(other),
             &implementation.semantic_params(),
             &formals(implementation),
         )
+}
+
+/// Whether `inherited` is a declaration `implementation` overrides in this receiver-ranked family.
+pub(super) fn overrides(
+    source: &dyn SymbolSource,
+    implementation: &FunctionInfo,
+    inherited: &FunctionInfo,
+) -> bool {
+    inherited.receiver_rank > implementation.receiver_rank
+        && same_override_slot(source, implementation, inherited)
         && resolution_subtype(
             source,
             implementation.ret.apply(implementation.callable.ret),
             inherited.ret.apply(inherited.callable.ret),
         )
+}
+
+/// Whether the inherited `implementation` and `sibling` meet in one intersection override of the
+/// receiver: two declarations of the same slot that the receiver inherits at the same distance
+/// from different classifiers. kotlinc's override of such a pair overrides both, so each one's
+/// qualifiers enhance the other's flexible Java types: a Java class extending `JB` with
+/// `f(String)` and implementing `interface KI { fun f(x: String) }` rejects `null` for `f`, and
+/// `LinkedHashMap.put`, inherited from `HashMap` and from its pure `MutableMap`, takes the rigid
+/// `MutableMap` parameters.
+pub(super) fn intersects(
+    source: &dyn SymbolSource,
+    implementation: &FunctionInfo,
+    sibling: &FunctionInfo,
+) -> bool {
+    implementation.receiver_rank > 0
+        && sibling.receiver_rank == implementation.receiver_rank
+        && sibling.callable.owner != implementation.callable.owner
+        && same_override_slot(source, implementation, sibling)
 }
 
 /// Enhance each flexible Java result that an overridden declaration fixes not-null. The
