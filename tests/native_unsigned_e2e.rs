@@ -437,6 +437,26 @@ fn the_unsigned_library_bodies_answer_as_kotlinc_does() {
     expect_native_box(source, "UnsignedLibraryBodies", "OK");
 }
 
+/// An unsigned array's `reversed` and `toList` run the library bodies over its retained signed
+/// storage and answer as kotlinc does. The program is checked by kotlinc and krusty's JVM first.
+#[test]
+fn the_unsigned_array_library_bodies_over_its_storage_answer_as_kotlinc_does() {
+    let source = "@file:OptIn(ExperimentalUnsignedTypes::class)\n\
+         fun box(): String {\n\
+         \x20   val u = uintArrayOf(4294967295u, 1u)\n\
+         \x20   if (u.reversed().toString() != \"[1, 4294967295]\") return \"fail reversed: ${u.reversed()}\"\n\
+         \x20   val l = ulongArrayOf(18446744073709551615uL).toList().toString()\n\
+         \x20   return if (l == \"[18446744073709551615]\") \"OK\" else \"fail toList: $l\"\n\
+         }\n";
+    assert_eq!(
+        kotlinc_box_result(source),
+        "OK",
+        "UnsignedArrayLibraryBodies: kotlinc"
+    );
+    expect_box_ok_with_stdlib(source, "UnsignedArrayLibraryBodies");
+    expect_native_box(source, "UnsignedArrayLibraryBodies", "OK");
+}
+
 /// An unsigned array renders as the value class it is, `UIntArray(storage=[…])`: the storage is
 /// the signed array it wraps, so an element past the signed maximum renders as its negative bits.
 /// `equals` is that storage's identity, so an array equals itself and a second array with the same

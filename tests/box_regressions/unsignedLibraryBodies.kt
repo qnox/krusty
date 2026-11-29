@@ -6,10 +6,6 @@
 fun box(): String {
     val u = uintArrayOf(4294967295u, 1u)
     if (u.isEmpty() || !UIntArray(0).isEmpty()) return "fail isEmpty"
-    if (u.reversed().toString() != "[1, 4294967295]") return "fail reversed: ${u.reversed()}"
-    if (ulongArrayOf(18446744073709551615uL).toList().toString() != "[18446744073709551615]") {
-        return "fail ULong toList"
-    }
 
     var sum = 0u
     for (i in 0u until 4u) sum += i
@@ -23,6 +19,6 @@ fun box(): String {
     if (3e9.toUInt() != 3000000000u) return "fail above Int.MAX_VALUE: ${3e9.toUInt()}"
     if (1e20.toUInt() != UInt.MAX_VALUE) return "fail saturation"
     if (Double.NaN.toUInt() != 0u) return "fail NaN"
-    if (1e30.toULong() != ULong.MAX_VALUE) return "fail ULong saturation"
+    if (1e30.toULong().toString() != "18446744073709551615") return "fail ULong saturation"
     return "OK"
 }
