@@ -376,9 +376,25 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn check_non_property_annotation_applications_in_declaration_scope(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        annotations: &[AnnotationRef],
+        arguments: &[Vec<ExprId>],
+        declaration_target: AnnotationHostKind,
+    ) {
+        self.check_selected_non_property_annotation_applications_in_declaration_scope(
+            scope,
+            annotations,
+            arguments,
+            declaration_target,
+            &|_| true,
+        );
+    }
+
     /// Check the applications `include` selects under their own declaration policies. An
     /// application it excludes opens no policy and is not checked.
-    pub(super) fn check_non_property_annotation_applications_in_declaration_scope(
+    pub(super) fn check_selected_non_property_annotation_applications_in_declaration_scope(
         &mut self,
         scope: &CheckerScope<'_>,
         annotations: &[AnnotationRef],

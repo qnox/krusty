@@ -853,7 +853,7 @@ impl Checker<'_> {
             if bound.is_empty() {
                 continue;
             }
-            self.check_non_property_annotation_applications_in_declaration_scope(
+            self.check_selected_non_property_annotation_applications_in_declaration_scope(
                 scope,
                 &entry.annotations,
                 &entry.annotation_args,

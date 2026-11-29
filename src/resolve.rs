@@ -33031,7 +33031,6 @@ impl<'a> Checker<'a> {
                     &entry.annotations,
                     &entry.annotation_args,
                     annotation_host_kind::AnnotationHostKind::EnumEntry,
-                    &|_| true,
                 );
             }
             self.check_secondary_constructor_annotations(scope, cl);
@@ -33055,7 +33054,6 @@ impl<'a> Checker<'a> {
                     annotations,
                     &cl.primary_ctor_annotation_args,
                     annotation_host_kind::AnnotationHostKind::Constructor,
-                    &|_| true,
                 );
             }
             self.exit_annotation_class_rung(member_rung);
