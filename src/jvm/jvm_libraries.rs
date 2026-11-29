@@ -15,6 +15,7 @@ mod classpath_annotation_classes;
 mod collection_canonicalization;
 mod declaration_headers;
 mod declared_members;
+mod declared_parameter_names;
 mod facade_package_callables;
 mod mapped_builtin_faces;
 mod symbol_source;
@@ -1616,9 +1617,8 @@ impl JvmLibraries {
                 }
                 let value_arity = member.params.len();
                 if member.suspend() {
-                    // The EMIT descriptor is the LOGICAL (continuation-stripped) form — the coroutine pass
-                    // re-threads the CPS `Continuation` at the call. `physical_params` retains the classfile
-                    // shape while `params` is the normalized source-semantic shape used by resolution.
+                    // The coroutine pass adds the JVM continuation to the logical descriptor.
+                    // `physical_params` retains the classfile shape, while `params` is semantic.
                     member.descriptor =
                         parameter_plans::logical_suspend_descriptor(&member.descriptor);
                     if let Some(holder) = member.nonvirtual_realization.as_deref_mut() {
@@ -1638,6 +1638,14 @@ impl JvmLibraries {
                             java_semantics: uses_java_type_semantics,
                             java_declaration: !has_kotlin_metadata && m.name != "<init>",
                         },
+                    );
+                }
+                if uses_java_type_semantics {
+                    self.publish_java_parameter_names(
+                        ci.this_class,
+                        &mut member,
+                        m,
+                        constructor_enclosing_prefix,
                     );
                 }
                 if let Some(java_nullable) = platform_nullable_params {
@@ -3037,15 +3045,7 @@ impl JvmLibraries {
                         field.nullability,
                     ))
                 };
-                let visibility = if field.access & 0x0001 != 0 {
-                    Visibility::Public
-                } else if field.access & 0x0004 != 0 {
-                    Visibility::Protected
-                } else if field.is_private() {
-                    Visibility::Private
-                } else {
-                    Visibility::PackagePrivate
-                };
+                let visibility = super::classreader::visibility_of_access(field.access);
                 let getter_source_name = name.to_string();
                 let getter_physical_name =
                     (field.name != getter_source_name).then(|| field.name.clone());

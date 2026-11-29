@@ -230,17 +230,24 @@ struct FoundMember {
     specification: BridgeMember,
     method: MethodSig,
     class_bindings: HashMap<String, Ty>,
-    /// The parameter names a Kotlin superclass's metadata gives the inherited method. A Java
-    /// method has none, and its fake override's parameters are kotlinc's generated `p0`, `p1`.
+    /// The declaration's parameter names, when the provider has them.
     declared_parameter_names: Option<Vec<String>>,
 }
 
-/// The value parameter names `info`'s Kotlin metadata declares for `method`.
+/// Metadata owns the names of Kotlin parameters. Java names have already been normalized by the
+/// declaration provider and are looked up by the physical method selected for the bridge.
 fn declared_parameter_names(
     classpath: &Classpath,
     info: &ClassInfo,
     method: &MethodSig,
 ) -> Option<Vec<String>> {
+    if !info.meta.is_present() {
+        return classpath.java_member_parameter_names(
+            info.this_class,
+            &method.name,
+            &method.descriptor,
+        );
+    }
     classpath
         .class_members(info)
         .class_functions
