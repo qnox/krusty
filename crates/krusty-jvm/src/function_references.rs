@@ -553,24 +553,11 @@ fn realize_adapter_reference(
             return Err(FunctionReferenceRealizationTarget::Invalid);
         }
     };
-    // Binding context arguments alone is not an adaptation: kotlinc keeps the plain reference
-    // carrier for a reference whose value parameters pass through in order.
-    let adapted = reference.adaptation.as_deref().is_some_and(|adaptation| {
-        let mut next = None;
-        let identity = adaptation.arguments.iter().all(|argument| match argument {
-            krusty::fir::FirAdaptedReferenceArgument::Context => true,
-            krusty::fir::FirAdaptedReferenceArgument::Value(ordinal) => {
-                let in_order = next.is_none_or(|expected| *ordinal == expected);
-                next = Some(*ordinal + 1);
-                in_order
-            }
-            _ => false,
-        });
-        !identity
-            || adaptation.suspend_conversion
-            || (adaptation.result_type.get() == Ty::Unit
-                && reference.declaration_result != Ty::Unit)
-    }) || suspend_conversion;
+    let adapted = reference
+        .adaptation
+        .as_deref()
+        .is_some_and(|adaptation| adaptation.changes_invocation(reference.declaration_result))
+        || suspend_conversion;
     let bound = reference.bound_receiver.is_some();
     let continuation = Ty::obj("kotlin/coroutines/Continuation");
     let mut invoke_parameters = function_type.params.clone();

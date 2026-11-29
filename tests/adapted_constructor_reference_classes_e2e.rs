@@ -42,3 +42,12 @@ fn adapted_constructor_references_are_classes() {
             .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
     }
 }
+
+#[test]
+fn adapted_constructor_references_compare_by_their_adaptation() {
+    let program = include_str!("box_regressions/adaptedConstructorReferenceEquality.kt");
+    assert_eq!(
+        common::expect_box_run_with_stdlib(program, "AdaptedConstructorReferenceEquality"),
+        "OK"
+    );
+}
