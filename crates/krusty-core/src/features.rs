@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assertions::{AssertionCompilation, AssertionMode};
 pub use crate::kotlin_version::ReferenceProfile;
-use crate::kotlin_version::{KotlinVersion, KotlincDefects};
+use crate::kotlin_version::{KotlinVersion, QuirkFixes};
 use crate::language_version::LanguageVersion;
 
 pub mod deprecation_cycle_messages;
@@ -372,9 +372,9 @@ impl LangFeatures {
         self.reference
     }
 
-    /// These features reproducing or fixing kotlinc's defects ([`KotlincDefects`]).
-    pub fn with_defects(mut self, defects: KotlincDefects) -> Self {
-        self.reference = self.reference.with_defects(defects);
+    /// These features fixing `fixes` of the reference release's quirks.
+    pub fn with_fixes(mut self, fixes: QuirkFixes) -> Self {
+        self.reference = self.reference.with_fixes(fixes);
         self
     }
 
