@@ -1292,7 +1292,6 @@ compiler/testData/diagnostics/tests/visibility/packagePrivateStaticInterfaceMeth
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticViaInternal.kt
 compiler/testData/diagnostics/tests/visibility/privateDeclarationInAnotherFile.kt
 compiler/testData/diagnostics/tests/visibility/privateToThis.kt
-compiler/testData/diagnostics/tests/visibility/protectedInCompanion.kt
 compiler/testData/diagnostics/tests/visibility/visibleDeclarationThroughInvisibleTypeAlias.kt
 compiler/testData/diagnostics/tests/when/AnnotatedWhenStatement.kt
 compiler/testData/diagnostics/tests/when/ExhaustiveOnTypeParameterWithSealedUpperBound.kt
