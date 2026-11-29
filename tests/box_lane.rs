@@ -1238,6 +1238,36 @@ fn owned_fatal_outcomes_cannot_be_blessed_as_box_failures() {
     );
 }
 
+/// Whether `outcome` is a run whose `box()` gave `answer`. A failed run quotes its whole answer,
+/// and a retained failure appends where its artifacts are.
+fn answers(outcome: &Outcome, answer: &str) -> bool {
+    match outcome {
+        Outcome::Pass => answer == "OK",
+        Outcome::Failed(reason) => {
+            answer != "OK" && reason.contains(&format!("box() answered {answer:?}"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `outcome` is a run that ended without `box()` answering.
+fn dies_before_answering(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Failed(reason) if !reason.contains("box() answered"))
+}
+
+#[test]
+fn a_run_answers_what_its_box_returned() {
+    assert!(answers(&Outcome::Pass, "OK"));
+    assert!(!answers(&Outcome::Pass, "fail construction: C"));
+    let failed = Outcome::Failed(
+        "program \"p\"; box() answered \"fail construction: C\"; failure artifacts: a".to_string(),
+    );
+    assert!(answers(&failed, "fail construction: C"));
+    assert!(!answers(&failed, "construction: C"));
+    assert!(!answers(&failed, "OK"));
+    assert!(!answers(&Outcome::Harness("x".to_string()), "OK"));
+}
+
 /// The platform's own kotlinc, named in an oracle failure.
 fn reference_compiler(target: TestTarget) -> &'static str {
     match target {
@@ -1274,18 +1304,43 @@ fn outcome(
     // An owned program is portable: the lane's own kotlinc must answer what the JVM answered,
     // whether the case is one file or a module graph. A program that names a key giving the
     // JVM's behaviour where this lane's kotlinc has the quirk asserts what that kotlinc has no
-    // key for; `tests/kotlinc_defects_e2e.rs` pins kotlinc's own behaviour for each quirk instead.
-    if super::box_inventory::owned(file)
-        && !krusty::kotlin_version::QuirkFixes::changes_answer_on(
+    // key for. Without those keys krusty reproduces kotlinc's quirks, so the same program compiled
+    // without them must give kotlinc's exact answer; `tests/kotlinc_defects_e2e.rs` pins each
+    // quirk's behaviour as well.
+    if super::box_inventory::owned(file) {
+        let names_fixes = krusty::kotlin_version::QuirkFixes::changes_answer_on(
             &source,
             lane.test_target().kotlinc_platform(),
-        )
-    {
+        );
         let oracle = timed(Stage::TargetOracle, || {
             super::box_klib_bytes::reference_answer(lane.test_target(), file, &source)
         });
         let compiler = reference_compiler(lane.test_target());
         match oracle {
+            Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if names_fixes => {
+                let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
+                let reproduced =
+                    lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
+                if !answers(&reproduced, &answer) {
+                    return Outcome::Harness(format!(
+                        "without its quirk keys, krusty must answer {compiler}'s {answer:?}, \
+                         got {reproduced:?}"
+                    ));
+                }
+            }
+            // kotlinc's program died before `box()` answered, as a quirk can make it do (a
+            // segmentation fault, a trap, an uncaught exception): krusty's must not answer either.
+            Err(error) if names_fixes && error.contains(" program exited with ") => {
+                let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
+                let reproduced =
+                    lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
+                if !dies_before_answering(&reproduced) {
+                    return Outcome::Harness(format!(
+                        "without its quirk keys, krusty's program must die as {compiler}'s does \
+                         ({error}), got {reproduced:?}"
+                    ));
+                }
+            }
             Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if answer == "OK" => {}
             Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) => {
                 return Outcome::Harness(format!(
@@ -1302,6 +1357,18 @@ fn outcome(
             }
         }
     }
+    lane_outcome(lane, klib_route, scratch, file, stem, source)
+}
+
+/// What the lane makes of `source` once its oracles agree: krusty compiles and runs it.
+fn lane_outcome(
+    lane: &dyn Lane,
+    klib_route: &KlibRoute,
+    scratch: &Path,
+    file: &Path,
+    stem: &str,
+    source: String,
+) -> Outcome {
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }
