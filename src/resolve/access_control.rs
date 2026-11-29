@@ -506,8 +506,8 @@ impl<'a> Checker<'a> {
         &mut self,
         visibility: Visibility,
         owner: TypeName,
-        name: &str,
         declaration: Option<crate::fir::DeclarationId>,
+        external: Option<crate::fir::ExternalCallableId>,
         is_const: bool,
         span: Span,
     ) -> bool {
@@ -525,17 +525,19 @@ impl<'a> Checker<'a> {
         {
             return false;
         }
-        let annotations: &[TypeName] = match (declaration, self.resolved_index) {
-            (Some(declaration), Some(index)) => index.declaration_annotations(declaration),
-            (Some(_), None) => return false,
-            (None, _) => &[],
+        use crate::symbol_source::CompanionMemberDeclaration;
+        let declaration = match (declaration, self.resolved_index, external) {
+            (Some(declaration), Some(index), _) => CompanionMemberDeclaration::Source {
+                annotations: index.declaration_annotations(declaration),
+                is_const,
+            },
+            (None, _, Some(external)) => CompanionMemberDeclaration::Dependency(external),
+            _ => return false,
         };
         if self.libraries.companion_protected_member_exposure(
             crate::symbol_source::CompanionMember {
                 outer,
-                name,
-                annotations,
-                is_const,
+                declaration,
                 fields_exposed: self.file.protected_super_companion_fields_exposed,
             },
         ) != Some(false)
@@ -575,8 +577,8 @@ impl<'a> Checker<'a> {
         self.report_companion_protected_subclass_use(
             member.visibility,
             owner,
-            &member.name,
             member.stable_declaration,
+            member.external_identity,
             false,
             span,
         );
@@ -646,8 +648,8 @@ impl<'a> Checker<'a> {
             return self.report_companion_protected_subclass_use(
                 selected.member.visibility,
                 owner,
-                &selected.member.name,
                 selected.member.stable_declaration,
+                selected.member.external_identity,
                 false,
                 span,
             );
@@ -686,8 +688,8 @@ impl<'a> Checker<'a> {
             return self.report_companion_protected_subclass_use(
                 function.visibility,
                 owner,
-                &function.callable.name,
                 function.stable_declaration,
+                function.callable.external_identity,
                 false,
                 span,
             );

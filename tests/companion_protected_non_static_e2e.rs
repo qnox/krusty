@@ -71,20 +71,21 @@ fn reports_with(
         .collect::<Vec<_>>();
     let result =
         common::compiler_diagnostics_with_shared_args(&[("Use.kt", source)], libraries, &args);
-    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    assert_eq!(result.krusty_code, result.reference_code);
+    assert!(common::compiler_errors(&result.krusty_stdout).is_empty());
     let render = |diagnostics: Vec<common::CompilerError>| {
         diagnostics
             .iter()
             .map(|diagnostic| {
                 format!(
-                    "{}:{}: {}",
-                    diagnostic.line, diagnostic.column, diagnostic.message
+                    "{}:{}:{}: {}",
+                    diagnostic.file, diagnostic.line, diagnostic.column, diagnostic.message
                 )
             })
             .collect::<Vec<_>>()
     };
     (
-        render(common::compiler_errors(&krusty_output)),
+        render(common::compiler_errors(&result.krusty_stderr)),
         render(common::compiler_errors(&result.reference_stderr)),
     )
 }
@@ -93,16 +94,10 @@ fn reports_with(
 fn a_subclass_cannot_use_a_non_static_protected_companion_member() {
     let (krusty, kotlinc) = reports(SOURCE, &["-no-reflect"]);
     assert_eq!(krusty, kotlinc);
-    assert_eq!(
-        kotlinc
-            .iter()
-            .filter(|diagnostic| diagnostic.ends_with("is not yet supported."))
-            .count(),
-        12
-    );
+    assert_eq!(kotlinc.len(), 13);
     assert_eq!(
         kotlinc.last().map(String::as_str),
-        Some("46:14: cannot access 'fun bar(): Unit': it is protected in 'Base.Companion'.")
+        Some("Use.kt:46:14: cannot access 'fun bar(): Unit': it is protected in 'Base.Companion'.")
     );
 }
 
@@ -152,7 +147,7 @@ fn a_qualified_write_is_reported_and_a_constant_reference_is_not() {
     assert_eq!(krusty, kotlinc);
     assert_eq!(
         kotlinc,
-        ["10:24: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported."]
+        ["Use.kt:10:24: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported."]
     );
 }
 
@@ -191,8 +186,8 @@ fn a_dependency_superclass_exposes_its_static_companion_members() {
     assert_eq!(
         kotlinc,
         [
-            "3:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
-            "4:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+            "Use.kt:3:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+            "Use.kt:4:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
         ]
     );
 }
@@ -227,8 +222,8 @@ fn without_its_feature_a_static_field_exposes_no_companion_member() {
     assert_eq!(
         kotlinc,
         [
-            "11:23: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
-            "11:45: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+            "Use.kt:11:23: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
+            "Use.kt:11:45: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.",
         ]
     );
 }
@@ -292,4 +287,29 @@ fun box(): String = Sub().read()
         );
         assert!(records.is_empty(), "{target:?} diagnostics: {records:?}");
     }
+}
+
+#[test]
+fn a_compiled_companion_bridge_exposes_only_its_selected_overload() {
+    const LIBRARY: &str = "open class Base {
+    companion object {
+        @JvmStatic protected fun pick(value: Int): Int = value
+        protected fun pick(value: String): String = value
+    }
+}
+";
+    const USE: &str = r#"class Sub : Base() {
+    fun test() {
+        pick(1)
+        pick("non-static")
+    }
+}
+"#;
+    let library = common::kotlinc_library(LIBRARY).expect("kotlinc builds the overload dependency");
+    let (krusty, kotlinc) = reports_with(USE, &[library], &["-no-reflect"]);
+    assert_eq!(krusty, kotlinc);
+    assert_eq!(
+        kotlinc,
+        ["Use.kt:4:9: using protected members that are not '@JvmStatic' in the superclass companion is not yet supported."]
+    );
 }

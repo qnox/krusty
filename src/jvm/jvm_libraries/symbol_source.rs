@@ -70,27 +70,33 @@ impl SymbolSource for JvmLibraries {
         &self,
         member: crate::symbol_source::CompanionMember<'_>,
     ) -> Option<bool> {
-        let fields: &[String] = if member.fields_exposed {
-            &[member.name.to_string()]
-        } else {
-            &[]
+        use crate::libraries::ExternalCallableKind;
+        use crate::symbol_source::CompanionMemberDeclaration;
+        let exposed = match member.declaration {
+            CompanionMemberDeclaration::Source {
+                annotations,
+                is_const,
+            } => {
+                (member.fields_exposed && is_const)
+                    || annotations.iter().any(|annotation| {
+                        annotation.matches("kotlin/jvm/JvmStatic")
+                            || (member.fields_exposed && annotation.matches("kotlin/jvm/JvmField"))
+                    })
+            }
+            CompanionMemberDeclaration::Dependency(identity) => {
+                let realization = self.cp.external_callable(identity)?;
+                match realization.kind {
+                    ExternalCallableKind::StaticFieldRead
+                    | ExternalCallableKind::StaticFieldWrite => {
+                        member.fields_exposed && realization.callable.owner == member.outer
+                    }
+                    _ => self
+                        .cp
+                        .has_static_companion_bridge(member.outer, &realization.callable),
+                }
+            }
         };
-        Some(
-            (member.fields_exposed && member.is_const)
-                || member.annotations.iter().any(|annotation| {
-                    annotation.matches("kotlin/jvm/JvmStatic")
-                        || (member.fields_exposed && annotation.matches("kotlin/jvm/JvmField"))
-                })
-                || self.cp.has_static_member(
-                    member.outer,
-                    fields,
-                    &[
-                        member.name.to_string(),
-                        crate::names::property_getter_name(member.name),
-                        crate::names::property_setter_name(member.name),
-                    ],
-                ),
-        )
+        Some(exposed)
     }
 
     fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {

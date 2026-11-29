@@ -243,8 +243,8 @@ impl Checker<'_> {
         self.report_companion_protected_subclass_use(
             property.getter_visibility,
             property.getter.owner,
-            &property.name,
             property.stable_declaration,
+            property.getter.external_identity,
             property.is_const,
             name_span,
         );

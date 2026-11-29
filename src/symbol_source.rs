@@ -88,13 +88,20 @@ impl SymbolNamespace {
 pub struct CompanionMember<'a> {
     /// The superclass whose companion declares the member.
     pub outer: TypeName,
-    pub name: &'a str,
-    /// The resolved annotations of the member's source declaration, empty for a dependency's.
-    pub annotations: &'a [TypeName],
-    pub is_const: bool,
+    pub declaration: CompanionMemberDeclaration<'a>,
     /// Whether a static field exposes the member (`AllowAccessToProtectedFieldFromSuperCompanion`):
     /// a `const` or `@JvmField` property. A static method (`@JvmStatic`) always does.
     pub fields_exposed: bool,
+}
+
+/// Exposure evidence for exactly the member selected by the checker.
+#[derive(Clone, Copy)]
+pub enum CompanionMemberDeclaration<'a> {
+    Source {
+        annotations: &'a [TypeName],
+        is_const: bool,
+    },
+    Dependency(crate::fir::ExternalCallableId),
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata

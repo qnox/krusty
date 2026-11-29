@@ -4444,8 +4444,11 @@ impl<'a> Checker<'a> {
                 self.report_companion_protected_subclass_use(
                     visibility,
                     owner,
-                    &member.name,
                     member.stable_declaration,
+                    member
+                        .accessor
+                        .as_ref()
+                        .and_then(|accessor| accessor.external_identity),
                     member.metadata_constant_read || member.compile_time_constant.is_some(),
                     span,
                 );
@@ -14039,7 +14042,6 @@ impl<'a> Checker<'a> {
                             self.mark_extension_receiver_stmt_used(s, resolution.receiver);
                             self.report_companion_protected_property_write(
                                 &resolution,
-                                &name,
                                 target_span,
                             );
                             if let Some(setter) = resolution.setter.as_ref() {
@@ -14405,8 +14407,11 @@ impl<'a> Checker<'a> {
                 self.report_companion_protected_subclass_use(
                     property.setter_visibility,
                     owner,
-                    &name,
                     property.stable_declaration,
+                    property
+                        .setter
+                        .as_ref()
+                        .and_then(|setter| setter.external_identity),
                     property.is_const,
                     target_span,
                 );

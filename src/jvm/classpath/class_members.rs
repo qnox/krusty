@@ -13,22 +13,18 @@ use crate::jvm::metadata::{FunctionName, KotlinMembers, PackageMemberNames};
 use crate::types::{Ty, TypeName, Visibility};
 
 impl Classpath {
-    /// Whether the compiled class `owner` has a static field named one of `fields` or a static
-    /// method named one of `methods` that is not private. A companion property's backing field is a
-    /// private static field of the containing class, which exposes nothing.
-    pub(crate) fn has_static_member(
+    /// Whether the outer class publishes a static bridge with the selected member's JVM signature.
+    pub(crate) fn has_static_companion_bridge(
         &self,
-        owner: TypeName,
-        fields: &[String],
-        methods: &[String],
+        outer: TypeName,
+        callable: &crate::libraries::LibraryCallable,
     ) -> bool {
-        self.find_name(owner).is_some_and(|class| {
-            class.fields.iter().any(|field| {
-                field.access & crate::jvm::classfile::ACC_STATIC != 0
-                    && !field.is_private()
-                    && fields.contains(&field.name)
-            }) || class.methods.iter().any(|method| {
-                method.is_static() && !method.is_private() && methods.contains(&method.name)
+        self.find_name(outer).is_some_and(|class| {
+            class.methods.iter().any(|method| {
+                method.is_static()
+                    && !method.is_private()
+                    && method.name == callable.physical_name()
+                    && method.descriptor == callable.descriptor
             })
         })
     }
