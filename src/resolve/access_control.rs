@@ -736,6 +736,29 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// Report an access that resolved to a Java field behind the Kotlin property `shadowing`
+    /// hides, unless the language admits the field access.
+    pub(super) fn report_java_field_shadowed(
+        &mut self,
+        name: &str,
+        shadowing: crate::symbol_resolver::ShadowingKotlinProperty,
+        span: Span,
+    ) {
+        if self
+            .file
+            .language
+            .proper_field_access_behind_kotlin_property
+        {
+            return;
+        }
+        let ty = self.diagnostic_type_name(shadowing.ty, &[shadowing.ty]);
+        let keyword = if shadowing.mutable { "var" } else { "val" };
+        let report = crate::diagnostic_wording::java_field_shadowed_by_kotlin_property(&format!(
+            "{keyword} {name}: {ty}"
+        ));
+        self.diags.report_error(span, report);
+    }
+
     /// Render an already-established semantic property-access rejection. The caller owns receiver
     /// and lexical accessibility; the provider contributes only the declaration label used by the
     /// diagnostic (for example Java's `field name: Type!`).

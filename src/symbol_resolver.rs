@@ -2769,6 +2769,25 @@ pub struct SelectedMemberProperty {
     /// Synthetic accessor properties of the same classifier that tie with `property` through a
     /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
     pub competing_accessors: Vec<PropertyInfo>,
+    /// The Kotlin property a selected Java field hides: one of the same name on a nearer rung that
+    /// the use site cannot see, so the scope tower continued to the field behind it.
+    pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
+}
+
+/// A Kotlin property that a Java field of the same name is selected behind (KT-56386).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadowingKotlinProperty {
+    pub mutable: bool,
+    pub ty: Ty,
+}
+
+impl ShadowingKotlinProperty {
+    pub(crate) fn of(property: &PropertyInfo) -> Self {
+        Self {
+            mutable: property.setter.is_some(),
+            ty: property.ty,
+        }
+    }
 }
 
 impl SelectedMemberProperty {
