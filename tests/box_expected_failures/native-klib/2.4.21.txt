@@ -310,16 +310,11 @@ functions/delegatedPropertyWithMultipleOverriddens_noGenerics.kt
 inference/integerLiteralTypeInLamdaReturnType.kt
 inference/overrideDefaultProperty.kt
 inference/overrideGenericDefaultMethod.kt
-inference/pcla/builderCallAsReturnTypeInLocalClass.kt
-inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/callableReferencesProperCompletion.kt
 inference/pcla/issues/kt42139.kt
 inference/pcla/issues/kt47052.kt
-inference/pcla/issues/kt48633.kt
-inference/pcla/issues/kt49887.kt
 inference/pcla/issues/kt64066.kt
 inference/pcla/issues/kt66229.kt
-inference/pcla/issues/kt74819e.kt
 inference/pcla/nestedNonExhaustiveIf.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
@@ -393,7 +388,6 @@ multiplatform/k2/basic/widerVisibilityInActualClassifier.kt
 multiplatform/k2/defaultArguments/kt67488.kt
 multiplatform/k2/delegation/delegationToExpectInterface_noNewMembers.kt
 multiplatform/k2/expectStatic.kt
-multiplatform/k2/hmpp/arrayDequeExtension.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflictDefaults.kt
 multiplatform/k2/hmpp/iheritanceFromExpected2-2.kt
@@ -437,7 +431,6 @@ properties/lazyInitializationCyclicImports.kt
 properties/lazyInitializationMultiModule.kt
 properties/lazyInitializationOrder.kt
 properties/lazyInitializationSplitPerModule.kt
-ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/generated/doubleRangeTo.kt
 ranges/contains/generated/floatRangeTo.kt
 ranges/contains/inComparableRange.kt
