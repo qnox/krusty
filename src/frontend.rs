@@ -20,7 +20,8 @@ mod inline_preparation;
 mod library_classifiers;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, ResolvedNamingFacts, SettledGeneratedClassNames,
+    settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
+    SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;

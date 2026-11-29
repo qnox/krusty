@@ -1,6 +1,8 @@
 //! The Kotlin name (`KCallable.name`) of the declaration a callable reference selected.
 
-use crate::ast::{File, Stmt};
+use crate::ast::{Expr, ExprId, File, Stmt};
+use crate::fx_hash::HashMap;
+use crate::types::SemanticCallRole;
 
 use super::super::{
     CallableReferenceBinding, CallableReferenceTarget, ConstructorReferenceOuter, ExprLowering,
@@ -96,5 +98,74 @@ fn target_name(target: &CallableReferenceTarget) -> &str {
         CallableReferenceTarget::Extension { callable, .. } => &callable.name,
         CallableReferenceTarget::Property(property) => &property.name,
         CallableReferenceTarget::TopLevelProperty(property) => &property.name,
+    }
+}
+
+/// The `KCallable.name` reads whose receiver is a reference literal that binds no value
+/// (`A::p.name`, `::f.name`), each with the name it reads. kotlinc replaces such a read by the
+/// selected declaration's name, so the reference is never created and its class is never written
+/// or numbered. A reference bound to a value, including a singleton object, keeps its read.
+pub(in crate::resolve) fn reference_name_reads(
+    file: &File,
+    fragment: super::super::SourceFragmentMode,
+    expr_lowers: &HashMap<ExprId, ExprLowering>,
+    resolved_calls: &HashMap<ExprId, super::super::ResolvedCall>,
+) -> crate::frontend::ReferenceNameReads {
+    let selects_name = |expression: &ExprId| {
+        let role = match expr_lowers.get(expression) {
+            Some(ExprLowering::MemberPropertyRead {
+                accessor: Some(accessor),
+                ..
+            }) => accessor.semantic_role,
+            _ => match resolved_calls.get(expression) {
+                Some(super::super::ResolvedCall::Member(member)) => member.member.semantic_role,
+                _ => None,
+            },
+        };
+        role == Some(SemanticCallRole::KotlinCallableReferenceName)
+    };
+    let reads = expr_lowers
+        .keys()
+        .chain(resolved_calls.keys())
+        .copied()
+        .filter(selects_name)
+        .filter_map(|read| {
+            let Expr::Member { receiver, .. } = file.expr(read) else {
+                return None;
+            };
+            if file.class_literal_references.contains(&receiver.0) {
+                return None;
+            }
+            let Expr::CallableRef {
+                receiver: written_receiver,
+                ..
+            } = file.expr(*receiver)
+            else {
+                return None;
+            };
+            let lowering = expr_lowers.get(receiver)?;
+            let singleton = matches!(
+                lowering,
+                ExprLowering::CallableReference {
+                    binding: CallableReferenceBinding::Singleton(_),
+                    ..
+                } | ExprLowering::AdaptedCallableReference {
+                    binding: CallableReferenceBinding::Singleton(_),
+                    ..
+                }
+            );
+            let selected = selected_reference_name(file, lowering)?;
+            // A value receiver that is not written (`::topLevel`) binds nothing.
+            let binds_nothing = match selected.receiver {
+                ReferenceReceiver::None => true,
+                ReferenceReceiver::Value => written_receiver.is_none(),
+                ReferenceReceiver::Implicit => false,
+            };
+            (binds_nothing && !singleton).then(|| (read, (*receiver, Box::from(selected.name))))
+        })
+        .collect();
+    crate::frontend::ReferenceNameReads {
+        reads,
+        released_syntax: fragment != super::super::SourceFragmentMode::Complete,
     }
 }
