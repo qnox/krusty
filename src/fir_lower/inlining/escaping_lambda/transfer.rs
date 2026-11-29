@@ -1952,7 +1952,10 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
 /// Static signature slots are not a reason to copy.
 /// [`crate::inline_expansion::specialize_inline_copy`] applies
 /// the same split when the copy is built, so detection does not clone the expression to compare it.
-fn node_uses_binding(expression: &IrExpr, bindings: &HashMap<String, Ty>) -> bool {
+pub(in super::super) fn node_uses_binding(
+    expression: &IrExpr,
+    bindings: &HashMap<String, Ty>,
+) -> bool {
     match expression {
         IrExpr::TypeOp { type_operand, .. } => uses_binding(*type_operand, bindings),
         IrExpr::KClassLiteral { classifier, .. } => {
@@ -1961,12 +1964,9 @@ fn node_uses_binding(expression: &IrExpr, bindings: &HashMap<String, Ty>) -> boo
         IrExpr::Call {
             callee: call_callee,
             ..
-        } if let Callee::Intrinsic {
-            operation: crate::ir::IrIntrinsic::TypeOf { ty },
-            ..
-        } = &**call_callee =>
-        {
-            uses_binding(*ty, bindings)
+        } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
+            crate::inline_expansion::intrinsic_type_operand(*operation)
+                .is_some_and(|ty| uses_binding(ty, bindings))
         }
         _ => false,
     }
