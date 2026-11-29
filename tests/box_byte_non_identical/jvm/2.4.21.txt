@@ -2060,7 +2060,6 @@ regressions/nonNullIntersectionPublishesAny.kt
 regressions/notNullDelegateLocalCapture.kt
 regressions/notNullDelegateMember.kt
 regressions/nothingBranchKeepsInferredResult.kt
-regressions/nothingCallGuardNarrowing.kt
 regressions/nullReceiverInvocationThrowsNpe.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/objectCaptureOuterConstructorProperty.kt
