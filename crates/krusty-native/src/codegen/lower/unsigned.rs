@@ -54,8 +54,6 @@ fn unsigned_array_argument(
         ([storage], Some([parameter])) if *parameter == carrier => {
             Ok(UnsignedArrayArgument::Storage(*storage))
         }
-        // No recorded selection names the primary constructor, which retains its storage.
-        ([storage], None) => Ok(UnsignedArrayArgument::Storage(*storage)),
         _ => Err(declined!(
             "construction of `{}` from {} arguments",
             owner.render(),

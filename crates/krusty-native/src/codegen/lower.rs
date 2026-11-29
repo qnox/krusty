@@ -2027,6 +2027,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 internal,
                 args,
                 ctor_params,
+                declared_params,
                 external_target,
                 defaults,
                 default_prefix_count,
@@ -2059,6 +2060,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     internal,
                     &args,
                     ctor_params.as_deref(),
+                    declared_params.as_deref(),
                     (!omitted.is_empty()).then_some(omitted.as_slice()),
                     placement,
                 )
