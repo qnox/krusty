@@ -5107,7 +5107,6 @@ compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCa
 compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCallInPlaceAndCycles.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCallInPlaceAndDelegate.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCallInPlaceAssignmnetsAndCycles.kt
-compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithImpliesContract.kt
 compiler/testData/diagnostics/tests/smartCasts/literalInWhenSubject.kt
 compiler/testData/diagnostics/tests/smartCasts/localClassChanges.kt
 compiler/testData/diagnostics/tests/smartCasts/localDelegatedProperty.kt
