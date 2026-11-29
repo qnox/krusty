@@ -31,7 +31,7 @@ impl Checker<'_> {
             return;
         }
         self.diags.error_named(
-            Span::new(annotation.at, annotation.span.hi),
+            Span::new(annotation.at, annotation.name_end),
             crate::diag::names::IGNORABILITY_ANNOTATIONS_WITH_CHECKER_DISABLED,
             "Ignorability-related annotations are experimental and cannot be used with \
              -Xreturn-value-checker in disabled state."
