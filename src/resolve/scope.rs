@@ -721,6 +721,21 @@ impl<'p, B> Scope<'p, B> {
         }
     }
 
+    /// Whether a write to `name` from this scope leaves a function rung before reaching the rung
+    /// that declares the binding: a lambda or local function body, which may run any number of
+    /// times, at any later point, rather than being an edge of the enclosing execution.
+    pub(crate) fn binding_crosses_function_rung(&self, name: &str, ns: Ns) -> bool {
+        for rung in self.ancestors() {
+            if rung.declared_here(name, ns) {
+                return false;
+            }
+            if matches!(rung.kind, ScopeKind::Function { .. }) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// This scope and every enclosing one, innermost first.
     pub(crate) fn ancestors<'s>(&'s self) -> impl Iterator<Item = &'s Scope<'p, B>> {
         std::iter::successors(Some(self), |s: &&'s Scope<'p, B>| s.parent)
@@ -1068,6 +1083,11 @@ impl<'p, B> Scope<'p, B> {
     /// write does, because the enclosing frame outlives the conditional.
     pub(super) fn record_local_flow_fact(&self, name: &str, ty: Ty) {
         self.flow.borrow_mut().locals.insert(name.to_string(), ty);
+    }
+
+    /// Let a new lexical proof take precedence over this edge's earlier read fact.
+    pub(super) fn clear_local_flow_fact(&self, name: &str) {
+        self.flow.borrow_mut().locals.remove(name);
     }
 
     /// Record the straight-line read type of `name` for the rest of THIS scope, or with `None`

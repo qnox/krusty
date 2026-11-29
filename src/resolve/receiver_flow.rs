@@ -244,6 +244,7 @@ impl Checker<'_> {
             if let Some((name, _)) = self.visible_flow_value(scope, *identity) {
                 crate::trace_compiler!("smartcast", "root narrowing shadows lexical value {name}");
                 self.declare_narrowing_shadow(scope, &name, ty);
+                scope.clear_local_flow_fact(&name);
             }
             return;
         }
