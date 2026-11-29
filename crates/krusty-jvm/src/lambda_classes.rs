@@ -618,6 +618,7 @@ pub(super) fn realize(
         .map(|(_, function)| function)
         .collect::<krusty::fx_hash::HashSet<_>>();
     let mut reachable = ReachableLambdaIndex::default();
+    let mut reified_bodies = None;
     for fid in lambdas {
         let runtime_reified = ir.runtime_reified_lambda_implementations.contains(&fid);
         let inline_anonymous = ir.inline_anonymous_lambdas.contains(&fid);
@@ -649,6 +650,18 @@ pub(super) fn realize(
                 _ => None,
             });
         if let Some(target) = sam {
+            // A SAM lambda an inline function declares is a class when its body executes a
+            // reified operation, as kotlinc writes `Owner$function$1`: the call site regenerates
+            // that class with its own type arguments.
+            let reified_class = inline_scoped
+                && delegate_source.is_none()
+                && inline_default.is_none()
+                && ir.lambda_origins.contains_key(&fid)
+                && ir.functions[fid as usize].body.is_some_and(|body| {
+                    reified_bodies
+                        .get_or_insert_with(|| crate::reified_operations::ReifiedBodies::new(ir))
+                        .executes_in(ir, body)
+                });
             let sam_reference = modes.sam_conversions == crate::ir_emit::LambdaMode::Class
                 && !target.function_adapter
                 && !target.wraps_function_value
@@ -657,14 +670,15 @@ pub(super) fn realize(
             // A SAM conversion is a class exactly where `LambdaMetafactory` cannot adapt the
             // lambda to the interface method. Lambdas an inline function or a delegate owns keep
             // their own realization.
-            if delegate_source.is_some()
-                || inline_default.is_some()
-                || inline_scoped
-                || runtime_reified
-                || inline_anonymous
-                || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
-                || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
-                    && !factory_adaptation::sam_conflict(ir, classifiers, &target))
+            if !reified_class
+                && (delegate_source.is_some()
+                    || inline_default.is_some()
+                    || inline_scoped
+                    || runtime_reified
+                    || inline_anonymous
+                    || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
+                    || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
             {
                 continue;
             }
@@ -681,7 +695,16 @@ pub(super) fn realize(
             } else {
                 None
             };
-            match class_shape(ir, fid, every_emitted_root, None, false, None) {
+            match class_shape(
+                ir,
+                fid,
+                every_emitted_root,
+                inline_scope
+                    .filter(|_| reified_class)
+                    .map(|scope| scope.node),
+                reified_class,
+                None,
+            ) {
                 Ok((site, body, captures)) => realize_class(
                     ir,
                     fid,
@@ -695,6 +718,7 @@ pub(super) fn realize(
                         lambda_origin,
                         sam_reference,
                         sam: Some(target),
+                        scope: inline_scope.filter(|_| reified_class),
                         ..ClassRole::default()
                     },
                 ),
