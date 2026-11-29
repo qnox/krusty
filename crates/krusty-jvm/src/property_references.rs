@@ -498,7 +498,12 @@ fn synthesize_delegated(
     }
     // The class declaring the property, whose array holds it and which it names as its owner: a
     // top-level declaration's is its file facade, an extension's too, never the receiver's class.
-    let container = match declaration.owner {
+    // A `companion { … }` block property is declared by the class holding the block.
+    let declaring_class = match declaration.placement {
+        krusty::ir::IrStaticPlacement::CompanionBlock { declaring_class } => Some(declaring_class),
+        krusty::ir::IrStaticPlacement::Package => declaration.owner,
+    };
+    let container = match declaring_class {
         Some(owner) => owner,
         None => super::module_calls::facade_for(declaration.source, facades).ok_or(failure)?,
     };
@@ -520,7 +525,7 @@ fn synthesize_delegated(
         format!("{}{descriptor}", property.getter_name).into(),
     )));
     let flags = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(i32::from(
-        declaration.owner.is_none(),
+        declaring_class.is_none(),
     ))));
     let mutability = if mutable { "Mutable" } else { "" };
     let internal = type_name(&format!(
