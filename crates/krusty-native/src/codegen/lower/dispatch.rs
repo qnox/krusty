@@ -283,8 +283,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         // A member the class's table does not dispatch is a direct call, as in a call through the
-        // class itself.
+        // class itself. So is every member of a value class, which is final: a call on its static
+        // type reaches the member itself, and its receiver may be a runtime view, which carries no
+        // table of this class to dispatch through.
         if self.file.model.is_direct(function)
+            || self.file.ir.classes[class as usize].is_value
             || !self.file.ir.classes[class as usize]
                 .methods
                 .contains(&function)
@@ -293,12 +296,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let key = super::super::super::classes::function_key(self.file.ir, class, function);
         let Some(through) = self.file.dispatch_of(class, &key) else {
-            // A value class is final: a call on its static type reaches the member itself, which
-            // is all a member that implements an interface's has when the class table numbers no
-            // slot for it.
-            if self.file.ir.classes[class as usize].is_value {
-                return self.direct_method_call(function, receiver, args);
-            }
             return Err(declined!(
                 "a member of `{}` with no slot",
                 owner.render().replace('/', ".")
