@@ -1,10 +1,10 @@
 //! The language features that change what the grammar accepts.
 
+use crate::diag::{unsupported_feature, NamedMessage};
 use crate::features::LangFeatures;
 
 /// The language features the parser consults while it reads tokens, projected once from the
 /// compilation's feature set.
-#[derive(Clone, Copy)]
 pub(super) struct SyntaxFeatures {
     /// `NameBasedDestructuring`: allow square-bracket destructuring (`[a, b]`).
     pub(super) name_based_destructuring: bool,
@@ -15,8 +15,8 @@ pub(super) struct SyntaxFeatures {
     /// `UnnamedLocalVariables`: a local `val _ = …` is a language feature of 2.5.
     pub(super) unnamed_local_variables: bool,
     pub(super) explicit_backing_fields: bool,
-    pub(super) multi_dollar_interpolation: bool,
-    pub(super) context_parameters: bool,
+    pub(super) unsupported_multi_dollar: Option<NamedMessage>,
+    pub(super) unsupported_context_parameters: Option<NamedMessage>,
     pub(super) context_receivers: bool,
     pub(super) when_guards: bool,
 }
@@ -28,8 +28,8 @@ impl SyntaxFeatures {
             short_form_destructuring: features.has("EnableNameBasedDestructuringShortForm"),
             unnamed_local_variables: features.has("UnnamedLocalVariables"),
             explicit_backing_fields: features.has("ExplicitBackingFields"),
-            multi_dollar_interpolation: features.has("MultiDollarInterpolation"),
-            context_parameters: features.has("ContextParameters"),
+            unsupported_multi_dollar: unsupported_feature(features, "MultiDollarInterpolation"),
+            unsupported_context_parameters: unsupported_feature(features, "ContextParameters"),
             context_receivers: features.has("ContextReceivers"),
             when_guards: features.has("WhenGuards"),
         }
