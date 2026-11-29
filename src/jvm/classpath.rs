@@ -1426,11 +1426,10 @@ pub struct Classpath {
     /// cache hits. The API version is part of that first key for the same reason as
     /// [`Self::resolved_types`].
     symbols_memo: RefCell<HashMap<(LanguageVersion, SymbolNamespace), SymbolsMemo>>,
-    /// Exact JVM realizations behind the opaque dependency declaration identities carried by FIR.
-    /// This is bounded by the classpath callable working set and shared with the backend through the
-    /// same `Rc<Classpath>` as the symbol provider.
+    /// JVM realizations behind checked identities, shared by the symbol provider and backend.
     external_callables: RefCell<Vec<ExternalCallableRealization>>,
     external_callable_ids: RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
+    declared_java_member_names: RefCell<external_identities::DeclaredJavaMemberNames>,
     /// Physical property realizations keyed by the semantic identity published to common FIR.
     external_properties: RefCell<Vec<ExternalPropertyRealization>>,
     external_property_ids: RefCell<HashMap<ExternalPropertyKey, crate::fir::ExternalPropertyId>>,
@@ -1650,6 +1649,7 @@ impl Classpath {
             symbols_memo: RefCell::new(HashMap::default()),
             external_callables: RefCell::new(Vec::new()),
             external_callable_ids: RefCell::new(HashMap::default()),
+            declared_java_member_names: RefCell::new(HashMap::default()),
             external_properties: RefCell::new(Vec::new()),
             external_property_ids: RefCell::new(HashMap::default()),
             id,

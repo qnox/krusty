@@ -686,11 +686,6 @@ impl BodyLowering<'_, '_, '_> {
                         {
                             return realized;
                         }
-                        if let Some(realized) =
-                            self.reference_delegate(realization.semantic_role, receiver, args, *ret)
-                        {
-                            return realized;
-                        }
                         // A collection interface member on an object any unit may have made:
                         // the runtime's own collections answer through its entry point, and
                         // every other object through the member's interface stub.

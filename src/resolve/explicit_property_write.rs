@@ -100,8 +100,8 @@ impl Checker<'_> {
     ) -> ExplicitPropertyWrite {
         // A member property the site cannot see yields its member rungs to the member extension
         // or extension property the read's tower selects.
-        let member_rungs =
-            !rt.is_nullable() && !self.invisible_member_property_yields(scope, rt, name);
+        let member_rungs = !crate::assignable::can_be_null(self, rt)
+            && !self.invisible_member_property_yields(scope, rt, name);
         let source_property = if member_rungs {
             rt.obj_internal()
                 .and_then(|_| self.lookup_property_for_write(rt, name))
@@ -242,6 +242,15 @@ impl Checker<'_> {
                 span,
                 format!("overload resolution ambiguity for extension property '{name}'"),
             ),
+            ExplicitPropertyWrite::None
+                if crate::assignable::can_be_null(self, rt)
+                    && !matches!(
+                        self.select_explicit_property_write(scope, rt.definitely_non_null(), name),
+                        ExplicitPropertyWrite::None
+                    ) =>
+            {
+                self.report_nullable_receiver(self.assignment_member_dot_span(s), rt);
+            }
             ExplicitPropertyWrite::None => match rt.kind() {
                 TyKind::Error => {}
                 TyKind::Obj(..) => {

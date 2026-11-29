@@ -45,8 +45,7 @@ impl Checker<'_> {
             .iter()
             .filter_map(|candidate| {
                 let signature = candidate.semantic_signature();
-                let type_arity_matches =
-                    type_args.is_empty() || signature.formals.len() == type_args.len();
+                let type_arity_matches = signature.admits_explicit_type_arguments(type_args.len());
                 let mut bindings = constraints.bindings(&self.fed_source(), &signature);
                 let initial_params = signature
                     .params

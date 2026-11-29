@@ -647,7 +647,7 @@ fn ranked_receiver_candidates<'f>(
     if matches!(
         mode,
         SelectionMode::Kind(FnKind::Member) | SelectionMode::Receiver
-    ) && receiver_allows_member_dispatch(recv)
+    ) && !crate::assignable::can_be_null(&SourceOracle(ext.source), recv)
     {
         ranked.extend(
             overloads
@@ -1130,6 +1130,9 @@ fn generic_function_call_admits(
     type_args: &[Ty],
 ) -> bool {
     let signature = overload.semantic_signature();
+    if !signature.admits_explicit_type_arguments(type_args.len()) {
+        return false;
+    }
     let mut bindings = seeded_gsig_binds(&signature, type_args);
     if let Some(declared_receiver) = signature.receiver {
         unify_receiver_from_symbols(src, declared_receiver, receiver, &mut bindings);

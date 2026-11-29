@@ -135,7 +135,7 @@ impl Checker<'_> {
                     receiver
                 }
             });
-            if !type_args.is_empty() && signature.formals.len() != type_args.len() {
+            if !signature.admits_explicit_type_arguments(type_args.len()) {
                 crate::trace_compiler!(
                     "resolve",
                     "candidate {} rejected: {} explicit type arguments for {} formals",

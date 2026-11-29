@@ -394,7 +394,9 @@ pub(super) fn select(
                 let declared_receiver =
                     crate::symbol_resolver::ty_subst(sig.receiver, &applicability_bindings);
                 let applicable = declared_receiver == extension_receiver
-                    || declared_receiver.is_erased_top()
+                    || (declared_receiver.is_erased_top()
+                        && (declared_receiver.admits_null()
+                            || !crate::assignable::can_be_null(oracle, extension_receiver)))
                     || crate::assignable::is_assignable(
                         &crate::assignable::TyCtx::new(),
                         oracle,

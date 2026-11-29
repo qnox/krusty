@@ -80,6 +80,7 @@ use argument_parameter_mapping::{
     named_whole_array_varargs,
 };
 mod call_site_publication;
+mod constructor_delegation_cycles;
 mod constructor_references;
 mod implicit_source_member_lambda;
 mod null_check_narrowing;
@@ -1971,35 +1972,6 @@ struct LibraryConstructorOptions<'a> {
     selected: ConstructorPreselection<'a>,
 }
 
-fn constructor_delegation_cycles(edges: &[Option<usize>]) -> Vec<Vec<usize>> {
-    let mut state = vec![0u8; edges.len()];
-    let mut cycles = Vec::new();
-    for start in 0..edges.len() {
-        if state[start] != 0 {
-            continue;
-        }
-        let mut path = Vec::new();
-        let mut current = Some(start);
-        while let Some(node) = current.filter(|&node| node < edges.len()) {
-            if state[node] != 0 {
-                if state[node] == 1 {
-                    if let Some(offset) = path.iter().position(|&candidate| candidate == node) {
-                        cycles.push(path[offset..].to_vec());
-                    }
-                }
-                break;
-            }
-            state[node] = 1;
-            path.push(node);
-            current = edges[node];
-        }
-        for node in path {
-            state[node] = 2;
-        }
-    }
-    cycles
-}
-
 pub type DestructureComponentTarget = Box<ResolvedCall>;
 
 #[derive(Clone, Debug)]
@@ -2723,6 +2695,9 @@ pub enum ExprLowering {
         /// Whether an inner constructor receives its outer instance as a callable parameter or
         /// captures an explicitly/implicitly selected value.
         outer: ConstructorReferenceOuter,
+        /// Whether the constructed classifier is inner, so the reference carries an outer
+        /// instance, whichever provider declared the classifier.
+        has_outer_instance: bool,
         /// Explicit only when the expected function shape applies defaults or packs a vararg.
         /// Lowering may realize this plan or decline; it must not repeat constructor selection.
         argument_mapping: Option<Vec<AdaptedRefArgument>>,
@@ -4684,9 +4659,9 @@ impl<'a> Checker<'a> {
             }
             return ret;
         }
-        if rt.is_nullable() {
+        if crate::assignable::can_be_null(self, rt) {
             let exists_on_non_null = |this: &Self, recv: Ty| {
-                let non_null = recv.non_null();
+                let non_null = recv.non_null().definitely_non_null();
                 matches!((non_null, name), (Ty::String, "length"))
                     || (name == "size" && non_null.array_elem().is_some())
                     || !matches!(this.select_property_read(scope, non_null, name), Ok(None))
@@ -4722,11 +4697,7 @@ impl<'a> Checker<'a> {
                 if report_diagnostics {
                     let nullable_member_span =
                         Span::new(diagnostic_span.lo.saturating_sub(1), diagnostic_span.lo);
-                    let receiver = self.diagnostic_type_name(rt, &[rt]);
-                    self.diags.report_error(
-                        nullable_member_span,
-                        crate::diagnostic_wording::unsafe_call(&receiver),
-                    );
+                    self.report_nullable_receiver(nullable_member_span, rt);
                 }
                 return Ty::Error;
             }
@@ -5625,8 +5596,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let signature = candidate.semantic_signature();
-            if !generics.type_args.is_empty() && signature.formals.len() != generics.type_args.len()
-            {
+            if !signature.admits_explicit_type_arguments(generics.type_args.len()) {
                 continue;
             }
             let Some(indices) = call_argument_parameter_indices(
@@ -8901,7 +8871,7 @@ impl<'a> Checker<'a> {
                 // classpath fallbacks. Its arity and types come from `FnSig`; no FunctionN classifier
                 // name is decoded here.
                 if let Some(invoke_ty) = explicit_invoke_ty {
-                    if rt.is_nullable() {
+                    if crate::assignable::can_be_null(self, rt) {
                         self.report_nullable_receiver_call(call, rt);
                         return Ty::Error;
                     }
@@ -9164,8 +9134,8 @@ impl<'a> Checker<'a> {
                     }
                     return Ty::Error;
                 }
-                if rt.is_nullable() {
-                    let non_null = rt.non_null();
+                if crate::assignable::can_be_null(self, rt) {
+                    let non_null = rt.non_null().definitely_non_null();
                     let callable_property_exists =
                         match self.select_property_read(scope, non_null, &name) {
                             Ok(Some(selection)) if is_function_property_shape(selection.ty()) => {
@@ -14349,19 +14319,17 @@ impl<'a> Checker<'a> {
             receiver_ty = projected;
         }
         let rt = if safe {
-            receiver_ty.non_null()
+            receiver_ty.non_null().definitely_non_null()
         } else {
             receiver_ty
         };
-        // A body-local classifier's inferred property is finalized in this active Pass-2 unit.
-        // Its checked overlay must shadow the immutable provider's deliberately unresolved local
-        // placeholder for explicit writes just as it already does for reads and implicit writes.
-        // Falling through below preserves the overlay's exact mutability and stable declaration.
-        let checked_local_member = !rt.is_nullable()
+        // The checked body-local overlay shadows the provider's unresolved placeholder.
+        let member_dispatch = !crate::assignable::can_be_null(self, rt);
+        let checked_local_member = member_dispatch
             && self
                 .checked_body_local_property_for_write(rt, &name)
                 .is_some();
-        let selected_member_property = (!rt.is_nullable() && !checked_local_member)
+        let selected_member_property = (member_dispatch && !checked_local_member)
             .then(|| {
                 self.resolver()
                     .select_member_property_write_applicable_where(rt, &name, |property| {
@@ -28045,8 +28013,9 @@ impl<'a> Checker<'a> {
         let mut failures = Vec::new();
         for candidate in overloads.iter().filter(|candidate| {
             self.source_callable_visible(candidate)
-                && (type_args.is_empty()
-                    || candidate.semantic_signature().formals.len() == type_args.len())
+                && candidate
+                    .semantic_signature()
+                    .admits_explicit_type_arguments(type_args.len())
         }) {
             let signature = candidate.semantic_signature();
             let Some(shape) = self.contextual_call_shape(
@@ -29068,11 +29037,7 @@ impl<'a> Checker<'a> {
     }
 
     fn report_nullable_receiver_call(&mut self, call: ExprId, receiver: Ty) {
-        let receiver = self.diagnostic_type_name(receiver, &[receiver]);
-        self.diags.report_error(
-            self.nullable_receiver_call_span(call),
-            crate::diagnostic_wording::unsafe_call(&receiver),
-        );
+        self.report_nullable_receiver(self.nullable_receiver_call_span(call), receiver);
     }
 
     /// The declined smart cast a receiver use needed, if any: `probe` is the report site's own
@@ -31231,33 +31196,6 @@ impl<'a> Checker<'a> {
         self.record_whole_array_delegation_arguments(arguments, &selected);
         self.resolved_ctor_delegations
             .insert((class, secondary), selected);
-    }
-
-    fn validate_ctor_delegation_graph(&mut self, class: DeclId, declaration: &ClassDecl) {
-        let edges = declaration
-            .secondary_ctors
-            .iter()
-            .enumerate()
-            .map(|(index, _)| {
-                self.resolved_ctor_delegations
-                    .get(&(class, index))
-                    .and_then(|resolved| match &resolved.target {
-                        ResolvedCtorDelegationTarget::ThisSecondary { index, .. } => Some(*index),
-                        _ => None,
-                    })
-            })
-            .collect::<Vec<_>>();
-        for cycle in constructor_delegation_cycles(&edges) {
-            if let Some(&index) = cycle.first() {
-                self.diags.error(
-                    declaration.secondary_ctors[index].span,
-                    "constructor delegation cycle".to_string(),
-                );
-            }
-            for index in cycle {
-                self.resolved_ctor_delegations.remove(&(class, index));
-            }
-        }
     }
 
     /// A MODULE class declared in THIS file's package, by source name (`Wrapper`, or the dotted

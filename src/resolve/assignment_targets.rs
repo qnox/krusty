@@ -50,6 +50,19 @@ impl Checker<'_> {
         Span::new(span.hi.saturating_sub(name.len() as u32), span.hi)
     }
 
+    pub(super) fn assignment_member_dot_span(&self, statement: StmtId) -> Span {
+        // The parser keeps the original member name as the assignment target span, even after
+        // replacing the access expression with a write statement or a compound update.
+        let target = self.assignment_target_span(statement);
+        self.file
+            .non_adjacent_member_dot_spans
+            .iter()
+            .find_map(|(member, dot)| {
+                (self.file.exact_member_name_spans.get(member) == Some(&target)).then_some(*dot)
+            })
+            .unwrap_or_else(|| Span::new(target.lo.saturating_sub(1), target.lo))
+    }
+
     pub(super) fn report_val_reassignment(&mut self, span: Span) {
         if self.unreachable_statement_depth != 0 {
             return;

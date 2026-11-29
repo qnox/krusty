@@ -65,10 +65,14 @@ krusty -help                                 # all options
 The reference `kotlinc` version krusty targets defaults to the newest supported release; select
 another with `-Xkotlin-reference-version=<version>`.
 
-krusty reproduces that release's defects too, so its output is kotlinc's. With
-`-Xfix-kotlinc-defects` it fixes them instead: a program the release wrongly rejects or compiles
-to the wrong behavior compiles as the release that fixed the defect does, or as the language rules
-say when no release has, and the output then differs from kotlinc's wherever a defect applies.
+krusty reproduces that release's defects and each platform's own behavior too, so its output is
+kotlinc's. With `-Xfix-kotlinc-defects` it fixes the defects instead: a program the release wrongly
+rejects or compiles to the wrong behavior compiles as the release that fixed the defect does, or as
+the language rules say when no release has. With `-Xjvm-platform-behavior` a Kotlin/Native or
+Kotlin/Wasm program behaves as it does on the JVM where that platform's kotlinc differs, such as
+the order in which classes initialize. Either flag can name the quirks it fixes
+(`-Xfix-kotlinc-defects=<quirk>,...`), and the output then differs from kotlinc's wherever a fixed
+quirk applies.
 
 ### Gradle
 
@@ -121,8 +125,9 @@ signing, as published in `krusty-<version>-signing-key.asc`; a missing or invali
 the build. Every release file also carries GitHub build provenance
 (`gh attestation verify <file> -R qnox/krusty`). `-Pkrusty.releases=<url>` reads releases from a
 mirror with the same layout instead. `-Pkrusty.fixKotlincDefects=true` (or `krusty.fixKotlincDefects=true` in
-`gradle.properties`) fixes kotlinc's defects in every compile krusty runs; a compile left to kotlinc
-keeps them, and the plugin says so. To run another compiler binary, use either form:
+`gradle.properties`) fixes kotlinc's defects in every compile krusty runs, and
+`-Pkrusty.jvmPlatformBehavior=true` gives the JVM's behavior; a list of quirk names instead of
+`true` fixes only those. A compile left to kotlinc keeps them, and the plugin says so. To run another compiler binary, use either form:
 
 ```sh
 ./gradlew -Pkrusty.binary=/absolute/path/to/krusty krustyCompile
