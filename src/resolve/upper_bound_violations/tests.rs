@@ -55,7 +55,7 @@ public typealias InvalidBound = Bound<String>
                 0,
                 Span::new(invalid, invalid + 6),
                 Severity::Error,
-                "type argument is not within its bounds: type parameter 'T (of class Bound<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
+                "Type argument is not within its bounds: type parameter 'T (of class Bound<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
             ),
         ]
     );

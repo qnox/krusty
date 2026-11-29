@@ -24,7 +24,9 @@ use crate::metadata::klib_ir::{
 use crate::types::{type_name_child, TypeName};
 
 mod inheritance;
+mod signature_links;
 pub(crate) use inheritance::member_signature;
+pub use signature_links::KlibSignatureLink;
 
 /// The decoded function declarations of a set of KLIB libraries, joined by exact signature.
 #[derive(Default)]
@@ -37,6 +39,11 @@ pub struct KlibDeclarationBodies {
     /// The producer-declared module graph. These are manifest `depends` edges, not the roles the
     /// current compilation assigned its inputs.
     dependencies: HashMap<String, Vec<String>>,
+    /// The modules in kotlinc's library order for these inputs.
+    library_order: Vec<String>,
+    /// The module every reference to each of these signatures links to, whatever module it was
+    /// bound to: set only under [`KlibSignatureLink::LastLibrary`].
+    signature_links: HashMap<KlibIrSignature, String>,
 }
 
 /// A public classifier search over one producer dependency closure.
@@ -444,15 +451,51 @@ impl KlibDeclarationBodies {
                 libraries,
             });
         }
+        let library_order = signature_links::library_order(
+            libraries
+                .iter()
+                .map(|input| (input.module.as_str(), input.dependencies.as_slice())),
+        );
         Ok(Self {
             libraries: libraries.into_iter().map(|input| input.trees).collect(),
             modules,
+            library_order,
+            signature_links: HashMap::default(),
             owners,
             dependencies: dependencies
                 .into_iter()
                 .map(|(module, dependencies)| (module, dependencies.into_iter().collect()))
                 .collect(),
         })
+    }
+
+    /// These bodies as a program linking them under `link` reaches them.
+    pub(crate) fn linked_by(mut self, link: KlibSignatureLink) -> Self {
+        self.signature_links = match link {
+            KlibSignatureLink::DeclaringModule => HashMap::default(),
+            KlibSignatureLink::LastLibrary => signature_links::last_library_links(
+                &self.library_order,
+                self.owners
+                    .keys()
+                    .map(|(module, signature)| (module.as_str(), signature)),
+            ),
+        };
+        self
+    }
+
+    /// The declaration a reference bound to `identity` links to: `identity` itself, or under
+    /// [`KlibSignatureLink::LastLibrary`] the same signature in the module that wins it.
+    pub(crate) fn linked(&self, identity: KlibDependencyCallable) -> KlibDependencyCallable {
+        match self
+            .signature_links
+            .get(&ir_signature(&identity.declaration))
+        {
+            Some(module) => KlibDependencyCallable {
+                module: module.clone(),
+                declaration: identity.declaration,
+            },
+            None => identity,
+        }
     }
 
     /// Whether exactly one producer-reachable module serializes `classifier` with no
@@ -571,8 +614,10 @@ impl KlibDeclarationBodies {
     ///
     /// A definition in the body module wins. Otherwise exactly one reachable producer module
     /// must define the signature. Input order and equal declarations outside that graph have no
-    /// bearing on the answer. A member no module serializes, a fake override, stays missing here;
-    /// [`Self::linked_origin`] follows it to the declaration it inherits.
+    /// bearing on the answer, unless the program links the signature to the last library
+    /// declaring it ([`KlibSignatureLink::LastLibrary`]). A member no module serializes, a fake
+    /// override, stays missing here; [`Self::linked_origin`] follows it to the declaration it
+    /// inherits.
     pub(crate) fn callee_origin(
         &self,
         body_module: &str,
@@ -594,6 +639,13 @@ impl KlibDeclarationBodies {
             } else {
                 KlibCalleeOrigin::Missing
             };
+        }
+        if let Some(module) = self.signature_links.get(&signature) {
+            // The program keeps one declaration of the signature, which every body links to.
+            return KlibCalleeOrigin::Exact(KlibDependencyCallable {
+                module: module.clone(),
+                declaration: declaration.clone(),
+            });
         }
         if self
             .owners

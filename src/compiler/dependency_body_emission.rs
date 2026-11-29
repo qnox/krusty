@@ -982,7 +982,7 @@ pub(super) fn emit_dependencies<B: Backend>(
                 return Vec::new();
             }
         };
-        let outputs = backend.lower_ir_file(support, state, diags);
+        let outputs = super::target_emission::lower_checked_file(backend, support, state, diags);
         if diags.has_errors() {
             release_unit_reservations(support_state, &published, &materialized, &statics);
             return Vec::new();

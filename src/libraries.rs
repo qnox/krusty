@@ -127,6 +127,7 @@ pub(crate) use class_name_property::{realize_class_is_instance, realize_class_na
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
     IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
+    ZeroDivisorCheck,
 };
 pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
@@ -547,9 +548,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
         None
     }
 
-    /// Whether classifier-qualified callable lookup may continue through this classifier's semantic
-    /// supertype chain. Foreign-language providers use this for declarations whose source language
-    /// permits inherited static members; ordinary Kotlin classifiers keep the default closed scope.
+    /// Whether this classifier's classifier callables are inherited by its subtypes, so that
+    /// classifier-qualified and lexical lookup continue through its semantic supertype chain.
+    /// Foreign-language providers use this for declarations whose source language permits
+    /// inherited static members (a Java class, not a Java interface); ordinary Kotlin classifiers
+    /// keep the default closed scope.
     fn inherits_classifier_callables(&self, _internal: TypeName) -> bool {
         false
     }
@@ -1008,6 +1011,9 @@ pub struct LibraryCallable {
     /// The deprecation in effect for this dependency declaration, with the SYMBOL rendering a use's
     /// diagnostic names. A source declaration leaves it unset: its checked annotations state it.
     pub deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
+    /// The return value status this dependency declaration records; `None` for a Java or
+    /// current-module declaration, whose status the checker resolves from annotations.
+    pub return_value_status: Option<crate::types::ReturnValueStatus>,
     /// The callee's DECLARED (un-erased, pre-substitution) parameter types in physical source order:
     /// leading contexts, then an extension receiver when present, then value parameters. An ordinary
     /// member's dispatch receiver is not included. This is the parameter analogue of
@@ -1113,11 +1119,6 @@ pub struct CallSig {
     pub reified_type_parameter_ordinals: Vec<u32>,
     /// Parameter names, parallel to the logical params — maps named arguments (`f(x = 1)`) to positions.
     pub param_names: Vec<String>,
-    /// The names a Java declaration wrote for its parameters, parallel to the logical parameters;
-    /// empty when the declaring class states none. Java declarations accept no named arguments, so
-    /// these are NOT [`Self::param_names`]: they exist so a diagnostic can render the declaration
-    /// as its author spelled it, and nothing maps an argument through them.
-    pub declared_parameter_names: Vec<String>,
     /// Provider-published semantic identities parallel to the logical parameter list. Context
     /// roles are typed at the declaration boundary; consumers never rediscover them from `_`, an
     /// empty metadata name, or another spelling convention.
@@ -1893,10 +1894,15 @@ impl Default for PropertyAccessorAvailability {
 /// with the receiver's finality instead of reopening provider-specific declarations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PropertyReadStability {
-    /// A custom/delegated getter, mutable property, context-dependent read, or dependency property
-    /// whose stability is not represented by normalized metadata.
+    /// A context-dependent read or a dependency property with no usable stability facts.
     #[default]
     Unstable,
+    /// A setter permits another write between reads.
+    Mutable,
+    /// A custom getter can return a different value on each read.
+    CustomGetter,
+    /// The read calls a delegate instead of a default backing-field getter.
+    Delegated,
     /// A final default-getter `val`.
     Stable,
     /// An open default-getter `val`, stable only through a statically final receiver classifier.
@@ -1907,19 +1913,32 @@ pub enum PropertyReadStability {
     ValueClassComponentOfOtherModule,
 }
 
+/// Declaration-owned getter facts, before a read supplies its receiver.
+#[derive(Clone, Copy)]
+pub(crate) enum PropertyGetterKind {
+    Default,
+    Custom,
+    Delegated,
+    Unavailable,
+}
+
 impl PropertyReadStability {
     pub(crate) fn from_declaration(
         mutable: bool,
-        unstable_getter: bool,
+        getter: PropertyGetterKind,
         open: bool,
         has_context_parameters: bool,
     ) -> Self {
-        if mutable || unstable_getter || has_context_parameters {
-            Self::Unstable
-        } else if open {
-            Self::StableOnFinalReceiver
-        } else {
-            Self::Stable
+        if mutable {
+            return Self::Mutable;
+        }
+        match getter {
+            PropertyGetterKind::Custom => Self::CustomGetter,
+            PropertyGetterKind::Delegated => Self::Delegated,
+            PropertyGetterKind::Unavailable => Self::Unstable,
+            PropertyGetterKind::Default if has_context_parameters => Self::Unstable,
+            PropertyGetterKind::Default if open => Self::StableOnFinalReceiver,
+            PropertyGetterKind::Default => Self::Stable,
         }
     }
 

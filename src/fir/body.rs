@@ -282,6 +282,11 @@ pub enum FirIntrinsic {
     EnumValues {
         classifier: ResolvedTy,
     },
+    /// `enumEntries<T>()` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumEntries {
+        classifier: ResolvedTy,
+    },
 }
 
 /// Language-defined callable contributed by a classifier. Its identity is the classifier plus this
@@ -1288,6 +1293,7 @@ pub enum FirExprKind {
         operation: FirBinaryOperation,
         lhs: FirExprId,
         rhs: FirExprId,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` with the equality mode the checker selected from the static operand types.
     Equality {

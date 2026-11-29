@@ -7,7 +7,7 @@
 use super::property_flags::{
     ACCESSOR_IS_NOT_DEFAULT, DEFAULT, IS_DELEGATED, IS_VAR, MODALITY_MASK,
 };
-use crate::libraries::PropertyReadStability;
+use crate::libraries::{PropertyGetterKind, PropertyReadStability};
 
 /// A property's declared read stability, from its modern flag word (`modern`), whether it carries
 /// only the legacy word instead (`legacy_only`), and its getter's flag word. kotlinc omits the
@@ -25,10 +25,16 @@ pub(crate) fn declared_read_stability(
         None if legacy_only => return PropertyReadStability::Unstable,
         None => DEFAULT,
     };
-    let custom_getter = getter.is_some_and(|getter| getter & ACCESSOR_IS_NOT_DEFAULT != 0);
+    let getter = if flags & IS_DELEGATED != 0 {
+        PropertyGetterKind::Delegated
+    } else if getter.is_some_and(|getter| getter & ACCESSOR_IS_NOT_DEFAULT != 0) {
+        PropertyGetterKind::Custom
+    } else {
+        PropertyGetterKind::Default
+    };
     PropertyReadStability::from_declaration(
         flags & IS_VAR != 0,
-        custom_getter || flags & IS_DELEGATED != 0,
+        getter,
         // Open, abstract, or sealed: an override may replace the default getter.
         flags & MODALITY_MASK != 0,
         has_context_parameters,
@@ -51,14 +57,14 @@ mod tests {
             read(1 << 4, None, false),
             PropertyReadStability::StableOnFinalReceiver
         );
-        assert_eq!(read(IS_VAR, None, false), PropertyReadStability::Unstable);
+        assert_eq!(read(IS_VAR, None, false), PropertyReadStability::Mutable);
         assert_eq!(
             read(IS_DELEGATED, None, false),
-            PropertyReadStability::Unstable
+            PropertyReadStability::Delegated
         );
         assert_eq!(
             read(0, Some(ACCESSOR_IS_NOT_DEFAULT), false),
-            PropertyReadStability::Unstable
+            PropertyReadStability::CustomGetter
         );
         assert_eq!(read(0, None, true), PropertyReadStability::Unstable);
     }

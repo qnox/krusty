@@ -27,6 +27,7 @@ mod boxing;
 mod callable_reference_identity;
 mod char_array_text;
 mod class_literals;
+mod class_statics;
 mod dependency_exports;
 mod enums;
 mod exceptions;
@@ -170,12 +171,9 @@ pub(super) fn lower_file(
         classes: laid_out_classes,
         tables: module_tables,
     } = state;
-    let globals = property_registry.prepare_file(ir, |ty| {
-        let Some(value) = carrier(ty)? else {
-            return Err("a `Unit` top-level property".to_string());
-        };
-        Ok(module.global(value))
-    })?;
+    let globals = property_registry.prepare_file(ir, module, carrier)?;
+    let class_initializers =
+        class_statics::ClassInitializers::declare(ir, module, property_registry)?;
     let member_property_definitions = property_registry.prepare_member_properties(ir, module)?;
     let accessor_property_definitions =
         property_registry.prepare_accessor_properties(ir, module)?;
@@ -297,6 +295,7 @@ pub(super) fn lower_file(
         properties: property_registry,
         reach: &reach,
         delegates: &delegates,
+        class_initializers: &class_initializers,
     };
     local_delegates::define(&context, module, runtime)?;
     for (id, function) in ir.functions.iter().enumerate() {
@@ -351,6 +350,12 @@ pub(super) fn lower_file(
             function.ret,
         );
         body.scope = krusty::ir::IrEnclosure::Function(id as FunId);
+        if let Some(class) = class_initializers
+            .plan()
+            .function_activation(ir, id as FunId)
+        {
+            body.activate_class(class, |triggers| &triggers.on_static_use)?;
+        }
         body.initializers = ir.single_assignment_initializers(root);
         body.shared_cell_parameters(id as FunId)?;
         match body.function_body(root, function.ret) {
@@ -411,39 +416,17 @@ pub(super) fn lower_file(
         return Err("a member property definition without its class layout".to_string());
     }
     accessor_property_entries::define(&context, &accessor_property_definitions, module)?;
-    let initializer = if ir.statics.iter().any(|property| property.init.is_some()) {
-        let index = module.declare();
-        let ty = module.func_type(Vec::new(), Vec::new());
-        let mut body = Body::new(
-            &context,
-            module,
-            runtime,
-            &[],
-            ir.statics
-                .iter()
-                .filter_map(|property| property.init)
-                .flat_map(|init| ir.declared_value_slot_types(init))
-                .collect(),
-            Ty::Unit,
-        );
-        for (property, global) in ir.statics.iter().zip(&globals) {
-            if let Some(init) = property.init {
-                body.value(init, property.ty)?;
-                body.code.global_set(*global);
-            }
-        }
-        let Body { code, locals, .. } = body;
-        module.define(index, Function { ty, locals, code });
-        Some(index)
-    } else {
-        None
-    };
+    class_initializers.define(&context, module, runtime)?;
+    let initializer = class_initializers.define_file_initializer(&context, module, runtime)?;
     if let Some(classes) = &classes {
         for (name, record) in classes.records(
             module,
             ir,
-            &indices,
-            &signatures,
+            super::classes::RecordedFunctions {
+                functions: &indices,
+                signatures: &signatures,
+                activation_of: &|class| class_initializers.activation_function(class),
+            },
             dependency_exports,
             callables,
         )? {
@@ -535,6 +518,8 @@ struct FileContext<'a> {
     reach: &'a std::cell::RefCell<FileReach>,
     /// Local delegated-property accessors and the one object each property's convention receives.
     delegates: &'a local_delegates::Prepared,
+    /// The class static plan and the initializer of each class it gives statics.
+    class_initializers: &'a class_statics::ClassInitializers,
 }
 
 /// The wasm value a parameter of type `ty` is passed as. A `Nothing` parameter holds no value any
@@ -831,6 +816,7 @@ struct Body<'a> {
     /// What this file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
     delegates: &'a local_delegates::Prepared,
+    class_initializers: &'a class_statics::ClassInitializers,
     code: Code,
     /// Locals beyond the parameters, in index order.
     locals: Vec<ValType>,
@@ -903,6 +889,7 @@ impl<'a> Body<'a> {
             properties: context.properties,
             reach: context.reach,
             delegates: context.delegates,
+            class_initializers: context.class_initializers,
             code: Code::default(),
             locals: Vec::new(),
             next_local: parameters.len() as u32,
@@ -1251,6 +1238,7 @@ impl<'a> Body<'a> {
                 None => return Err(format!("an assignment to undeclared value {var}")),
             },
             IrExpr::GetStatic(index) => {
+                self.initialize_static_owner(index)?;
                 self.code.global_get(self.globals[index as usize]);
                 // A read of a `lateinit` top-level property is guarded unless it is the raw
                 // storage read `::p.isInitialized` compares with null.
@@ -1267,6 +1255,7 @@ impl<'a> Body<'a> {
             IrExpr::SetStatic { index, value } => {
                 let ty = self.ir.statics[index as usize].ty;
                 self.value(value, ty)?;
+                self.initialize_static_owner(index)?;
                 self.code.global_set(self.globals[index as usize]);
             }
             IrExpr::Block { stmts, value } => {
@@ -1311,7 +1300,9 @@ impl<'a> Body<'a> {
                 let target = self.find_loop(label.as_deref())?.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => self.binary(id, op, lhs, rhs)?,
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+                self.binary(id, op, lhs, rhs, zero_divisor)?
+            },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
             IrExpr::RefGet { holder, elem } => self.shared_cell_read(holder, elem)?,
             IrExpr::RefSet {
@@ -1730,7 +1721,19 @@ impl<'a> Body<'a> {
                 dispatch_receiver,
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
-                self.intrinsic(*operation, dispatch_receiver, &args)?
+                if operation.enum_reflection_classifier().is_some_and(|classifier| {
+                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                }) {
+                    // Only a reified declaration's own template reads the constants of its
+                    // unsubstituted parameter. It keeps the arguments' effects, then traps as a
+                    // template's type test does.
+                    for argument in args {
+                        self.statement(argument)?;
+                    }
+                    self.code.unreachable();
+                } else {
+                    self.intrinsic(*operation, dispatch_receiver, &args)?
+                }
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
@@ -2393,7 +2396,14 @@ impl<'a> Body<'a> {
         Ok(())
     }
 
-    fn binary(&mut self, id: u32, op: IrBinOp, lhs: u32, rhs: u32) -> Result<(), Unsupported> {
+    fn binary(
+        &mut self,
+        id: u32,
+        op: IrBinOp,
+        lhs: u32,
+        rhs: u32,
+        zero_divisor: Option<krusty::ir::ZeroDivisorCheck>,
+    ) -> Result<(), Unsupported> {
         let (Some(left), Some(right)) = (self.type_of(lhs)?, self.type_of(rhs)?) else {
             // An operand that does not complete: emit up to it and stop.
             self.expression(lhs)?;
@@ -2495,6 +2505,9 @@ impl<'a> Body<'a> {
         // not encode it. Shifts take an ordinary Int count, so the value (left operand) decides.
         let opcode = opcode(op, operand, unsigned)
             .ok_or_else(|| format!("the operator {op:?} on `{}`", describe(left)))?;
+        if let Some(check) = zero_divisor {
+            self.emit_zero_divisor_check(operand, check)?;
+        }
         match opcode {
             Opcode::Plain(opcode) => {
                 self.code.op(opcode);

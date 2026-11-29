@@ -573,6 +573,7 @@ impl Checker<'_> {
                 }
                 FoldedApplication::Arguments(internal, applied) => (internal, applied),
             };
+        self.check_ignorability_annotation(annotation, internal);
         // Argument failures precede host-contract failures, while a property contract precedes
         // the target diagnostic for the same annotation (kotlinc's diagnostic ledger order).
         let contract_valid = self.validate_property_annotation_contract(annotation, internal, host);
@@ -592,7 +593,7 @@ impl Checker<'_> {
                             constructor_parameter,
                             has_backing_field,
                         },
-                        self.file.property_annotation_default_target_mode,
+                        self.file.language.property_annotation_default_target_mode,
                         annotation.property_site,
                     ));
                 }
@@ -722,7 +723,7 @@ impl Checker<'_> {
                         constructor_parameter,
                         has_backing_field,
                     },
-                    self.file.property_annotation_default_target_mode,
+                    self.file.language.property_annotation_default_target_mode,
                     None,
                 );
                 if sites.is_empty() && !self.suppresses_diagnostic("WRONG_ANNOTATION_TARGET") {

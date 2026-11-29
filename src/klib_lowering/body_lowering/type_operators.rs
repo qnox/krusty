@@ -255,8 +255,9 @@ impl BodyLowering<'_> {
     /// `arg`, of the type `actual`, as a value of `target`, a type of one of its supertype
     /// classifiers that applies other type arguments than `actual`'s hierarchy does: the cast
     /// the declaring compilation proved (`Int` as `Comparable<Any?>`, a use of the contravariant
-    /// `Comparable` through a wider argument). Type arguments are erased, so it is as the upcast
-    /// to the classifier is: the value itself, or the coercion that boxes or unboxes it.
+    /// `Comparable` through a wider argument). The cast keeps the target's checked type even
+    /// when the applied arguments use the same runtime carrier. The representation coercion also
+    /// accounts for boxing or unboxing if the carrier changes.
     fn retyped_supertype_arguments(
         &mut self,
         arg: ExprId,
@@ -267,16 +268,8 @@ impl BodyLowering<'_> {
         if !self.is_supertype_of(supertype, actual) {
             return None;
         }
-        Some(
-            if actual.is_nullable() == target.is_nullable()
-                && actual.is_reference() == target.is_reference()
-            {
-                arg
-            } else {
-                let coerced = self.coercion(arg, target);
-                self.typed(coerced, target)
-            },
-        )
+        let coerced = self.coercion(arg, target);
+        Some(self.typed(coerced, target))
     }
 
     /// `ty`'s classifier with every type argument a star projection.

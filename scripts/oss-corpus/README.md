@@ -172,8 +172,9 @@ reads, cloned into the checkout first (intellij-community's project model reads 
 `android/`). The reference build is the project's own (`JvmCompile`, its builder
 with the embedded kotlinc), and in the krusty build each Kotlin-only action without source jars or
 compiler plugins is a `KrustyCompile` while the rest stay on the project's builder and count as
-misses with that reason. intellij-community is pinned at the last revision built with Kotlin 2.4.20
-exactly, and its target set is the Kotlin-only targets whose closures are smallest, up to about
+misses with that reason. intellij-community is pinned at its last revision on a 2.4 Kotlin release
+(2.4.21-RC); like a Gradle project's version pin, `0000-kotlin-2.4.21.patch` moves every Kotlin
+artifact it downloads to the release krusty supports, with that release's checksums. Its target set is the Kotlin-only targets whose closures are smallest, up to about
 10,000 source files in all, so both builds fit one runner job.
 
 A warm-up (`build --nobuild`) fetches every repository; each measured build starts from `bazel clean`

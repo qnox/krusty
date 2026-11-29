@@ -1,5 +1,6 @@
 //! Receiver views committed after selection from a semantic intersection.
 
+use super::scope::PathRoot;
 use super::*;
 use crate::types::TyKind;
 
@@ -25,12 +26,14 @@ impl Checker<'_> {
     /// override returns the most specific result among the constituents' members of the same
     /// shape, whichever constituent dispatches the call: on `Option<Pair<A, B>> & Some<*>`,
     /// `get()` dispatches through `Some<*>` but returns `Pair<A, B>`, not `Some<*>`'s `Any?`.
-    /// `None` without such an override, or when its result is the selected one.
+    /// The same override types a bare call through a smart-cast `this`. `None` without such an
+    /// override, or when its result is the selected one.
     pub(super) fn flow_intersection_member_result(
         &self,
         scope: &CheckerScope<'_>,
-        receiver: ExprId,
+        rung: &MemberCallTowerRung,
         selected: &crate::libraries::FunctionInfo,
+        expected: Option<Ty>,
     ) -> Option<Ty> {
         // A member's own type arguments are inferred at the call and already applied to the
         // selected result; the constituents' members carry only their receiver's substitution.
@@ -41,14 +44,45 @@ impl Checker<'_> {
         {
             return None;
         }
-        let path = self.flow_read_path(receiver)?;
+        let path = match (rung.explicit_receiver, rung.receiver) {
+            (Some(receiver), _) => self.flow_read_path(receiver)?,
+            (None, Some(receiver)) => NarrowPath::root_only(PathRoot::Receiver(receiver.identity)),
+            (None, None) => return None,
+        };
         let bounds = self.lookup_intersection_narrowing(scope, &path);
         if bounds.len() < 2 {
             return None;
         }
         let families = self.intersection_member_families(&bounds, &selected.callable.name);
         let (_, result) = self.intersection_override(&families)?;
+        // kotlinc completes a call that must satisfy a proper expected type apart from the
+        // builder's variables, so the override's result no longer carries them.
+        if self.postponed_call_mentions(result)
+            && expected.is_some_and(|expected| !self.postponed_call_mentions(expected))
+        {
+            return None;
+        }
         (result != selected.callable.ret).then_some(result)
+    }
+
+    /// The semantic intersection candidate collection sees for `receiver`: the expression's own
+    /// inferred intersection, else the incomparable constituents a smart cast proved for its
+    /// access path, so an extension declared on any one constituent applies (`Msg.toChain()` on a
+    /// value proved to be `Msg` and `Iterable<*>`) instead of only the narrowed read type's.
+    /// The expression keeps its denotable/physical type in its own slot; the selected declaration
+    /// records any required receiver conversion.
+    pub(super) fn receiver_intersection_view(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+    ) -> Option<Ty> {
+        let inferred = self.inferred_expression_intersection(receiver);
+        if inferred.len() > 1 {
+            return Some(Ty::intersection(&inferred));
+        }
+        let path = self.flow_read_path(receiver)?;
+        let proven = self.lookup_intersection_narrowing(scope, &path);
+        (proven.len() > 1).then(|| Ty::intersection(&proven))
     }
 
     /// Project a flow intersection onto the constituent that supplies the selected property facet.
