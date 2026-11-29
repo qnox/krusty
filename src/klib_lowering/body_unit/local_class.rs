@@ -141,6 +141,7 @@ impl<'s> Linker<'_, 's> {
                 },
             )),
             static_initialization: None,
+            constructor_instance: None,
         });
         if let Some(constructor) = constructor {
             self.classes.insert(constructor.clone(), class_id);
@@ -225,6 +226,7 @@ impl<'s> Linker<'_, 's> {
                     },
                 )),
                 static_initialization: None,
+                constructor_instance: None,
             });
             publish_overrides(
                 ir,
