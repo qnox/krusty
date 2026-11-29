@@ -242,6 +242,7 @@ impl BodyLowering<'_> {
             plan_defaults,
             returned_value,
             declared_receiver,
+            declared_parameters,
         ) = match plan {
             crate::fir::FirInlineBodyPlan::ReifiedTypeTest { .. } => unreachable!(),
             crate::fir::FirInlineBodyPlan::Iteration {
@@ -308,6 +309,7 @@ impl BodyLowering<'_> {
                 defaults,
                 result: returned,
                 declared_receiver,
+                declared_parameters,
             } => (
                 frame,
                 *lambda_parameter,
@@ -319,6 +321,7 @@ impl BodyLowering<'_> {
                 defaults,
                 *returned,
                 *declared_receiver,
+                declared_parameters,
             ),
         };
         let lambda_parameter = lambda_parameter as usize;
@@ -339,7 +342,7 @@ impl BodyLowering<'_> {
             mode: SelectedOperandMode::Materialized,
         })?;
         self.record_inlined_type_parameter_receiver(&statements, receiver, declared_receiver);
-        self.reuse_plain_function_argument(&mut statements, &mut args, lambda_parameter);
+        self.reuse_plain_local_arguments(&mut statements, &mut args, declared_parameters);
         for omitted in &defaults {
             let default = plan_defaults
                 .iter()
@@ -1165,52 +1168,79 @@ impl BodyLowering<'_> {
         self.ir.record_inline_declared_type(declaration, declared);
     }
 
-    /// A function argument that is already a local is invoked from that local.
+    /// An argument that is already a local is read from that local.
     ///
-    /// The plan materializes every operand so a lambda literal can be found and spliced. A plain
-    /// local has no template: the copy would be a second slot the reference compiler does not
-    /// emit, and the invocation reads the caller's parameter directly.
-    fn reuse_plain_function_argument(
+    /// The plan materializes every operand so a lambda literal can be found and spliced. kotlinc's
+    /// inline codegen reuses the local an argument reads (`genOrGetLocal`) instead of storing a
+    /// copy, so the copy would be a second slot the reference compiler does not emit: the
+    /// invocation and the lambda frame read the caller's local directly. A local a later operand
+    /// writes keeps its copy, which holds the value the argument read. So does a local whose
+    /// scalar representation differs from the declared parameter's (`shouldPutGeneralValue`): an
+    /// `Int` local passed as a type parameter `B` is copied, a `String` one is reused.
+    fn reuse_plain_local_arguments(
         &mut self,
         statements: &mut Vec<ExprId>,
         args: &mut [ExprId],
-        lambda_parameter: usize,
+        declared_parameters: &[ResolvedTy],
     ) {
-        let Some(&function) = args.get(lambda_parameter) else {
-            return;
-        };
-        let IrExpr::GetValue(slot) = *self.ir.expr(function) else {
-            return;
-        };
-        let Some(position) = statements.iter().position(|statement| {
-            matches!(
-                self.ir.expr(*statement),
-                IrExpr::Variable {
-                    index,
-                    init: Some(init),
-                    ..
-                } if *index == slot && matches!(self.ir.expr(*init), IrExpr::GetValue(_))
-            )
-        }) else {
-            return;
-        };
-        let reads = args
-            .iter()
-            .filter(
-                |&&operand| matches!(self.ir.expr(operand), IrExpr::GetValue(read) if *read == slot),
-            )
-            .count();
-        if reads != 1 {
-            return;
+        for argument in 0..args.len() {
+            let IrExpr::GetValue(slot) = *self.ir.expr(args[argument]) else {
+                continue;
+            };
+            let Some(position) = statements.iter().position(|statement| {
+                matches!(
+                    self.ir.expr(*statement),
+                    IrExpr::Variable {
+                        index,
+                        init: Some(init),
+                        ..
+                    } if *index == slot && matches!(self.ir.expr(*init), IrExpr::GetValue(_))
+                )
+            }) else {
+                continue;
+            };
+            let IrExpr::Variable {
+                init: Some(init),
+                ty: local,
+                ..
+            } = *self.ir.expr(statements[position])
+            else {
+                continue;
+            };
+            let IrExpr::GetValue(source) = *self.ir.expr(init) else {
+                continue;
+            };
+            let reads = args
+                .iter()
+                .filter(|&&operand| {
+                    matches!(self.ir.expr(operand), IrExpr::GetValue(read) if *read == slot)
+                })
+                .count();
+            let general = declared_parameters.get(argument).is_some_and(|declared| {
+                declared.get().scalar_value_repr().is_some() != local.scalar_value_repr().is_some()
+            });
+            let rewritten = statements[position + 1..]
+                .iter()
+                .any(|&later| self.writes_value(later, source));
+            if reads == 1 && !general && !rewritten {
+                args[argument] = init;
+                statements.remove(position);
+            } else {
+                // The copy is `putArgumentToLocalVal` of `genOrGetLocal`'s `StackValue.Local`: it
+                // loads and stores without visiting the source reference, so it marks no line.
+                let load = self.ir.add_expr(IrExpr::GetValue(source));
+                let copy = self.ir.add_expr(IrExpr::Variable {
+                    index: slot,
+                    ty: local,
+                    init: Some(load),
+                    named: false,
+                });
+                if self.ir.call_operand_bindings.remove(&statements[position]) {
+                    self.ir.call_operand_bindings.insert(copy);
+                }
+                statements[position] = copy;
+            }
         }
-        let IrExpr::Variable {
-            init: Some(init), ..
-        } = *self.ir.expr(statements[position])
-        else {
-            return;
-        };
-        args[lambda_parameter] = init;
-        statements.remove(position);
     }
 
     /// An erased `FunctionN.invoke`, including a `Unit` specialization.

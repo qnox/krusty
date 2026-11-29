@@ -144,7 +144,7 @@ impl BodyFirChecker<'_> {
                 inline: *inline,
                 inline_plan: inline_body_plan.as_deref(),
                 inline_receiver_parameter: None,
-                inline_declared_receiver: None,
+                inline_signature: None,
                 reified_type_parameter_ordinals,
             },
         )?;
