@@ -1,4 +1,3 @@
-// KOTLINC_VERSION: [2.5.0,)
 // LANGUAGE: +FullValueClasses
 // WITH_STDLIB
 
