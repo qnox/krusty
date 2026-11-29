@@ -242,15 +242,22 @@ impl ProductionSignatureSemantics<'_> {
                 callables,
                 crate::symbol_resolver::FamilyArguments::Shared(&kinds),
             );
-            let parameters = match resolver.select_receiver_function_with_params(
+            use crate::symbol_resolver::CandidateSelection;
+            let all_typed = arguments
+                .iter()
+                .all(crate::fir::SigCallArgumentProbe::is_typed);
+            let parameters = match resolver.select_receiver_function_with_params_tracking(
                 receiver,
                 spelling,
-                projected.arguments(),
+                crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
                 type_arguments,
                 projected.callables(),
+                None,
             ) {
-                Some((_, parameters)) => parameters,
-                None => self.common_postponed_parameters(
+                CandidateSelection::Selected((_, parameters, _)) => parameters,
+                // Typed arguments need no shape: an ambiguous family leaves a nested call open.
+                CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
+                _ => self.common_postponed_parameters(
                     resolver,
                     arguments,
                     resolver.receiver_function_parameter_shapes(
@@ -619,10 +626,9 @@ impl ProductionSignatureSemantics<'_> {
                 )
             );
             let typed_refresh = refresh_typed_postponed
-                && matches!(
-                    arguments.get(source),
-                    Some(crate::fir::SigCallArgumentProbe::Typed(_))
-                );
+                && arguments
+                    .get(source)
+                    .is_some_and(crate::fir::SigCallArgumentProbe::is_typed);
             if contextual_call || postponed_callable || typed_refresh {
                 expectations[source] = parameters.get(slot).copied().and_then(|parameter| {
                     (contextual_call || parameter.non_null().is_fun())
