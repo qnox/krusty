@@ -14,7 +14,7 @@
 //! static getter of `n$volatile$FU` that every operation calls: `n.incrementAndGet()` becomes
 //! `getN$volatile$FU().incrementAndGet(this)`.
 
-use super::source_facts::{AtomicfuFileFacts, FieldUpdater, UpdaterOperation};
+use super::source_facts::{AtomicValue, AtomicfuFileFacts, FieldUpdater, UpdaterOperation};
 use crate::ir::{
     Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction, IrGeneratedDeclarationDebug,
     IrGeneratedFunctionMetadataScope, IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
@@ -28,6 +28,7 @@ struct LoweredUpdater {
     class: ClassId,
     /// The private static getter of the updater.
     getter: u32,
+    value: AtomicValue,
 }
 
 pub(super) fn transform(ir: &mut IrFile) {
@@ -55,7 +56,7 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
     let field = atomic
         .backing_field
         .expect("a recorded atomic property has a backing field");
-    let value = updater.value.ty();
+    let value = updater.value.storage();
     let volatile_name = format!("{}$volatile", atomic.name);
 
     // The atomic property stays the class's declaration, which its metadata describes; the
@@ -69,13 +70,14 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         .with_is_final(false)
         .with_compiler_generated(true);
     let (store, initial) = updater.initializer;
+    let stored_initial = updater.value.stored(ir, initial);
     let receiver = match &mut ir.exprs[store as usize] {
         IrExpr::SetField {
             receiver,
             value: stored,
             ..
         } => {
-            *stored = initial;
+            *stored = stored_initial;
             Some(*receiver)
         }
         _ => None,
@@ -153,12 +155,17 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
     let field_name = ir.add_expr(IrExpr::Const(IrConst::String(
         volatile_name.as_str().into(),
     )));
-    let created = call(
-        ir,
-        &updater.new_updater,
-        None,
-        vec![class_literal, field_name],
-    );
+    // A reference updater also names the field's class, `Object` for the `Any?` it stores.
+    let field_class = (!matches!(updater.value, AtomicValue::Int | AtomicValue::Long)).then(|| {
+        ir.add_expr(IrExpr::ClassConst {
+            internal: Some(type_name("kotlin/Any")),
+        })
+    });
+    let arguments = std::iter::once(class_literal)
+        .chain(field_class)
+        .chain([field_name])
+        .collect();
+    let created = call(ir, &updater.new_updater, None, arguments);
     let static_index = u32::try_from(ir.statics.len()).expect("too many statics");
     ir.statics.push(crate::ir::IrStatic {
         name: format!("{volatile_name}$FU"),
@@ -192,7 +199,11 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
     ir.set_method_visibility(getter, Visibility::Private);
     ir.classes[class as usize].methods.push(getter);
     publish(ir, owner, getter, vec![]);
-    LoweredUpdater { class, getter }
+    LoweredUpdater {
+        class,
+        getter,
+        value: updater.value,
+    }
 }
 
 /// `n.op(args)` → `getN$volatile$FU().op(instance, args)`: the read of the atomic becomes the read
@@ -208,11 +219,31 @@ fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &Update
         args: vec![],
     };
     let args = std::iter::once(operation.instance)
-        .chain(operation.arguments.iter().copied())
+        .chain(
+            operation
+                .arguments
+                .iter()
+                .map(|&argument| updater.value.stored(ir, argument)),
+        )
         .collect();
     // The backend realizes a plugin's runtime calls among the expressions the plugin adds, so the
     // operation becomes a block whose value is a new call.
-    let updated = call(ir, &operation.function, Some(operation.read), args);
+    let mut updated = call(ir, &operation.function, Some(operation.read), args);
+    // A reference updater's generic function returns the `Any?` it stores, which each use reads
+    // at its own type, as kotlinc reads it. A primitive type argument's value is unboxed where it
+    // is read, whatever its use.
+    if updater.value.is_reference() && operation.function.ret != Ty::Boolean {
+        ir.call_declared_ret.insert(updated, operation.function.ret);
+        let value = updater.value.ty();
+        if value.is_jvm_scalar() {
+            updated = ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::ImplicitCoercion,
+                updated,
+                value,
+            ));
+            ir.declaration_result_coercions.insert(updated);
+        }
+    }
     if let Some(line) = ir.statement_line(operation.expression) {
         ir.set_statement_line(updated, line);
     }
