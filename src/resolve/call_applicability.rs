@@ -315,8 +315,19 @@ pub(super) fn score_with_declaration(
         // A result-only producer is an ordinary fit for a parameter its result can bind. For any
         // other parameter (`emptyList()` against a function type) it stays a candidate, so a lone
         // one still reports the argument mismatch, but it ranks below every candidate that binds.
-        checker
-            .argument_uses_context_only_result(scope, argument)
+        let context_only_result = checker.argument_uses_context_only_result(scope, argument);
+        // A producer whose result class no input can relate to the parameter's class does not
+        // fit it, however open its type arguments are: `eq(mk())` with `mk(): Box<U>` never
+        // reaches a parameter fixed to `Int?`, so the overload is not a candidate at all. A spread
+        // argument is measured by its elements, not by the array the producer returns.
+        if context_only_result
+            && !contextual_call_result
+            && !checker.file.is_spread_arg(argument)
+            && !checker.context_only_result_reaches(argument, expected)
+        {
+            return None;
+        }
+        context_only_result
             .then_some(usize::from(contextual_call_result))
             .or_else(|| {
                 let fit = checker.member_argument_score(expected, semantic_actual)?;

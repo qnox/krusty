@@ -2310,6 +2310,17 @@ fn return_shape_at_expected_owner(
     }
 }
 
+/// Whether the declared result `declared` is, or is a subtype of, the classifier `expected` names.
+/// A result or expectation that is not a plain classifier (a type variable, a function type) is
+/// not decided here and reaches.
+pub(crate) fn result_classifier_reaches(
+    source: &dyn SymbolSource,
+    declared: Ty,
+    expected: Ty,
+) -> bool {
+    return_shape_at_expected_owner(source, declared, expected).is_some()
+}
+
 /// Widen argument-derived bindings that an expected result fixes invariantly. Value arguments only
 /// contribute lower bounds — `reply("s")` infers `T = String` — but an invariant occurrence of the
 /// formal in the declared return admits exactly one solution, so `Reply<Any>` in return position
