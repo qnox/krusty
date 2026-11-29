@@ -831,13 +831,15 @@ impl BodyFirChecker<'_> {
         } else {
             extension.callable.inline_body_plan.as_deref()
         };
-        if matches!(
-            selected_intrinsic,
-            Some(
-                crate::libraries::CompilerIntrinsic::StringPlus
-                    | crate::libraries::CompilerIntrinsic::NullableAnyToString
-            )
-        ) {
+        let operation = if super::string_plus::is_string_plus_extension(extension) {
+            Some(FirIntrinsic::StringPlus {
+                operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+            })
+        } else {
+            (selected_intrinsic == Some(crate::libraries::CompilerIntrinsic::NullableAnyToString))
+                .then_some(FirIntrinsic::NullableAnyToString)
+        };
+        if let Some(operation) = operation {
             if extension.callable.singleton_dispatch.is_some() {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -863,15 +865,6 @@ impl BodyFirChecker<'_> {
                 ResolvedTy::new(ty).map_err(|error| {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })
-            };
-            let operation = match selected_intrinsic.expect("matched intrinsic") {
-                crate::libraries::CompilerIntrinsic::StringPlus => FirIntrinsic::StringPlus {
-                    operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
-                },
-                crate::libraries::CompilerIntrinsic::NullableAnyToString => {
-                    FirIntrinsic::NullableAnyToString
-                }
-                _ => unreachable!(),
             };
             return Ok((
                 FirCallTarget::Intrinsic {
@@ -2059,18 +2052,24 @@ impl BodyFirChecker<'_> {
                 operand: receiver.value,
             });
         }
-        if matches!(
-            primitive_operation,
-            Some(
-                crate::libraries::CompilerIntrinsic::StringPlus
-                    | crate::libraries::CompilerIntrinsic::StringGet
-                    | crate::libraries::CompilerIntrinsic::NullableAnyToString
-            )
-        ) {
-            let expected_arguments = usize::from(!matches!(
-                primitive_operation,
-                Some(crate::libraries::CompilerIntrinsic::NullableAnyToString)
-            ));
+        let operation = if super::string_plus::is_string_plus_member(&selected.member) {
+            Some(FirIntrinsic::StringPlus {
+                operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+            })
+        } else {
+            match primitive_operation {
+                Some(crate::libraries::CompilerIntrinsic::StringGet) => {
+                    Some(FirIntrinsic::StringGet)
+                }
+                Some(crate::libraries::CompilerIntrinsic::NullableAnyToString) => {
+                    Some(FirIntrinsic::NullableAnyToString)
+                }
+                _ => None,
+            }
+        };
+        if let Some(operation) = operation {
+            let expected_arguments =
+                usize::from(!matches!(operation, FirIntrinsic::NullableAnyToString));
             if arguments.len() != expected_arguments {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -2087,18 +2086,7 @@ impl BodyFirChecker<'_> {
             };
             return Ok(FirExprKind::Call(FirCall {
                 target: FirCallTarget::Intrinsic {
-                    operation: match primitive_operation.expect("matched intrinsic") {
-                        crate::libraries::CompilerIntrinsic::StringPlus => {
-                            FirIntrinsic::StringPlus {
-                                operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
-                            }
-                        }
-                        crate::libraries::CompilerIntrinsic::StringGet => FirIntrinsic::StringGet,
-                        crate::libraries::CompilerIntrinsic::NullableAnyToString => {
-                            FirIntrinsic::NullableAnyToString
-                        }
-                        _ => unreachable!(),
-                    },
+                    operation,
                     receiver: Some(resolved(selected.receiver)?),
                     parameters: selected
                         .member
