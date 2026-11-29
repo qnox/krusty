@@ -680,7 +680,8 @@ fn declare_static(
     let block_storage = companion_blocks::storage_is_private(ir, static_index);
     let visibility = if let Some(visibility) = hoisted_lateinit_field_visibility(ir, static_index) {
         static_visibility_access(visibility)
-    } else if jvm_field {
+    } else if jvm_field || (s.is_const && !hoisted) {
+        // A `const val`'s field, like a `@JvmField`'s, takes its declaration's visibility.
         static_visibility_access(s.visibility)
     } else if s.visibility.is_private() || hoisted || block_storage {
         krusty::jvm::classfile::ACC_PRIVATE

@@ -1721,7 +1721,19 @@ impl<'a> Body<'a> {
                 dispatch_receiver,
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
-                self.intrinsic(*operation, dispatch_receiver, &args)?
+                if operation.enum_reflection_classifier().is_some_and(|classifier| {
+                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                }) {
+                    // Only a reified declaration's own template reads the constants of its
+                    // unsubstituted parameter. It keeps the arguments' effects, then traps as a
+                    // template's type test does.
+                    for argument in args {
+                        self.statement(argument)?;
+                    }
+                    self.code.unreachable();
+                } else {
+                    self.intrinsic(*operation, dispatch_receiver, &args)?
+                }
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),

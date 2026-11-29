@@ -7,5 +7,6 @@
 mod transfer;
 
 pub(super) use transfer::{
-    apply, expression_facts_use_binding, plan, EscapingInlineTemplate, EscapingLambdaCaller,
+    apply, expression_facts_use_binding, node_uses_binding, plan, EscapingInlineTemplate,
+    EscapingLambdaCaller,
 };
