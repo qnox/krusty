@@ -1746,7 +1746,11 @@ fn receiver_argument_fits(
                 arg_fits_platform(lib, p, &function) || semantic_arg_assignable(src, p, &function)
             })
     };
-    sam || fun_arg_matches(src, p, &arg.ty(), arg.is_lambda_literal())
+    // A signature probe of a nested call whose result the enclosing parameter completes has no
+    // type yet, so it constrains no candidate, as in top-level selection.
+    let pending_value = !arg.is_lambda_literal() && arg.ty() == Ty::Error;
+    sam || pending_value
+        || fun_arg_matches(src, p, &arg.ty(), arg.is_lambda_literal())
         || semantic_arg_assignable(src, p, &arg.ty())
         || (arg.ty() == Ty::Null && p.non_null().is_ty_param())
         || function_like_fits()
