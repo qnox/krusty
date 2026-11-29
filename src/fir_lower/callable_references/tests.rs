@@ -1539,12 +1539,14 @@ fn unbound_inner_constructor_reference_maps_outer_and_vararg_parameters() {
     );
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,
-        IrExpr::Lambda {
-            impl_fn,
-            arity: 3,
-            captures,
-            ..
-        } if *impl_fn == wrapper && captures.is_empty()
+        IrExpr::CallableReference(reference)
+            if reference.adapter == wrapper
+                && matches!(
+                    reference.target,
+                    crate::ir::IrCallableReferenceTarget::Constructor { .. }
+                )
+                && reference.bound_receiver.is_none()
+                && reference.adaptation.is_some()
     )));
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,

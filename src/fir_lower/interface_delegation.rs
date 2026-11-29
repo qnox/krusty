@@ -918,6 +918,8 @@ fn delegation_property_modifiers(
         delegated: false,
         lateinit: false,
         member_kind: crate::ir::IrMemberKind::Delegation,
+        getter_inline: false,
+        setter_inline: false,
     }
 }
 

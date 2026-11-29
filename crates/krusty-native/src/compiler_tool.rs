@@ -23,6 +23,7 @@ use krusty::klib::write::{
 };
 use krusty::klib_libraries::{KlibLibraryInput, KlibSignatureLink, KlibStdlibSemantics};
 use krusty::kotlin_version::Quirk;
+use krusty::plugins::cli::PluginConfig;
 use krusty::source::{SourceFragment, SourceInput};
 
 /// One program compilation, as Kotlin/Native's `kotlinc-native` takes it.
@@ -46,6 +47,8 @@ pub struct NativeCompileOptions {
     /// `-Xfragment-dependency`: the ones a platform fragment's class may not redeclare, because
     /// kotlinc-native cannot actualize it.
     pub separate_fragment_libraries: Vec<PathBuf>,
+    /// `-Xplugin`, `-P`: the compiler plugins, which krusty runs as its own implementations.
+    pub plugins: PluginConfig,
 }
 
 /// What a Kotlin/Native compilation writes (`-produce`).
@@ -90,6 +93,7 @@ impl NativeCompileOptions {
             features: LangFeatures::new(),
             produce: NativeProduct::Program,
             separate_fragment_libraries: Vec::new(),
+            plugins: PluginConfig::default(),
         }
     }
 
@@ -278,10 +282,31 @@ pub fn compile_native(
         })
         .collect::<Vec<_>>();
 
+    let supported = krusty::kotlin_version::KotlinVersion::supported()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
+    let plugins = krusty::plugins::command_line::resolve(
+        &options.plugins,
+        &[],
+        &module_name,
+        &reproduced_releases,
+    );
+    if !plugins.errors.is_empty() {
+        return Err(failed(plugins.errors.join("\nerror: ")));
+    }
+    let notes = plugins
+        .notes
+        .iter()
+        .map(|note| format!("info: {note}\n"))
+        .collect::<String>();
+
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
         &source_inputs,
-        krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries)),
+        krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries))
+            .with_native_plugins(plugins.native),
         &options.features,
         &module_name,
         &mut diags,
@@ -323,7 +348,7 @@ pub fn compile_native(
             .map_err(|error| failed(format!("cannot write {}: {error}", output.display())))?;
         return Ok(NativeCompiled {
             output,
-            warnings: report,
+            warnings: notes + &report,
         });
     }
 
@@ -351,7 +376,7 @@ pub fn compile_native(
     }
     Ok(NativeCompiled {
         output,
-        warnings: report,
+        warnings: notes + &report,
     })
 }
 

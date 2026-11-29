@@ -548,9 +548,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
         None
     }
 
-    /// Whether classifier-qualified callable lookup may continue through this classifier's semantic
-    /// supertype chain. Foreign-language providers use this for declarations whose source language
-    /// permits inherited static members; ordinary Kotlin classifiers keep the default closed scope.
+    /// Whether this classifier's classifier callables are inherited by its subtypes, so that
+    /// classifier-qualified and lexical lookup continue through its semantic supertype chain.
+    /// Foreign-language providers use this for declarations whose source language permits
+    /// inherited static members (a Java class, not a Java interface); ordinary Kotlin classifiers
+    /// keep the default closed scope.
     fn inherits_classifier_callables(&self, _internal: TypeName) -> bool {
         false
     }
@@ -1154,6 +1156,9 @@ pub struct CallSig {
     pub inline_modifiers: Vec<InlineParameterModifier>,
     /// Per logical Java parameter, whether nullable arguments are accepted.
     pub platform_nullable_params: ParamFlags,
+    /// Per logical Java parameter, whether it was flexible and an overridden declaration fixed it
+    /// not-null, so it is read as rigid and keeps the enhancement mark a forwarder checks.
+    pub enhanced_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.

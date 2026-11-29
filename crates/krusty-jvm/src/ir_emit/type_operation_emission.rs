@@ -146,6 +146,18 @@ impl Emitter<'_> {
             jvm_ty,
             internal,
         } = operation;
+        if op == IrTypeOp::ImplicitCoercion && self.erased_results.contains(&expression) {
+            if matches!(
+                self.erased_reference_result(expression),
+                Some(super::operand_representation::ErasedResult::Coerced { .. })
+            ) {
+                self.emit_consumed_operand(expression, code);
+                return;
+            }
+            if self.emit_erased_suspension_result(arg, Ty::obj("java/lang/Object"), code) {
+                return;
+            }
+        }
         if op == IrTypeOp::ImplicitCoercion && self.emit_erased_suspension_result(arg, jvm_ty, code)
         {
             return;
@@ -840,9 +852,9 @@ impl Emitter<'_> {
         {
             return self.emit_type_op_operand(operand, code);
         }
-        self.erased_invocations.insert(operand);
+        self.erased_results.insert(operand);
         self.emit_value(operand, code);
-        self.erased_invocations.remove(&operand);
+        self.erased_results.remove(&operand);
         (
             Ty::obj("java/lang/Object"),
             self.ir.logical_type(operand).unwrap_or(ret),
@@ -861,6 +873,8 @@ impl Emitter<'_> {
             self.erased_reference_result(operand),
             Some(
                 super::operand_representation::ErasedResult::Suspension
+                    | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                    | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
             )
         ) {

@@ -10,6 +10,8 @@ const LIB: &str = "package lib\n\
                    inline fun inlineFoo1(a: Int, vararg b: String, c: Int = 0) = 0\n\
                    inline fun Int.inlineFoo2(vararg b: String, c: Int = 0) = 0\n\
                    inline fun nested() = 7\n\
+                   inline fun twice(x: Int) = x + x\n\
+                   inline fun withTwiceDefault(a: Int, c: Int = twice(2)) = a + c\n\
                    inline fun withNestedDefault(a: Int = nested()) = a + 1\n\
                    inline fun readsSuppliedOperand(a: Int, b: Int = nested() + a) = a + b\n\
                    inline fun twoNestedDefaults(a: Int = nested(), b: Int = nested() + a) = a + b\n\
@@ -153,6 +155,20 @@ fn a_supplied_lambda_whose_default_would_call_an_inline_function_matches_kotlinc
          \n\
          fun t(): Int {\n\
          \x20   val x = lambdaDefault(b = { 2 })\n\
+         \x20   return x\n\
+         }\n",
+    );
+}
+
+#[test]
+fn a_default_that_calls_an_inline_function_with_a_parameter_matches_kotlincs_classes() {
+    assert_matches_kotlinc(
+        "package main\n\
+         \n\
+         import lib.withTwiceDefault\n\
+         \n\
+         fun t(): Int {\n\
+         \x20   val x = withTwiceDefault(1)\n\
          \x20   return x\n\
          }\n",
     );
