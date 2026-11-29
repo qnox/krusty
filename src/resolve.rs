@@ -29468,6 +29468,12 @@ impl<'a> Checker<'a> {
         if !implicit.is_empty() {
             self.mark_context_extension_receiver_used(scope, call, &implicit);
         }
+        let context_count = selected.context_count.min(selected.callable.params.len());
+        self.constrain_postponed_context_arguments(
+            self.call_callee_name_span(call),
+            &selected.callable.params[..context_count],
+            &shape.context_actual_types,
+        );
         self.mark_top_level_call(call, &selected, ret, shape.context_sources);
         ret
     }
@@ -38680,18 +38686,6 @@ impl<'a> Checker<'a> {
         self.expr_with_context(scope, e, self.file.script_result != Some(e))
     }
 
-    fn expr_statement(&mut self, scope: &CheckerScope<'_>, e: ExprId) -> Ty {
-        self.discarded_exprs.insert(e);
-        let ty = self.expr_with_context(scope, e, false);
-        if !self.joined_branch_values.contains(&e)
-            && self.report_unbound_call_result_type_parameter(scope, e)
-        {
-            Ty::Error
-        } else {
-            ty
-        }
-    }
-
     fn expr_with_context(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -40644,6 +40638,7 @@ impl<'a> Checker<'a> {
                 )
             };
             let (bret, unit_from_exits) = bret;
+            self.expect_anonymous_expression_body(scope, e, body, bret);
             // Parameter types: an explicit annotation (`{ x: Int -> … }`) drives the function type so a
             // direct call (`f(3)`) type-checks; an unannotated parameter erases to `Object`. The return
             // type comes from the body.
@@ -42770,6 +42765,7 @@ impl<'a> Checker<'a> {
                             {
                                 self.silent_error_exprs.insert(e);
                             }
+                            self.constrain_postponed_property_context(self.span(e), &property);
                             self.expr_lowers
                                 .insert(e, ExprLowering::TopLevelPropertyGet(property));
                             ty

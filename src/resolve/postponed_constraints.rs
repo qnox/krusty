@@ -35,6 +35,19 @@ pub(super) struct PostponedCallSite {
     pub(super) argument: Span,
 }
 
+/// The upper type a lambda's discarded tail takes from the `Unit` its result is coerced to.
+///
+/// kotlinc still relates a tail that is itself a postponed call's variable to that `Unit`, so
+/// `build { get() }` constrains the builder variable although the value is discarded; any other
+/// discarded tail constrains nothing. Signature inference and body checking both take the
+/// constraint from here and commit it through their own postponed-call system.
+pub(super) fn unit_coerced_tail_bound(
+    tail: Ty,
+    is_postponed_variable: impl FnOnce(Ty) -> bool,
+) -> Option<Ty> {
+    (tail.ty_param_name().is_some() && is_postponed_variable(tail)).then_some(Ty::Unit)
+}
+
 #[derive(Clone, Default)]
 pub(super) struct PostponedCallConstraints {
     pub(super) formals: Vec<crate::types::TyParamName>,
@@ -527,8 +540,7 @@ impl Checker<'_> {
                     && (depends_on_open_result
                         || generic.params.iter().any(|parameter| {
                             matches!(parameter.non_null().kind(), TyKind::Fun(function)
-                                if !function.has_receiver
-                                    && function.params.iter().any(|input| {
+                                if function.params.iter().any(|input| {
                                         ty_mentions_param(
                                             *input,
                                             std::slice::from_ref(formal),
