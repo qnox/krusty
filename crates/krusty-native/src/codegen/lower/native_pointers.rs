@@ -1,14 +1,77 @@
 //! Kotlin/Native's raw pointer operations (`NativePtr`, `CPointer`).
 //!
-//! The platform stdlib declares them as `@TypedIntrinsic` externals without a body, and the
-//! provider authenticates each by its exact kind and signature
-//! (`krusty::libraries::NativePointerOperation`). A pointer is an address in a machine word: the
+//! The platform stdlib declares them as `@TypedIntrinsic` externals without a body. The backend
+//! recognizes each by its callee's exact declaration signature ([`pointer_operation`]): the
+//! declaring class or package, the name, and every parameter and result type. A pointer is an
+//! address in a machine word: the
 //! address `0` is the null pointer, and the collector ignores a word that is not inside one of its
 //! chunks, so a pointer can travel wherever a reference does without being traced.
 
-use krusty::libraries::NativePointerOperation;
+use krusty::types::{SemanticCallableOwner, TypeName};
 
 use super::*;
+
+const NATIVE_PTR: &str = "kotlin/native/internal/NativePtr";
+
+/// One raw pointer operation the platform stdlib declares without a body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NativePointerOperation {
+    /// `kotlinx.cinterop.interpretCPointer<T>(rawValue: NativePtr): CPointer<T>?`: the address
+    /// reinterpreted as the pointer, the zero address being `null`.
+    Reinterpret,
+    /// `NativePtr.plus(offset: Long): NativePtr`: the address advanced by a byte offset.
+    PlusLong,
+    /// `NativePtr.toLong(): Long`: the address as a `Long`.
+    ToLong,
+    /// `kotlin.native.internal.getNativeNullPtr(): NativePtr`: the zero address.
+    Null,
+}
+
+/// The pointer operation a callee is, by its complete declaration signature: the exact declaring
+/// class or package, the name, no extension receiver, and every parameter and result type.
+pub(super) fn pointer_operation(
+    owner: Option<SemanticCallableOwner>,
+    name: &str,
+    source_receiver: Option<Ty>,
+    params: &[Ty],
+    ret: Ty,
+) -> Option<NativePointerOperation> {
+    let exactly = |ty: Ty, classifier: &str| {
+        !ty.is_nullable()
+            && ty
+                .nominal_classifier()
+                .is_some_and(|name: TypeName| name.matches(classifier))
+    };
+    if source_receiver.is_some() {
+        return None;
+    }
+    match (owner?, name, params) {
+        (SemanticCallableOwner::Classifier(class), "plus", [offset])
+            if class.matches(NATIVE_PTR) && *offset == Ty::Long && exactly(ret, NATIVE_PTR) =>
+        {
+            Some(NativePointerOperation::PlusLong)
+        }
+        (SemanticCallableOwner::Classifier(class), "toLong", [])
+            if class.matches(NATIVE_PTR) && ret == Ty::Long =>
+        {
+            Some(NativePointerOperation::ToLong)
+        }
+        (SemanticCallableOwner::Package(package), "getNativeNullPtr", [])
+            if package.matches("kotlin/native/internal") && exactly(ret, NATIVE_PTR) =>
+        {
+            Some(NativePointerOperation::Null)
+        }
+        (SemanticCallableOwner::Package(package), "interpretCPointer", [raw])
+            if package.matches("kotlinx/cinterop")
+                && exactly(*raw, NATIVE_PTR)
+                && ret.is_nullable()
+                && exactly(ret.non_null(), "kotlinx/cinterop/CPointer") =>
+        {
+            Some(NativePointerOperation::Reinterpret)
+        }
+        _ => None,
+    }
+}
 
 impl BodyLowering<'_, '_, '_> {
     /// One authenticated pointer operation. `receiver` is the dispatch receiver of a member and
@@ -108,5 +171,107 @@ impl BodyLowering<'_, '_, '_> {
             return Err(format!("a pointer result `{ret:?}` that is not one machine word").into());
         }
         Ok(Some(address))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pointer_operation, NativePointerOperation, NATIVE_PTR};
+    use krusty::types::{type_name, SemanticCallableOwner, Ty};
+
+    fn native_ptr() -> Ty {
+        Ty::obj_name(type_name(NATIVE_PTR))
+    }
+
+    fn c_pointer() -> Ty {
+        Ty::nullable(Ty::obj_name(type_name("kotlinx/cinterop/CPointer")))
+    }
+
+    #[test]
+    fn each_pointer_operation_is_its_complete_declaration_signature() {
+        let pointer = SemanticCallableOwner::Classifier(type_name(NATIVE_PTR));
+        let internal = SemanticCallableOwner::Package(type_name("kotlin/native/internal"));
+        let cinterop = SemanticCallableOwner::Package(type_name("kotlinx/cinterop"));
+        assert_eq!(
+            pointer_operation(Some(pointer), "plus", None, &[Ty::Long], native_ptr()),
+            Some(NativePointerOperation::PlusLong)
+        );
+        assert_eq!(
+            pointer_operation(Some(pointer), "toLong", None, &[], Ty::Long),
+            Some(NativePointerOperation::ToLong)
+        );
+        assert_eq!(
+            pointer_operation(Some(internal), "getNativeNullPtr", None, &[], native_ptr()),
+            Some(NativePointerOperation::Null)
+        );
+        assert_eq!(
+            pointer_operation(
+                Some(cinterop),
+                "interpretCPointer",
+                None,
+                &[native_ptr()],
+                c_pointer()
+            ),
+            Some(NativePointerOperation::Reinterpret)
+        );
+    }
+
+    #[test]
+    fn a_pointer_operation_needs_every_part_of_its_signature() {
+        let pointer = SemanticCallableOwner::Classifier(type_name(NATIVE_PTR));
+        let other = SemanticCallableOwner::Classifier(type_name("example/NativePtr"));
+        let internal = SemanticCallableOwner::Package(type_name("kotlin/native/internal"));
+        let cinterop = SemanticCallableOwner::Package(type_name("kotlinx/cinterop"));
+        // Another class's same-named member.
+        assert_eq!(
+            pointer_operation(Some(other), "plus", None, &[Ty::Long], native_ptr()),
+            None
+        );
+        // Another parameter or result.
+        assert_eq!(
+            pointer_operation(Some(pointer), "plus", None, &[Ty::Int], native_ptr()),
+            None
+        );
+        assert_eq!(
+            pointer_operation(Some(pointer), "plus", None, &[Ty::Long], Ty::Long),
+            None
+        );
+        assert_eq!(
+            pointer_operation(Some(pointer), "toLong", None, &[], Ty::Int),
+            None
+        );
+        // An extension of the same shape.
+        assert_eq!(
+            pointer_operation(
+                Some(internal),
+                "getNativeNullPtr",
+                Some(Ty::Int),
+                &[],
+                native_ptr()
+            ),
+            None
+        );
+        assert_eq!(
+            pointer_operation(
+                Some(internal),
+                "getNativeNullPtr",
+                None,
+                &[],
+                Ty::nullable(native_ptr())
+            ),
+            None
+        );
+        // A non-null result is not the stdlib's declaration.
+        assert_eq!(
+            pointer_operation(
+                Some(cinterop),
+                "interpretCPointer",
+                None,
+                &[native_ptr()],
+                c_pointer().non_null()
+            ),
+            None
+        );
+        assert_eq!(pointer_operation(None, "toLong", None, &[], Ty::Long), None);
     }
 }

@@ -24,7 +24,6 @@ use super::declaration_signatures::SignedFunction;
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
-mod native_pointers;
 mod runtime_bindings;
 pub(crate) use runtime_bindings::{
     is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
@@ -704,9 +703,7 @@ pub(super) fn authenticate(
         }
         (TargetIntrinsicPlatform::Wasm, false) => wasm_array_copy(placement, declaration)
             .or_else(|| wasm_intercepted_continuation(placement, declaration)),
-        (TargetIntrinsicPlatform::Native, false) => {
-            native_pointers::reinterpret(placement, declaration)
-        }
+        (TargetIntrinsicPlatform::Native, false) => None,
     }
 }
 
@@ -1357,9 +1354,6 @@ fn native(
         type_name("kotlin/native/internal/TypedIntrinsic"),
         "kind",
     )?;
-    if let Some(shape) = native_pointers::authenticate(entry, placement, declaration) {
-        return Some(shape);
-    }
     let shape = match (entry, placement) {
         ("REINTERPRET", crate::libraries::CallablePlacement::Member { owner, .. })
             if owner == type_name("kotlin/Float")

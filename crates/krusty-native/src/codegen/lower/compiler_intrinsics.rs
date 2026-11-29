@@ -158,6 +158,15 @@ impl<'a> BodyLowering<'a, '_, '_> {
         extension_receiver_parameter: Option<u32>,
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
+        if let Some(operation) = super::native_pointers::pointer_operation(
+            realization.declaration_owner,
+            &realization.name,
+            realization.source_receiver,
+            &realization.params,
+            realization.ret,
+        ) {
+            return Some(self.native_pointer(operation, dispatch_receiver, args, ret));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
@@ -332,10 +341,6 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 }
             };
             return Some(self.reinterpret_bits(operand, from, ret));
-        }
-        if let Some(krusty::backend::BackendCompilerIntrinsic::NativePointer(operation)) = intrinsic
-        {
-            return Some(self.native_pointer(operation, receiver, args, ret));
         }
         // A primitive operator member — `a.and(b)` in an expanded library body — is the binary
         // operation its source operator form lowers to.
