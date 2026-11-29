@@ -96,3 +96,15 @@ pub enum IrIntrinsic {
         ty: Ty,
     },
 }
+impl IrIntrinsic {
+    /// The enum whose constants `enumValueOf`, `enumValues` or `enumEntries` reads. In a reified
+    /// declaration's own template it is still that declaration's parameter.
+    pub fn enum_reflection_classifier(self) -> Option<Ty> {
+        match self {
+            Self::EnumValueOf { classifier }
+            | Self::EnumValues { classifier }
+            | Self::EnumEntries { classifier } => Some(classifier),
+            _ => None,
+        }
+    }
+}
