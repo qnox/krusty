@@ -5095,7 +5095,6 @@ compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCa
 compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCallInPlaceAndCycles.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCallInPlaceAndDelegate.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCallInPlaceAssignmnetsAndCycles.kt
-compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithImpliesContract.kt
 compiler/testData/diagnostics/tests/smartCasts/literalInWhenSubject.kt
 compiler/testData/diagnostics/tests/smartCasts/localClassChanges.kt
 compiler/testData/diagnostics/tests/smartCasts/localDelegatedProperty.kt
@@ -5946,7 +5945,6 @@ compiler/testData/diagnostics/testsWithStdLib/comparingPlatformTypes.kt
 compiler/testData/diagnostics/testsWithStdLib/comparingSmartCastValueToBoolean.kt
 compiler/testData/diagnostics/testsWithStdLib/comparingTripleWithPair.kt
 compiler/testData/diagnostics/testsWithStdLib/contextParametersFunctions.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/complexConditionWithSafeCall.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/controlflow/flowInlining/safeCallAndInPlaceReturn.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/controlflow/flowInlining/typeMismatch.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/controlflow/initialization/exactlyOnce/valDefiniteInitialization.kt
@@ -6097,7 +6095,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/operatorsTest
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/operatorsTests/orOperator.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/operatorsTests/orOperatorWithConstant.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/receiver.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/reifiedGeneric.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/throwsEffect.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/valueOfContractedFunctionIngored.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/when/kt36818.kt
