@@ -100,7 +100,6 @@
 //platform/ml-api:ml
 //platform/multiplatformSupport:multiplatformSupport
 //platform/observable:observable
-//platform/platform-impl/bootstrap/kernel:kernel
 //platform/platform-impl/recentProjects:recentProjects
 //platform/platform-util-io-impl:ide-util-io-impl
 //platform/pluginManager/testFramework:testFramework

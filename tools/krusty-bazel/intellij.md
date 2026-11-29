@@ -259,9 +259,11 @@ krusty: target '//platform/eel:eel' is left to the JPS builder: krusty reported 
 
 The reason keeps the failure's kind, so a krusty bug stays visible: `krusty failed with an internal
 error` (a panic), `krusty does not implement everything the target uses` (a native plugin's
-refusal), `krusty rejects the command line`, or `krusty reported errors`. CI checks that the
-patch applies at `1608e029bb2c`, the last revision built with Kotlin 2.4.20 exactly
-(`scripts/check-intellij-patch.sh`). Further checkout fixes (a module dependency the compiler cannot see, a
+refusal), `krusty rejects the command line`, or `krusty reported errors`. The patches target
+`954412bd36b1`, the last revision on a 2.4 Kotlin release (2.4.21-RC). `0000-kotlin-2.4.21.patch`
+moves every Kotlin artifact the build downloads, and `_KOTLIN_VERSION` with them, to 2.4.21, the
+release krusty supports, with that release's checksums. CI checks that the patches apply there in
+order and leave no 2.4.21-RC artifact (`scripts/check-intellij-patch.sh`). Further checkout fixes (a module dependency the compiler cannot see, a
 repository that fails to fetch) are additional patches in the same directory, applied in name
 order by `scripts/intellij-krusty.sh`.
 

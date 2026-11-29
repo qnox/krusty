@@ -1,10 +1,10 @@
 diff --git a/build/jvm-rules/MODULE.bazel b/build/jvm-rules/MODULE.bazel
-index 97c5ad5..9332f75 100644
+index a0a8d8c1b..09dfa7472 100644
 --- a/build/jvm-rules/MODULE.bazel
 +++ b/build/jvm-rules/MODULE.bazel
 @@ -121,6 +121,16 @@ backend_config_repo(name = "ij_backend_config")
  # `KOTLIN_COMPOSE_COMPILER_PLUGIN` path macro). If you rename this variable, update both regexes too.
- _KOTLIN_VERSION = "2.4.20"
+ _KOTLIN_VERSION = "2.4.21"
  
 +# Kotlin-only targets compile with krusty when KRUSTY_BINARY names a built executable, reproducing
 +# kotlinc of the release above. See krusty_compiler.bzl. Unset, this is a stub and the JPS builder is
@@ -21,7 +21,7 @@ index 97c5ad5..9332f75 100644
      is_default = True,
 diff --git a/build/jvm-rules/krusty_compiler.bzl b/build/jvm-rules/krusty_compiler.bzl
 new file mode 100644
-index 0000000..45447ed
+index 000000000..45447ed30
 --- /dev/null
 +++ b/build/jvm-rules/krusty_compiler.bzl
 @@ -0,0 +1,40 @@
@@ -66,7 +66,7 @@ index 0000000..45447ed
 +    local = True,
 +)
 diff --git a/build/jvm-rules/rules/common-attrs.bzl b/build/jvm-rules/rules/common-attrs.bzl
-index 317fedc..90774d9 100644
+index 317fedc28..90774d920 100644
 --- a/build/jvm-rules/rules/common-attrs.bzl
 +++ b/build/jvm-rules/rules/common-attrs.bzl
 @@ -119,6 +119,13 @@ common_attr = add_dicts(
@@ -84,7 +84,7 @@ index 317fedc..90774d9 100644
          "_trace": attr.label(default = "//:trace"),
      },
 diff --git a/build/jvm-rules/rules/impl/compile.bzl b/build/jvm-rules/rules/impl/compile.bzl
-index e68fed9..f50147a 100644
+index e68fed938..f50147acd 100644
 --- a/build/jvm-rules/rules/impl/compile.bzl
 +++ b/build/jvm-rules/rules/impl/compile.bzl
 @@ -24,6 +24,7 @@ load(
