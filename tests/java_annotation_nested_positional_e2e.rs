@@ -33,14 +33,16 @@ fn library() -> std::path::PathBuf {
         .expect("javac must build the Java annotation fixture")
 }
 
+fn compile(source: &str) -> common::CompilerDiagnosticResult {
+    common::compiler_diagnostics_with_shared_args(
+        &[("Use.kt", source)],
+        &[library()],
+        &["-no-reflect".to_string()],
+    )
+}
+
 /// Krusty's and kotlinc's complete `file:line:column: message` reports: errors, then warnings.
-fn reports(source: &str, args: &[&str]) -> [(Vec<String>, Vec<String>); 2] {
-    let args = args
-        .iter()
-        .map(|arg| (*arg).to_string())
-        .collect::<Vec<_>>();
-    let result =
-        common::compiler_diagnostics_with_shared_args(&[("Use.kt", source)], &[library()], &args);
+fn reports(result: &common::CompilerDiagnosticResult) -> [(Vec<String>, Vec<String>); 2] {
     let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
     let render = |diagnostics: Vec<common::CompilerError>| {
         diagnostics
@@ -67,20 +69,32 @@ fn reports(source: &str, args: &[&str]) -> [(Vec<String>, Vec<String>); 2] {
 
 #[test]
 fn a_positional_argument_of_a_nested_java_annotation_is_accepted() {
-    let [(krusty_errors, kotlinc_errors), (krusty_warnings, kotlinc_warnings)] =
-        reports(NESTED, &["-no-reflect"]);
+    let result = compile(NESTED);
+    assert_eq!(
+        (result.krusty_code, result.reference_code),
+        (0, 0),
+        "krusty: {}{}\nkotlinc: {}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    let [(krusty_errors, kotlinc_errors), (krusty_warnings, kotlinc_warnings)] = reports(&result);
     assert_eq!(krusty_errors, kotlinc_errors);
     assert_eq!(krusty_warnings, kotlinc_warnings);
-    assert!(kotlinc_errors.is_empty());
-    assert!(kotlinc_warnings.is_empty());
+    assert_eq!(kotlinc_errors, Vec::<String>::new());
+    assert_eq!(kotlinc_warnings, Vec::<String>::new());
 }
 
 #[test]
 fn a_positional_argument_of_a_top_level_java_annotation_is_an_error_without_the_feature() {
-    let [(krusty_errors, kotlinc_errors), _] = reports(TOP_LEVEL, &["-no-reflect"]);
+    let result = compile(TOP_LEVEL);
+    common::expect_identical_rejection(&result, "top-level Java annotation");
+    let [(krusty_errors, kotlinc_errors), (krusty_warnings, kotlinc_warnings)] = reports(&result);
     assert_eq!(krusty_errors, kotlinc_errors);
     assert_eq!(
         kotlinc_errors,
         ["Use.kt:3:8: only named arguments are available for Java annotations."]
     );
+    assert_eq!(krusty_warnings, kotlinc_warnings);
+    assert_eq!(kotlinc_warnings, Vec::<String>::new());
 }
