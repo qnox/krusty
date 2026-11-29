@@ -1965,7 +1965,9 @@ pub(in super::super) fn node_uses_binding(
     bindings: &HashMap<String, Ty>,
 ) -> bool {
     match expression {
-        IrExpr::TypeOp { type_operand, .. } => uses_binding(*type_operand, bindings),
+        IrExpr::TypeOp { type_operand, .. } => {
+            crate::inline_expansion::type_operation_reifies(*type_operand, bindings)
+        }
         IrExpr::KClassLiteral { classifier, .. } => {
             classifier.is_some_and(|ty| uses_binding(ty, bindings))
         }

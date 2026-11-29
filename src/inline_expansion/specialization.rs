@@ -10,7 +10,20 @@ use crate::ir::{
     Callee, ExprId, IrCheckedArgument, IrCheckedOperation, IrCheckedSubstitution, IrExpr,
     IrIntrinsic, IrSamTarget, IrValueClassSuspendResult,
 };
-use crate::types::{Ty, TyKind};
+use crate::types::{ty_subst_keep_unbound, Ty, TyKind};
+
+/// Whether a type operation's runtime check changes once `bindings` fix reified type parameters.
+/// The JVM checks an erased classifier, and only a type parameter itself, or an array of one,
+/// names another classifier when it is fixed (`as T`, `is Array<T>`). A class's type arguments
+/// (`as Listener<E>`) are erased from the check, so a closure that only coerces to such a type
+/// executes no reified operation and kotlinc does not regenerate it.
+pub(crate) fn type_operation_reifies(type_operand: Ty, bindings: &HashMap<String, Ty>) -> bool {
+    let mut checked = type_operand.non_null();
+    while let Some(element) = checked.array_elem() {
+        checked = element.non_null();
+    }
+    checked.is_ty_param() && ty_subst_keep_unbound(checked, bindings) != checked
+}
 
 /// Specialize one expression copied across an inline boundary. A local delegated-property access
 /// keeps the checker-selected declaration plan: kotlinc's local-delegate helper remains the erased
