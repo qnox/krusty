@@ -56,12 +56,58 @@ impl Checker<'_> {
         self.set(receiver, projected)
     }
 
-    /// Select a member of a type-parameter receiver through the bound that declares it. A value of
-    /// a type parameter already has every bound's members, so kotlinc converts nothing: the value
-    /// keeps its type and the bound is recorded only as the class the member is dispatched through.
-    pub(super) fn view_through_bound(&mut self, receiver: ExprId, bound: Ty) -> Ty {
+    /// The view a member call `receiver.name(…)` selects its candidates through: the receiver's
+    /// intersection view, then a flow intersection's projected constituent or, failing that, the
+    /// type-parameter bound that declares the member.
+    pub(super) fn member_call_receiver_view(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        rt: Ty,
+        name: &str,
+    ) -> Ty {
+        let rt = self
+            .receiver_intersection_view(scope, receiver)
+            .unwrap_or(rt);
+        match self.flow_intersection_member_receiver(scope, receiver, name) {
+            Some(projected) => self.project_receiver_view(receiver, projected),
+            None => self
+                .bound_receiver_view(scope, receiver, rt, name)
+                .unwrap_or(rt),
+        }
+    }
+
+    /// The view a property access `receiver.name` selects through: a flow intersection's
+    /// constituent that supplies the getter (or, for a `write`, the setter), else the
+    /// type-parameter bound that declares the property.
+    pub(super) fn property_receiver_view(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        rt: Ty,
+        name: &str,
+        write: bool,
+    ) -> Option<Ty> {
+        match self.flow_intersection_property_receiver(scope, receiver, name, write) {
+            Some(projected) => Some(self.project_receiver_view(receiver, projected)),
+            None => self.bound_receiver_view(scope, receiver, rt, name),
+        }
+    }
+
+    /// Select a member of a type-parameter receiver through the bound that declares it (`value.name`
+    /// for `T : Marker, T : Base`). A value of a type parameter already has every bound's members,
+    /// so kotlinc converts nothing: the value keeps its type and the bound is recorded only as the
+    /// class the member is dispatched through.
+    fn bound_receiver_view(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        rt: Ty,
+        name: &str,
+    ) -> Option<Ty> {
+        let bound = self.type_parameter_member_receiver(scope, rt, name)?;
         self.selected_bound_receivers.insert(receiver, bound);
-        bound
+        Some(bound)
     }
 }
 

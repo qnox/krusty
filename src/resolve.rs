@@ -1377,9 +1377,7 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
-    /// The bound a type-parameter receiver selected its member through (`value.name` for
-    /// `T : Marker, T : Base`). The value is not converted: kotlinc writes no cast, and the
-    /// bound only names the class the member is dispatched through.
+    /// The bound a type-parameter receiver's member is dispatched through. See `bound_receiver_view`.
     pub(crate) selected_bound_receivers: HashMap<ExprId, Ty>,
     /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
     /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
@@ -8425,17 +8423,8 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 let receiver_diag_mark = self.diags.diags.len();
-                let mut rt = self.expr(scope, receiver);
-                if let Some(view) = self.receiver_intersection_view(scope, receiver) {
-                    rt = view;
-                }
-                if let Some(projected) =
-                    self.flow_intersection_member_receiver(scope, receiver, &name)
-                {
-                    rt = self.project_receiver_view(receiver, projected);
-                } else if let Some(bound) = self.type_parameter_member_receiver(scope, rt, &name) {
-                    rt = self.view_through_bound(receiver, bound);
-                }
+                let rt = self.expr(scope, receiver);
+                let rt = self.member_call_receiver_view(scope, receiver, rt, &name);
                 let receiver_callables = if rt != Ty::Error {
                     self.stable_receiver_callables(rt, &name)
                 } else {
@@ -14314,12 +14303,10 @@ impl<'a> Checker<'a> {
             self.unnarrowed_explicit_property_receiver(scope, access, receiver_ty, &name, true)
         {
             receiver_ty = declared;
-        } else if let Some(projected) =
-            self.flow_intersection_property_receiver(scope, receiver, &name, true)
+        } else if let Some(view) =
+            self.property_receiver_view(scope, receiver, receiver_ty, &name, true)
         {
-            receiver_ty = self.project_receiver_view(receiver, projected);
-        } else if let Some(bound) = self.type_parameter_member_receiver(scope, receiver_ty, &name) {
-            receiver_ty = self.view_through_bound(receiver, bound);
+            receiver_ty = view;
         } else if let Some(projected) =
             self.nominal_intersection_property_receiver(receiver_ty, &name, true)
         {
@@ -43430,12 +43417,10 @@ impl<'a> Checker<'a> {
                 self.unnarrowed_explicit_property_receiver(scope, (e, receiver), rt, &name, false)
             {
                 rt = declared;
-            } else if let Some(projected) =
-                self.flow_intersection_property_receiver(scope, receiver, &name, false)
+            } else if let Some(view) =
+                self.property_receiver_view(scope, receiver, rt, &name, false)
             {
-                rt = self.project_receiver_view(receiver, projected);
-            } else if let Some(bound) = self.type_parameter_member_receiver(scope, rt, &name) {
-                rt = self.view_through_bound(receiver, bound);
+                rt = view;
             } else if let Some(projected) =
                 self.nominal_intersection_property_receiver(rt, &name, false)
             {
