@@ -39,19 +39,6 @@ fn checking<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
     checking
 }
 
-/// The diagnostics a compiler printed, without kotlinc's source excerpts and with the scratch
-/// directory the source sits in removed.
-fn ledger(stderr: &str) -> Vec<String> {
-    stderr
-        .lines()
-        .filter(|line| line.contains("Source.kt") && !line.starts_with("krusty:"))
-        .map(|line| match line.find("Source.kt") {
-            Some(at) => line[at..].to_string(),
-            None => line.to_string(),
-        })
-        .collect()
-}
-
 /// Compile `source` with both compilers under `arguments`; both must exit alike and report the same
 /// diagnostics.
 fn assert_like_kotlinc(source: &str, arguments: &[&str]) {
@@ -69,23 +56,24 @@ fn assert_like_kotlinc(source: &str, arguments: &[&str]) {
     let (kotlinc_code, kotlinc_stderr) =
         common::kotlinc_server::kotlinc_compile_for_release(&release(), &command_line("kotlinc"))
             .expect("the reference kotlinc is available");
-    assert!(
-        kotlinc_stderr.contains("warning:")
-            || arguments.contains(&"-Xreturn-value-checker=disable"),
-        "the case must make kotlinc warn:\n{kotlinc_stderr}"
-    );
+    if !arguments.contains(&"-Xreturn-value-checker=disable") {
+        let warnings = common::compiler_warnings(&kotlinc_stderr);
+        assert!(
+            !warnings.is_empty(),
+            "the case must make kotlinc emit a source warning:\n{kotlinc_stderr}"
+        );
+    }
     let krusty = std::process::Command::new(common::krusty_binary())
         .arg(format!("-Xkotlin-reference-version={}", release()))
         .args(command_line("krusty"))
         .output()
         .expect("run krusty");
-    assert_eq!(
-        (
-            krusty.status.code(),
-            ledger(&String::from_utf8_lossy(&krusty.stderr))
-        ),
-        (Some(kotlinc_code), ledger(&kotlinc_stderr)),
-        "{arguments:?}"
+    common::assert_same_cli_diagnostic_stream(
+        &krusty,
+        kotlinc_code,
+        &kotlinc_stderr,
+        &work,
+        arguments,
     );
     let _ = std::fs::remove_dir_all(work);
 }

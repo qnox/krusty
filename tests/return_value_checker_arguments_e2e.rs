@@ -31,23 +31,13 @@ object Qualified
 fun ignorable(): String = \"\"
 ";
 
+// These cases explicitly exercise a language level before the checker became stable.
+const BEFORE_STABLE_CHECKER_LANGUAGE: &str = "-language-version=2.4";
+
 /// The release under test, whose kotlinc each case is compared with. Where that release has not
 /// made the checker stable, the cases that expect a stable checker pin that it is still disabled.
 fn release() -> String {
     krusty::kotlin_version::environment_release().to_string()
-}
-
-/// The diagnostics a compiler printed, without kotlinc's source excerpts and with the scratch
-/// directory the source sits in removed.
-fn ledger(stderr: &str) -> Vec<String> {
-    stderr
-        .lines()
-        .filter(|line| line.contains("Source.kt") && !line.starts_with("krusty:"))
-        .map(|line| match line.find("Source.kt") {
-            Some(at) => line[at..].to_string(),
-            None => line.to_string(),
-        })
-        .collect()
 }
 
 /// How much of the output tree two compilers must share.
@@ -88,15 +78,17 @@ fn assert_compiles_like_kotlinc(source: &str, arguments: &[&str], output: Output
         .args(command_line("krusty"))
         .output()
         .expect("run krusty");
-    assert_eq!(
-        (
-            krusty.status.code(),
-            ledger(&String::from_utf8_lossy(&krusty.stderr))
-        ),
-        (Some(kotlinc_code), ledger(&kotlinc_stderr)),
-        "{arguments:?}"
+    common::assert_same_cli_diagnostic_stream(
+        &krusty,
+        kotlinc_code,
+        &kotlinc_stderr,
+        &work,
+        arguments,
     );
-    if kotlinc_code == 0 {
+    if kotlinc_code != 0 {
+        assert_eq!(class_files(&path("krusty")), Vec::<String>::new());
+        assert_eq!(class_files(&path("kotlinc")), Vec::<String>::new());
+    } else {
         match output {
             Output::Bytes => {
                 compiler_plugin_fixture::assert_same_classes(&path("kotlinc"), &path("krusty"));
@@ -113,6 +105,9 @@ fn assert_compiles_like_kotlinc(source: &str, arguments: &[&str], output: Output
 
 /// The class files under `directory`, relative to it, in name order.
 fn class_files(directory: &Path) -> Vec<String> {
+    if !directory.exists() {
+        return Vec::new();
+    }
     let mut names = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(next) = pending.pop() {
@@ -131,27 +126,24 @@ fn class_files(directory: &Path) -> Vec<String> {
 
 #[test]
 fn the_annotations_are_rejected_when_the_checker_is_disabled_by_default() {
-    assert_like_kotlinc(ANNOTATED, &["-language-version=2.4"]);
+    assert_like_kotlinc(ANNOTATED, &[BEFORE_STABLE_CHECKER_LANGUAGE]);
 }
 
 #[test]
 fn the_annotations_are_rejected_under_an_explicit_disable() {
     assert_like_kotlinc(
         ANNOTATED,
-        &["-language-version=2.4", "-Xreturn-value-checker=disable"],
+        &[
+            BEFORE_STABLE_CHECKER_LANGUAGE,
+            "-Xreturn-value-checker=disable",
+        ],
     );
 }
 
 #[test]
 fn a_mode_that_enables_the_checker_admits_the_annotations() {
     for mode in ["check", "full"] {
-        assert_identical_to_kotlinc(
-            ANNOTATED,
-            &[
-                "-language-version=2.4",
-                &format!("-Xreturn-value-checker={mode}"),
-            ],
-        );
+        assert_identical_to_kotlinc(ANNOTATED, &[&format!("-Xreturn-value-checker={mode}")]);
     }
 }
 
@@ -159,7 +151,10 @@ fn a_mode_that_enables_the_checker_admits_the_annotations() {
 fn the_default_mode_follows_the_language_version() {
     assert_like_kotlinc(
         ANNOTATED,
-        &["-language-version=2.4", "-Xreturn-value-checker=default"],
+        &[
+            BEFORE_STABLE_CHECKER_LANGUAGE,
+            "-Xreturn-value-checker=default",
+        ],
     );
     assert_like_kotlinc(ANNOTATED, &["-Xreturn-value-checker=default"]);
 }
@@ -176,14 +171,20 @@ const UNNAMED_LOCAL: &str = "fun test(text: String) {\n    val _ = text\n}\n";
 /// A checking mode enables the feature a local `val _` needs; before 2.5 nothing else does.
 #[test]
 fn a_checking_mode_enables_unnamed_local_variables() {
-    assert_identical_to_kotlinc(UNNAMED_LOCAL, &["-language-version=2.4"]);
+    assert_identical_to_kotlinc(UNNAMED_LOCAL, &[BEFORE_STABLE_CHECKER_LANGUAGE]);
     assert_identical_to_kotlinc(
         UNNAMED_LOCAL,
-        &["-language-version=2.4", "-Xreturn-value-checker=check"],
+        &[
+            BEFORE_STABLE_CHECKER_LANGUAGE,
+            "-Xreturn-value-checker=check",
+        ],
     );
     assert_identical_to_kotlinc(
         UNNAMED_LOCAL,
-        &["-language-version=2.4", "-Xreturn-value-checker=disable"],
+        &[
+            BEFORE_STABLE_CHECKER_LANGUAGE,
+            "-Xreturn-value-checker=disable",
+        ],
     );
     assert_identical_to_kotlinc(UNNAMED_LOCAL, &[]);
 }
