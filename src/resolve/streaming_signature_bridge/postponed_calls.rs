@@ -226,8 +226,6 @@ impl ProductionSignatureSemantics<'_> {
                     CandidateSelection::Selected((_, parameters, _)) => parameters,
                     // Typed arguments need no shape: an ambiguous family leaves a nested call open.
                     CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
-                    // No candidate the shared mapping leaves applicable: each declaration maps the
-                    // arguments itself below.
                     _ => self.common_postponed_parameters(
                         resolver,
                         arguments,
@@ -244,12 +242,10 @@ impl ProductionSignatureSemantics<'_> {
         );
         let (parameters, slots) = match shared {
             Some(shared) => shared,
-            None => {
-                let parameters =
-                    self.common_candidate_mapped_parameters(resolver, &candidates, call)?;
-                let slots = (0..arguments.len()).map(Some).collect();
-                (parameters, slots)
-            }
+            None => (
+                self.common_candidate_mapped_parameters(resolver, &candidates, call)?,
+                (0..arguments.len()).map(Some).collect(),
+            ),
         };
         let parameters = parameters
             .into_iter()
@@ -363,10 +359,11 @@ impl ProductionSignatureSemantics<'_> {
                             type_arguments,
                             projected.callables(),
                         );
-                        if shapes.len() != 1 {
-                            return None;
+                        match shapes.len() {
+                            0 => return Some(Vec::new()),
+                            1 => shapes.pop()?,
+                            _ => return None,
                         }
-                        shapes.pop()?
                     }
                 };
                 let mut source_parameters = vec![Ty::obj("kotlin/Any"); arguments.len()];
@@ -396,7 +393,10 @@ impl ProductionSignatureSemantics<'_> {
                     .all(|assigned| *assigned)
                     .then_some(source_parameters)
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .filter(|shape| !shape.is_empty())
+            .collect::<Vec<_>>();
         crate::trace_compiler!(
             "signature",
             "candidate-mapped expectation {spelling} common-shape candidates={}",
