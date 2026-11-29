@@ -13,7 +13,10 @@ fn lower(mut ir: IrFile, value: u32, target: WasmTarget) -> Result<(), String> {
         param_checks: Vec::new(),
     });
     let properties = krusty::backend::local_properties::realize(&mut ir).unwrap();
-    let mut started = super::super::super::Started::new(target);
+    let mut started = super::super::super::Started::new(
+        target,
+        crate::codegen::library_behavior::of(krusty::kotlin_version::ReferenceProfile::default()),
+    );
     super::super::lower_alone(&ir, &properties, &mut started).map(|_| ())
 }
 
@@ -183,7 +186,12 @@ fn only_a_nameless_layout_with_runtime_instances_blocks_a_reference_string_conve
             for receiver in [Ty::obj("kotlin/Any"), Ty::obj("sample/Nameless")] {
                 let mut ir = rendering_parameter(receiver);
                 ir.classes.push(nameless_layout(is_abstract, is_sealed));
-                let mut started = crate::codegen::Started::new(target);
+                let mut started = crate::codegen::Started::new(
+                    target,
+                    crate::codegen::library_behavior::of(
+                        krusty::kotlin_version::ReferenceProfile::default(),
+                    ),
+                );
                 let result = lower_reach(ir, &mut started).map(|_| ());
                 if is_abstract || is_sealed {
                     assert_eq!(result, Ok(()), "{target:?}, {receiver:?}");
@@ -223,7 +231,12 @@ fn only_runtime_instances_contribute_a_bodiless_class_to_another_files_erased_ca
                 } else {
                     [call, declaration]
                 };
-                let mut started = crate::codegen::Started::new(target);
+                let mut started = crate::codegen::Started::new(
+                    target,
+                    crate::codegen::library_behavior::of(
+                        krusty::kotlin_version::ReferenceProfile::default(),
+                    ),
+                );
                 let mut module_reach = crate::codegen::any_member_reach::ModuleReach::default();
                 for (index, file) in files.into_iter().enumerate() {
                     let reached = module_reach.add(lower_reach(file, &mut started).unwrap());
@@ -289,7 +302,12 @@ fn runtime_value_storage_layouts_do_not_contribute_impossible_instances_to_erase
                 } else {
                     [call, layout]
                 };
-                let mut started = crate::codegen::Started::new(target);
+                let mut started = crate::codegen::Started::new(
+                    target,
+                    crate::codegen::library_behavior::of(
+                        krusty::kotlin_version::ReferenceProfile::default(),
+                    ),
+                );
                 let mut reach = crate::codegen::any_member_reach::ModuleReach::default();
                 for (index, file) in files.into_iter().enumerate() {
                     let actual = reach.add(
@@ -310,7 +328,12 @@ fn runtime_value_storage_layouts_do_not_contribute_impossible_instances_to_erase
             let mut class = krusty::ir::IrClass::synthetic(classifier);
             class.is_value = true;
             ir.classes.push(class);
-            let mut started = crate::codegen::Started::new(target);
+            let mut started = crate::codegen::Started::new(
+                target,
+                crate::codegen::library_behavior::of(
+                    krusty::kotlin_version::ReferenceProfile::default(),
+                ),
+            );
             let actual = lower_value_layout_reach(ir, classifier, underlying, &mut started);
             if runtime_owned {
                 assert!(

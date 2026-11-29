@@ -10,6 +10,7 @@ use crate::callable_references::{AccessorShape, PropertyAccess};
 use crate::encode::{CompositeType, SubType};
 use crate::function_value_names;
 use crate::objects::immutable;
+use krusty::kotlin_version::Quirk;
 
 /// The class of a new function value, the entry its table names and how many operands that entry
 /// takes after the value itself.
@@ -827,8 +828,10 @@ impl Body<'_> {
 
     /// `value as F` for a function type `F`: the value, which must be a function value invoked
     /// with `F`'s arguments. A suspend function type is invoked with its caller's continuation as
-    /// one more argument, so `suspend () -> R` and `(Continuation<R>) -> Any?` share a shape, as
-    /// kotlinc's `SuspendFunction0` is a `Function1`. `null` passes a nullable target.
+    /// one more argument, so `suspend () -> R` and `(Continuation<R>) -> Any?` share a shape. As
+    /// kotlinc-wasm casts ([`Quirk::SuspendFunctionCastChecksSuspendInterface`]), a cast to it also
+    /// asks for the `SuspendFunctionN` interface, as `is` does; the JVM erases it to `FunctionN+1`.
+    /// A value that is not one throws `ClassCastException`; `null` passes a nullable target.
     pub(super) fn function_cast(
         &mut self,
         arg: u32,
@@ -839,11 +842,17 @@ impl Body<'_> {
             return Err("a function cast to a type that is not a function type".into());
         };
         let arity = signature.params.len() + usize::from(signature.suspend);
-        let test = self
-            .runtime
-            .objects
-            .interfaces
-            .function_test(self.module, arity);
+        let checks_suspension = signature.suspend
+            && self
+                .ir
+                .reference
+                .has(Quirk::SuspendFunctionCastChecksSuspendInterface);
+        let interfaces = &mut self.runtime.objects.interfaces;
+        let test = if checks_suspension {
+            interfaces.suspend_function_test(self.module, arity)
+        } else {
+            interfaces.function_test(self.module, arity)
+        };
         self.value(arg, Ty::obj_name(krusty::types::wk::any()))?;
         let value = self.local(REFERENCE);
         self.code.local_tee(value);
@@ -851,12 +860,8 @@ impl Body<'_> {
             self.code.ref_is_null().if_(BlockType::Empty).else_();
             self.code.local_get(value);
         }
-        self.code
-            .call(test)
-            .if_(BlockType::Empty)
-            .else_()
-            .unreachable()
-            .end();
+        self.code.call(test);
+        self.throw_class_cast_unless()?;
         if !non_null {
             self.code.end();
         }

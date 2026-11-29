@@ -1486,9 +1486,9 @@ impl Body<'_> {
     /// `x as C`: the value, cast to the classifier `C` — a class or an interface of the module or
     /// of a library, an array type, `String` or `Any`, tested as `is C` tests it. Kotlin checks
     /// the cast, so a value that is no `C` throws the runtime `ClassCastException` through the
-    /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws the Kotlin
-    /// NPE as any other cast to a non-null type does. A cast to a class with a physical layout or
-    /// to `String` then reads the checked reference as that structure.
+    /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws as any other
+    /// cast to a non-null type does. A cast to a class with a physical layout or to `String` then
+    /// reads the checked reference as that structure.
     pub(super) fn cast(&mut self, arg: u32, target: Ty, non_null: bool) -> Result<(), Unsupported> {
         let tested = target.non_null();
         let structure = if tested.is_array() {
@@ -1509,7 +1509,7 @@ impl Body<'_> {
         self.throw_class_cast_unless()?;
         self.code.local_get(value);
         if non_null {
-            self.require_nonnull_reference(REFERENCE)?;
+            self.require_cast_nonnull_reference(REFERENCE)?;
         }
         if let Some(structure) = structure {
             self.code.ref_cast(!non_null, HeapType::Concrete(structure));

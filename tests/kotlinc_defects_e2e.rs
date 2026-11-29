@@ -129,6 +129,29 @@ const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAll
 /// delta recording its evaluation.
 const ATOMIC_ADD_AND_GET: &str = include_str!("kotlinc_defects/nativeAtomicAddAndGet.kt");
 
+/// `ArrayLiteralReadsSpreadsWhenFilled`: a later operand of an array literal writes to the array an
+/// earlier operand spreads.
+const SPREAD_CHANGED_BY_A_LATER_OPERAND: &str =
+    include_str!("kotlinc_defects/arrayLiteralSpreadReadWhenFilled.kt");
+
+/// `StringCompareToAnswersOnlyTheSign`: two orders whose differences are not one.
+const STRING_ORDER_MAGNITUDE: &str = include_str!("kotlinc_defects/stringCompareToSign.kt");
+
+/// `StringBuilderReversedRangeIsIllegalArgument`: a builder sliced from past the end of the range.
+const BUILDER_REVERSED_RANGE: &str = include_str!("kotlinc_defects/stringBuilderReversedRange.kt");
+
+/// `SuspendFunctionCastChecksSuspendInterface`: an ordinary one-argument function value cast to a
+/// suspend function type of no arguments.
+const ORDINARY_FUNCTION_AS_SUSPEND: &str = include_str!("kotlinc_defects/suspendFunctionCast.kt");
+
+/// `NullCastToNonNullTypeIsClassCast`: `null` cast to an interface type.
+const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastToNonNullType.kt");
+
+/// `FunctionReferenceEqualityAsksItsReceiver`: a bound reference compared with itself, over a
+/// receiver that is equal to nothing.
+const REFERENCE_SELF_EQUALITY: &str =
+    include_str!("kotlinc_defects/functionReferenceSelfEquality.kt");
+
 /// `JavaRenamedBuiltinEntryOverridesJavaMember`: a Java `CharSequence` whose `charAt` realizes
 /// `get`, beside a `get(int)` of its own.
 const BOTH_GET_AND_CHAR_AT: &str = "public class Both implements CharSequence {\n\
@@ -299,6 +322,54 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
+        }),
+        Quirk::ArrayLiteralReadsSpreadsWhenFilled => Some(Defect {
+            platforms: &[Platform::Native, Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[Platform::Jvm],
+            source: SPREAD_CHANGED_BY_A_LATER_OPERAND,
+            java: &[],
+            with_defect: Outcome::Answer("after, tail".to_string()),
+            fixed: Outcome::Answer("before, tail".to_string()),
+        }),
+        Quirk::StringCompareToAnswersOnlyTheSign => Some(Defect {
+            platforms: &[Platform::Native, Platform::WasmJs],
+            fixed_on: &[Platform::Jvm, Platform::WasmWasi],
+            source: STRING_ORDER_MAGNITUDE,
+            java: &[],
+            with_defect: Outcome::Answer("-1 1".to_string()),
+            fixed: Outcome::Answer("-2 3".to_string()),
+        }),
+        Quirk::StringBuilderReversedRangeIsIllegalArgument => Some(Defect {
+            platforms: &[Platform::Native, Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[Platform::Jvm],
+            source: BUILDER_REVERSED_RANGE,
+            java: &[],
+            with_defect: Outcome::Answer("illegal argument".to_string()),
+            fixed: Outcome::Answer("out of bounds".to_string()),
+        }),
+        Quirk::SuspendFunctionCastChecksSuspendInterface => Some(Defect {
+            platforms: &[Platform::Native, Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[Platform::Jvm],
+            source: ORDINARY_FUNCTION_AS_SUSPEND,
+            java: &[],
+            with_defect: Outcome::Answer("rejected".to_string()),
+            fixed: Outcome::Answer("cast".to_string()),
+        }),
+        Quirk::NullCastToNonNullTypeIsClassCast => Some(Defect {
+            platforms: &[Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[Platform::Jvm, Platform::Native],
+            source: NULL_CAST_TO_NON_NULL_TYPE,
+            java: &[],
+            with_defect: Outcome::Answer("class cast, class cast, class cast".to_string()),
+            fixed: Outcome::Answer("null pointer, read null, accepted".to_string()),
+        }),
+        Quirk::FunctionReferenceEqualityAsksItsReceiver => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[Platform::Jvm, Platform::WasmJs, Platform::WasmWasi],
+            source: REFERENCE_SELF_EQUALITY,
+            java: &[],
+            with_defect: Outcome::Answer("unequal".to_string()),
+            fixed: Outcome::Answer("equal".to_string()),
         }),
         Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::TailrecDotlessCallReportedAtOperator

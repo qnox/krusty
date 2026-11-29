@@ -1792,7 +1792,19 @@ impl<'a> Body<'a> {
                     Some(target) => {
                         self.value(arg, type_operand)?;
                         if op == IrTypeOp::CastNonNull && matches!(target, ValType::Ref { .. }) {
-                            self.require_nonnull_reference(target)?;
+                            self.require_cast_nonnull_reference(target)?;
+                        }
+                        // kotlinc-wasm casts a generic declaration's result to the call's non-null
+                        // substitution, so a `null` an unchecked cast handed back is rejected
+                        // there (`NullCastToNonNullTypeIsClassCast`).
+                        if op == IrTypeOp::ImplicitCoercion
+                            && matches!(target, ValType::Ref { .. })
+                            && !type_operand.is_nullable()
+                            && !type_operand.non_null().is_ty_param()
+                            && self.ir.declaration_result_coercions.contains(&id)
+                            && self.null_cast_is_class_cast()
+                        {
+                            self.require_cast_nonnull_reference(target)?;
                         }
                         // An inline expansion keeps the declaration type parameter a coercion
                         // names while its checked result is the call's substitution; the value
@@ -2862,7 +2874,12 @@ mod tests {
             dispatch_receiver: None,
             param_checks: Vec::new(),
         });
-        let mut started = super::super::Started::new(target);
+        let mut started = super::super::Started::new(
+            target,
+            crate::codegen::library_behavior::of(
+                krusty::kotlin_version::ReferenceProfile::default(),
+            ),
+        );
         let properties = krusty::backend::local_properties::realize(&mut ir).unwrap();
         lower_alone(&ir, &properties, &mut started).map(|_| ())
     }

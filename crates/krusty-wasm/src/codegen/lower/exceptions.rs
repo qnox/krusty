@@ -6,6 +6,8 @@ use krusty::ir::IrCatch;
 use krusty::types::TypeName;
 
 use super::*;
+use krusty::kotlin_version::Quirk;
+use krusty::libraries::RuntimeExceptionKind;
 
 /// Whether `classifier` is one of the exception classes the runtime lays out itself.
 pub(in crate::codegen) fn runtime_lays_out(classifier: TypeName) -> bool {
@@ -201,11 +203,40 @@ impl Body<'_> {
         &mut self,
         reference: ValType,
     ) -> Result<(), Unsupported> {
-        let structure = self.runtime.exception_class(
-            self.module,
-            self.classifiers,
-            krusty::libraries::RuntimeExceptionKind::NullPointer.classifier(),
-        )?;
+        self.require_nonnull_as(reference, RuntimeExceptionKind::NullPointer)
+    }
+
+    /// [`Self::require_nonnull_reference`] for a cast to a non-null type. kotlinc-wasm rejects a
+    /// null there as a value of the wrong type, with `ClassCastException`
+    /// ([`Quirk::NullCastToNonNullTypeIsClassCast`]); the JVM throws the NPE.
+    pub(super) fn require_cast_nonnull_reference(
+        &mut self,
+        reference: ValType,
+    ) -> Result<(), Unsupported> {
+        let kind = if self.null_cast_is_class_cast() {
+            RuntimeExceptionKind::ClassCast
+        } else {
+            RuntimeExceptionKind::NullPointer
+        };
+        self.require_nonnull_as(reference, kind)
+    }
+
+    /// Whether a `null` cast to a non-null type is rejected as a value of the wrong type, as
+    /// kotlinc-wasm rejects it ([`Quirk::NullCastToNonNullTypeIsClassCast`]).
+    pub(super) fn null_cast_is_class_cast(&self) -> bool {
+        self.ir
+            .reference
+            .has(Quirk::NullCastToNonNullTypeIsClassCast)
+    }
+
+    fn require_nonnull_as(
+        &mut self,
+        reference: ValType,
+        kind: RuntimeExceptionKind,
+    ) -> Result<(), Unsupported> {
+        let structure =
+            self.runtime
+                .exception_class(self.module, self.classifiers, kind.classifier())?;
         let value = self.local(reference);
         self.code
             .local_set(value)

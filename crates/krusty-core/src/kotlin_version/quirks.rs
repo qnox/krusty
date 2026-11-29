@@ -313,6 +313,62 @@ quirks! {
         fixed_in: None,
         kind: Defect,
     }
+    /// Kotlin/Native and Kotlin/Wasm fill an array literal with its spreads after its last operand,
+    /// so a later operand that writes to an earlier spread array changes the literal:
+    /// `arrayOf(*a, change(a))` holds what `change` wrote. The JVM takes a spread's elements when
+    /// it is reached. Only those platforms' backends test it.
+    ArrayLiteralReadsSpreadsWhenFilled {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// The Kotlin/Native and Kotlin/Wasm-js `String.compareTo` answers only the sign of the order,
+    /// `-1`, `0` or `1`, where the JVM and Kotlin/Wasm-wasi answer the difference of the first
+    /// differing units or of the lengths. A library quirk, which only those platforms' backends
+    /// test.
+    StringCompareToAnswersOnlyTheSign {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// The Kotlin/Native and Kotlin/Wasm `StringBuilder` checks a `subSequence` or `substring`
+    /// range through `AbstractList.checkBoundsIndexes`: a start past the end is an
+    /// `IllegalArgumentException`, where the JVM's builder raises `IndexOutOfBoundsException`. A
+    /// library quirk, which only those platforms' backends test.
+    StringBuilderReversedRangeIsIllegalArgument {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// On Kotlin/Native and Kotlin/Wasm an explicit `as` to a suspend function type asks for the
+    /// `SuspendFunctionN` interface, so an ordinary function value fails it with
+    /// `ClassCastException`. The JVM erases `suspend () -> R` to `Function1` and lets a
+    /// one-argument function value through. Only those platforms' backends test it.
+    SuspendFunctionCastChecksSuspendInterface {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// Kotlin/Wasm rejects a `null` cast to a non-null type (`null as String`) with
+    /// `ClassCastException`, as a value of the wrong type, where the JVM and Kotlin/Native throw
+    /// `NullPointerException`. It casts a generic result to its non-null substitution too, the
+    /// element an `Array<T>` read returns and a `fun get(): T` call's alike, so a `null` an
+    /// unchecked cast let through is rejected where it is read, where the JVM and Kotlin/Native
+    /// read it. Only the Wasm backend tests it.
+    NullCastToNonNullTypeIsClassCast {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
+    /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers
+    /// `false` makes `r == r` false. The JVM's answers identity first. A library quirk, which only
+    /// the Native backend tests.
+    FunctionReferenceEqualityAsksItsReceiver {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
 }
 
 const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);

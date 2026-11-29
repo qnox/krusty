@@ -51,6 +51,7 @@ mod maps;
 mod module_abi;
 mod object_entries;
 mod objects;
+mod platform_behavior;
 mod ranges;
 mod references;
 mod reified_templates;

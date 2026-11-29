@@ -175,9 +175,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
         // Elements first, then the allocation: an element that allocates must not leave a
         // half-built array for a collection to find. A SPREAD element is the array it spreads,
-        // which crosses as a reference whatever the elements are. Its elements are the ones it
-        // holds when it is reached, so a spread that a later element could still change is
-        // copied there; the copy is complete before the next element runs.
+        // which crosses as a reference whatever the elements are. As kotlinc-native builds the
+        // array (`ArrayLiteralReadsSpreadsWhenFilled`), its elements are the ones it holds
+        // when the result is filled, after the last element: a later element that writes to an
+        // earlier spread array changes the result. Otherwise they are the ones it holds when it is
+        // reached, so a spread that a later element could still change is copied there; the copy is
+        // complete before the next element runs.
+        let reads_when_filled = self.array_literal_reads_spreads_when_filled();
         let descriptor = self.data_address(shape.descriptor);
         let mut values = Vec::with_capacity(elements.len());
         for (position, (value, spread)) in elements.iter().zip(spreads).enumerate() {
@@ -188,7 +192,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             if self.terminated {
                 return Ok(None);
             }
-            if *spread && position + 1 < elements.len() {
+            if *spread && !reads_when_filled && position + 1 < elements.len() {
                 value = self.spread_snapshot(descriptor, value)?;
             }
             values.push(value);
