@@ -278,10 +278,7 @@ impl<'c> Naming<'c> {
                     && *at < own
                     && inline_scopes::is_marker(name)
             })
-            .filter_map(|((at, _, _, name, _), _)| {
-                let scope = name.split('\\').nth(1)?.parse::<i32>().ok()?;
-                Some((*at, scope))
-            })
+            .filter_map(|((at, _, _, name, _), _)| Some((*at, inline_scopes::scope_number(name)?)))
             .min()
             .map_or(frames[frame].scope, |(_, scope)| scope)
     }
