@@ -2382,7 +2382,6 @@ compiler/testData/diagnostics/tests/generics/nullability/smartCastsValueArgument
 compiler/testData/diagnostics/tests/generics/nullability/tpBoundsViolation.kt
 compiler/testData/diagnostics/tests/generics/nullability/tpBoundsViolationVariance.kt
 compiler/testData/diagnostics/tests/generics/nullability/tpInBounds.kt
-compiler/testData/diagnostics/tests/generics/nullability/useAsReceiver.kt
 compiler/testData/diagnostics/tests/generics/outerTypeParametersInNestedClasses.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/addAll.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/extensionReceiverTypeMismatch.kt
