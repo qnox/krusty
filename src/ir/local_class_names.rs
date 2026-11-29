@@ -472,8 +472,7 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             }
             return;
         }
-        IrCheckedOperation::IllegalProgressionStep { .. }
-        | IrCheckedOperation::AtomicField { .. }
+        IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
         | IrCheckedOperation::AtomicArrayElement { .. }
@@ -2192,6 +2191,12 @@ mod tests {
                 }),
                 step: 2,
                 last_element: runtime(),
+                failure: crate::ir::IrRuntimeConstruction {
+                    classifier: crate::libraries::RuntimeExceptionKind::IllegalArgument
+                        .classifier(),
+                    constructor: crate::fir::ExternalCallableId::from_raw(2),
+                    parameters: vec![Ty::String],
+                },
             },
             unsigned_compare: Some(runtime()),
             body: 3,
