@@ -111,13 +111,13 @@ impl BodyLowering<'_, '_, '_> {
                 let (Some(receiver), [index]) = (receiver, args) else {
                     return Err("a malformed array read".into());
                 };
-                self.array_get(receiver, *index, ret)
+                self.array_get(receiver, *index, ret, IndexCheck::Checked)
             }
             IrIntrinsic::ArraySet => {
                 let (Some(receiver), [index, value]) = (receiver, args) else {
                     return Err("a malformed array store".into());
                 };
-                self.array_set(receiver, *index, *value)
+                self.array_set(receiver, *index, *value, IndexCheck::Checked)
             }
             IrIntrinsic::ArraySize => {
                 let Some(receiver) = receiver else {
