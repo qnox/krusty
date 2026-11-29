@@ -401,6 +401,7 @@ impl Body<'_> {
         // ([`Quirk::NullCastToNonNullTypeIsClassCast`]).
         let checked = !element.is_nullable()
             && !element.non_null().is_ty_param()
+            && !matches!(element.non_null().kind(), TyKind::Intersection(_))
             && self.null_cast_is_class_cast();
         match carrier(element)? {
             Some(reference @ ValType::Ref { .. }) if checked => {

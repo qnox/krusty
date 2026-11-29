@@ -488,7 +488,12 @@ pub(super) fn class_runtime_interface_descriptors(
     let function_roles = std::iter::once(class)
         .chain(local_interfaces.iter().copied())
         .flat_map(|classifier| ir.classes[classifier as usize].supertypes.iter())
-        .filter_map(|supertype| ir.type_check_role(*supertype));
+        .flat_map(|supertype| {
+            let suspension =
+                super::platform_behavior::continuation_supertype_suspend_arity(ir, *supertype)
+                    .map(TypeCheckRole::SuspendFunctionOfArity);
+            ir.type_check_role(*supertype).into_iter().chain(suspension)
+        });
     for descriptor in function_supertype_descriptors(function_roles) {
         if !descriptors.contains(&descriptor) {
             descriptors.push(descriptor);

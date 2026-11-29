@@ -417,7 +417,11 @@ impl<'a> FileLowering<'a> {
                 }
                 Some(source_arity)
             } else {
-                None
+                super::platform_behavior::continuation_function_suspend_arity(
+                    self.ir,
+                    &body.params[captures.len()..],
+                )
+                .map(usize::from)
             };
             if let IrExpr::Lambda {
                 arity: declared, ..

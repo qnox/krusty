@@ -374,19 +374,21 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // parameter at run time and exactly what kotlinc checks. An unbounded parameter erases to
         // `Any?`, where there is nothing to check.
         let target = ty.non_null();
-        // kotlinc-native's `as` to a suspend function type asks for its `SuspendFunctionN` marker,
-        // as `is` does ([`Quirk::SuspendFunctionCastChecksSuspendInterface`]); the JVM erases the
-        // type to `FunctionN+1` and lets an ordinary function value through.
-        if matches!(
-            self.file.ir.type_check_role(target),
+        // An `as` to an ordinary function type asks for the `FunctionN` interface its arity
+        // names, so a value that is no function is a `ClassCastException`. kotlinc-native's `as` to
+        // a suspend function type asks for its `SuspendFunctionN` marker, as `is` does
+        // ([`Quirk::SuspendFunctionCastChecksSuspendInterface`]); the JVM erases the type to
+        // `FunctionN+1` and lets an ordinary function value through.
+        match self.file.ir.type_check_role(target) {
+            Some(TypeCheckRole::FunctionOfArity(_)) => return self.instance_check_descriptor(ty),
             Some(TypeCheckRole::SuspendFunctionOfArity(_))
-        ) && self
-            .file
-            .ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::SuspendFunctionCastChecksSuspendInterface)
-        {
-            return self.instance_check_descriptor(ty);
+                if self.file.ir.reference.has(
+                    krusty::kotlin_version::Quirk::SuspendFunctionCastChecksSuspendInterface,
+                ) =>
+            {
+                return self.instance_check_descriptor(ty);
+            }
+            _ => {}
         }
         if let Some(class) = target
             .obj_internal()
@@ -459,9 +461,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    /// A safe cast uses the same semantic function membership as `is`. A non-safe `as` to an
-    /// ordinary function type remains a physical cast, which is why it continues through
-    /// `checked_cast_target` below.
+    /// A safe cast uses the same semantic function membership as `is`, for a suspend function
+    /// type too, whatever the cast quirk.
     fn safe_cast_target(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         match self.file.ir.type_check_role(ty.non_null()) {
             Some(TypeCheckRole::FunctionOfArity(_))

@@ -1796,11 +1796,13 @@ impl<'a> Body<'a> {
                         }
                         // kotlinc-wasm casts a generic declaration's result to the call's non-null
                         // substitution, so a `null` an unchecked cast handed back is rejected
-                        // there (`NullCastToNonNullTypeIsClassCast`).
+                        // there (`NullCastToNonNullTypeIsClassCast`). An intersection substitution
+                        // has no single type to cast to, and kotlinc-wasm does not check it.
                         if op == IrTypeOp::ImplicitCoercion
                             && matches!(target, ValType::Ref { .. })
                             && !type_operand.is_nullable()
                             && !type_operand.non_null().is_ty_param()
+            && !matches!(type_operand.non_null().kind(), TyKind::Intersection(_))
                             && self.ir.declaration_result_coercions.contains(&id)
                             && self.null_cast_is_class_cast()
                         {

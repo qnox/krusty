@@ -343,7 +343,9 @@ quirks! {
     /// On Kotlin/Native and Kotlin/Wasm an explicit `as` to a suspend function type asks for the
     /// `SuspendFunctionN` interface, so an ordinary function value fails it with
     /// `ClassCastException`. The JVM erases `suspend () -> R` to `Function1` and lets a
-    /// one-argument function value through. Only those platforms' backends test it.
+    /// one-argument function value through. kotlinc-native also counts a function whose last
+    /// parameter is a `Continuation`, such as a `(Continuation<R>) -> Any?` lambda, as that
+    /// `SuspendFunctionN`. Only those platforms' backends test it.
     SuspendFunctionCastChecksSuspendInterface {
         since: None,
         fixed_in: None,
