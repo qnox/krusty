@@ -28073,7 +28073,7 @@ impl<'a> Checker<'a> {
                 .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
             {
                 Some(Symbol::Member(facets)) => CallableRefCandidates {
-                    property: facets.property_ref.clone(),
+                    property: self.typed_body_local_property_ref(recv, facets.property_ref.clone()),
                     method: facets.method_ref.clone(),
                     overloads: facets.overloads.clone(),
                     inaccessible_extensions: facets.inaccessible_extensions.clone(),
@@ -36485,7 +36485,7 @@ impl<'a> Checker<'a> {
         if let Some(property) = self.checked_body_local_property(receiver, name) {
             return Some((
                 property.owner,
-                property.ty,
+                self.checked_local_property_read_type(receiver, property),
                 property.mutable,
                 property.mutable.then_some(property.visibility),
                 property.stable_declaration,
