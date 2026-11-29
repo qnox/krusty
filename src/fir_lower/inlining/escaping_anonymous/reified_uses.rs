@@ -68,7 +68,7 @@ fn dag_uses_binding(
             continue;
         }
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        if node_uses_binding(ir.expr(expression), bindings)
+        if super::super::escaping_lambda::node_uses_binding(ir.expr(expression), bindings)
             || super::super::escaping_lambda::expression_facts_use_binding(ir, expression, bindings)
         {
             return true;
@@ -82,23 +82,4 @@ fn dag_uses_binding(
         }
     }
     false
-}
-
-fn node_uses_binding(expression: &IrExpr, bindings: &HashMap<String, Ty>) -> bool {
-    let uses = |ty: Ty| ty_subst_keep_unbound(ty, bindings) != ty;
-    match expression {
-        IrExpr::TypeOp { type_operand, .. } => uses(*type_operand),
-        IrExpr::KClassLiteral { classifier, .. } => classifier.is_some_and(uses),
-        IrExpr::Call {
-            callee: call_callee,
-            ..
-        } if let crate::ir::Callee::Intrinsic {
-            operation: crate::ir::IrIntrinsic::TypeOf { ty },
-            ..
-        } = &**call_callee =>
-        {
-            uses(*ty)
-        }
-        _ => false,
-    }
 }

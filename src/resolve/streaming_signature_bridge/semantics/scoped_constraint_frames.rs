@@ -319,7 +319,7 @@ impl ProductionSignatureSemantics<'_> {
             .map(|inputs| {
                 let mut formals = crate::fx_hash::HashSet::default();
                 for input in inputs {
-                    super::super::postponed_calls::collect_type_parameters(*input, &mut formals);
+                    crate::types::collect_type_parameters(*input, &mut formals);
                 }
                 formals
             })
