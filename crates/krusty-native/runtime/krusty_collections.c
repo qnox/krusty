@@ -362,6 +362,13 @@ kt_int kt_list_size(KRef list) {
 
 kt_boolean kt_list_is_empty(KRef list) { return kt_list_size(list) == 0; }
 
+/* An unsigned array is a `Collection` of its element type: its `size` is the length of the signed
+   array that holds its bits. The signed arrays are not collections, so only these four answer. */
+static kt_boolean kt_is_unsigned_array(const KType *type) {
+    return type == &kt_type_ubyte_array || type == &kt_type_ushort_array
+           || type == &kt_type_uint_array || type == &kt_type_ulong_array;
+}
+
 /* Runtime-owned collection storage, or a program's selected virtual Collection.size getter. */
 kt_int kt_collection_size(KRef collection) {
     if (collection->header.type->collection_size != NULL) {
@@ -369,6 +376,9 @@ kt_int kt_collection_size(KRef collection) {
     }
     if (kt_is_runtime_list(collection)) {
         return kt_list_size(collection);
+    }
+    if (kt_is_unsigned_array(collection->header.type)) {
+        return kt_length_of(collection);
     }
     kt_int held = kt_map_collection_size(collection);
     if (held < 0) {
@@ -379,7 +389,7 @@ kt_int kt_collection_size(KRef collection) {
 
 kt_boolean kt_is_runtime_collection(KRef value) {
     return kt_is_runtime_list(value) || kt_is_list_iterator(value) ||
-           kt_map_collection_size(value) >= 0;
+           kt_is_unsigned_array(value->header.type) || kt_map_collection_size(value) >= 0;
 }
 
 kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback) {
