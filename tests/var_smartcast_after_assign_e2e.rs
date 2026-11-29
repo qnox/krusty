@@ -126,15 +126,6 @@ fn function_return_uses_the_assigned_value_after_a_smart_cast() {
 
 #[test]
 fn a_non_null_assertion_replaces_an_assignment_read_fact() {
-    const SRC: &str = "fun size(p: String?, q: String?): Int {\n\
-        \x20 var x = p\n\
-        \x20 if (x != null) {\n\
-        \x20   x = q\n\
-        \x20   x!!\n\
-        \x20   return x.length\n\
-        \x20 }\n\
-        \x20 return 0\n\
-        }\n\
-        fun box(): String = if (size(\"a\", \"abc\") == 3) \"OK\" else \"wrong size\"\n";
+    const SRC: &str = include_str!("box_regressions/nonNullAssertionAfterAssignment.kt");
     common::expect_box_same_as_kotlinc(SRC, "AssertionAfterAssignment");
 }
