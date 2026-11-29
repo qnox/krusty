@@ -286,17 +286,40 @@ static void kt_fail_cast(KRef object, const KType *type) {
    Two values of different types have no order between them, which is what `Comparable<Any>` runs
    into. The JVM raises `ClassCastException` there and so does this; `kt_throw` records it and comes
    back, so the raise is followed by a return. */
+static int kt_is_enum_type(const KType *type) {
+    for (; type != NULL; type = type->super) {
+        if (type == &kt_type_enum) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* `kotlin.Enum.compareTo`: the difference of the ordinals, which is what the base's own body
+   computes. It sits in the interface record of every enum class, by `Comparable.compareTo`'s
+   identity, so a call through `Comparable` reaches it. The other operand is read as an enum, so a
+   value of any other class is the cast failure the JVM raises instead of a read past its object. */
+kt_int kt_enum_compare_to(KRef self, KRef other) {
+    if (other == NULL) {
+        kt_null_receiver();
+        return 0;
+    }
+    if (!kt_is_enum_type(other->header.type)) {
+        kt_fail_cast(other, self->header.type);
+        return 0;
+    }
+    return ((KEnum *)self)->ordinal - ((KEnum *)other)->ordinal;
+}
+
 kt_int kt_compare_any(KRef a, KRef b) {
     if (a == NULL || b == NULL) {
         kt_null_receiver();
         return 0;
     }
     const KType *type = a->header.type;
-    if (kt_is_enum_constant(a)) {
-        if (!kt_is_enum_constant(b)) {
-            kt_fail_cast(b, type);
-            return 0;
-        }
+    /* An enum constant is ordered by its ordinal, whatever body class it was made with: the
+       descriptors of `E.A` and of `E.B { ... }` differ, and both stand under `kotlin.Enum`. */
+    if (kt_is_enum_type(type) && kt_is_enum_type(b->header.type)) {
         return kt_enum_compare_to(a, b);
     }
     if (type != b->header.type) {

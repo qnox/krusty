@@ -287,6 +287,7 @@ KRef kt_ulong_companion(void);
    as its own type, and an `is` against either is answered by the interface list of the box. */
 extern const KType kt_type_number;
 extern const KType kt_type_comparable;
+extern const KType kt_type_enum;
 /* `kotlin.CharSequence`, which a `String` and a `StringBuilder` both point at. */
 extern const KType kt_type_char_sequence;
 /* `kotlin.text.Appendable`, which a `StringBuilder` points at. */
@@ -342,11 +343,6 @@ void kt_index_out_of_bounds(kt_int index, kt_int size);
 /* `Enum.toString()`: the constant's name, read from the storage `kotlin.Enum` contributes. */
 KRef kt_enum_to_string(KRef self);
 
-/* The `kotlin.Enum` marker every enum class descriptor has as its `super`, whether an object is one
-   of an enum's constants (or an entry body of one), and `Enum.compareTo` over two of them. */
-extern const KType kt_type_enum;
-kt_boolean kt_is_enum_constant(KRef object);
-kt_int kt_enum_compare_to(KRef self, KRef other);
 
 /* An exhaustive `when` none of whose branches matched after all: Kotlin's
    `NoWhenBranchMatchedException`, raised and returned from. */
@@ -1405,6 +1401,15 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. A program's own `Comparable` is not among them — a file that declares one declines at
    the call site. Two values of different types raise `ClassCastException`, as the JVM does. */
 kt_int kt_compare_any(KRef a, KRef b);
+/* `kotlin.Enum`'s own storage, which every enum class carries ahead of its own fields. The
+   generator writes both when it builds a constant; the layout is here because the base class is
+   the language's, not any file's. */
+typedef struct KEnum {
+    KObjectHeader header;
+    KRef name;
+    kt_int ordinal;
+} KEnum;
+kt_int kt_enum_compare_to(KRef self, KRef other);
 
 /* The `kotlin.Unit` singleton. */
 KRef kt_unit(void);

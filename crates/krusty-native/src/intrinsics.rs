@@ -2039,6 +2039,16 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
     if let Some(symbol) = any_runtime_symbol(signature) {
         return Some(symbol);
     }
+    // A member of a base the runtime lays out answers from the same table that records it for the
+    // interface it implements.
+    if signature.owner.classifier_matches("kotlin/Enum") {
+        return super::classes::runtime_owned_member(
+            krusty::types::wk::kotlin_enum(),
+            signature.name,
+        )
+        .filter(|(_, carried, _)| carried.len() == signature.params.len() + 1)
+        .map(|(symbol, _, _)| symbol);
+    }
     // `removeSuffix` is a top-level extension of `kotlin.text`, so it arrives as a member of that
     // package's file facade; everything it takes and answers is a reference, which is this path.
     if signature.owner.package_matches("kotlin/text") {

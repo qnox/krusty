@@ -567,6 +567,7 @@ impl FileLowering<'_> {
                 implemented.push((identity, implementation));
             }
             self.record_dependency_property_implementations(owner, &mut implemented)?;
+            self.record_runtime_base_implementations(owner, &mut implemented)?;
             for default in self.ir.inherited_defaults.get(&name).into_iter().flatten() {
                 let krusty::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration) =
                     default.body
@@ -636,6 +637,54 @@ impl FileLowering<'_> {
             }
         }
         Ok(implemented)
+    }
+}
+
+impl FileLowering<'_> {
+    /// Add to `implemented` what the runtime-owned base of `owner` implements the members this
+    /// file selected of a dependency's interfaces with. A base the runtime lays out
+    /// (`kotlin.Enum`) has no descriptor of a file's own to carry an interface table, so the
+    /// member the base's hierarchy proves it overrides (the selected member's frozen builtin
+    /// implementations) stands at the runtime function the base's table names, by the member's
+    /// KLIB identity: every class inheriting the base, an enum constant with a body included,
+    /// answers the dependency's calls through it.
+    fn record_runtime_base_implementations(
+        &mut self,
+        owner: ClassId,
+        implemented: &mut Vec<(Vec<u8>, DependencyImplementation)>,
+    ) -> Result<(), Unsupported> {
+        let base = self.ir.classes[owner as usize].superclass;
+        let mut members = Vec::new();
+        for fact in self.callables.selected_callables() {
+            if !fact.owner_is_interface {
+                continue;
+            }
+            let overrides_in_base = fact.builtin_implementations.iter().any(|implementation| {
+                implementation.declaration.is_some()
+                    && implementation.receiver.obj_internal() == Some(base)
+            });
+            if !overrides_in_base {
+                continue;
+            }
+            let Some(symbol) = crate::classes::runtime_owned_member(base, &fact.name) else {
+                continue;
+            };
+            let Some(identity) = fact.member_slot_identity() else {
+                continue;
+            };
+            members.push((identity, symbol));
+        }
+        for (identity, (symbol, parameters, result)) in members {
+            if implemented.iter().any(|(known, _)| *known == identity) {
+                continue;
+            }
+            let function = self.import(symbol, &parameters, result)?;
+            implemented.push((
+                identity,
+                DependencyImplementation::Function(self.object_function(function)),
+            ));
+        }
+        Ok(())
     }
 }
 

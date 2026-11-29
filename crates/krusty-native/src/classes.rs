@@ -232,6 +232,23 @@ pub(super) fn external_base(superclass: TypeName) -> Option<ExternalBase> {
     })
 }
 
+/// The runtime function a runtime-owned base stands at for its override of the dependency
+/// interface member `name`, with the function's carried signature. `kotlin.Enum` is laid out by
+/// the runtime (its name and ordinal sit at fixed offsets), so what it overrides of
+/// `Comparable` is answered there: its `compareTo` is the difference of the ordinals.
+pub(super) fn runtime_owned_member(
+    base: TypeName,
+    name: &str,
+) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    (base == krusty::types::wk::kotlin_enum() && name == "compareTo").then(|| {
+        (
+            "kt_enum_compare_to",
+            vec![Ty::nullable(Ty::obj("kotlin/Any")); 2],
+            Ty::Int,
+        )
+    })
+}
+
 /// Where a subclass of an external base stores what the base's constructor was given. Only
 /// `Throwable`'s single `message` is realized; a base with more than one is not in the table above.
 pub(super) const EXTERNAL_BASE_FIELD_OFFSET: u32 = THROWABLE_MESSAGE_OFFSET;

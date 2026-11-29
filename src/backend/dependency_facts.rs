@@ -939,6 +939,11 @@ pub struct CheckedBackendCallables {
 }
 
 impl CheckedBackendCallables {
+    /// Every callable fact this file selected, in no particular order.
+    pub fn selected_callables(&self) -> impl Iterator<Item = &BackendCallableFact> + '_ {
+        self.callables.values()
+    }
+
     /// The classifiers declaring the member callables this file selected: the classes whose
     /// layout a call of one of them dispatches through.
     pub fn declaring_classifiers(&self) -> impl Iterator<Item = TypeName> + '_ {
