@@ -23,12 +23,9 @@ pub struct EmittedMethod {
 
 impl ClassWriter {
     /// The writer's only method, as emitted, before the rewrites that run when the class is
-    /// written. `None` unless the writer declares exactly one method and it has a body whose
-    /// debug tables and source map read back.
-    fn sole_emitted_method(&self) -> Option<EmittedMethod> {
-        let [method] = self.methods.as_slice() else {
-            return None;
-        };
+    /// written. `None` unless the method has a body whose debug tables and source map read back.
+    fn emitted_method(&self, index: usize) -> Option<EmittedMethod> {
+        let method = self.methods.get(index)?;
         let code = method.code.clone()?;
         let code_length = u16::try_from(code.len()).ok()?;
         let source_cp = self.reader_pool();
@@ -98,14 +95,27 @@ impl ClassWriter {
             .collect()
     }
 
-    /// [`Self::sole_emitted_method`] with the slots no access and no variable names closed, as
+    /// [`Self::emitted_method`] with the slots no access and no variable names closed, as
     /// kotlinc's node has them: its codegen never enters a local nothing stores, where krusty's
     /// emission reserves one (a diverging `try`'s result) that only the class writer's last pass
     /// closes. The inliner hands slots out in the order the body names them, so a gap would place
-    /// the body's later locals differently.
-    pub fn sole_emitted_method_for_inlining(&mut self) -> Option<EmittedMethod> {
-        let emitted = self.sole_emitted_method()?;
-        let access = self.methods.first()?.access;
+    /// the body's later locals differently. With `for_inline`, the writer holds the machine of a
+    /// suspend inline function and the copy kept for inlining it (`$$forInline`): that copy is
+    /// the method.
+    pub fn emitted_method_for_inlining(&mut self, for_inline: bool) -> Option<EmittedMethod> {
+        let index = if for_inline {
+            self.methods.iter().position(|method| {
+                self.cp
+                    .utf8_at(method.name)
+                    .is_some_and(|name| name.ends_with("$$forInline"))
+            })?
+        } else if self.methods.len() == 1 {
+            0
+        } else {
+            return None;
+        };
+        let emitted = self.emitted_method(index)?;
+        let access = self.methods.get(index)?.access;
         let mut node =
             MethodNode::read(access, &emitted.name, &emitted.descriptor, &emitted.body).ok()?;
         let receiver = u16::from(access & 0x0008 == 0);

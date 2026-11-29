@@ -113,9 +113,6 @@ impl BodyLowering<'_> {
         let Some(header) = self.index.declaration_header(declaration) else {
             return Some(ExpansionReason::NoTemplate);
         };
-        if header.flags.has(DeclarationFlags::SUSPEND) {
-            return Some(ExpansionReason::SuspendCallee);
-        }
         let Some(function) = function else {
             return Some(ExpansionReason::NoTemplate);
         };

@@ -331,7 +331,10 @@ fn inline_parameter_arguments(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
     let IrExpr::Call { args, .. } = &ir.exprs[call as usize] else {
         return Vec::new();
     };
-    let suspending_callee = ir.suspend_calls.contains_key(&call);
+    let suspending_callee = ir.suspend_calls.contains_key(&call)
+        || ir
+            .compiled_inline_call(call)
+            .is_some_and(|callee| ir.suspend_funs.contains(&callee));
     args.iter()
         .enumerate()
         .filter(|&(parameter, _)| is_inline_parameter(ir, call, parameter) == Some(true))
@@ -476,10 +479,14 @@ impl HostedSearch<'_> {
 /// inlined from its compiled body ([`IrFile::compiled_inline_call`]) is one too: kotlinc's
 /// `IrSourceCompilerForInline` hands the method inliner that body, and the transformer then runs
 /// over the caller's inlined bytecode, so the machine takes the lambda's suspensions as the
-/// caller's own. A suspend callee is not inlined from its compiled body.
+/// caller's own. A suspend callee is inlined from its `$$forInline` copy.
 fn places_literal_lambdas(ir: &IrFile, call: ExprId, suspend_set: &HashSet<u32>) -> bool {
-    if ir.compiled_inline_call(call).is_some() {
-        return !is_suspension_point(ir, call, suspend_set);
+    if let Some(callee) = ir.compiled_inline_call(call) {
+        // A suspend callee is spliced from its `$$forInline` copy, as a classpath one is; one that
+        // keeps its marked body in its only method has no copy and no machine of its own, so it
+        // is not placed in this frame.
+        return !is_suspension_point(ir, call, suspend_set)
+            || !crate::suspend_inline_functions::keeps_marked_body(ir, callee);
     }
     let reified = ir.reified_call_subst.contains_key(&call);
     if is_suspension_point(ir, call, suspend_set) {

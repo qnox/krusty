@@ -268,7 +268,9 @@ fn compile_callee(
         &mut cw,
     );
     let method = cw
-        .sole_emitted_method_for_inlining()
+        .emitted_method_for_inlining(crate::suspend_inline_functions::is_suspend_inline(
+            ir, function,
+        ))
         .ok_or("a compiled inline callee's body does not read back as one method")?;
     Ok(CompiledInlineCallee {
         owner,

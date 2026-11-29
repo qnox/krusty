@@ -143,7 +143,7 @@ fn own_field_read(ir: &IrFile, expression: ExprId, class: u32, fields: &HashSet<
     )
 }
 
-fn is_suspend_inline(ir: &IrFile, fid: u32) -> bool {
+pub(crate) fn is_suspend_inline(ir: &IrFile, fid: u32) -> bool {
     ir.inline_fns.contains(&fid) && ir.suspend_funs.contains(&fid)
 }
 
