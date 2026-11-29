@@ -548,9 +548,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
         None
     }
 
-    /// Whether classifier-qualified callable lookup may continue through this classifier's semantic
-    /// supertype chain. Foreign-language providers use this for declarations whose source language
-    /// permits inherited static members; ordinary Kotlin classifiers keep the default closed scope.
+    /// Whether this classifier's classifier callables are inherited by its subtypes, so that
+    /// classifier-qualified and lexical lookup continue through its semantic supertype chain.
+    /// Foreign-language providers use this for declarations whose source language permits
+    /// inherited static members (a Java class, not a Java interface); ordinary Kotlin classifiers
+    /// keep the default closed scope.
     fn inherits_classifier_callables(&self, _internal: TypeName) -> bool {
         false
     }

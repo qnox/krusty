@@ -1722,7 +1722,7 @@ impl BodyFirChecker<'_> {
         )?;
         let selected_intrinsic = super::compiler_intrinsics::selected_top_level(
             selected.callable.compiler_intrinsic,
-            self.file.assertions,
+            self.file.language.assertions,
             selected.callable.name.as_str(),
         )
         .or(reified_enum_operation);
