@@ -361,6 +361,7 @@ mod qualifier_tree_type_arguments;
 mod qualifiers;
 pub(crate) mod receiver_capture_identity;
 use receiver_capture_identity::{LambdaReceiverSlot, ReceiverDeclarationRole, ReceiverLabel};
+mod receiver_capture;
 mod receiver_flow;
 use receiver_flow::CompletedFlow;
 use receiver_flow::ReceiverNarrowing;
@@ -8422,6 +8423,7 @@ impl<'a> Checker<'a> {
                 }
                 let receiver_diag_mark = self.diags.diags.len();
                 let mut rt = self.expr(scope, receiver);
+                rt = self.capture_receiver(receiver, rt);
                 if let Some(view) = self.receiver_intersection_view(scope, receiver) {
                     rt = view;
                 }
@@ -13561,10 +13563,11 @@ impl<'a> Checker<'a> {
                                 *declared,
                             )
                     })
-                    .unwrap_or(it),
-                _ => it,
+                    .unwrap_or(it.approximate_captures()),
+                _ => it.approximate_captures(),
             },
-            None => it,
+            // A stored type cannot name a capture made while checking the initializer.
+            None => it.approximate_captures(),
         };
         if declared.is_none() {
             self.narrow_enhanced_value(bind, init);
@@ -23486,6 +23489,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         implicit_receiver_identities: HashMap::default(),
         constructor_receiver_frames: Vec::new(),
         read_flow_roots: HashMap::default(),
+        receiver_captures: receiver_capture::ReceiverCaptures::default(),
         local_properties: Default::default(),
         local_initialization: Default::default(),
         read_callable_reference_types: HashMap::default(),
@@ -24457,6 +24461,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     };
     let Checker {
         selected_external_members: _,
+        receiver_captures: _,
         expr_types,
         callable_reference_types,
         reflective_callable_references,
@@ -24779,7 +24784,10 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     };
     let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
     TypeInfo {
-        expr_types,
+        expr_types: expr_types
+            .into_iter()
+            .map(Ty::approximate_captures)
+            .collect(),
         callable_reference_types,
         reflective_callable_references,
         exhaustive_whens,
@@ -25643,6 +25651,8 @@ struct Checker<'a> {
     constructor_receiver_frames: Vec<constructor_receiver_frames::ConstructorReceiverFrame>,
     /// The flow root each checked lexical-value or `this` read resolved to.
     read_flow_roots: HashMap<ExprId, scope::PathRoot>,
+    /// The captures made for member-access receivers; see [`receiver_capture`].
+    receiver_captures: receiver_capture::ReceiverCaptures,
     local_properties: local_properties::LocalProperties,
     local_initialization: local_initialization::InitializationRecords,
     /// The exact function shape of a callable reference a checked name read is bound to.
@@ -28480,6 +28490,9 @@ impl<'a> Checker<'a> {
     fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
         let mut receivers = self.declared_implicit_receivers(scope);
         self.narrow_current_implicit_receiver(scope, &mut receivers);
+        for receiver in &mut receivers {
+            receiver.ty = self.capture_implicit_receiver(receiver.identity, receiver.ty);
+        }
         receivers
     }
 
@@ -38728,6 +38741,18 @@ impl<'a> Checker<'a> {
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
         });
+        // A call completes before its consumer reads it: kotlinc approximates a captured type its
+        // result mentions, so a capture never leaves the call that introduced it. A property read
+        // keeps the capture, which is how two members of one receiver share it.
+        let t = if matches!(
+            self.file.expr(e),
+            Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
+        ) && t.mentions_capture()
+        {
+            self.set(e, t.approximate_captures())
+        } else {
+            t
+        };
         expression_finalization::finalize(self, scope, e, t);
         self.finish_return_value_check(e, t);
         self.active_lexical_policies.truncate(policy_depth);
@@ -41546,6 +41571,7 @@ impl<'a> Checker<'a> {
         let safe_search = ScopeLevelSearch::in_tower(CallResultConstraint::safe_lifted(expected));
         let t = {
             let rt = self.expr(scope, receiver);
+            let rt = self.capture_receiver(receiver, rt);
             if rt == Ty::Error {
                 return Ty::Error;
             }
@@ -43397,6 +43423,7 @@ impl<'a> Checker<'a> {
             }
             let diag_mark = self.diags.diags.len();
             let mut rt = self.expr(scope, receiver);
+            rt = self.capture_receiver(receiver, rt);
             if rt == Ty::Error {
                 if let Some(ty) = self.bind_error_receiver_property(&name) {
                     return self.set(e, ty);

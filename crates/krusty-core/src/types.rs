@@ -76,7 +76,8 @@ pub use primitive_arrays::{prim_array_element, prim_array_name, primitive_array_
 use std::fmt;
 use std::sync::OnceLock;
 pub use thin_handles::{IntersectionParts, TyList, TyParamName};
-pub use ty_kind::TyKind;
+mod capture;
+pub use ty_kind::{CaptureBounds, CaptureId, TyKind};
 mod type_name_list;
 pub use type_name_list::TypeNameList;
 pub use type_parameter_identity::declaration_type_parameter;
@@ -324,6 +325,7 @@ impl Ty {
             | TyKind::Var(_, b)
             | TyKind::PlatformNullable(b)
             | TyKind::MutabilityFlexible(b) => b.type_args(),
+            TyKind::Captured(_, bounds) => bounds.upper.type_args(),
             _ => &[],
         }
     }
@@ -448,6 +450,31 @@ impl Ty {
 
     pub fn star_projection(upper_bound: Ty) -> Ty {
         Ty::intern(TyKind::StarProjection(upper_bound))
+    }
+
+    /// The capture of the projected type argument `projection` (`*`, `out X` or `in X`) of a
+    /// classifier whose formal is declared with `formal_bound`: kotlinc's captured type. The capture
+    /// is a subtype of the bound its projection reads (`*` and `out X` keep the readable bound they
+    /// carry; `in X` reads the formal's declared bound) and a supertype of `X` for `in X`.
+    pub fn captured(id: CaptureId, projection: Ty, formal_bound: Ty) -> Ty {
+        let (upper, lower) = match projection.kind() {
+            TyKind::StarProjection(upper) | TyKind::OutProjection(upper) => (upper, Ty::Nothing),
+            TyKind::InProjection(lower) => (formal_bound, lower),
+            _ => return projection,
+        };
+        Ty::intern(TyKind::Captured(
+            id,
+            CaptureBounds {
+                projection,
+                upper,
+                lower,
+            },
+        ))
+    }
+
+    /// Whether this is a captured type.
+    pub fn is_captured(self) -> bool {
+        matches!(self.kind(), TyKind::Captured(..))
     }
 
     /// One argument of a Java raw type occurrence; see [`TyKind::RawProjection`].
@@ -578,6 +605,7 @@ impl Ty {
                 TyKind::TyParam(name, bound) | TyKind::Var(name, bound) if seen.insert(name) => {
                     current = bound
                 }
+                TyKind::Captured(_, bounds) => current = bounds.upper,
                 _ => return false,
             }
         }
@@ -700,6 +728,7 @@ impl Ty {
             | TyKind::PlatformNullable(inner)
             | TyKind::MutabilityFlexible(inner) => inner.kotlin_class_internal(),
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => bound.kotlin_class_internal(),
+            TyKind::Captured(_, bounds) => bounds.upper.kotlin_class_internal(),
             _ => None,
         }
     }
@@ -756,6 +785,7 @@ impl Ty {
             TyKind::DefinitelyNotNull(inner)
             | TyKind::TyParam(_, inner)
             | TyKind::Var(_, inner) => inner.erased_recv(),
+            TyKind::Captured(_, bounds) => bounds.upper.erased_recv(),
             // `Array<T>` keeps its array-ness but erases the ELEMENT's own generics (`Array<List<Int>>` →
             // `Array<List>`) — an array receiver keys per element class. Use the identity-form
             // object constructor (NOT `Ty::array`, which collapses a bare-primitive element to an
@@ -787,6 +817,7 @@ impl Ty {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
                 Ty::ty_param("\u{0}", bound.extension_recv_key())
             }
+            TyKind::Captured(_, bounds) => bounds.upper.extension_recv_key(),
             TyKind::Obj(n, args) if n == wk::array() => {
                 let element = args
                     .first()
@@ -1375,6 +1406,9 @@ impl Ty {
                 .map(|part| render(*part))
                 .collect::<Vec<_>>()
                 .join(" & "),
+            TyKind::Captured(id, bounds) => {
+                format!("CapturedType({})#{}", render(bounds.projection), id.0)
+            }
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.
             TyKind::TyParam(n, _) | TyKind::Var(n, _) => type_parameter(n.as_str()),
@@ -1448,6 +1482,9 @@ impl Ty {
                 .map(|part| part.name())
                 .collect::<Vec<_>>()
                 .join(" & "),
+            TyKind::Captured(id, bounds) => {
+                format!("CapturedType({})#{}", bounds.projection.name(), id.0)
+            }
         }
     }
 
@@ -1473,6 +1510,7 @@ impl Ty {
             | TyKind::Var(_, b)
             | TyKind::PlatformNullable(b)
             | TyKind::MutabilityFlexible(b) => b.obj_internal(),
+            TyKind::Captured(_, bounds) => bounds.upper.obj_internal(),
             _ => None,
         }
     }
@@ -1484,6 +1522,7 @@ impl Ty {
             _ if self.scalar_value_repr().is_some() => false,
             TyKind::DefinitelyNotNull(_) | TyKind::Intersection(_) => true,
             TyKind::TyParam(_, b) | TyKind::Var(_, b) => b.is_reference(),
+            TyKind::Captured(_, bounds) => bounds.upper.is_reference(),
             // A flexible Java `T!` can be consumed as its non-null lower bound, but until that
             // commitment it also admits null and is represented by a reference — including a method
             // type variable specialized to a source primitive (`Boolean!`).
@@ -1545,6 +1584,7 @@ impl Ty {
     pub fn range_operand_bound(self) -> Ty {
         match self.kind() {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => bound.range_operand_bound(),
+            TyKind::Captured(_, bounds) => bounds.upper.range_operand_bound(),
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => {
                 inner.range_operand_bound()
             }
@@ -1704,6 +1744,7 @@ impl Ty {
             TyKind::UINT => Ty::Int,
             TyKind::ULONG => Ty::Long,
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => return bound.scalar_value_repr(),
+            TyKind::Captured(_, bounds) => return bounds.upper.scalar_value_repr(),
             _ => return None,
         })
     }

@@ -204,6 +204,7 @@ fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
                 .map(|part| ty(*part, names))
                 .collect::<Vec<_>>(),
         ),
+        TyKind::Captured(..) => value,
         TyKind::Unit
         | TyKind::Null
         | TyKind::Nothing

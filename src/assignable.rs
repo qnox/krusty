@@ -322,7 +322,7 @@ pub fn is_subtype(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
 pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
     match ty.kind() {
         TyKind::Null | TyKind::Nullable(_) => true,
-        TyKind::TyParam(..) | TyKind::Var(..) => {
+        TyKind::TyParam(..) | TyKind::Var(..) | TyKind::Captured(..) => {
             let any = Ty::obj_name(crate::types::wk::any());
             !is_subtype(&TyCtx::new(), oracle, ty, any)
         }
@@ -461,6 +461,10 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         if let TyKind::TyParam(name, bound) | TyKind::Var(name, bound) = sub.kind() {
             return variable_bound_assignable(cx, oracle, sub, name.as_str(), bound, sup);
         }
+        // A capture has the nullability of its upper bound, and is a subtype of its own `?`.
+        if let TyKind::Captured(_, bounds) = sub.kind() {
+            return sub == inner || assignable_inner(cx, oracle, bounds.upper, sup);
+        }
         return is_assignable(cx, oracle, sub.non_null(), inner);
     }
     if matches!(sub.kind(), TyKind::Nullable(_)) {
@@ -499,6 +503,15 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     }
     if let TyKind::TyParam(name, bound) | TyKind::Var(name, bound) = sub.kind() {
         return variable_bound_assignable(cx, oracle, sub, name.as_str(), bound, sup);
+    }
+
+    // A capture is a subtype of its upper bound and a supertype of its lower bound, and of
+    // nothing else: two captures of one projection made apart are unrelated types.
+    if let TyKind::Captured(_, bounds) = sup.kind() {
+        return bounds.lower != Ty::Nothing && assignable_inner(cx, oracle, sub, bounds.lower);
+    }
+    if let TyKind::Captured(_, bounds) = sub.kind() {
+        return assignable_inner(cx, oracle, bounds.upper, sup);
     }
 
     // Everything (a boxed primitive included) is assignable to `Any`/`Object`.
@@ -1333,6 +1346,32 @@ mod tests {
             Ty::Null,
             Ty::nullable(derived)
         ));
+    }
+
+    #[test]
+    fn a_capture_is_bounded_by_its_projection_and_equal_only_to_itself() {
+        use crate::types::CaptureId;
+        let any = s("kotlin/Any");
+        let nullable_any = Ty::nullable(any);
+        let star = Ty::star_projection(nullable_any);
+        let first = Ty::captured(CaptureId(1), star, nullable_any);
+        let second = Ty::captured(CaptureId(2), star, nullable_any);
+        let ok = |sub, sup| is_assignable(&TyCtx::new(), &Fake, sub, sup);
+        assert!(ok(first, first));
+        assert!(!ok(first, second), "two captures of one star are unrelated");
+        assert!(ok(first, nullable_any));
+        assert!(!ok(first, any), "the upper bound admits null");
+        assert!(ok(first, Ty::nullable(first)));
+        assert!(
+            !ok(Ty::String, first),
+            "a star capture has no lower bound a value could meet"
+        );
+        assert!(ok(Ty::Nothing, first));
+
+        let written = Ty::captured(CaptureId(3), Ty::in_projection(Ty::String), nullable_any);
+        assert!(ok(Ty::String, written), "`in String` admits a String");
+        assert!(!ok(Ty::Int, written));
+        assert!(ok(written, nullable_any));
     }
 
     #[test]
