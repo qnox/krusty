@@ -917,7 +917,6 @@ enum/enumEntryReferenceFromInnerClassConstructor1.kt
 enum/enumEntryReferenceFromInnerClassConstructor2.kt
 enum/enumEntryReferenceFromInnerClassConstructor3.kt
 enum/enumInheritedFromTrait.kt
-enum/enumWithLambdaParameter.kt
 enum/getEnumEntityByOrdinal.kt
 enum/innerClassInEnumEntryClass.kt
 enum/innerClassMethodInEnumEntryClass.kt
@@ -927,7 +926,6 @@ enum/kt18731_2.kt
 enum/kt20651.kt
 enum/kt20651_inlineLambda.kt
 enum/kt20651b.kt
-enum/kt2350.kt
 enum/kt44744.kt
 enum/kt44744_innerClass.kt
 enum/kt46605.kt
@@ -2013,7 +2011,6 @@ regressions/delegatedBuiltinInterfaceMembers.kt
 regressions/dependencyMemberExtensionPropertyCarrier.kt
 regressions/dependentDefaultForwarderBound.kt
 regressions/emptyArrayOfConstructorDelegation.kt
-regressions/enumConstantsAcrossFiles.kt
 regressions/enumEntryPropertyCustomSetter.kt
 regressions/enumEntryPropertyReceiverWrites.kt
 regressions/enumEntryReceiverFunctionProperty.kt
