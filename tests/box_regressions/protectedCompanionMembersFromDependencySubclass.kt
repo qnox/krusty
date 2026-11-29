@@ -1,12 +1,14 @@
+// TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: `@JvmStatic` exists only on the JVM (kotlinc rejects it outside common sources
+// on Native and Wasm), where kotlinc calls a protected `@JvmStatic` companion member through the
+// outer class's static proxy.
 // A subclass in another module and package uses its compiled superclass companion's protected
-// members unqualified. On the JVM a protected `@JvmStatic` function, getter or setter is reached
+// members unqualified. A protected `@JvmStatic` function, getter or setter is reached
 // through the outer class's static proxy, since the companion's own method is not accessible from
-// that package. Only the JVM imports `kotlin.jvm` by default.
+// that package.
 // MODULE: lib
 // FILE: base.kt
 package base
-
-import kotlin.jvm.JvmStatic
 
 open class Base {
     companion object {

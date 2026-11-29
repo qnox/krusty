@@ -1,14 +1,15 @@
+// TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: `@JvmStatic` exists only on the JVM (kotlinc rejects it outside common sources
+// on Native and Wasm), where kotlinc calls a protected `@JvmStatic` companion member through the
+// outer class's static proxy.
 // A protected `@JvmStatic` companion function is called with an omitted argument and through a
 // receiver that runs code, from its outer class, from a subclass in the same module, and from a
-// subclass in another module and package. On the JVM a call that omits an argument goes through
+// subclass in another module and package. A call that omits an argument goes through
 // the companion's own `$default` stub, while the other calls go through the outer class's static
-// proxy; the receiver that runs code is evaluated on every path. Only the JVM imports
-// `kotlin.jvm` by default.
+// proxy; the receiver that runs code is evaluated on every path.
 // MODULE: lib
 // FILE: base.kt
 package base
-
-import kotlin.jvm.JvmStatic
 
 var log = ""
 
