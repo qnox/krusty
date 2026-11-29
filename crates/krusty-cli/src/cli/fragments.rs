@@ -43,6 +43,17 @@ pub(super) struct FragmentCheck {
     pub(super) sources: Vec<FragmentSource>,
     /// The libraries kotlinc loads for the common fragments, in its loading order.
     pub(super) libraries: Vec<FragmentLibrary>,
+    /// The common fragments that list sources, each analyzed in its own session when kotlinc
+    /// compiles one session per fragment.
+    pub(super) common_sessions: Vec<CommonSession>,
+}
+
+/// A common fragment kotlinc analyzes in its own session.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct CommonSession {
+    pub(super) fragment: String,
+    /// The fragment and every fragment it refines: the session loads their libraries.
+    pub(super) scope: Vec<String>,
 }
 
 /// A library a common fragment is compiled against.
@@ -218,7 +229,23 @@ pub(super) fn check(arguments: &FragmentArguments, free: &[String]) -> FragmentC
         })
         .collect();
     // One session per fragment, each loading its own libraries, needs both flags.
-    let libraries = if arguments.separate_compilation && arguments.multi_platform {
+    let separate_sessions = arguments.separate_compilation && arguments.multi_platform;
+    let common_sessions = if separate_sessions {
+        common
+            .iter()
+            .filter(|fragment| listed.iter().any(|(_, owner)| owner == *fragment))
+            .map(|fragment| CommonSession {
+                fragment: fragment.to_string(),
+                scope: std::iter::once(*fragment)
+                    .chain(refined_closure(&refines, fragment))
+                    .map(ToString::to_string)
+                    .collect(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let libraries = if separate_sessions {
         common
             .iter()
             .flat_map(|fragment| {
@@ -250,6 +277,7 @@ pub(super) fn check(arguments: &FragmentArguments, free: &[String]) -> FragmentC
     FragmentCheck {
         sources,
         libraries,
+        common_sessions,
         ..FragmentCheck::default()
     }
 }

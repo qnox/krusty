@@ -809,17 +809,62 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Whether the reference release analyzes a common fragment without a standard library when no
+/// fragment dependency is the standard library's common KLIB.
+fn common_session_lacks_the_standard_library() -> bool {
+    krusty::kotlin_version::ReferenceProfile::of_release(
+        krusty::kotlin_version::environment_release(),
+    )
+    .has(krusty::kotlin_version::Quirk::FragmentSessionLacksJvmStandardLibrary)
+}
+
+/// Before 2.5 kotlinc's session for common fragment `common` has no standard library: `Int` and
+/// the ignored dependency are unresolved references there, given as `(file, line, column,
+/// reference)`. krusty refuses that session rather than reproduce it.
+fn expect_common_session_without_the_standard_library(
+    compiled: &Compiled,
+    unresolved: &[(&str, usize, usize, &str)],
+) {
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, output.len()), (1, 0), "kotlinc: {stderr}");
+    assert_eq!(
+        common::compiler_errors(stderr),
+        unresolved
+            .iter()
+            .map(|&(file, line, column, reference)| common::CompilerError {
+                file: file.to_string(),
+                line,
+                column,
+                message: format!("unresolved reference '{reference}'."),
+            })
+            .collect::<Vec<_>>(),
+        "kotlinc: {stderr}"
+    );
+    // Each error is its line, the source line, and the caret line; kotlinc says nothing else.
+    assert_eq!(
+        stderr.lines().count(),
+        unresolved.len() * 3,
+        "kotlinc: {stderr}"
+    );
+    assert_eq!(
+        compiled.krusty,
+        (
+            2,
+            format!(
+                "krusty: error: kotlinc {} analyzes common fragment `common` without a standard \
+                 library unless a fragment dependency is its common KLIB; krusty does not \
+                 reproduce that session\n",
+                krusty::kotlin_version::environment_release()
+            ),
+            Vec::new()
+        )
+    );
+}
+
 /// A class directory a fragment names with `-Xfragment-dependency` is that fragment's JVM
 /// classpath from Kotlin 2.5 and ignored before it; krusty reproduces whichever the release does.
 #[test]
 fn a_fragment_dependency_on_the_common_fragment_compiles_as_kotlinc_does() {
-    // Before 2.5 kotlinc ignores the path, and its common session then has no standard library
-    // either; the corpus `hmpp` cases pin that behaviour.
-    if krusty::kotlin_version::Quirks::of_release(krusty::kotlin_version::environment_release())
-        .has(krusty::kotlin_version::Quirk::FragmentSessionIgnoresNonKlibDependency)
-    {
-        return;
-    }
     let library = dependency_library();
     let compiled = compile_sources(
         "package p\nfun fromCommon(): Int = dep.shared()\n",
@@ -831,6 +876,18 @@ fn a_fragment_dependency_on_the_common_fragment_compiles_as_kotlinc_does() {
             arguments
         },
     );
+    if common_session_lacks_the_standard_library() {
+        expect_common_session_without_the_standard_library(
+            &compiled,
+            &[
+                ("First.kt", 2, 19, "Int"),
+                ("First.kt", 2, 25, "dep"),
+                ("Second.kt", 2, 22, "dep"),
+            ],
+        );
+        return;
+    }
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
@@ -849,8 +906,14 @@ fn a_friend_dependency_shows_internal_declarations_as_kotlinc_does() {
                 arguments
             },
         );
-        assert_eq!(compiled.krusty.0, compiled.kotlinc.0, "{flag}");
-        assert_eq!(compiled.krusty.2, compiled.kotlinc.2, "{flag}");
+        if common_session_lacks_the_standard_library() {
+            expect_common_session_without_the_standard_library(
+                &compiled,
+                &[("First.kt", 2, 19, "Int"), ("First.kt", 2, 25, "dep")],
+            );
+        } else {
+            assert_eq!(compiled.krusty, compiled.kotlinc, "{flag}");
+        }
     }
 }
 
@@ -875,7 +938,17 @@ fn a_dependency_hidden_from_a_source_fragment_is_rejected_by_both_compilers() {
             ]
         },
     );
+    if common_session_lacks_the_standard_library() {
+        expect_common_session_without_the_standard_library(
+            &compiled,
+            &[
+                ("First.kt", 2, 19, "Int"),
+                ("First.kt", 2, 25, "dep"),
+                ("Second.kt", 2, 22, "dep"),
+            ],
+        );
+        return;
+    }
     assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
-    assert_eq!(compiled.krusty.0, 1, "krusty: {}", compiled.krusty.1);
-    assert!(compiled.kotlinc.2.is_empty() && compiled.krusty.2.is_empty());
+    assert_eq!(compiled.krusty, compiled.kotlinc);
 }

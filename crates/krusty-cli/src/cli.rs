@@ -477,7 +477,11 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     }
     opts.configuration_errors
         .extend(fragments.configuration_errors);
-    let libraries = fragment_libraries::load(&fragments.libraries, reference_version);
+    let libraries = fragment_libraries::load(
+        &fragments.libraries,
+        &fragments.common_sessions,
+        reference_version,
+    );
     for library in libraries.classpath {
         if !opts.classpath.contains(&library) {
             opts.classpath.push(library.clone());

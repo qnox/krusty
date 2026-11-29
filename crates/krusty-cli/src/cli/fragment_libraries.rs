@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use krusty::jvm::fragment_library::{classify_fragment_library, FragmentLibraryKind};
-use krusty::kotlin_version::{KotlinVersion, Quirk, Quirks};
+use krusty::kotlin_version::{KotlinVersion, Quirk, ReferenceProfile};
 
-use super::fragments::FragmentLibrary;
+use super::fragments::{CommonSession, FragmentLibrary};
 
 /// The `unique_name` of the standard library's common KLIB, whose declarations the JVM standard
 /// library on the classpath already provides.
@@ -30,24 +30,38 @@ pub(super) struct FragmentLibraries {
     pub(super) refusals: Vec<String>,
 }
 
-/// Load `libraries` as kotlinc's fragment sessions do. `release` is the Kotlin release being
-/// reproduced: before 2.5 a fragment's session ignored what it could not load as a KLIB.
-pub(super) fn load(libraries: &[FragmentLibrary], release: KotlinVersion) -> FragmentLibraries {
+/// Load `libraries` as kotlinc's fragment sessions do, for the common fragments analyzed in
+/// `sessions`. `release` is the Kotlin release being reproduced: before 2.5 a fragment's session
+/// silently ignored what it could not load as a KLIB, and had no standard library unless one of
+/// its libraries was the standard library's common KLIB.
+pub(super) fn load(
+    libraries: &[FragmentLibrary],
+    sessions: &[CommonSession],
+    release: KotlinVersion,
+) -> FragmentLibraries {
     let mut loaded = FragmentLibraries::default();
-    let classpath_dependencies =
-        !Quirks::of_release(release).has(Quirk::FragmentSessionIgnoresNonKlibDependency);
+    let quirks = ReferenceProfile::of_release(release);
+    let classpath_dependencies = !quirks.has(Quirk::FragmentSessionIgnoresNonKlibDependency);
+    let mut standard_library_fragments: Vec<&str> = Vec::new();
     for library in libraries {
         let path = Path::new(&library.path);
         match classify_fragment_library(path) {
-            FragmentLibraryKind::Missing => loaded
-                .notes
-                .push(format!("KLIB loader: Library not found: {}", library.path)),
+            FragmentLibraryKind::Missing => {
+                if classpath_dependencies {
+                    loaded
+                        .notes
+                        .push(format!("KLIB loader: Library not found: {}", library.path));
+                }
+            }
             FragmentLibraryKind::NotKlib => {
+                if !classpath_dependencies {
+                    continue;
+                }
                 loaded.notes.push(format!(
                     "KLIB loader: Not a Kotlin library, or a library with invalid format: {}",
                     library.path
                 ));
-                if classpath_dependencies && !library.hidden_from.is_empty() {
+                if !library.hidden_from.is_empty() {
                     loaded.refusals.push(format!(
                         "krusty folds the fragments into one compilation, so it cannot keep the \
                          JVM classpath entry {} of fragment `{}` out of fragment(s) {} that do \
@@ -56,7 +70,7 @@ pub(super) fn load(libraries: &[FragmentLibrary], release: KotlinVersion) -> Fra
                         library.fragment,
                         library.hidden_from.join(", ")
                     ));
-                } else if classpath_dependencies {
+                } else {
                     if !loaded.classpath.iter().any(|seen| seen == path) {
                         loaded.classpath.push(path.to_path_buf());
                     }
@@ -66,13 +80,31 @@ pub(super) fn load(libraries: &[FragmentLibrary], release: KotlinVersion) -> Fra
                 }
             }
             FragmentLibraryKind::Klib { unique_name } => {
-                if unique_name.as_deref() != Some(COMMON_STDLIB) {
+                if unique_name.as_deref() == Some(COMMON_STDLIB) {
+                    standard_library_fragments.push(&library.fragment);
+                } else {
                     loaded.refusals.push(format!(
                         "krusty does not read the declarations of the KLIB {} that fragment `{}` \
                          depends on; only the standard library's common KLIB is supported",
                         library.path, library.fragment
                     ));
                 }
+            }
+        }
+    }
+    if quirks.has(Quirk::FragmentSessionLacksJvmStandardLibrary) {
+        for session in sessions {
+            let has_standard_library = session
+                .scope
+                .iter()
+                .any(|fragment| standard_library_fragments.contains(&fragment.as_str()));
+            if !has_standard_library {
+                loaded.refusals.push(format!(
+                    "kotlinc {release} analyzes common fragment `{}` without a standard library \
+                     unless a fragment dependency is its common KLIB; krusty does not reproduce \
+                     that session",
+                    session.fragment
+                ));
             }
         }
     }
@@ -118,10 +150,8 @@ mod tests {
     #[test]
     fn a_missing_library_is_reported_and_otherwise_ignored() {
         let missing = scratch("missing").join("nowhere/");
-        let loaded = load(
-            &[dependency("common", &missing, false)],
-            KotlinVersion::newest(),
-        );
+        let libraries = [dependency("common", &missing, false)];
+        let loaded = load(&libraries, &[], KotlinVersion::V2_5_0);
         assert_eq!(
             loaded,
             FragmentLibraries {
@@ -131,6 +161,11 @@ mod tests {
                 )],
                 ..FragmentLibraries::default()
             }
+        );
+        // kotlinc 2.4 said nothing about it.
+        assert_eq!(
+            load(&libraries, &[], KotlinVersion::V2_4_21),
+            FragmentLibraries::default()
         );
     }
 
@@ -155,7 +190,7 @@ mod tests {
         let notes = vec![invalid(&directory), invalid(&jar), invalid(&friend)];
 
         assert_eq!(
-            load(&libraries, KotlinVersion::new(2, 5, 0)),
+            load(&libraries, &[], KotlinVersion::V2_5_0),
             FragmentLibraries {
                 notes: notes.clone(),
                 classpath: vec![directory, jar, friend.clone()],
@@ -163,13 +198,10 @@ mod tests {
                 refusals: Vec::new(),
             }
         );
-        // kotlinc 2.4 reported the same notes and left the library out of the fragment's session.
+        // kotlinc 2.4 left the library out of the fragment's session without a note.
         assert_eq!(
-            load(&libraries, KotlinVersion::V2_4_21),
-            FragmentLibraries {
-                notes,
-                ..FragmentLibraries::default()
-            }
+            load(&libraries, &[], KotlinVersion::V2_4_21),
+            FragmentLibraries::default()
         );
     }
 
@@ -178,7 +210,7 @@ mod tests {
         let directory = scratch("hidden");
         let mut library = dependency("middle", &directory, false);
         library.hidden_from = vec!["common".to_string()];
-        let loaded = load(&[library], KotlinVersion::new(2, 5, 0));
+        let loaded = load(&[library], &[], KotlinVersion::V2_5_0);
         assert_eq!(
             loaded,
             FragmentLibraries {
@@ -204,8 +236,46 @@ mod tests {
         assert_eq!(
             load(
                 &[dependency("common", &stdlib, false)],
-                KotlinVersion::newest()
+                &[session("common", &["common"])],
+                KotlinVersion::V2_4_21
             ),
+            FragmentLibraries::default()
+        );
+    }
+
+    fn session(fragment: &str, scope: &[&str]) -> CommonSession {
+        CommonSession {
+            fragment: fragment.to_string(),
+            scope: scope.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    /// Before 2.5 a common session's standard library is the common KLIB of it or a fragment it
+    /// refines; without one krusty refuses rather than compile what that session rejects.
+    #[test]
+    fn a_common_session_without_the_standard_library_klib_is_refused_before_2_5() {
+        let directory = scratch("no_stdlib");
+        let stdlib = klib(&directory, COMMON_STDLIB);
+        let libraries = [dependency("common", &stdlib, false)];
+        let sessions = [
+            session("common", &["common"]),
+            session("middle", &["middle", "common"]),
+            session("other", &["other"]),
+        ];
+        assert_eq!(
+            load(&libraries, &sessions, KotlinVersion::V2_4_21),
+            FragmentLibraries {
+                refusals: vec![
+                    "kotlinc 2.4.21 analyzes common fragment `other` without a standard library \
+                     unless a fragment dependency is its common KLIB; krusty does not reproduce \
+                     that session"
+                        .to_string()
+                ],
+                ..FragmentLibraries::default()
+            }
+        );
+        assert_eq!(
+            load(&[], &sessions, KotlinVersion::V2_5_0),
             FragmentLibraries::default()
         );
     }
@@ -217,6 +287,7 @@ mod tests {
         assert_eq!(
             load(
                 &[dependency("common", &other, true)],
+                &[],
                 KotlinVersion::newest()
             ),
             FragmentLibraries {

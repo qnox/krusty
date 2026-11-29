@@ -236,7 +236,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::TailrecElvisLeftOperandIsTail
-        | Quirk::FragmentSessionIgnoresNonKlibDependency => None,
+        | Quirk::FragmentSessionIgnoresNonKlibDependency
+        | Quirk::FragmentSessionLacksJvmStandardLibrary => None,
     }
 }
 
