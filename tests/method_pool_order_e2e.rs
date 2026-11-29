@@ -666,3 +666,26 @@ fun test() {
         &["HeaderDescriptorKt"],
     );
 }
+
+/// A lifted local function's continuation re-enters through an `access$` bridge that kotlinc
+/// writes in the order it lifts the functions: the deepest local function first.
+#[test]
+fn nested_local_suspend_functions_write_their_bridges_deepest_first() {
+    assert_identical_with_stdlib(
+        "NestedLocalBridges",
+        r#"suspend fun callLocal(): String {
+    suspend fun local(): String {
+        suspend fun local(): String {
+            suspend fun local(): String {
+                return "OK"
+            }
+            return local()
+        }
+        return local()
+    }
+    return local()
+}
+"#,
+        &["NestedLocalBridgesKt"],
+    );
+}
