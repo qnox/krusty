@@ -486,10 +486,13 @@ impl Emitter<'_> {
             }
             let private = match self.ir.expr(expression) {
                 // A property's backing field is private unless it is a constant or `@JvmField`,
-                // whatever the property's own visibility.
+                // whatever the property's own visibility. Another class reaches a top-level
+                // property through its accessors, which are private only when the property is.
                 IrExpr::GetStatic(index) | IrExpr::SetStatic { index, .. } => {
-                    !self.ir.statics[*index as usize].is_const
+                    let storage = &self.ir.statics[*index as usize];
+                    !storage.is_const
                         && !self.ir.is_jvm_field_static(*index)
+                        && (storage.owner.is_some() || storage.visibility.is_private())
                 }
                 IrExpr::GetField { class, index, .. }
                 | IrExpr::SetField { class, index, .. }
