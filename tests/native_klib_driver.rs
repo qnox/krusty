@@ -42,6 +42,7 @@ pub fn compile(
             KlibStdlibSemantics::Native,
         )],
         target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
     )
     .expect("open selected Native KLIB inputs")
     .into_parts();

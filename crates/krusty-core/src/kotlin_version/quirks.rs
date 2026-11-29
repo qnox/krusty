@@ -286,6 +286,18 @@ quirks! {
         fixed_in: None,
         kind: Defect,
     }
+    /// A Kotlin/Native program keeps one declaration of each signature that several of its
+    /// libraries serialize, the one of the last library in its library order (each `-library` in
+    /// order, after those of its dependencies not already listed), and links every reference to
+    /// the signature there. A library calling its dependency's `shared.answer()` reaches an
+    /// unrelated library's `shared.answer()` instead, as does a call of a friend's internal
+    /// function when another library declares an equal internal one. No KT issue tracks it yet.
+    /// A link quirk, which only a Native program's link tests.
+    LinkBindsASignatureToTheLastLibraryDeclaringIt {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+    }
 }
 
 const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);
