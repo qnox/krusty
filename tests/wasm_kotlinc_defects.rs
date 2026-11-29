@@ -126,3 +126,48 @@ fn integer_division_by_zero_obeys_the_wasm_message_profile() {
     }
     std::fs::remove_dir_all(work).unwrap();
 }
+
+#[test]
+fn signed_long_remainder_messages_follow_the_wasm_oracle() {
+    let source = include_str!("kotlinc_defects/longRemainderByZeroMessage.kt");
+    let stem = "wasmLongRemainderByZeroMessage";
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let reference_source = work.join(format!("{stem}.kt"));
+    std::fs::write(
+        &reference_source,
+        format!("{source}\nfun main() {{ print(box()) }}\n"),
+    )
+    .unwrap();
+    let observed = source.replacen("fun box()", "fun observed()", 1);
+    for (target, target_kind) in [
+        (WasmTarget::Js, CompilationTarget::WasmJs),
+        (WasmTarget::Wasi, CompilationTarget::WasmWasi),
+    ] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let expected = crate::reference_wasm_program::run_wasm_reference_program(
+            target_kind,
+            &work,
+            std::slice::from_ref(&reference_source),
+        )
+        .expect("the exact Kotlin/Wasm compiler is provisioned")
+        .unwrap_or_else(|error| panic!("{} reference: {error}", target.name()));
+        let program = format!(
+            "{observed}\nfun box(): String {{ val seen = observed(); \
+             return if (seen == {expected:?}) \"OK\" else \"message: \" + seen }}\n"
+        );
+        let inputs = [(stem.to_owned(), program.clone())];
+        assert_eq!(
+            lane.compile_and_run(&work, stem, &inputs, &program),
+            Outcome::Pass,
+            "{} signed Long remainder against the reference message {expected:?}",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}

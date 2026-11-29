@@ -82,6 +82,18 @@ impl IrBinOp {
         })
     }
 
+    pub(super) fn primitive_arithmetic(self) -> Option<crate::libraries::PrimitiveBinaryIntrinsic> {
+        use crate::libraries::PrimitiveBinaryIntrinsic::*;
+        Some(match self {
+            Self::Add => Add,
+            Self::Sub => Subtract,
+            Self::Mul => Multiply,
+            Self::Div => Divide,
+            Self::Rem => Remainder,
+            _ => return None,
+        })
+    }
+
     fn from_arithmetic(operation: crate::libraries::PrimitiveBinaryIntrinsic) -> Self {
         use crate::libraries::PrimitiveBinaryIntrinsic::*;
         match operation {

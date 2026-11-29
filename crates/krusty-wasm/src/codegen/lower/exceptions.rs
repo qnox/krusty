@@ -148,13 +148,16 @@ impl Body<'_> {
         self.code.local_tee(divisor);
         self.code.op(is_zero);
         self.code.if_(BlockType::Empty);
-        self.string_constant(check.wasm_message(self.ir.reference));
-        let message = self.local(STRING);
-        self.code.local_set(message);
+        let message = check.message().map(|text| {
+            self.string_constant(text);
+            let local = self.local(STRING);
+            self.code.local_set(local);
+            local
+        });
         self.runtime.exceptions.construct_class(
             &mut self.code,
             structure,
-            Some(message),
+            message,
             self.runtime.string,
         )?;
         self.code.throw(self.runtime.exceptions.tag).end();

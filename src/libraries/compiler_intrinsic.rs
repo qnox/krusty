@@ -4,9 +4,11 @@ use super::{PrimitiveBinaryIntrinsic, PrimitiveUnaryIntrinsic};
 
 /// The exceptional outcome of a checked integral division or remainder with a zero divisor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ZeroDivisorCheck(());
+pub struct ZeroDivisorCheck(Option<&'static str>);
 
 impl ZeroDivisorCheck {
+    const JVM_MESSAGE: &'static str = "/ by zero";
+
     pub(crate) fn for_primitive(
         operation: PrimitiveBinaryIntrinsic,
         result: crate::types::Ty,
@@ -19,7 +21,7 @@ impl ZeroDivisorCheck {
         }
     }
 
-    pub(crate) fn for_integral_result(result: crate::types::Ty) -> Option<Self> {
+    fn for_integral_result(result: crate::types::Ty) -> Option<Self> {
         use crate::types::Ty;
         matches!(
             result,
@@ -32,28 +34,41 @@ impl ZeroDivisorCheck {
                 | Ty::UInt
                 | Ty::ULong
         )
-        .then_some(Self(()))
+        .then_some(Self(Some(Self::JVM_MESSAGE)))
     }
 
     pub fn exception(self) -> crate::libraries::RuntimeExceptionKind {
         crate::libraries::RuntimeExceptionKind::Arithmetic
     }
 
-    pub fn native_message(
-        self,
-        profile: crate::kotlin_version::ReferenceProfile,
-    ) -> Option<&'static str> {
-        use crate::kotlin_version::Quirk;
-        (!profile.has(Quirk::NativeIntegerDivisionByZeroHasNoMessage)).then_some("/ by zero")
+    pub fn message(self) -> Option<&'static str> {
+        self.0
     }
 
-    pub fn wasm_message(self, profile: crate::kotlin_version::ReferenceProfile) -> &'static str {
+    pub(crate) fn message_for(
+        target: crate::compilation_target::CompilationTarget,
+        profile: crate::kotlin_version::ReferenceProfile,
+    ) -> Option<&'static str> {
+        use crate::compilation_target::CompilationTarget;
         use crate::kotlin_version::Quirk;
-        if profile.has(Quirk::WasmIntegerDivisionByZeroHasPlatformMessage) {
-            "Division by zero"
-        } else {
-            "/ by zero"
+        match target {
+            CompilationTarget::Native
+                if profile.has(Quirk::NativeIntegerDivisionByZeroHasNoMessage) =>
+            {
+                None
+            }
+            CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                if profile.has(Quirk::WasmIntegerDivisionByZeroHasPlatformMessage) =>
+            {
+                Some("Division by zero")
+            }
+            _ => Some(Self::JVM_MESSAGE),
         }
+    }
+
+    pub(crate) fn with_message(mut self, message: Option<&'static str>) -> Self {
+        self.0 = message;
+        self
     }
 }
 

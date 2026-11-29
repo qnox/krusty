@@ -1484,6 +1484,20 @@ impl CheckedBackendCallables {
         Ok(fact)
     }
 
+    pub(crate) fn select_zero_divisor_message(&mut self, message: Option<&'static str>) {
+        use BackendCompilerIntrinsic::PrimitiveBinary;
+        for fact in self.callables.values_mut() {
+            if let Some(PrimitiveBinary(_, Some(check))) = &mut fact.compiler_intrinsic {
+                *check = check.with_message(message);
+            }
+            if let MemberRealization::Intrinsic(PrimitiveBinary(_, Some(check))) =
+                &mut fact.member_realization
+            {
+                *check = check.with_message(message);
+            }
+        }
+    }
+
     /// The fact for a dependency callable identity this file's IR holds. `None` means the identity
     /// is not one of this file's.
     pub fn callable(&self, identity: ExternalCallableId) -> Option<&BackendCallableFact> {

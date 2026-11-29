@@ -454,6 +454,27 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
 }
 
+#[test]
+fn native_signed_long_remainder_messages_follow_the_platform_and_jvm_oracles() {
+    let source = include_str!("kotlinc_defects/longRemainderByZeroMessage.kt");
+    let Some(native) = common::kotlin_native_box(source) else {
+        return;
+    };
+    let Some(product) = krusty_native_outcome(source, &[]) else {
+        return;
+    };
+    assert_eq!(product, Outcome::Answer(native));
+    let jvm = common::kotlinc_box_result(source);
+    let named = format!(
+        "-Xjvm-platform-behavior={}",
+        Quirk::NativeIntegerDivisionByZeroHasNoMessage.name()
+    );
+    assert_eq!(
+        krusty_native_outcome(source, &[&named]),
+        Some(Outcome::Answer(jvm))
+    );
+}
+
 fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
     let target = krusty_native::NativeTarget::host()?;
     if !krusty_native::can_link(target) {

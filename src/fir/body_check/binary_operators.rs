@@ -264,14 +264,12 @@ impl BodyFirChecker<'_> {
                 ty: rhs_type,
                 target: promoted,
             },
-            match operation {
-                FirBinaryOperation::Divide | FirBinaryOperation::Remainder => {
-                    crate::ir::ZeroDivisorCheck::for_integral_result(
-                        self.info.semantic_ty(expression),
-                    )
-                }
-                _ => None,
-            },
+            super::compiler_intrinsics::primitive_arithmetic(operation).and_then(|operation| {
+                crate::ir::ZeroDivisorCheck::for_primitive(
+                    operation,
+                    self.info.semantic_ty(expression),
+                )
+            }),
         )
     }
 
