@@ -1575,6 +1575,10 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let shapes = stack_shapes(inlined).expect("an inlined body's stack was already followed");
+        let enclosing_frames = self
+            .ir
+            .inline_copy_provenance(placement.call_expression)
+            .map_or(0, <[_]>::len);
         let baseline = code.stack_height();
         let labels: Vec<Label> = (0..inlined.label_count())
             .map(|_| code.new_label())
@@ -1726,7 +1730,14 @@ impl Emitter<'_> {
             ) else {
                 continue;
             };
-            code.add_local_entry(start, Some(length), local.slot, &local.name, &local.desc);
+            // A call inside another expansion's copy is inlined once more for each enclosing
+            // expansion; kotlinc suffixes its values with one more `$iv` per level.
+            let name = if local.name.starts_with("$i$f$") || local.name.starts_with("$i$a$") {
+                local.name.clone()
+            } else {
+                format!("{}{}", local.name, "$iv".repeat(enclosing_frames))
+            };
+            code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
         }
     }
 
