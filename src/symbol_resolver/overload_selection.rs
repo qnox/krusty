@@ -2041,6 +2041,64 @@ mod tests {
     }
 
     #[test]
+    fn receiver_declaration_specificity_cannot_discard_the_only_applicable_candidate() {
+        use crate::libraries::EmptySymbolSource;
+
+        let extension = |parameter| {
+            FunctionInfo::plain(
+                FnKind::Extension,
+                Some(Ty::String),
+                LibraryCallable::library(
+                    "fixture/OverloadsKt",
+                    "pick",
+                    vec![Ty::String, parameter],
+                    Ty::String,
+                    Ty::String,
+                    "(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/String;",
+                ),
+            )
+        };
+        let general = extension(Ty::nullable(Ty::obj_name(crate::types::wk::any())));
+        let specific = extension(Ty::String);
+        let candidates = [
+            (&general, vec![Ty::nullable(Ty::String)]),
+            (&specific, vec![Ty::String]),
+        ];
+        let args = [super::CallArgKind::Typed(Ty::Null)];
+        let equivalent = |_, left: Ty, right: Ty| left.non_null() == right.non_null();
+
+        // The two mapped shapes compare equally, but applicability still distinguishes their
+        // nullability. Applying declaration specificity to the input family loses the only fit.
+        let mut before_applicability = candidates
+            .iter()
+            .map(|(candidate, parameters)| (parameters.clone(), *candidate))
+            .collect::<Vec<_>>();
+        super::declaration_specificity::retain_equivalent_applicable_extensions(
+            &EmptySymbolSource,
+            &mut before_applicability,
+            &args,
+            equivalent,
+        );
+        assert!(matches!(
+            before_applicability.as_slice(),
+            [(_, candidate)] if std::ptr::eq(*candidate, &specific)
+        ));
+
+        let selected = select_fixed_or_more_specific_vararg(
+            &EmptySymbolSource,
+            &candidates,
+            &args,
+            |_, parameter, argument| argument.ty() == Ty::Null && parameter.admits_null(),
+            equivalent,
+        );
+        assert!(matches!(
+            selected,
+            CandidateSelectionWithTies::Selected(candidate)
+                if std::ptr::eq(candidate, &general)
+        ));
+    }
+
+    #[test]
     fn contextual_vararg_uses_its_element_before_its_raw_array() {
         let root = Ty::obj("fixture/Root");
         let leaf = Ty::obj("fixture/Leaf");
