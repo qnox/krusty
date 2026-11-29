@@ -40,6 +40,7 @@ use class_capture_discovery::*;
 mod constructor_rung_failure;
 mod declaration_type_inference;
 mod source_constructor_failure;
+use intersection_receiver_selection::IndexedGetThroughIntersection;
 use source_constructor_failure::ConstructorValueParameters;
 mod symbol_table;
 use common_supertype::*;
@@ -40708,6 +40709,11 @@ impl<'a> Checker<'a> {
                 }
             });
             if let Some((selected, params, ret, bindings)) = selected_get {
+                let through = match selected_receiver {
+                    None => self.indexed_get_through_intersection(scope, array, selected, at, ret),
+                    Some(_) => IndexedGetThroughIntersection::selected(selected, at, ret),
+                };
+                let (selected, at, ret) = (through.selected, through.receiver, through.ret);
                 let vararg = selected
                     .call_sig
                     .vararg_index
@@ -40721,6 +40727,9 @@ impl<'a> Checker<'a> {
                     e, &selected, &bindings, &params, vararg, &indices,
                 ) {
                     return self.set(e, Ty::Error);
+                }
+                if let Some((committed, results)) = through.intersection {
+                    self.record_intersection_member_result(e, committed, results);
                 }
                 let semantic = selected.semantic_signature();
                 let context_count = selected.context_count.min(semantic.params.len());

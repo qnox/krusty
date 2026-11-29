@@ -514,6 +514,9 @@ impl Checker<'_> {
             self.record_char_sequence_indexing(Ty::obj_name(wk::char_sequence()));
         }
         target.enhancement = ProtocolEnhancement { iterator, element };
+        if let Some(element) = self.intersection_iteration_element(scope, iterable) {
+            target.elem_ty = element;
+        }
         let elem = target.elem_ty;
         self.iterator_protocols.insert(iterable, target);
         Ok(Some(elem))

@@ -4,6 +4,57 @@ use super::scope::PathRoot;
 use super::*;
 use crate::types::TyKind;
 
+/// Kotlin's synthetic intersection override of members of one parameter shape: the constituent
+/// declaring the uniquely most specific result, or, without one, the distinct results, which the
+/// override's result is the intersection of.
+enum IntersectionOverride {
+    Specific {
+        bound: Ty,
+        member: Box<crate::libraries::FunctionInfo>,
+    },
+    Intersected(Vec<Ty>),
+}
+
+/// The result a member call through an intersection has where it differs from the selected
+/// member's: the override's most specific result, or the intersection of its results, of which
+/// the selected member's result stays the committed type.
+pub(super) enum IntersectionMemberResult {
+    /// The overriding constituent `bound` declares `member`, whose result is the override's.
+    Result {
+        bound: Ty,
+        member: Box<crate::libraries::FunctionInfo>,
+    },
+    Intersection {
+        selected: Ty,
+        results: Vec<Ty>,
+    },
+}
+
+/// An indexed `get` selected on a receiver's denotable type, as its intersection override
+/// dispatches it: through the overriding constituent's member, else the selected one, with the
+/// intersection of the override's results to publish once the call is committed.
+pub(super) struct IndexedGetThroughIntersection {
+    pub(super) selected: crate::libraries::FunctionInfo,
+    pub(super) receiver: Ty,
+    pub(super) ret: Ty,
+    pub(super) intersection: Option<(Ty, Vec<Ty>)>,
+}
+
+impl IndexedGetThroughIntersection {
+    pub(super) fn selected(
+        selected: crate::libraries::FunctionInfo,
+        receiver: Ty,
+        ret: Ty,
+    ) -> Self {
+        Self {
+            selected,
+            receiver,
+            ret,
+            intersection: None,
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Project a flow intersection onto the constituent that owns the member being used. Candidate
     /// collection and overload selection remain the resolver's job; this operation only chooses the
@@ -34,35 +85,173 @@ impl Checker<'_> {
         rung: &MemberCallTowerRung,
         selected: &crate::libraries::FunctionInfo,
         expected: Option<Ty>,
-    ) -> Option<Ty> {
+    ) -> Option<IntersectionMemberResult> {
+        let bounds = match (rung.explicit_receiver, rung.receiver) {
+            (Some(receiver), _) => self.explicit_receiver_intersection(scope, receiver),
+            (None, Some(receiver)) => self.lookup_intersection_narrowing(
+                scope,
+                &NarrowPath::root_only(PathRoot::Receiver(receiver.identity)),
+            ),
+            (None, None) => return None,
+        };
+        self.intersection_member_result(&bounds, selected, expected)
+    }
+
+    /// [`Self::flow_intersection_member_result`] for the indexed `get` the explicit receiver
+    /// `receiver`, read at `at`, selected; `ret` is the selected member's result.
+    pub(super) fn indexed_get_through_intersection(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        selected: crate::libraries::FunctionInfo,
+        at: Ty,
+        ret: Ty,
+    ) -> IndexedGetThroughIntersection {
+        let bounds = self.explicit_receiver_intersection(scope, receiver);
+        match self.intersection_member_result(&bounds, &selected, None) {
+            Some(IntersectionMemberResult::Result { bound, member }) => {
+                let receiver = self.project_receiver_view(receiver, bound);
+                IndexedGetThroughIntersection {
+                    ret: member.callable.ret,
+                    selected: *member,
+                    receiver,
+                    intersection: None,
+                }
+            }
+            Some(IntersectionMemberResult::Intersection {
+                selected: committed,
+                results,
+            }) => IndexedGetThroughIntersection {
+                selected,
+                receiver: at,
+                ret,
+                intersection: Some((committed, results)),
+            },
+            None => IndexedGetThroughIntersection::selected(selected, at, ret),
+        }
+    }
+
+    /// The constituents of the intersection `receiver` is known to have: its own inferred
+    /// intersection, else the incomparable types a smart cast proved for its access path.
+    fn explicit_receiver_intersection(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+    ) -> Vec<Ty> {
+        let inferred = self.inferred_expression_intersection(receiver);
+        if inferred.len() > 1 {
+            return inferred;
+        }
+        self.flow_read_path(receiver)
+            .map(|path| self.lookup_intersection_narrowing(scope, &path))
+            .unwrap_or_default()
+    }
+
+    fn intersection_member_result(
+        &self,
+        bounds: &[Ty],
+        selected: &crate::libraries::FunctionInfo,
+        expected: Option<Ty>,
+    ) -> Option<IntersectionMemberResult> {
         // A member's own type arguments are inferred at the call and already applied to the
         // selected result; the constituents' members carry only their receiver's substitution.
-        if selected
-            .generic_sig
-            .as_ref()
-            .is_some_and(|signature| !signature.formals.is_empty())
+        if bounds.len() < 2
+            || selected
+                .generic_sig
+                .as_ref()
+                .is_some_and(|signature| !signature.formals.is_empty())
         {
             return None;
         }
-        let path = match (rung.explicit_receiver, rung.receiver) {
-            (Some(receiver), _) => self.flow_read_path(receiver)?,
-            (None, Some(receiver)) => NarrowPath::root_only(PathRoot::Receiver(receiver.identity)),
-            (None, None) => return None,
-        };
-        let bounds = self.lookup_intersection_narrowing(scope, &path);
+        // Only a selected member is overridden through the intersection, and only by the members
+        // of its own parameter shape; an extension keeps its own result.
+        if selected.kind != crate::libraries::FnKind::Member {
+            return None;
+        }
+        let families = self
+            .intersection_member_families(bounds, &selected.callable.name)
+            .into_iter()
+            .map(|(bound, mut members)| {
+                members.retain(|member| {
+                    member.semantic_params() == selected.semantic_params()
+                        && member.context_count == selected.context_count
+                });
+                (bound, members)
+            })
+            .filter(|(_, members)| !members.is_empty())
+            .collect::<Vec<_>>();
+        match self.intersection_override(&families)? {
+            IntersectionOverride::Specific { bound, member } => {
+                let result = member.callable.ret;
+                // kotlinc completes a call that must satisfy a proper expected type apart from
+                // the builder's variables, so the override's result no longer carries them.
+                if self.postponed_call_mentions(result)
+                    && expected.is_some_and(|expected| !self.postponed_call_mentions(expected))
+                {
+                    return None;
+                }
+                (result != selected.callable.ret)
+                    .then_some(IntersectionMemberResult::Result { bound, member })
+            }
+            IntersectionOverride::Intersected(results) => results
+                .contains(&selected.callable.ret)
+                .then_some(IntersectionMemberResult::Intersection {
+                    selected: selected.callable.ret,
+                    results,
+                }),
+        }
+    }
+
+    /// The element a `for` loop over `iterable` reads where its iterator protocol runs through
+    /// `iterable`'s intersection: `iterator()`'s intersection override, then `next()`'s over the
+    /// iterator types that override's results form.
+    pub(super) fn intersection_iteration_element(
+        &self,
+        scope: &CheckerScope<'_>,
+        iterable: ExprId,
+    ) -> Option<Ty> {
+        let bounds = self.explicit_receiver_intersection(scope, iterable);
+        let iterators = self.intersection_override_results(&bounds, "iterator")?;
+        match self
+            .intersection_override_results(&iterators, "next")?
+            .as_slice()
+        {
+            [element] => Some(*element),
+            _ => None,
+        }
+    }
+
+    /// The results of the zero-argument members named `name` that `bounds`' intersection
+    /// overrides: its most specific result alone, or every distinct result.
+    fn intersection_override_results(&self, bounds: &[Ty], name: &str) -> Option<Vec<Ty>> {
         if bounds.len() < 2 {
             return None;
         }
-        let families = self.intersection_member_families(&bounds, &selected.callable.name);
-        let (_, result) = self.intersection_override(&families)?;
-        // kotlinc completes a call that must satisfy a proper expected type apart from the
-        // builder's variables, so the override's result no longer carries them.
-        if self.postponed_call_mentions(result)
-            && expected.is_some_and(|expected| !self.postponed_call_mentions(expected))
-        {
-            return None;
-        }
-        (result != selected.callable.ret).then_some(result)
+        let families = self.intersection_member_families(bounds, name);
+        Some(match self.intersection_override(&families)? {
+            IntersectionOverride::Specific { member, .. } => vec![member.callable.ret],
+            IntersectionOverride::Intersected(results) => results,
+        })
+    }
+
+    /// Publish the intersection an intersection override's results form as the inferred
+    /// intersection of the call `call`, whose committed type is the selected member's result.
+    pub(super) fn record_intersection_member_result(
+        &mut self,
+        call: ExprId,
+        selected: Ty,
+        results: Vec<Ty>,
+    ) {
+        let mut parts = vec![selected];
+        parts.extend(results.into_iter().filter(|result| *result != selected));
+        self.inferred_expression_intersections.insert(
+            call,
+            super::intersection_inference::InferredIntersection {
+                selected_result: selected,
+                parts,
+                through_flexible: false,
+            },
+        );
     }
 
     /// The semantic intersection candidate collection sees for `receiver`: the expression's own
@@ -258,7 +447,9 @@ impl Checker<'_> {
         {
             return Some(overriding);
         }
-        if let Some((bound, _)) = self.intersection_override(&member_families) {
+        if let Some(IntersectionOverride::Specific { bound, .. }) =
+            self.intersection_override(&member_families)
+        {
             return Some(bound);
         }
 
@@ -291,12 +482,12 @@ impl Checker<'_> {
 
     /// Kotlin's synthetic intersection override over member families: when at least two
     /// constituents each declare exactly one member of the same parameter shape, the override has
-    /// the uniquely most specific result. Returns the constituent declaring that result, and the
-    /// result itself.
+    /// the uniquely most specific result, declared by one constituent, or else the intersection of
+    /// the distinct results.
     fn intersection_override(
         &self,
         families: &[(Ty, Vec<crate::libraries::FunctionInfo>)],
-    ) -> Option<(Ty, Ty)> {
+    ) -> Option<IntersectionOverride> {
         let single = families
             .iter()
             .filter_map(|(bound, members)| match members.as_slice() {
@@ -328,10 +519,21 @@ impl Checker<'_> {
                 })
             })
             .collect::<Vec<_>>();
-        match winners.as_slice() {
-            [(bound, member)] => Some((*bound, member.callable.ret)),
-            _ => None,
-        }
+        Some(match winners.as_slice() {
+            [(bound, member)] => IntersectionOverride::Specific {
+                bound: *bound,
+                member: Box::new((*member).clone()),
+            },
+            _ => {
+                let mut results = Vec::with_capacity(single.len());
+                for (_, member) in &single {
+                    if !results.contains(&member.callable.ret) {
+                        results.push(member.callable.ret);
+                    }
+                }
+                IntersectionOverride::Intersected(results)
+            }
+        })
     }
 
     /// Select the concrete receiver view for a synthetic intersection property. Equivalent fake
