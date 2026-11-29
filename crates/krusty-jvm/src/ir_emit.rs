@@ -2484,6 +2484,9 @@ fn emit_class(
         &mut cw,
         env,
     );
+    // kotlinc writes the no-argument constructor an all-default primary constructor gets before
+    // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
+    let mut default_constructor_emitted = false;
     for member in lifted {
         if script_main
             && matches!(member, SourceOrderedMember::Function(function) if ir.lifted_functions.contains_key(&function))
@@ -2491,12 +2494,20 @@ fn emit_class(
             script_main::emit(&fq_name, opts.param_assertions, &mut cw);
             script_main = false;
         }
+        if !default_constructor_emitted
+            && matches!(member, SourceOrderedMember::Function(function) if member_schedule::is_lifted_lambda(ir, function))
+        {
+            jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
+            default_constructor_emitted = true;
+        }
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
     if script_main {
         script_main::emit(&fq_name, opts.param_assertions, &mut cw);
     }
-    jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
+    if !default_constructor_emitted {
+        jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
+    }
     // The child-serializer cache follows both constructors (kotlinc's order), outside the schedule.
     let deferred = accessor_emission_order::deferred_cache_accessor(ir, c);
     for &fid in c
