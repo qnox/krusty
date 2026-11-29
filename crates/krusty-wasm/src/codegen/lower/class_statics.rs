@@ -127,6 +127,52 @@ impl ClassInitializers {
             .map(|&(_, _, function)| function)
     }
 
+    /// Emit the file's eager statics. The class initializers own the deferred ones.
+    pub(super) fn define_file_initializer(
+        &self,
+        context: &FileContext<'_>,
+        module: &mut Module,
+        runtime: &mut Runtime,
+    ) -> Result<Option<u32>, Unsupported> {
+        let ir = context.ir;
+        let file_statics = || {
+            ir.statics
+                .iter()
+                .zip(context.globals)
+                .enumerate()
+                .filter(|(index, _)| !self.plan.is_deferred(*index as u32))
+                .map(|(_, static_global)| static_global)
+        };
+        Ok(
+            if file_statics().any(|(property, _)| property.init.is_some()) {
+                let index = module.declare();
+                let ty = module.func_type(Vec::new(), Vec::new());
+                let mut body = Body::new(
+                    context,
+                    module,
+                    runtime,
+                    &[],
+                    file_statics()
+                        .filter_map(|(property, _)| property.init)
+                        .flat_map(|init| ir.declared_value_slot_types(init))
+                        .collect(),
+                    Ty::Unit,
+                );
+                for (property, global) in file_statics() {
+                    if let Some(init) = property.init {
+                        body.value(init, property.ty)?;
+                        body.code.global_set(*global);
+                    }
+                }
+                let Body { code, locals, .. } = body;
+                module.define(index, Function { ty, locals, code });
+                Some(index)
+            } else {
+                None
+            },
+        )
+    }
+
     /// Define every class initializer and entry [`Self::declare`] reserved.
     pub(super) fn define(
         &self,

@@ -417,40 +417,7 @@ pub(super) fn lower_file(
     }
     accessor_property_entries::define(&context, &accessor_property_definitions, module)?;
     class_initializers.define(&context, module, runtime)?;
-    let file_statics = || {
-        ir.statics
-            .iter()
-            .zip(&globals)
-            .enumerate()
-            .filter(|(index, _)| !class_initializers.plan().is_deferred(*index as u32))
-            .map(|(_, static_global)| static_global)
-    };
-    let initializer = if file_statics().any(|(property, _)| property.init.is_some()) {
-        let index = module.declare();
-        let ty = module.func_type(Vec::new(), Vec::new());
-        let mut body = Body::new(
-            &context,
-            module,
-            runtime,
-            &[],
-            file_statics()
-                .filter_map(|(property, _)| property.init)
-                .flat_map(|init| ir.declared_value_slot_types(init))
-                .collect(),
-            Ty::Unit,
-        );
-        for (property, global) in file_statics() {
-            if let Some(init) = property.init {
-                body.value(init, property.ty)?;
-                body.code.global_set(*global);
-            }
-        }
-        let Body { code, locals, .. } = body;
-        module.define(index, Function { ty, locals, code });
-        Some(index)
-    } else {
-        None
-    };
+    let initializer = class_initializers.define_file_initializer(&context, module, runtime)?;
     if let Some(classes) = &classes {
         for (name, record) in classes.records(
             module,
