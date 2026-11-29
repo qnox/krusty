@@ -1,6 +1,6 @@
 //! Where a source file's lines start. kotlinc reads a lone `\r` as `\n` and `\r\n` as one `\n`, so
 //! every line number krusty reports for a file (diagnostics, the line number table, the SMAP) is
-//! counted by this one rule. Positions inside a line are bytes.
+//! counted by this one rule. A diagnostic's column counts UTF-16 units from its line's start.
 
 /// The byte offset where each line starts; line 1 starts at 0.
 pub(crate) fn line_starts(text: &str) -> Vec<u32> {
