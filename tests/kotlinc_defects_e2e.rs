@@ -116,6 +116,12 @@ fun box(): String {
 }
 "#;
 
+/// `NativeClassInitializesAlone` and `WasmClassInitializesInItsConstructor`: a subclass is
+/// constructed from an argument; `box()` reports the order its superclass's statics, its own and
+/// the argument ran in.
+const CLASS_INITIALIZATION_ORDER: &str =
+    include_str!("kotlinc_defects/classInitializationOrder.kt");
+
 /// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends a range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
 
@@ -223,6 +229,22 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Signal(libc::SIGSEGV),
             fixed: Outcome::Answer("NullPointerException".to_string()),
+        }),
+        Quirk::NativeClassInitializesAlone => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[Platform::Jvm],
+            source: CLASS_INITIALIZATION_ORDER,
+            java: &[],
+            with_defect: Outcome::Answer("aDB".to_string()),
+            fixed: Outcome::Answer("BDa".to_string()),
+        }),
+        Quirk::WasmClassInitializesInItsConstructor => Some(Defect {
+            platforms: &[Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[Platform::Jvm],
+            source: CLASS_INITIALIZATION_ORDER,
+            java: &[],
+            with_defect: Outcome::Answer("aBD".to_string()),
+            fixed: Outcome::Answer("BDa".to_string()),
         }),
         Quirk::JavaRenamedBuiltinEntryOverridesJavaMember => Some(Defect {
             platforms: &[Platform::Jvm],
@@ -393,10 +415,11 @@ fn kotlinc_outcome(platform: Platform, defect: &Defect) -> Option<Outcome> {
                 ))
             })
         }
-        Platform::Native => common::kotlin_native_box_run(source).map(|run| match run {
-            common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
-            common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
-        }),
+        Platform::Native => common::kotlin_native_box_run_with(source, &language_arguments(source))
+            .map(|run| match run {
+                common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
+                common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
+            }),
         Platform::WasmJs => kotlinc_wasm_outcome(CompilationTarget::WasmJs, source),
         Platform::WasmWasi => kotlinc_wasm_outcome(CompilationTarget::WasmWasi, source),
     }
@@ -407,7 +430,17 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
     let path = work.join("box.kt");
     std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
         .expect("write the Kotlin/Wasm fixture");
-    let run = crate::reference_wasm_program::run_wasm_reference_program(target, &work, &[path]);
+    let arguments = language_arguments(source);
+    let run = if arguments.is_empty() {
+        crate::reference_wasm_program::run_wasm_reference_program(target, &work, &[path])
+    } else {
+        crate::reference_wasm_program::run_wasm_reference_program_with(
+            target,
+            &work,
+            &[path],
+            &arguments,
+        )
+    };
     let _ = std::fs::remove_dir_all(&work);
     Some(match run? {
         Ok(answer) => Outcome::Answer(answer.trim_end_matches('\n').to_string()),
@@ -441,6 +474,17 @@ fn java_classes(defect: &Defect) -> Option<std::path::PathBuf> {
     Some(classes)
 }
 
+/// The `-XXLanguage` arguments of `source`'s `// LANGUAGE:` directives, which every compiler of
+/// the program is given.
+fn language_arguments(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("// LANGUAGE:"))
+        .flat_map(str::split_whitespace)
+        .map(|token| format!("-XXLanguage:{}", token.trim_end_matches(',')))
+        .collect()
+}
+
 fn path_text(path: &Path) -> String {
     path.to_str().expect("UTF-8 path").to_string()
 }
@@ -458,6 +502,7 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
             java.iter()
                 .flat_map(|java| ["-cp".to_string(), path_text(java)]),
         )
+        .args(language_arguments(source))
         .args(arguments)
         .arg(&path)
         .output()
@@ -486,6 +531,7 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
         .expect("write the Native fixture");
     let result = std::process::Command::new(common::krusty_binary())
         .arg("kotlinc-native")
+        .args(language_arguments(source))
         .args(arguments)
         .arg(&path)
         .arg("-o")

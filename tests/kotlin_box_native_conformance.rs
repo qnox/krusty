@@ -1380,3 +1380,15 @@ fn native_links_a_library_s_inline_function_bodies_from_its_klib() {
         "nativeLibraryInlineFunctionBodies",
     );
 }
+
+// PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
+#[test]
+fn native_class_initialization_follows_kotlin_native() {
+    let source =
+        super::class_initialization_order::program(super::class_initialization_order::NATIVE);
+    assert_eq!(
+        run_native_abi_case(&source, "classInitializationOrder"),
+        Outcome::Pass,
+        "each class initializes alone, on entry to its constructor"
+    );
+}

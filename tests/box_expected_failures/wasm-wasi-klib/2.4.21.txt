@@ -133,14 +133,8 @@ companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
 companionBlocksAndExtensions/initializersBlocksAndObject.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterface.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterfaceWithDefaultMember.kt
-companionBlocksAndExtensions/initializersExtensions.kt
-companionBlocksAndExtensions/initializersInParentInAnotherModule.kt
 companionBlocksAndExtensions/initializersInheritanceMixedWithObject.kt
-companionBlocksAndExtensions/initializersInheritanceMultipleSupertypesMixedOrder.kt
 companionBlocksAndExtensions/initializersTriggeredByObject.kt
-companionBlocksAndExtensions/innerClasses.kt
-companionBlocksAndExtensions/multiModule.kt
-companionBlocksAndExtensions/nestedClasses.kt
 constants/comparisonFalse.kt
 constants/divisionByZero.kt
 constants/kt9532.kt
@@ -525,7 +519,6 @@ multiplatform/k2/basic/overridesOfExpectMembers.kt
 multiplatform/k2/basic/substitutionOverrideInCommonModule.kt
 multiplatform/k2/basic/widerVisibilityInActualClassifier.kt
 multiplatform/k2/defaultArguments/kt67488.kt
-multiplatform/k2/expectStatic.kt
 multiplatform/k2/hmpp/arrayDequeExtension.kt
 multiplatform/k2/hmpp/iheritanceFromExpected2-2.kt
 multiplatform/k2/hmpp/inheritanceFromExpected2-3.kt

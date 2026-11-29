@@ -1,11 +1,8 @@
 //! krusty's Kotlin/Wasm programs reproduce kotlinc-wasm's defects and platform behaviors by default.
 //!
-//! PLATFORM-SPECIFIC: `ArrayListAddAllGrowsBeforeReadingItsArgument` is a platform behavior of the
-//! Kotlin/Native and Kotlin/Wasm standard library, whose `ArrayList.addAll` grows the list before it
-//! reads the argument. `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on
-//! the JVM and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this
-//! owning test runs the same program under each target's exact kotlinc-wasm and requires the
-//! product program to observe what it observes.
+//! PLATFORM-SPECIFIC: Kotlin's Native and Wasm standard library grows `ArrayList` before
+//! reading the argument to `addAll`. Kotlin/Wasm also initializes classes after constructor
+//! arguments. These programs check those platform behaviors against each exact kotlinc-wasm.
 
 use super::{focused_wasm_lane_available, WasmLane};
 use crate::box_lane::{Lane, Outcome};
@@ -13,10 +10,32 @@ use krusty::compilation_target::CompilationTarget;
 use krusty_wasm::WasmTarget;
 
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
+const CLASS_INITIALIZATION_ORDER: &str =
+    include_str!("kotlinc_defects/classInitializationOrder.kt");
 
 #[test]
 fn a_list_appending_a_range_of_itself_raises_as_kotlinc_wasm_does() {
-    let stem = "wasmListAddAllOfItsRange";
+    matches_kotlinc_wasm(
+        "wasmListAddAllOfItsRange",
+        LIST_ADD_ALL_OF_ITS_RANGE,
+        &[],
+        "raised [1, 2, 3, null, null]",
+    );
+}
+
+#[test]
+fn a_class_initializes_after_its_constructor_arguments_as_kotlinc_wasm_does() {
+    matches_kotlinc_wasm(
+        "wasmClassInitializationOrder",
+        CLASS_INITIALIZATION_ORDER,
+        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        "aBD",
+    );
+}
+
+/// Require each target's exact kotlinc-wasm, given `arguments`, to answer `with_defect` for
+/// `program`'s `box()`, and the product program to answer the same.
+fn matches_kotlinc_wasm(stem: &str, program: &str, arguments: &[String], with_defect: &str) {
     for (target, compilation_target) in [
         (WasmTarget::Js, CompilationTarget::WasmJs),
         (WasmTarget::Wasi, CompilationTarget::WasmWasi),
@@ -27,30 +46,29 @@ fn a_list_appending_a_range_of_itself_raises_as_kotlinc_wasm_does() {
             "{stem} requires its {} lane",
             target.name()
         );
-        let work = std::env::temp_dir().join(format!("{stem}-{}", target.name()));
-        let _ = std::fs::remove_dir_all(&work);
-        std::fs::create_dir_all(&work).unwrap();
+        let work = crate::common::scratch_dir().expect("allocate the Wasm reference directory");
         let reference_source = work.join(format!("{stem}.kt"));
         std::fs::write(
             &reference_source,
-            format!("{LIST_ADD_ALL_OF_ITS_RANGE}\nfun main() {{\n    println(box())\n}}\n"),
+            format!("{program}\nfun main() {{\n    println(box())\n}}\n"),
         )
         .unwrap();
-        let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        let reference = crate::reference_wasm_program::run_wasm_reference_program_with(
             compilation_target,
             &work,
             &[reference_source],
+            arguments,
         )
         .expect("the exact Kotlin/Wasm reference compiler is provisioned")
         .unwrap_or_else(|error| panic!("{} reference: {error}", target.name()));
         let expected = reference.trim_end();
         assert_eq!(
             expected,
-            "raised [1, 2, 3, null, null]",
+            with_defect,
             "kotlinc-wasm {} no longer has the defect",
             target.name()
         );
-        let program = LIST_ADD_ALL_OF_ITS_RANGE.replacen("fun box()", "fun observed()", 1);
+        let program = program.replacen("fun box()", "fun observed()", 1);
         let source = format!(
             "// FILE: {stem}.kt\n{program}\nfun box(): String {{\n    val seen = observed()\n    \
              return if (seen == \"{expected}\") \"OK\" else \"FAIL \" + seen\n}}\n"

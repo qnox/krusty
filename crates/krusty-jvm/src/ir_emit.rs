@@ -867,18 +867,14 @@ fn emit_jvm_interface_companion_surface(
         }
         emit_companion_init(emitter.cw, &mut clinit, &fq_name, c);
         let mut clinit_lines = Vec::new();
-        for &(static_index, s, init) in &clinit_statics {
-            let pc = clinit.bytes.len() as u16;
-            if let Some(&line) = c
-                .companion_class
-                .as_ref()
-                .and_then(|companion| ir.prop_decl_lines.get(&(*companion, s.name.clone())))
-            {
-                if line != 0 {
-                    clinit_lines.push((pc, line));
-                }
-            }
-            emitter.emit_static_initializer_store(&fq_name, static_index, init, &mut clinit);
+        for &(static_index, _, init) in &clinit_statics {
+            emitter.emit_interface_clinit_store(
+                c,
+                static_index,
+                init,
+                &mut clinit,
+                &mut clinit_lines,
+            );
         }
         clinit.ret_void();
         clinit.ensure_locals(emitter.frame.max());
