@@ -50,8 +50,8 @@ pub struct MethodSig {
     pub signature: Option<String>,
     /// JVM reference-parameter nullability in descriptor order.
     pub parameter_nullability: Vec<Option<JavaNullability>>,
-    /// The `MethodParameters` names in descriptor order; empty when the class file states none.
-    /// Names a compiler synthesized for a mandated or synthetic parameter are `None`.
+    /// Raw `MethodParameters` names in descriptor order. An unnamed entry is `None`;
+    /// an absent attribute is empty. The access flags are recorded separately.
     pub parameter_names: Vec<Option<String>>,
     /// Return nullability annotation. An absent annotation on a Java reference denotes `T!`.
     pub return_nullability: Option<JavaNullability>,

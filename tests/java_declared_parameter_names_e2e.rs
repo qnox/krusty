@@ -59,3 +59,65 @@ fn a_java_methods_declared_parameter_name_is_not_a_named_argument() {
         ["Use.kt:1:44: no parameter with name 'amount' found."],
     );
 }
+
+#[test]
+fn an_uncalled_inherited_java_bridge_keeps_its_declared_parameter_name() {
+    let dir = common::scratch_dir().expect("Java fixture directory");
+    let java = dir.join("JavaBridgeParent.java");
+    std::fs::write(
+        &java,
+        r#"public class JavaBridgeParent implements CharSequence {
+    public int length() { return 1; }
+    public char charAt(int position) { return 'c'; }
+    public char get(int position) { return 'g'; }
+    public CharSequence subSequence(int start, int end) { return ""; }
+}"#,
+    )
+    .expect("write Java superclass");
+    let javac = common::jdk_modules()
+        .ancestors()
+        .nth(2)
+        .expect("JDK home")
+        .join("bin/javac");
+    let compiled = std::process::Command::new(javac)
+        .args(["--release", "8", "-parameters", "-d"])
+        .arg(&dir)
+        .arg(&java)
+        .output()
+        .expect("run javac");
+    assert!(
+        compiled.status.success(),
+        "javac rejected the superclass:\n{}",
+        String::from_utf8_lossy(&compiled.stderr),
+    );
+
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "ColdJavaBridge",
+        "class KotlinChild : JavaBridgeParent()\n",
+        "KotlinChild",
+        &[dir],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Kotlin subclass");
+    let bridge =
+        krusty::jvm::classreader::read_method_code(&compared.reference_bytes, "get", "(I)C")
+            .expect("kotlinc emits the inherited get bridge");
+    assert_eq!(
+        bridge
+            .locals
+            .iter()
+            .map(|local| local.name.as_str())
+            .collect::<Vec<_>>(),
+        ["this", "position"],
+    );
+    assert!(
+        compared.reference_bytes == compared.krusty_bytes,
+        "{}",
+        common::exact_class_difference(
+            "KotlinChild",
+            &compared.reference_bytes,
+            &compared.krusty_bytes,
+        ),
+    );
+}
