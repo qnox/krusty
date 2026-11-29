@@ -18,8 +18,12 @@ pub(super) enum FunctionReferenceRealizationTarget {
     Invalid,
 }
 
-fn adapted_flags(adaptation: &krusty::fir::FirReferenceAdaptation, declaration_result: Ty) -> i32 {
-    let vararg_conversion = adaptation.vararg_conversion();
+fn adapted_flags(
+    adaptation: &krusty::fir::FirReferenceAdaptation,
+    declaration_result: Ty,
+    constructor: bool,
+) -> i32 {
+    let vararg_conversion = adaptation.vararg_conversion() && !constructor;
     let unit_conversion =
         adaptation.result_type.get() == Ty::Unit && declaration_result != Ty::Unit;
     i32::from(vararg_conversion)
@@ -224,6 +228,9 @@ impl OwnInvokeParameters {
             reference.target,
             krusty::ir::IrCallableReferenceTarget::Constructor { .. }
         );
+        // The declared parameter each invoke parameter reaches: the one at its own position for a
+        // plain constructor reference, the one an adapted argument takes it for, and the enclosing
+        // instance slot of an unbound inner constructor for the leading invoke parameter.
         let declared_parameters = if constructor {
             // An unbound inner constructor passes its enclosing instance as the first invoke
             // argument. A bound reference removes that slot from invoke, but it is still part
@@ -231,9 +238,36 @@ impl OwnInvokeParameters {
             let parameters = reference
                 .declaration_parameters
                 .get(usize::from(bound)..)
-                .filter(|parameters| parameters.len() == signature.params.len())
                 .ok_or(FunctionReferenceRealizationTarget::Invalid)?;
-            Some(parameters)
+            let declared_for = |index: usize| -> Option<Ty> {
+                match reference.adaptation.as_deref() {
+                    None => (parameters.len() == signature.params.len())
+                        .then(|| parameters.get(index).copied())
+                        .flatten(),
+                    Some(adaptation) => {
+                        let enclosing = parameters.len().checked_sub(adaptation.arguments.len())?;
+                        if index < enclosing {
+                            return parameters.get(index).copied();
+                        }
+                        let position = adaptation.arguments.iter().position(|argument| {
+                            matches!(
+                                argument,
+                                krusty::fir::FirAdaptedReferenceArgument::Value(source)
+                                    if *source as usize == index
+                            )
+                        })?;
+                        parameters.get(position + enclosing).copied()
+                    }
+                }
+            };
+            if reference.adaptation.is_none() && parameters.len() != signature.params.len() {
+                return Err(FunctionReferenceRealizationTarget::Invalid);
+            }
+            Some(
+                (0..signature.params.len())
+                    .map(declared_for)
+                    .collect::<Vec<_>>(),
+            )
         } else {
             None
         };
@@ -244,8 +278,10 @@ impl OwnInvokeParameters {
             .map(|(index, ty)| {
                 // A Java platform constructor parameter remains flexible in this adapter even
                 // when the use site views the reference as a non-null function type.
-                let platform_parameter = declared_parameters.is_some_and(|parameters| {
-                    matches!(parameters[index].kind(), TyKind::PlatformNullable(_))
+                let platform_parameter = declared_parameters.as_ref().is_some_and(|parameters| {
+                    parameters[index].is_some_and(|declared| {
+                        matches!(declared.kind(), TyKind::PlatformNullable(_))
+                    })
                 });
                 (!signature.suspend
                     && !platform_parameter
@@ -363,8 +399,14 @@ fn realize_adapter_reference(
     // Converting an ordinary function to a `suspend` function type adapts it even when nothing
     // else about the call changes.
     let suspend_conversion = function_type.suspend && !reference.declaration_suspend;
+    // kotlinc reports a vararg conversion only for a function: a constructor reference collecting
+    // its inputs into a vararg keeps the plain flag.
+    let constructor = matches!(
+        reference.target,
+        krusty::ir::IrCallableReferenceTarget::Constructor { .. }
+    );
     let adaptation_flags = reference.adaptation.as_deref().map_or(0, |adaptation| {
-        adapted_flags(adaptation, reference.declaration_result)
+        adapted_flags(adaptation, reference.declaration_result, constructor)
     }) | (i32::from(suspend_conversion) << 1);
     let capture_fields = local_capture_fields(ir, &reference).unwrap_or_else(|| {
         (0..reference.captures.len() - bound_contexts)
