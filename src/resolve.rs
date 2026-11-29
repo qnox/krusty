@@ -5566,7 +5566,7 @@ impl<'a> Checker<'a> {
         arg_names: Option<&[Option<String>]>,
     ) -> Result<ContextualCallShape, MissingContextParameter> {
         contextual_call_shape_with(
-            self.file.explicit_context_arguments,
+            self.file.language.explicit_context_arguments,
             &|parameters| self.select_context_arguments_with_types(scope, parameters),
             semantic_params,
             call_sig,
@@ -26509,7 +26509,10 @@ impl<'a> Checker<'a> {
         expected: Ty,
         marked_parameter: bool,
     ) -> bool {
-        if !self.file.implicit_signed_to_unsigned_integer_conversion
+        if !self
+            .file
+            .language
+            .implicit_signed_to_unsigned_integer_conversion
             || !marked_parameter
             || !expected.non_null().is_unsigned()
         {
@@ -31107,14 +31110,14 @@ impl<'a> Checker<'a> {
                 "resolve",
                 "classifier entries owner={owner} enum={} enabled={} prioritized={}",
                 classifier.is_enum(),
-                self.file.enum_entries_enabled,
-                self.file.prioritized_enum_entries,
+                self.file.language.enum_entries_enabled,
+                self.file.language.prioritized_enum_entries,
             );
         }
         if classifier.is_enum_entry(name) {
             return None;
         }
-        if name == "entries" && classifier.is_enum() && !self.file.enum_entries_enabled {
+        if name == "entries" && classifier.is_enum() && !self.file.language.enum_entries_enabled {
             return None;
         }
         Some((owner, classifier.classifier_property(owner, name)?))
@@ -41019,7 +41022,10 @@ impl<'a> Checker<'a> {
                 checker.runtime_type_ref_ty(scope, &ty)
             });
             if tt == Ty::Error
-                && self.file.context_sensitive_resolution_using_expected_type
+                && self
+                    .file
+                    .language
+                    .context_sensitive_resolution_using_expected_type
                 && !ty.name.contains(['.', '/', '$'])
             {
                 let source = self.fed_source();
@@ -42165,7 +42171,11 @@ impl<'a> Checker<'a> {
         name: &str,
         expected: Option<Ty>,
     ) -> Option<Ty> {
-        if !self.file.context_sensitive_resolution_using_expected_type {
+        if !self
+            .file
+            .language
+            .context_sensitive_resolution_using_expected_type
+        {
             return None;
         }
         let expected = expected?.non_null();
@@ -42241,7 +42251,11 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         expression: ExprId,
     ) -> Option<&str> {
-        if !self.file.context_sensitive_resolution_using_expected_type {
+        if !self
+            .file
+            .language
+            .context_sensitive_resolution_using_expected_type
+        {
             return None;
         }
         let Expr::Name(name) = self.file.expr(expression) else {
@@ -42972,7 +42986,10 @@ impl<'a> Checker<'a> {
             let rt = if equality
                 && lt != Ty::Error
                 && !lt.mentions_pending()
-                && self.file.context_sensitive_resolution_using_expected_type
+                && self
+                    .file
+                    .language
+                    .context_sensitive_resolution_using_expected_type
                 && matches!(self.file.expr(rhs), Expr::Name(_))
             {
                 self.expr_expected(scope, rhs, lt)
@@ -43380,7 +43397,7 @@ impl<'a> Checker<'a> {
             // an unresolved reference for an enum that has no companion instance. Only a receiver
             // that resolved as a value can be that companion, or a local that shadows the enum.
             let entries_owner = if name == "entries"
-                && self.file.prioritized_enum_entries
+                && self.file.language.prioritized_enum_entries
                 && matches!(receiver_qualifier, Ok(ResolvedQualifier::Value))
             {
                 self.enum_entries_value_classifier(scope, receiver)
@@ -43395,7 +43412,7 @@ impl<'a> Checker<'a> {
                 .or(entries_owner)
             {
                 let legacy_enum_entries = name == "entries"
-                    && !self.file.prioritized_enum_entries
+                    && !self.file.language.prioritized_enum_entries
                     && self
                         .resolved_type_name(owner)
                         .is_some_and(|classifier| classifier.is_enum());
@@ -49273,7 +49290,7 @@ impl<'a> Checker<'a> {
     ) -> R {
         let deferred_type_variables = self.active_postponed_type_variables();
         f(MemberExtensionProbes {
-            explicit_context_arguments: self.file.explicit_context_arguments,
+            explicit_context_arguments: self.file.language.explicit_context_arguments,
             deferred_type_variables: &deferred_type_variables,
             select_context_arguments: &|parameters| {
                 self.select_context_arguments_with_types(scope, parameters)

@@ -538,7 +538,7 @@ impl<'a> Checker<'a> {
             crate::symbol_source::CompanionMember {
                 outer,
                 declaration,
-                fields_exposed: self.file.protected_super_companion_fields_exposed,
+                fields_exposed: self.file.language.protected_super_companion_fields_exposed,
             },
         ) != Some(false)
         {
