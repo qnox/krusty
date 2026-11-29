@@ -1136,16 +1136,7 @@ pub(crate) fn map_call_sig_args_with_trailing(
     sig: &CallSig,
     trailing_lambda: bool,
 ) -> Result<Vec<Option<ExprId>>, CallArgMappingFailure> {
-    map_call_args(
-        args,
-        names,
-        &sig.param_names,
-        parameter_count,
-        sig.required,
-        &sig.param_defaults,
-        sig.vararg_index,
-        trailing_lambda,
-    )
+    crate::libraries::map_call_sig_args(args, names, parameter_count, sig, trailing_lambda)
 }
 
 /// The one mapping failure worth reporting, when every candidate failed for the SAME reason.
@@ -8386,6 +8377,21 @@ impl<'a> Checker<'a> {
                         self.diags.sort_source_order_from(call_diagnostics);
                         self.set(receiver, classifier_receiver);
                         return Ty::Error;
+                    }
+                    // Arguments that map onto no static report that mapping failure, as for a member
+                    // call, rather than an unresolved static.
+                    if let Some(mut failures) = self.callable_mapping_failures(
+                        scope,
+                        call,
+                        args,
+                        &explicit_type_args,
+                        &rejected_candidates,
+                    ) {
+                        if let Some((failure, _)) = take_unanimous_mapping_error(&mut failures) {
+                            self.report_call_arg_mapping_error(call, args, failure);
+                            self.set(receiver, classifier_receiver);
+                            return Ty::Error;
+                        }
                     }
                     if self.resolved_type_name(classifier).is_some() {
                         if self.libraries.inherits_classifier_callables(classifier) {
@@ -28972,6 +28978,7 @@ impl<'a> Checker<'a> {
             let finding = error.finding();
             let compiler_span = match &error {
                 CallArgMappingError::NoParameterNamed { argument, .. }
+                | CallArgMappingError::NamedArgumentNotAllowed { argument }
                 | CallArgMappingError::AlreadyPassed { argument } => self
                     .call_argument_name_span(call, *argument)
                     .unwrap_or_else(|| self.call_argument_list_span(call, args)),

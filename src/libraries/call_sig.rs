@@ -1,7 +1,7 @@
 //! The call shape a provider normalizes for a source callable: how it is built, what it says about
 //! each parameter, and its transformations.
 
-use super::{CallSig, ParamFlags};
+use super::{map_call_args, CallArgMappingError, CallArgMappingFailure, CallSig, ParamFlags};
 use crate::types::{InlineParameterModifier, Ty};
 
 impl CallSig {
@@ -65,6 +65,7 @@ impl CallSig {
             vararg: self.vararg,
             vararg_index: self.vararg_index.and_then(|index| index.checked_sub(start)),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }
 
@@ -103,6 +104,7 @@ impl CallSig {
             vararg: vararg_index.is_some(),
             vararg_index,
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }
 }
@@ -330,4 +332,39 @@ fn vec_for_arity<T>(items: Vec<T>, param_count: usize) -> Vec<T> {
     } else {
         Vec::new()
     }
+}
+
+/// Assign a call's arguments to the parameters of a declaration's call shape. A callee whose
+/// parameter names are not stable takes no argument by name: each named argument is rejected, as
+/// kotlinc's NAMED_ARGUMENTS_NOT_ALLOWED, and nothing further is mapped, so no unfilled parameter
+/// is named beside it.
+pub fn map_call_sig_args<T: Copy>(
+    args: &[T],
+    names: Option<&[Option<String>]>,
+    parameter_count: usize,
+    sig: &CallSig,
+    trailing_lambda: bool,
+) -> Result<Vec<Option<T>>, CallArgMappingFailure> {
+    if sig.non_stable_parameter_names {
+        let errors: Vec<_> = names
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, name)| name.is_some())
+            .map(|(argument, _)| CallArgMappingError::NamedArgumentNotAllowed { argument })
+            .collect();
+        if !errors.is_empty() {
+            return Err(CallArgMappingFailure { errors });
+        }
+    }
+    map_call_args(
+        args,
+        names,
+        &sig.param_names,
+        parameter_count,
+        sig.required,
+        &sig.param_defaults,
+        sig.vararg_index,
+        trailing_lambda,
+    )
 }
