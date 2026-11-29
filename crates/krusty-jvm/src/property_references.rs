@@ -498,9 +498,14 @@ fn synthesize_delegated(
     }
     // The class declaring the property, whose array holds it and which it names as its owner: a
     // top-level declaration's is its file facade, an extension's too, never the receiver's class.
-    let container = match declaration.owner {
-        Some(owner) => owner,
-        None => super::module_calls::facade_for(declaration.source, facades).ok_or(failure)?,
+    let container = match (declaration.owner, declaration.placement) {
+        (Some(owner), _) => owner,
+        (None, krusty::ir::IrStaticPlacement::CompanionBlock { declaring_class }) => {
+            declaring_class
+        }
+        (None, krusty::ir::IrStaticPlacement::Package) => {
+            super::module_calls::facade_for(declaration.source, facades).ok_or(failure)?
+        }
     };
     let owner = ir.add_expr(IrExpr::ClassConst {
         internal: Some(container),
@@ -520,7 +525,11 @@ fn synthesize_delegated(
         format!("{}{descriptor}", property.getter_name).into(),
     )));
     let flags = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(i32::from(
-        declaration.owner.is_none(),
+        declaration.owner.is_none()
+            && matches!(
+                declaration.placement,
+                krusty::ir::IrStaticPlacement::Package
+            ),
     ))));
     let mutability = if mutable { "Mutable" } else { "" };
     let internal = type_name(&format!(

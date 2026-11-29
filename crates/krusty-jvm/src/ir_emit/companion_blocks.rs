@@ -90,16 +90,21 @@ pub(super) fn property_signature(
                     .then(default_setter),
             })
             .flatten(),
-        field: storage.map(|storage| JvmFieldSignature {
-            name: None,
-            desc: Some(type_descriptor(storage.ty)).filter(|physical| {
-                super::super::metadata_method_signatures::requires_field_signature(
-                    property.ty,
-                    physical,
-                    &local_classifiers,
-                )
+        field: property
+            .storage
+            .zip(storage)
+            .map(|(index, storage)| JvmFieldSignature {
+                // A delegated property's storage is its `x$delegate` field, which the record names.
+                name: Some(ir.static_field_jvm_name(index).to_string())
+                    .filter(|physical| *physical != property.name),
+                desc: Some(type_descriptor(storage.ty)).filter(|physical| {
+                    super::super::metadata_method_signatures::requires_field_signature(
+                        property.ty,
+                        physical,
+                        &local_classifiers,
+                    )
+                }),
             }),
-        }),
         synthetic_method: property_marker_signature(ir, class, property.source_order),
         delegate_method: None,
         moved_from_interface_companion: false,
