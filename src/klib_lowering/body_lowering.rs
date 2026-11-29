@@ -341,6 +341,19 @@ pub(super) trait CallLinker {
         role: ConstructorRole,
     ) -> Lowered<LinkedConstructor>;
 
+    /// The inline template of the constructor `callee` names, when `classifier` is a class the
+    /// target lays out itself and the constructor runs statements of its own after delegating to
+    /// another constructor of the class. A call of such a constructor expands from that body, as a
+    /// source call of it does; `None` leaves the construction to the target.
+    fn constructor_template(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibPublicIdSignature,
+        _classifier: TypeName,
+    ) -> Lowered<Option<ConstructorTemplate>> {
+        Ok(None)
+    }
+
     /// The classifier a file-local signature names in the library of the body being lowered.
     /// `Ok(None)` refuses the type, including a class that exists only in another library.
     fn local_class(
@@ -546,6 +559,14 @@ pub(super) struct LinkedConstructor {
     pub(super) target: crate::fir::ExternalCallableId,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
+}
+
+/// A constructor's expansion: the inline function that builds the instance its delegation names and
+/// runs the constructor's own statements on it, and the class type parameters its body names, which
+/// a call binds from the type it constructs.
+pub(super) struct ConstructorTemplate {
+    pub(super) function: crate::ir::FunId,
+    pub(super) class_type_parameters: Vec<crate::types::TyParamName>,
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of

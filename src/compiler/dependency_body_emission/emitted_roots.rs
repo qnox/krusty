@@ -396,6 +396,17 @@ pub(super) fn declarations(
                     .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
                 read_values(platform, bodies, &facts, &objects, &mut state)?;
             }
+            if let Some(emitted) = constructor_template_body(
+                bodies,
+                &identity,
+                selected,
+                capabilities.target_represents_classifier,
+            ) {
+                state
+                    .pending
+                    .extend(emitted.callables.into_iter().map(|callee| (callee, None)));
+                read_values(platform, bodies, &facts, &emitted.objects, &mut state)?;
+            }
             let dispatched = facts
                 .constructor_dispatched_members(&identity, bodies)
                 .map_err(|reason| format!("an invalid class member: {reason:?}"))?;
@@ -585,6 +596,21 @@ pub(super) fn declarations(
         private_member_classes: state.private_member_classes,
         object_defaults: state.object_defaults.into_iter().collect(),
     })
+}
+
+/// The body a constructor of a class the target lays out expands from at each call: what it calls
+/// is reached as an inline body's callees are.
+pub(super) fn constructor_template_body(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+    selected: KlibBodyCallable<'_>,
+    target_represents_classifier: &dyn Fn(crate::types::TypeName) -> bool,
+) -> Option<crate::klib_libraries::EmittedBody> {
+    (selected
+        .class_contract()
+        .is_some_and(|class| target_represents_classifier(class.classifier))
+        && bodies.runs_constructor_statements(identity))
+    .then(|| crate::klib_lowering::emitted_body(bodies, identity))
 }
 
 pub(super) struct OrdinaryRootCapabilities<'a> {

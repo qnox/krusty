@@ -1198,6 +1198,21 @@ fn prepare_bodyless_externals(
             crate::klib_lowering::emitted_body(bodies, &identity).callables
         };
         let mut edges = edges;
+        if constructor {
+            let template = platform
+                .external_callable_by_dependency(&identity)
+                .and_then(|(_, realization)| {
+                    emitted_roots::constructor_template_body(
+                        bodies,
+                        &identity,
+                        realization.klib_body_callable()?,
+                        capabilities.target_represents_classifier,
+                    )
+                });
+            if let Some(template) = template {
+                edges.extend(template.callables);
+            }
+        }
         // The objects the body reads are materialized with the members dispatch reaches on them.
         match emitted_roots::read_object_initializations(
             platform,

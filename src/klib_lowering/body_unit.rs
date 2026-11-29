@@ -325,6 +325,9 @@ struct PendingBody<'a> {
     local_body: Option<super::same_library_class::LocalBody<'a>>,
     /// The static a top-level property's initialization stores, and its serialized initializer.
     static_initialization: Option<(StaticField, crate::metadata::klib_ir::tree::KlibIrExprId)>,
+    /// The `this` symbol of a constructor template, whose body builds the instance the constructor's
+    /// delegation names and runs the constructor's own statements on it.
+    constructor_template: Option<KlibIrSymbol>,
 }
 
 /// What a materialized constructor's private initialization function runs.
@@ -998,6 +1001,8 @@ impl DependencyBodyUnit {
             );
             let lowered = if let Some((field, initializer)) = body.static_initialization {
                 lowering.initialize_static(field, initializer)
+            } else if let Some(this) = &body.constructor_template {
+                lowering.constructor_template_body(this, body.statements)
             } else if let Some(local) = &body.local_body {
                 match local {
                     super::same_library_class::LocalBody::Initialize(plan) => {
@@ -1603,6 +1608,15 @@ impl<'s> CallLinker for Linker<'_, 's> {
         role: ConstructorRole,
     ) -> Result<LinkedConstructor, KlibBodyDeclineReason> {
         self.link_selected_constructor(ir, callee, role)
+    }
+
+    fn constructor_template(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibPublicIdSignature,
+        classifier: TypeName,
+    ) -> Result<Option<super::body_lowering::ConstructorTemplate>, KlibBodyDeclineReason> {
+        self.link_constructor_template(ir, callee, classifier)
     }
 
     fn constructor_bound(
@@ -2668,6 +2682,7 @@ impl<'s> Linker<'_, 's> {
             value_member,
             local_body: None,
             static_initialization: None,
+            constructor_template: None,
         });
         Ok(declared)
     }

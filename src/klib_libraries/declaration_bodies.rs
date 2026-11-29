@@ -1192,6 +1192,16 @@ impl KlibDeclarationBodies {
             .map(|(_, function)| function.body.is_some())
     }
 
+    /// Whether `identity` is a constructor that runs statements after delegating to another
+    /// constructor of its class, the form a target-laid-out class expands from its body.
+    pub(crate) fn runs_constructor_statements(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity).is_some_and(|(_, function)| {
+            function.constructor
+                && matches!(&function.body,
+                    Some(KlibIrBody::Block(statements)) if statements.len() > 1)
+        })
+    }
+
     /// Public classifiers present in the serialized type table of one exact body declaration.
     ///
     /// The arena can also contain nested declarations that share the body's storage. Including

@@ -191,23 +191,7 @@ fn lower(
     };
     // A member of a generic class reads the class's type parameters at their erasures; the call
     // binds them from its dispatch receiver.
-    let class_type_parameters = callable
-        .class_contract()
-        .map(|class| {
-            class
-                .parameters
-                .formals
-                .iter()
-                .map(|formal| match formal.kind() {
-                    TyKind::TyParam(name, _) => Ok(name),
-                    _ => Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                        "a class type parameter is selected as {formal:?}"
-                    ))),
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let class_type_parameters = super::function_lowering::class_type_parameter_names(callable)?;
     if function.constructor {
         return lower_constructor(ir, declaration, arena, function, statements, calls)
             .map(|function| (function, class_type_parameters));
@@ -310,14 +294,7 @@ fn lower_constructor(
         .symbol
         .clone();
     let header = super::function_lowering::constructor_template_header(&class)?;
-    let template = declare_function(ir, &header);
-    let info = ir
-        .fn_params
-        .get_mut(&template)
-        .expect("a declared function publishes its parameters");
-    info.inline_modifiers = vec![InlineParameterModifier::None; header.params().len()];
-    // A constructor's parameters are all values: its lambda arguments are passed, never spliced.
-    info.expansion_modes = vec![InlineExpansionMode::Materialize; header.params().len()];
+    let template = super::function_lowering::declare_constructor_template(ir, &header);
     let builtins = IrBuiltinOperators::new();
     let lowered = LoweredFunction {
         symbol: &function.base.symbol,
@@ -327,8 +304,6 @@ fn lower_constructor(
         .constructor_template_body(&this, statements)?;
     ir.functions[template as usize].body = Some(body);
     publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls)?;
-    ir.inline_fns.insert(template);
-    ir.inline_only_fns.insert(template);
     Ok(template)
 }
 

@@ -130,6 +130,51 @@ pub(in super::super) fn constructor_template_header(
     })
 }
 
+/// Declare the inline function of a constructor template in `ir`: every parameter a value, passed
+/// and never spliced, and the function expanded at each call rather than emitted.
+pub(in super::super) fn declare_constructor_template(
+    ir: &mut IrFile,
+    header: &FunctionHeader,
+) -> crate::ir::FunId {
+    let template = declare_function(ir, header);
+    let info = ir
+        .fn_params
+        .get_mut(&template)
+        .expect("a declared function publishes its parameters");
+    info.inline_modifiers =
+        vec![crate::types::InlineParameterModifier::None; header.params().len()];
+    // A constructor's parameters are all values: its lambda arguments are passed, never spliced.
+    info.expansion_modes =
+        vec![crate::types::InlineExpansionMode::Materialize; header.params().len()];
+    ir.inline_fns.insert(template);
+    ir.inline_only_fns.insert(template);
+    template
+}
+
+/// The semantic identities of the type parameters of the generic class a selected declaration
+/// belongs to, which its body names and a call binds from the type it applies.
+pub(in super::super) fn class_type_parameter_names(
+    callable: crate::libraries::KlibBodyCallable<'_>,
+) -> Result<Vec<crate::types::TyParamName>, KlibBodyDeclineReason> {
+    callable
+        .class_contract()
+        .map(|class| {
+            class
+                .parameters
+                .formals
+                .iter()
+                .map(|formal| match formal.kind() {
+                    crate::types::TyKind::TyParam(name, _) => Ok(name),
+                    _ => Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                        "a class type parameter is selected as {formal:?}"
+                    ))),
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
 /// The initializer frame of a same-library file-local class. Slot 0 is the instance receiver at
 /// its declared type, including the class's type arguments; the constructor parameters follow.
 pub(in super::super) fn local_initializer_header(

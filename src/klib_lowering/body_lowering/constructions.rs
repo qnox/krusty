@@ -174,6 +174,36 @@ impl BodyLowering<'_> {
         })
     }
 
+    /// The call of a constructor template, which the unit's inline expansion replaces with the
+    /// template's body, its class type parameters bound to the type arguments of the type `ty`
+    /// the call constructs.
+    fn constructor_template_call(
+        &mut self,
+        template: super::ConstructorTemplate,
+        args: Vec<ExprId>,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let applied = ty.type_args();
+        if applied.len() != template.class_type_parameters.len() {
+            return Err(mismatch(
+                "a constructor template's class is constructed at another number of type arguments",
+            ));
+        }
+        let bound = template
+            .class_type_parameters
+            .iter()
+            .zip(applied)
+            .map(|(parameter, argument)| (parameter.as_str().to_owned(), *argument))
+            .collect();
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::Local(template.function)),
+            dispatch_receiver: None,
+            args,
+        });
+        self.ir.inline_call_type_arguments.insert(call, bound);
+        Ok(self.typed(call, ty))
+    }
+
     pub(super) fn constructor_call(
         &mut self,
         access: &KlibIrMemberAccess,
@@ -219,6 +249,23 @@ impl BodyLowering<'_> {
             }
             Some(_) => return unsupported("an unmodelled constructor semantic role"),
             None => {}
+        }
+        // A constructor of a class the target lays out itself that runs statements of its own
+        // expands from its body, as a source call of it does.
+        if let (KlibIrSignature::Public(callee), Some(_), None, None) = (
+            &access.symbol.signature,
+            external_target,
+            local_access,
+            materialized,
+        ) {
+            if defaults.is_empty() && !declaration.enclosing_instance {
+                if let Some(template) =
+                    self.linker
+                        .constructor_template(self.ir, callee, declaration.classifier)?
+                {
+                    return self.constructor_template_call(template, args, ty);
+                }
+            }
         }
         let site = self.ir.add_expr(IrExpr::New {
             internal: declaration.classifier,
