@@ -1580,6 +1580,37 @@ fn two_archives_claiming_one_module_are_rejected_even_when_their_signatures_are_
     assert_eq!(error.libraries(), [0, 1]);
 }
 
+/// One module's trees, serializing one bodiless function under `declaration` named `name`.
+fn function_named(declaration: &KlibDeclarationSignature, name: &str) -> KlibIrModuleTrees {
+    let mut arena = KlibIrArena::default();
+    let result = arena.push_type(KlibIrType::Dynamic {
+        annotations: Vec::new(),
+    });
+    let KlibDeclarationSignature::Public(signature) = declaration else {
+        unreachable!("the fixture function is public");
+    };
+    let function = arena.push_function(KlibIrFunction {
+        base: base(public_symbol(KlibIrSymbolKind::Function, signature.clone())),
+        name: name.to_owned(),
+        constructor: false,
+        type_parameters: Vec::new(),
+        dispatch_receiver: None,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        regular_parameters: Vec::new(),
+        return_type: result,
+        overridden: Vec::new(),
+        companion_extension_class: None,
+        prepared_inline_file: None,
+        body: None,
+    });
+    KlibIrModuleTrees::from_trees(vec![KlibIrDeclarationTree {
+        arena,
+        declaration: KlibIrMember::Function(function),
+    }])
+    .expect("one tree")
+}
+
 #[test]
 fn equal_internal_body_signatures_from_distinct_modules_remain_distinct() {
     let (fact, _) = coerce_fixture(|parts, arena| parts.stdlib_body(arena));
@@ -1587,35 +1618,7 @@ fn equal_internal_body_signatures_from_distinct_modules_remain_distinct() {
         .dependency_callable
         .clone()
         .expect("the named fixture has a module-qualified identity");
-    let tree = |name: &str| {
-        let mut arena = KlibIrArena::default();
-        let result = arena.push_type(KlibIrType::Dynamic {
-            annotations: Vec::new(),
-        });
-        let KlibDeclarationSignature::Public(signature) = &identity.declaration else {
-            unreachable!("the fixture function is public");
-        };
-        let function = arena.push_function(KlibIrFunction {
-            base: base(public_symbol(KlibIrSymbolKind::Function, signature.clone())),
-            name: name.to_owned(),
-            constructor: false,
-            type_parameters: Vec::new(),
-            dispatch_receiver: None,
-            context_parameters: Vec::new(),
-            extension_receiver: None,
-            regular_parameters: Vec::new(),
-            return_type: result,
-            overridden: Vec::new(),
-            companion_extension_class: None,
-            prepared_inline_file: None,
-            body: None,
-        });
-        KlibIrModuleTrees::from_trees(vec![KlibIrDeclarationTree {
-            arena,
-            declaration: KlibIrMember::Function(function),
-        }])
-        .expect("one tree")
-    };
+    let tree = |name: &str| function_named(&identity.declaration, name);
     let bodies = KlibDeclarationBodies::from_libraries(vec![
         ("ordinary".to_owned(), tree("ordinaryBody")),
         ("friend".to_owned(), tree("friendBody")),
@@ -1632,6 +1635,48 @@ fn equal_internal_body_signatures_from_distinct_modules_remain_distinct() {
             Some(expected_name)
         );
     }
+}
+
+/// Linked as kotlinc-native links a program, both modules' identities reach the one declaration of
+/// the last library declaring the signature, and so does every serialized call of it.
+#[test]
+fn equal_signatures_link_to_the_last_library_declaring_them() {
+    let (fact, _) = coerce_fixture(|parts, arena| parts.stdlib_body(arena));
+    let identity = fact
+        .dependency_callable
+        .clone()
+        .expect("the named fixture has a module-qualified identity");
+    let tree = |name: &str| function_named(&identity.declaration, name);
+    let bodies = KlibDeclarationBodies::from_libraries(vec![
+        ("first".to_owned(), tree("firstBody")),
+        ("last".to_owned(), tree("lastBody")),
+    ])
+    .expect("equal signatures in distinct modules are legal")
+    .linked_by(crate::klib_libraries::KlibSignatureLink::LastLibrary);
+    let last = KlibDependencyCallable {
+        module: "last".to_owned(),
+        declaration: identity.declaration.clone(),
+    };
+    for module in ["first", "last"] {
+        let bound = KlibDependencyCallable {
+            module: module.to_owned(),
+            declaration: identity.declaration.clone(),
+        };
+        assert_eq!(bodies.linked(bound), last, "{module}");
+        assert!(
+            matches!(
+                bodies.callee_origin(module, &identity.declaration),
+                crate::klib_libraries::KlibCalleeOrigin::Exact(origin) if origin == last
+            ),
+            "{module}"
+        );
+    }
+    assert_eq!(
+        bodies
+            .function(&last)
+            .map(|(_, function)| function.name.as_str()),
+        Some("lastBody")
+    );
 }
 
 /// The call edges the member hierarchy gives calls of `members`, none of which overrides another

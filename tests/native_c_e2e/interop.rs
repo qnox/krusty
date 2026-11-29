@@ -73,6 +73,7 @@ fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
                 ),
             ],
             target,
+            krusty::klib_libraries::KlibSignatureLink::default(),
         )
         .expect("open the cinterop fixture and Native stdlib KLIBs"),
     )
@@ -375,6 +376,7 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             ),
         ],
         target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
     )
     .expect("assemble the interop KLIB and Native stdlib KLIB once");
     let libraries = native_inputs.libraries();

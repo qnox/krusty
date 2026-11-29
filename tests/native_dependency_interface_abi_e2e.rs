@@ -102,6 +102,7 @@ fn a_declared_generic_slot_converts_int_long_and_value_class_arguments_and_resul
             ),
         ],
         target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
     )
     .expect("read real Native producer and stdlib KLIBs")
     .into_parts();
