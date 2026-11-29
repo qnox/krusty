@@ -753,14 +753,15 @@ impl<'a> FileLowering<'a> {
                 interfaces.push(descriptor);
             }
         }
-        let interface = self
-            .ir
-            .class_id_by_name(target.classifier)
-            .ok_or("a functional interface of the module with no class")?;
-        let local_interfaces = self.model.interfaces[interface as usize].clone();
-        for descriptor in self.dependency_interface_memberships(interface, &local_interfaces)? {
-            if !interfaces.contains(&descriptor) {
-                interfaces.push(descriptor);
+        // A functional interface this file declares also implements the dependency interfaces its
+        // declaration and its local supertypes name; one another file of the module declares
+        // carries those memberships in that file's own descriptor.
+        if let Some(interface) = self.ir.class_id_by_name(target.classifier) {
+            let local_interfaces = self.model.interfaces[interface as usize].clone();
+            for descriptor in self.dependency_interface_memberships(interface, &local_interfaces)? {
+                if !interfaces.contains(&descriptor) {
+                    interfaces.push(descriptor);
+                }
             }
         }
         Ok(SamTables {
