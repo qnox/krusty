@@ -1277,16 +1277,18 @@ pub(super) fn finalize_constructor_field_indices(
         }
         argument.field_index = Some(field);
         ir.classes[class as usize].fields[field as usize].default = default;
-        // A full value class initializes constructor properties before `super(…)`. A superclass
-        // `init` block and an overridden member it calls (including `toString`) then read the
-        // values the subclass constructor received. Abstract and sealed value classes cannot
-        // declare those properties, so only a class that published `FULL_VALUE` records them.
+        // A full value class that extends an abstract or sealed value class initializes its
+        // constructor properties before `super(…)`: the superclass `init` block and an overridden
+        // member it calls (including `toString`) then read the values the subclass constructor
+        // received. One that extends `Any` calls `super()` first, like any other class. Abstract
+        // and sealed value classes cannot declare those properties, so only a class that
+        // published `FULL_VALUE` records them.
         let full_value = index
             .declaration_anchor(declaration)
             .and_then(|anchor| anchor.owner)
             .and_then(|owner| index.declaration_header(owner))
             .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::FULL_VALUE));
-        if full_value {
+        if full_value && ir.classes[class as usize].superclass != crate::types::wk::any() {
             pre_super.push((class, parameter, field));
         }
     }
