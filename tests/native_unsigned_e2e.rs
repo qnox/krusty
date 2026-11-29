@@ -420,6 +420,23 @@ fn a_float_converted_to_an_unsigned_type_is_declined() {
     );
 }
 
+/// The library bodies of the unsigned types lower on Native: an unsigned array's own members read
+/// its retained signed storage, the unsigned range operators and the float conversions read
+/// unsigned constants, and each answers as kotlinc does, a float saturating at both ends.
+///
+/// The program is the shared box fixture, which kotlinc answers first and krusty's JVM second.
+#[test]
+fn the_unsigned_library_bodies_answer_as_kotlinc_does() {
+    let source = include_str!("box_regressions/unsignedLibraryBodies.kt");
+    assert_eq!(
+        kotlinc_box_result(source),
+        "OK",
+        "UnsignedLibraryBodies: kotlinc"
+    );
+    expect_box_ok_with_stdlib(source, "UnsignedLibraryBodies");
+    expect_native_box(source, "UnsignedLibraryBodies", "OK");
+}
+
 /// An unsigned array renders as the value class it is, `UIntArray(storage=[…])`: the storage is
 /// the signed array it wraps, so an element past the signed maximum renders as its negative bits.
 /// `equals` is that storage's identity, so an array equals itself and a second array with the same
