@@ -119,48 +119,15 @@ impl<'s> Linker<'_, 's> {
             )
         })?;
         let statements = block_statements(function)?;
-        if !function.constructor || statements.len() < 2 {
-            return Ok(None);
-        }
-        // Only a constructor that delegates to another constructor of its own class expands: one
-        // that delegates to its superclass initializes the instance the target allocates itself.
-        let Some(crate::metadata::klib_ir::tree::KlibIrStatement::Expression(delegate)) =
-            statements.first()
-        else {
-            return Ok(None);
-        };
-        let crate::metadata::klib_ir::tree::KlibIrExprKind::DelegatingConstructorCall(delegation) =
-            &arena.expr(*delegate).kind
-        else {
-            return Ok(None);
-        };
-        let KlibIrSignature::Public(delegation) = &delegation.symbol.signature else {
-            return Ok(None);
-        };
-        let delegated = self.callee_identity(delegation)?;
-        let delegates_to_own_class = self
+        let declarations = self.sources.declarations;
+        if !self
             .sources
-            .declarations
-            .external_callable_by_dependency(&delegated)
-            .and_then(|(_, realization)| {
-                Some(
-                    realization
-                        .klib_body_callable()?
-                        .class_contract()?
-                        .classifier,
-                )
+            .bodies
+            .expands_constructor_from_body(&identity, classifier, &|callable| {
+                declarations
+                    .external_callable_by_dependency(callable)
+                    .map(|(_, realization)| realization)
             })
-            == Some(classifier);
-        if !delegates_to_own_class {
-            return Ok(None);
-        }
-        // A constructor the compiler implements itself keeps its construction.
-        if self
-            .sources
-            .declarations
-            .external_callable_by_dependency(&identity)
-            .and_then(|(_, realization)| realization.callable.compiler_intrinsic)
-            .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
         {
             return Ok(None);
         }

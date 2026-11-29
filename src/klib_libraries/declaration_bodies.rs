@@ -1244,14 +1244,54 @@ impl KlibDeclarationBodies {
             .map(|(_, function)| function.body.is_some())
     }
 
-    /// Whether `identity` is a constructor that runs statements after delegating to another
-    /// constructor of its class, the form a target-laid-out class expands from its body.
-    pub(crate) fn runs_constructor_statements(&self, identity: &KlibDependencyCallable) -> bool {
-        self.function(identity).is_some_and(|(_, function)| {
-            function.constructor
-                && matches!(&function.body,
-                    Some(KlibIrBody::Block(statements)) if statements.len() > 1)
-        })
+    /// Whether the constructor `identity` of the class `classifier` expands from its body at each
+    /// call: it delegates to another constructor of its own class, runs statements of its own
+    /// after, and is not one the compiler implements itself. A constructor that delegates to its
+    /// superclass initializes the instance the target allocates itself. The prewalk of dependency
+    /// bodies and the lowering that links a call decide this here, so they cannot disagree.
+    pub(crate) fn expands_constructor_from_body(
+        &self,
+        identity: &KlibDependencyCallable,
+        classifier: TypeName,
+        realization: &dyn Fn(
+            &KlibDependencyCallable,
+        ) -> Option<crate::libraries::ExternalCallableRealization>,
+    ) -> bool {
+        let Some((arena, function)) = self.function(identity) else {
+            return false;
+        };
+        let Some(KlibIrBody::Block(statements)) = &function.body else {
+            return false;
+        };
+        if !function.constructor || statements.len() < 2 {
+            return false;
+        }
+        let Some(crate::metadata::klib_ir::tree::KlibIrStatement::Expression(delegate)) =
+            statements.first()
+        else {
+            return false;
+        };
+        let KlibIrExprKind::DelegatingConstructorCall(delegation) = &arena.expr(*delegate).kind
+        else {
+            return false;
+        };
+        let Some(delegation) = declaration_signature(&delegation.symbol.signature) else {
+            return false;
+        };
+        let KlibCalleeOrigin::Exact(delegated) = self.linked_origin(&identity.module, &delegation)
+        else {
+            return false;
+        };
+        let delegates_to_own_class = realization(&delegated).is_some_and(|realization| {
+            realization
+                .klib_body_callable()
+                .and_then(|callable| callable.class_contract())
+                .is_some_and(|class| class.classifier == classifier)
+        });
+        delegates_to_own_class
+            && !realization(identity)
+                .and_then(|realization| realization.callable.compiler_intrinsic)
+                .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
     }
 
     /// Public classifiers present in the serialized type table of one exact body declaration.

@@ -1210,6 +1210,7 @@ fn prepare_bodyless_externals(
                 .external_callable_by_dependency(&identity)
                 .and_then(|(_, realization)| {
                     emitted_roots::constructor_template_body(
+                        platform,
                         bodies,
                         &identity,
                         realization.klib_body_callable()?,

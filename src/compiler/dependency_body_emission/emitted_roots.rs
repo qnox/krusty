@@ -397,6 +397,7 @@ pub(super) fn declarations(
                 read_values(platform, bodies, &facts, &objects, &mut state)?;
             }
             if let Some(emitted) = constructor_template_body(
+                platform,
                 bodies,
                 &identity,
                 selected,
@@ -598,18 +599,22 @@ pub(super) fn declarations(
     })
 }
 
-/// The body a constructor of a class the target lays out expands from at each call: what it calls
-/// is reached as an inline body's callees are.
+/// The body a constructor the target leaves to expand runs at each call: what it calls is reached
+/// as an inline body's callees are. The decision is the one lowering makes when it links the call.
 pub(super) fn constructor_template_body(
+    platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
     selected: KlibBodyCallable<'_>,
-    target_represents_classifier: &dyn Fn(crate::types::TypeName) -> bool,
+    target_expands_constructors: &dyn Fn(crate::types::TypeName) -> bool,
 ) -> Option<crate::klib_libraries::EmittedBody> {
-    (selected
-        .class_contract()
-        .is_some_and(|class| target_represents_classifier(class.classifier))
-        && bodies.runs_constructor_statements(identity))
+    let classifier = selected.class_contract()?.classifier;
+    (target_expands_constructors(classifier)
+        && bodies.expands_constructor_from_body(identity, classifier, &|callable| {
+            platform
+                .external_callable_by_dependency(callable)
+                .map(|(_, realization)| realization)
+        }))
     .then(|| crate::klib_lowering::emitted_body(bodies, identity))
 }
 
