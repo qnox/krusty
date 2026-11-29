@@ -252,6 +252,7 @@ fn declaration_reference_identity(
             match operation {
                 krusty::ir::IrClassifierCallable::EnumValueOf => "enum_value_of",
                 krusty::ir::IrClassifierCallable::SamConstructor => "sam_constructor",
+                krusty::ir::IrClassifierCallable::ArrayConstructor => "array_constructor",
             }
         ),
     };
