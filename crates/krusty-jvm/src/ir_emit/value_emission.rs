@@ -1629,7 +1629,10 @@ impl super::Emitter<'_> {
                     }
                     _ if matches!(
                         self.erased_reference_result(*operand),
-                        Some(super::operand_representation::ErasedResult::Suspension)
+                        Some(
+                            super::operand_representation::ErasedResult::Suspension
+                                | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                        )
                     ) =>
                     {
                         erased = Some(self.emit_consumed_operand(*operand, code));
