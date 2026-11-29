@@ -522,26 +522,33 @@ fn expect_and_actual_outside_a_multiplatform_project_are_reported() {
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 
-const LIBRARY: &str = "\
-class Greeter(private val name: String) {
-    fun greet(): String = \"Hello, \" + name
-}
+/// A library module and the program that uses it, as one portable `// MODULE:` program.
+const LIBRARY_PROGRAM: &str = include_str!("box_regressions/nativeProducedLibrary.kt");
 
-fun answer(): Int = 42
-";
-
-const LIBRARY_USER: &str = "\
-fun box(): String {
-    if (answer() != 42) return \"answer\"
-    if (Greeter(\"krusty\").greet() != \"Hello, krusty\") return \"greet\"
-    return \"OK\"
+/// The library module's source and the consumer's, which prints nothing and fails when `box()`
+/// does not answer `OK`.
+fn library_program_sources() -> (String, String) {
+    let modules = krusty::conformance::split_modules(LIBRARY_PROGRAM)
+        .expect("the library program is a valid // MODULE: graph");
+    let [library, user] = modules.as_slice() else {
+        panic!("the library program is a library and its user");
+    };
+    let text = |module: &krusty::conformance::ModuleBlock| {
+        module
+            .files
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<String>()
+    };
+    (
+        text(library),
+        format!(
+            "{}\nfun main() {{\n    val result = box()\n    if (result != \"OK\") throw \
+             IllegalStateException(result)\n}}\n",
+            text(user)
+        ),
+    )
 }
-
-fun main() {
-    val result = box()
-    if (result != \"OK\") throw IllegalStateException(result)
-}
-";
 
 /// `-produce library` writes the module as a KLIB, the packed `.klib` or with `-nopack` the same
 /// entries as a directory, and `-library` takes either into a program that runs.
@@ -550,15 +557,20 @@ fn a_library_is_produced_packed_or_unpacked_and_a_program_runs_against_it() {
     if !native_compiler_available() {
         return;
     }
+    let (library_source, user_source) = library_program_sources();
+    // kotlinc-native builds and runs the same whole program first.
+    let Some(oracle) = common::kotlin_native_multimodule_outcome(LIBRARY_PROGRAM) else {
+        return;
+    };
     assert_eq!(
-        common::kotlinc_box_result(&format!("{LIBRARY}\n{LIBRARY_USER}")),
-        "OK"
+        oracle,
+        common::NativeModulesOutcome::Answer("OK".to_string())
     );
     let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
     let library = scratch.join("lib.kt");
     let user = scratch.join("main.kt");
-    std::fs::write(&library, LIBRARY).expect("write lib.kt");
-    std::fs::write(&user, LIBRARY_USER).expect("write main.kt");
+    std::fs::write(&library, library_source).expect("write lib.kt");
+    std::fs::write(&user, user_source).expect("write main.kt");
 
     let produce = |extra: &[&str], output: &str| {
         let produced = Command::new(common::krusty_binary())

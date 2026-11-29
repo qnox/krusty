@@ -40,11 +40,8 @@ impl NativeKlibInputs {
         let imports = interop_link_libraries(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
         let modules = opened
-            .archives()
-            .filter_map(|(path, archive)| {
-                let manifest = archive.manifest().ok()?;
-                Some((path.to_path_buf(), manifest.unique_name()?.to_owned()))
-            })
+            .input_modules()
+            .map(|(path, module)| (path.to_path_buf(), module.to_owned()))
             .collect();
         let libraries = opened
             .linking_signatures(link)
