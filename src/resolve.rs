@@ -43767,33 +43767,13 @@ impl<'a> Checker<'a> {
                             self.apply_condition_exclusions(scope, lhs, truth);
                         }
                     }
-                    // A function whose contract has `returns() implies <cond>`: the conclusion
-                    // holds for the rest of the block. Uniform for stdlib preconditions
-                    // (`require(x is T)`, `requireNotNull(x)` — contracts deserialized from
-                    // `@Metadata`) and same-module source functions alike.
-                    if let Expr::Call { .. } = self.file.expr(ie) {
-                        if let Some(contract) = self.contract_for_call(ie) {
-                            for effect in &contract.effects {
-                                if let crate::contracts::Effect::ConditionalReturns {
-                                    returns: crate::contracts::ReturnsValue::Any,
-                                    conclusion,
-                                } = effect
-                                {
-                                    let mut casts = Vec::new();
-                                    let mut declined = Vec::new();
-                                    self.conclusion_narrowings(
-                                        scope,
-                                        ie,
-                                        conclusion,
-                                        &mut casts,
-                                        &mut declined,
-                                    );
-                                    let compound =
-                                        matches!(conclusion, crate::contracts::Condition::And(..));
-                                    self.apply_narrowings(scope, &casts, &declined, compound);
-                                }
-                            }
-                        }
+                    self.apply_returns_contract_narrowings(scope, ie);
+                }
+                // `val x = requireNotNull(y)`: the call's contract holds after its initializer
+                // completes, exactly as for the same call written as a statement.
+                if let Stmt::Local { init, .. } = self.file.stmt(*s).clone() {
+                    if !self.stmt_diverges(*s) {
+                        self.apply_returns_contract_narrowings(scope, init);
                     }
                 }
                 if signature_default_cutoff
