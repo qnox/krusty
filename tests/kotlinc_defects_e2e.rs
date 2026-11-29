@@ -125,6 +125,10 @@ const CLASS_INITIALIZATION_ORDER: &str =
 /// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends a range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
 
+/// `NativeAtomicAddAndGetEvaluatesDeltaTwice`: `addAndGet` on an `Int` and a `Long` atomic, each
+/// delta recording its evaluation.
+const ATOMIC_ADD_AND_GET: &str = include_str!("kotlinc_defects/nativeAtomicAddAndGet.kt");
+
 /// `JavaRenamedBuiltinEntryOverridesJavaMember`: a Java `CharSequence` whose `charAt` realizes
 /// `get`, beside a `get(int)` of its own.
 const BOTH_GET_AND_CHAR_AT: &str = "public class Both implements CharSequence {\n\
@@ -287,6 +291,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Answer("second/second second/second".to_string()),
             fixed: Outcome::Answer("first/first second/second".to_string()),
+        }),
+        Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[],
+            source: ATOMIC_ADD_AND_GET,
+            java: &[],
+            with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
+            fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
         }),
         Quirk::ClassStaticsInitializeBeforeCompanionBody
         | Quirk::CompanionFieldLeadsFieldTable
@@ -599,6 +611,7 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
         let result = std::process::Command::new(common::krusty_binary())
             .arg("kotlinc-native")
             .args(language_arguments(source))
+            .args(common::kotlin_native_directive_arguments(source))
             .args(arguments)
             .args(&sources)
             .args(

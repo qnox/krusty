@@ -9,8 +9,10 @@ name: attribution
 # The comments job removes the footer an integration appends to the comments, review comments and
 # reviews it posts. Its own account cannot remove it: an edit through the integration appends it
 # again. A comment event runs master's copy of this workflow; a review event runs the pull request's
-# copy, which a stack on an older base lacks, and a fork's gets a read-only token. The hourly sweep
-# covers those, and a manual run with an earlier `since` cleans comments posted before this job.
+# copy, which a stack on an older base lacks, and a fork's gets a read-only token. GitHub starts no
+# pull request run while the pull request has a merge conflict, so a body written then is not
+# cleaned by the attribution job. The hourly sweep covers all of those, pull request bodies included,
+# and a manual run with an earlier `since` cleans what was posted before it.
 on:
   pull_request:
     types: [opened, edited, reopened]

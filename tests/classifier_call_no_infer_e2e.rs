@@ -51,7 +51,7 @@ fn a_no_infer_argument_leaves_a_companion_call_variable_open() {
             1,
             format!(
                 "{krusty_path}:7:21: error: cannot infer type for type parameter 'T'. Specify it explicitly.\n\
-                 fun companion() = C.pick(\"text\") {{ it }}\n{}^^^^\nkrusty: 1 error(s)\n",
+                 fun companion() = C.pick(\"text\") {{ it }}\n{}^^^^\n",
                 " ".repeat(20)
             )
             .as_str()
