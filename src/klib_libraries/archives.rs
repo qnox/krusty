@@ -111,6 +111,8 @@ struct LibraryRecord<'a> {
 pub struct OpenedKlibLibraries<'a> {
     records: Vec<LibraryRecord<'a>>,
     platform_module: Option<String>,
+    /// How the program links a signature several of these libraries serialize.
+    signature_link: super::KlibSignatureLink,
 }
 
 /// Why the selected libraries could not be published.
@@ -274,7 +276,15 @@ impl<'a> OpenedKlibLibraries<'a> {
         Ok(Self {
             records,
             platform_module,
+            signature_link: super::KlibSignatureLink::default(),
         })
+    }
+
+    /// These libraries, for a program that links a signature several of them serialize as `link`
+    /// says.
+    pub fn linking_signatures(mut self, link: super::KlibSignatureLink) -> Self {
+        self.signature_link = link;
+        self
     }
 
     /// The selected archive paths and their frozen contents, in compiler input order.
@@ -289,6 +299,7 @@ impl<'a> OpenedKlibLibraries<'a> {
         let Self {
             records,
             platform_module,
+            signature_link,
         } = self;
         let mut packages = Vec::new();
         for record in &records {
@@ -416,9 +427,13 @@ impl<'a> OpenedKlibLibraries<'a> {
             None => (body_libraries, inline_body_libraries),
         };
         let bodies = KlibDeclarationBodies::from_body_libraries(body_libraries)
-            .map_err(KlibLibrariesOpenError::Bodies)?;
+            .map_err(KlibLibrariesOpenError::Bodies)?
+            .linked_by(signature_link);
+        // The prepared-inline copies come from the same libraries in the same order, so a call
+        // inside one links to the declaration the ordinary bodies link it to.
         let inline_bodies = KlibDeclarationBodies::from_body_libraries(inline_body_libraries)
-            .map_err(KlibLibrariesOpenError::Bodies)?;
+            .map_err(KlibLibrariesOpenError::Bodies)?
+            .linked_by(signature_link);
         let body_snapshot = platform_module.map(|platform_module| {
             let reachable = bodies.body_provider_modules(&platform_module);
             crate::libraries::DependencyBodySnapshot::new(

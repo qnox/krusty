@@ -281,7 +281,7 @@ impl Checker<'_> {
                         }
                         RejectedFunctionArgumentDiagnostic::Reference(declaration) => {
                             self.diags
-                                .error(declaration.span, declaration.into_message());
+                                .report_error(declaration.span, declaration.into_message());
                         }
                     }
                 }

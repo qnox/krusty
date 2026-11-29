@@ -524,7 +524,9 @@ pub struct AnnotationRef {
     /// The `@` that begins this application. Target diagnostics cover the complete `@site:Name`
     /// prefix while semantic occurrence identity remains keyed by the classifier span below.
     pub at: u32,
-    /// Exact classifier-reference span; resolved identities are keyed by this occurrence.
+    /// The end of the written classifier, including all qualifier segments.
+    pub name_end: u32,
+    /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
     /// Other use-site targets belong to accessors/parameters and are stored by those declarations.

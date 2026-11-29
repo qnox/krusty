@@ -282,6 +282,11 @@ pub enum FirIntrinsic {
     EnumValues {
         classifier: ResolvedTy,
     },
+    /// `enumEntries<T>()` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumEntries {
+        classifier: ResolvedTy,
+    },
 }
 
 /// Language-defined callable contributed by a classifier. Its identity is the classifier plus this

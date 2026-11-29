@@ -151,6 +151,13 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
     }
+    /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
+    /// `default`, which leaves the mode to the language version.
+    ReturnValueCheckerHasNoDefaultMode {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+    }
     /// A `null` function value suspend-converted to a nullable suspend function type converts to an
     /// adapter whose `invoke` yields `null`, instead of staying `null` (KT-89451).
     NullFunctionValueConvertsToAdapter {
@@ -172,7 +179,7 @@ quirks! {
     /// element (KT-90169). A concrete or array-shaped input still takes the whole array.
     VarargReferenceTakesTypeVariableInputAsElement {
         since: None,
-        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
     }
     /// An explicit context argument of a contextual extension call is evaluated before the
@@ -180,7 +187,7 @@ quirks! {
     /// From 2.5 kotlinc evaluates operands in the order they are written.
     ContextArgumentEvaluatedBeforeExtensionReceiver {
         since: None,
-        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
     }
     /// A function reference class's constructor numbers its bound receiver parameter
@@ -212,7 +219,7 @@ quirks! {
     /// approximates to the bound; a smart cast (`if (x != null) x`) still publishes `Any`.
     NotNullOperatorDropsIntersectionApproximation {
         since: None,
-        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
     }
     /// A `tailrec` function's recursive infix call or operator expression is reported at the infix
@@ -220,21 +227,37 @@ quirks! {
     /// as wide as the function's name.
     TailrecDotlessCallReportedAtOperator {
         since: None,
-        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
     }
     /// In a `tailrec` function a recursive call followed by `return Unit` is not a tail call:
     /// reading the `Unit` object is an instruction after it. From 2.5 it is not.
     TailrecUnitObjectReturnFollowsCall {
         since: None,
-        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
     }
     /// In a `tailrec` function with a non-null result, a recursive call that is the left operand of
     /// `?:` in tail position is itself a tail call. From 2.5 an elvis operand never is.
     TailrecElvisLeftOperandIsTail {
         since: None,
-        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+    }
+    /// A fragment's session silently ignores a `-Xfragment-dependency` it cannot load as a KLIB,
+    /// such as a JVM class directory or a missing path. From 2.5 that path is the fragment's JVM
+    /// classpath, kept out of the fragments that do not refine it.
+    FragmentSessionIgnoresNonKlibDependency {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+    }
+    /// With one session per fragment, a common fragment's session has a standard library only when
+    /// a fragment dependency is the standard library's common KLIB, so `Int` is an unresolved
+    /// reference in it. From 2.5 the session reads the standard library from the JVM classpath.
+    FragmentSessionLacksJvmStandardLibrary {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
     }
     /// The Kotlin/Native and Kotlin/Wasm standard library's `ArrayList.addAll` makes room for the
@@ -289,6 +312,18 @@ quirks! {
     /// a class over a final one fails to load. The Java method is not the builtin's override, so a
     /// subclass inherits it unchanged.
     JavaRenamedBuiltinEntryOverridesJavaMember {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+    }
+    /// A Kotlin/Native program keeps one declaration of each signature that several of its
+    /// libraries serialize, the one of the last library in its library order (each `-library` in
+    /// order, after those of its dependencies not already listed), and links every reference to
+    /// the signature there. A library calling its dependency's `shared.answer()` reaches an
+    /// unrelated library's `shared.answer()` instead, as does a call of a friend's internal
+    /// function when another library declares an equal internal one. No KT issue tracks it yet.
+    /// A link quirk, which only a Native program's link tests.
+    LinkBindsASignatureToTheLastLibraryDeclaringIt {
         since: None,
         fixed_in: None,
         kind: Defect,

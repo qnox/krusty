@@ -80,8 +80,82 @@ fn native_module_sources(source: &str) -> (Vec<krusty::conformance::ModuleBlock>
     (modules, configuration.arguments)
 }
 
+/// The final module of an exact `// MODULE:` graph, every other module of which kotlinc-native
+/// built into a KLIB.
+pub struct NativeModuleProgram {
+    /// kotlinc-native's arguments for the final module but its sources, libraries and output.
+    arguments: Vec<OsString>,
+    /// The final module's sources, then the runner that prints its framed `box()` answer.
+    pub sources: Vec<PathBuf>,
+    /// The KLIBs the final module links, in the order the oracle passes them.
+    pub libraries: Vec<PathBuf>,
+}
+
+impl NativeModuleProgram {
+    /// kotlinc-native's arguments compiling this module: its sources against its libraries, all
+    /// but what it produces.
+    fn arguments(&self) -> Vec<OsString> {
+        let mut arguments = self.arguments.clone();
+        arguments.extend(
+            self.sources
+                .iter()
+                .map(|source| source.clone().into_os_string()),
+        );
+        for library in &self.libraries {
+            arguments.push(OsString::from("-library"));
+            arguments.push(library.clone().into_os_string());
+        }
+        arguments
+    }
+}
+
+/// Build every module of `source`'s `// MODULE:` graph but the last into a KLIB with
+/// kotlinc-native, under `work`; `None` when kotlin-native is not provisioned.
+pub fn kotlin_native_module_klibs(work: &Path, source: &str) -> Option<NativeModuleProgram> {
+    Some(build_module_klibs(&kotlin_native_root()?, work, source))
+}
+
 fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<String, Vec<u8>>> {
     let native_root = kotlin_native_root()?;
+    let program = kotlin_native_module_klibs(work, source)?;
+    let mut arguments = program.arguments();
+    arguments.extend(kotlin_native_program_arguments(&native_root));
+    arguments.extend(["-produce", "program", "-output"].map(OsString::from));
+    arguments.push(work.join("program").into_os_string());
+    let output = super::common::kotlin_native_server::kotlinc_native(&native_root, &arguments);
+    if output.status != 0 {
+        // Only a failure the compiler itself reports is its rejection of the program. A crash
+        // or a refused launch without such a line is an environment failure, and recording it
+        // would cache it as the oracle's answer.
+        if let Some(reason) = output
+            .stderr
+            .lines()
+            .find(|line| line.starts_with("exception:") || line.starts_with("error:"))
+        {
+            return Some(BTreeMap::from([(
+                "rejected".to_string(),
+                reason.as_bytes().to_vec(),
+            )]));
+        }
+    }
+    assert!(
+        output.status == 0,
+        "kotlinc-native rejected the final module (status {}):\n{}",
+        output.status,
+        output.stderr
+    );
+    let executable = work.join("program.kexe");
+    let run = run_program_bounded(&executable);
+    assert!(
+        run.status.success(),
+        "the kotlinc-native multimodule program exited with {}:\n{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Some(BTreeMap::from([("stdout".to_string(), run.stdout)]))
+}
+
+fn build_module_klibs(native_root: &Path, work: &Path, source: &str) -> NativeModuleProgram {
     let compiler = native_root.join("bin/kotlinc-native");
     let (modules, compiler_arguments) = native_module_sources(source);
     // The libraries a case's directives add (the atomicfu runtime for `// WITH_ATOMICFU`), which
@@ -155,14 +229,7 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
         // Only the arguments are used: the persistent server runs the compiler.
         let mut command = Command::new(&compiler);
         command.args(&compiler_arguments);
-        command.args(&source_paths);
-        if let Some(runner_path) = &runner_path {
-            command.arg(runner_path);
-        }
         command.args(["-module-name", unit.name.as_str()]);
-        for library in &libraries {
-            command.arg("-library").arg(library);
-        }
         if !friend_paths.is_empty() {
             command.arg("-friend-modules").arg(
                 std::env::join_paths(&friend_paths)
@@ -170,32 +237,19 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
             );
         }
         native_fragment_arguments(&mut command, unit, &source_paths, runner_path.as_deref());
-
-        let klib = unit_root.join(format!("{}.klib", unit.name));
+        let module = NativeModuleProgram {
+            arguments: command.get_args().map(OsString::from).collect(),
+            sources: source_paths.into_iter().chain(runner_path).collect(),
+            libraries,
+        };
         if final_unit {
-            command.args(kotlin_native_program_arguments(&native_root));
-            command.args(["-produce", "program", "-output"]);
-            command.arg(work.join("program"));
-        } else {
-            command.args(["-produce", "library", "-output"]).arg(&klib);
+            return module;
         }
-        let arguments = command.get_args().map(OsString::from).collect::<Vec<_>>();
-        let output = super::common::kotlin_native_server::kotlinc_native(&native_root, &arguments);
-        if final_unit && output.status != 0 {
-            // Only a failure the compiler itself reports is its rejection of the program. A crash
-            // or a refused launch without such a line is an environment failure, and recording it
-            // would cache it as the oracle's answer.
-            if let Some(reason) = output
-                .stderr
-                .lines()
-                .find(|line| line.starts_with("exception:") || line.starts_with("error:"))
-            {
-                return Some(BTreeMap::from([(
-                    "rejected".to_string(),
-                    reason.as_bytes().to_vec(),
-                )]));
-            }
-        }
+        let klib = unit_root.join(format!("{}.klib", unit.name));
+        let mut arguments = module.arguments();
+        arguments.extend(["-produce", "library", "-output"].map(OsString::from));
+        arguments.push(klib.clone().into_os_string());
+        let output = super::common::kotlin_native_server::kotlinc_native(native_root, &arguments);
         assert!(
             output.status == 0,
             "kotlinc-native rejected module {} (status {}):\n{}",
@@ -203,32 +257,21 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
             output.status,
             output.stderr
         );
-        if !final_unit {
-            assert!(
-                klib.is_file(),
-                "kotlinc-native accepted module {} but wrote no KLIB at {}",
-                unit.name,
-                klib.display()
-            );
-            built.insert(
-                unit.name.clone(),
-                BuiltNativeModule {
-                    klib,
-                    dependency_closure: libraries,
-                },
-            );
-        }
+        assert!(
+            klib.is_file(),
+            "kotlinc-native accepted module {} but wrote no KLIB at {}",
+            unit.name,
+            klib.display()
+        );
+        built.insert(
+            unit.name.clone(),
+            BuiltNativeModule {
+                klib,
+                dependency_closure: module.libraries,
+            },
+        );
     }
-
-    let executable = work.join("program.kexe");
-    let run = run_program_bounded(&executable);
-    assert!(
-        run.status.success(),
-        "the kotlinc-native multimodule program exited with {}:\n{}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
-    Some(BTreeMap::from([("stdout".to_string(), run.stdout)]))
+    unreachable!("the final unit returns its program")
 }
 
 /// kotlinc-native's linker gives a friend library the lowest precedence before 2.5.0-RC and the

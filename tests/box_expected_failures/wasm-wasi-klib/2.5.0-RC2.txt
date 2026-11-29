@@ -126,7 +126,6 @@ closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
 closures/kt11634_4.kt
 collectionLiterals/sequenceOperatorOf.kt
-collectionLiterals/stdlibCollections.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 companionBlocksAndExtensions/crossModuleExtensions.kt
@@ -146,7 +145,6 @@ companionBlocksAndExtensions/lateinitIsInitializedFromClassPropertyInitializer.k
 companionBlocksAndExtensions/lateinitIsInitializedFromNestedClass.kt
 companionBlocksAndExtensions/throwingInitializersCompanionExtensions.kt
 companionBlocksAndExtensions/throwingInitializersMixedCompanions.kt
-constants/comparisonFalse.kt
 constants/kt9532.kt
 contextParameters/callableReferences/contextual/delegation/boundExtensionReceiver.kt
 contextParameters/callableReferences/contextual/delegation/boundReceiver.kt
@@ -378,7 +376,6 @@ enum/enumNestedObjectInit.kt
 enum/enumNestedObjectInitCrossModule.kt
 enum/sortEnumEntries.kt
 evaluate/intrinsicConst/charConstructor.kt
-evaluate/intrinsicConst/constTrim.kt
 evaluate/intrinsicConst/lowerAndUpperCase.kt
 evaluate/ubyteOperations.kt
 evaluate/uintOperations.kt
@@ -407,11 +404,9 @@ fullValueClasses/multiModuleAbstractValueBaseDispatch.kt
 fullValueClasses/multiModuleRegularFromAbstractValue.kt
 funInterface/equality/localFunctionReferences.kt
 funInterface/funInterfaceWithSuspendMethod.kt
-funInterface/kt41670.kt
 funInterface/kt49384.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt
-funInterface/nonAbstractMethod.kt
 funInterface/nullableSam.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
@@ -515,7 +510,6 @@ innerClass/noPrimaryConstructor.kt
 innerClass/secondaryConstructor.kt
 intrinsics/throwableParamOrder.kt
 intrinsics/tostring.kt
-intrinsics/trimMarginWithBlankString.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
@@ -1002,7 +996,6 @@ strings/charSequenceSubSequence.kt
 strings/kt13213.kt
 strings/kt13213a.kt
 strings/kt86478_stringBuilderSetLength.kt
-strings/trimOptimization.kt
 super/basicproperty.kt
 super/enclosedVar.kt
 super/innerClassLabeledSuperProperty.kt

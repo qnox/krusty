@@ -74,7 +74,6 @@ classes/kt2566_2.kt
 classes/kt3001.kt
 classes/typedDelegation.kt
 collectionLiterals/sequenceOperatorOf.kt
-collectionLiterals/stdlibCollections.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
@@ -111,8 +110,6 @@ compileKotlinAgainstKotlin/privateSuperTypeDefaults.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults2.kt
 compileKotlinAgainstKotlin/secondaryConstructors.kt
 compileKotlinAgainstKotlin/useDeserializedFunInterface.kt
-constants/comparisonFalse.kt
-constants/comparisonTrue.kt
 contextParameters/callableReferences/contextual/delegation/boundExtensionReceiver.kt
 contextParameters/callableReferences/contextual/delegation/boundReceiver.kt
 contextParameters/callableReferences/contextual/delegation/multipleBoundValues.kt
@@ -300,7 +297,6 @@ enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntryMembers.kt
 enum/sortEnumEntries.kt
 evaluate/intrinsicConst/charConstructor.kt
-evaluate/intrinsicConst/constTrim.kt
 evaluate/intrinsicConst/equals_after.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
 fakeOverride/intersectionInLocal.kt
@@ -380,7 +376,6 @@ inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerNested/passingOuterRef.kt
-intrinsics/trimMarginWithBlankString.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/innerClassInEnumEntryClass.kt
 jdk/iteratingOverHashMap.kt
@@ -535,7 +530,6 @@ strictEquals/crossModuleInheritance.kt
 strings/kt2592.kt
 strings/kt3571.kt
 strings/surrogatePair.kt
-strings/trimOptimization.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt

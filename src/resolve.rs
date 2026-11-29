@@ -255,6 +255,7 @@ mod function_value_conversions;
 mod generic_argument_bounds;
 mod generic_call_bindings;
 mod if_expression;
+mod ignorability_annotations;
 mod implicit_receiver_calls;
 mod implicit_rungs;
 mod imported_singleton_members;
@@ -366,6 +367,7 @@ mod receiver_function_values;
 use receiver_function_values::ImplicitReceiverFunctionInvoke;
 pub use receiver_function_values::ReceiverFunctionPropertyCallee;
 mod dsl_markers;
+mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
@@ -373,6 +375,8 @@ mod receiver_uses;
 mod reflection_locals;
 mod reified_type_arguments;
 mod resolved_type_occurrences;
+mod return_value_status;
+mod return_value_usage;
 mod safe_call_flow;
 mod safe_index;
 mod sam_argument_fit;
@@ -4439,6 +4443,22 @@ impl<'a> Checker<'a> {
         if inference_failed {
             self.silent_error_exprs.insert(expression);
         }
+        if let PropertyReadSelection::Member(member) = &selection {
+            if let Some((visibility, owner)) = member.access {
+                let span = self.member_name_span(expression, &member.name);
+                self.report_companion_protected_subclass_use(
+                    visibility,
+                    owner,
+                    member.stable_declaration,
+                    member
+                        .accessor
+                        .as_ref()
+                        .and_then(|accessor| accessor.external_identity),
+                    member.metadata_constant_read || member.compile_time_constant.is_some(),
+                    span,
+                );
+            }
+        }
         match selection {
             PropertyReadSelection::Member(member) => {
                 let PropertyReadMemberSelection {
@@ -4927,11 +4947,9 @@ impl<'a> Checker<'a> {
         );
         if let Some(selected) = selection.and_then(CallableCandidateSelection::available) {
             let selected_owner = selected.callable.owner_type();
-            if self.reject_callable_if_inaccessible(
-                selected.visibility,
-                name,
+            if self.reject_function_if_inaccessible(
+                &selected.info,
                 selected_owner,
-                selected.callable.external_identity,
                 self.call_callee_name_span(call),
             ) {
                 return ClassifierValueCall::Checked(Ty::Error);
@@ -14023,6 +14041,10 @@ impl<'a> Checker<'a> {
                     match property {
                         PropertyWriteSelection::Implicit(resolution) => {
                             self.mark_extension_receiver_stmt_used(s, resolution.receiver);
+                            self.report_companion_protected_property_write(
+                                &resolution,
+                                target_span,
+                            );
                             if let Some(setter) = resolution.setter.as_ref() {
                                 if setter.visibility != Visibility::Public {
                                     self.reject_callable_if_inaccessible(
@@ -14288,7 +14310,7 @@ impl<'a> Checker<'a> {
                             .ok()
                             .map(|_| {
                                 (
-                                    self.receiver_property_accessible(
+                                    self.receiver_callable_accessible(
                                         property.visibility,
                                         property.owner,
                                         rt,
@@ -14364,7 +14386,7 @@ impl<'a> Checker<'a> {
                 context_args
             };
             if property.setter_visibility != Visibility::Public
-                && !self.receiver_property_accessible(
+                && !self.receiver_callable_accessible(
                     property.setter_visibility,
                     owner,
                     rt,
@@ -14380,6 +14402,18 @@ impl<'a> Checker<'a> {
                     property.ty,
                     owner,
                     property.getter.external_property_identity,
+                    target_span,
+                );
+            } else if !deferred_constructor_write {
+                self.report_companion_protected_subclass_use(
+                    property.setter_visibility,
+                    owner,
+                    property.stable_declaration,
+                    property
+                        .setter
+                        .as_ref()
+                        .and_then(|setter| setter.external_identity),
+                    property.is_const,
                     target_span,
                 );
             }
@@ -14481,46 +14515,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-    }
-
-    /// Check one value leaving a labelled lambda against that lambda's result position. A fixed
-    /// expectation both contextualizes generic inference and validates the produced value at the
-    /// return expression itself; after that boundary the contribution has the expected type, so a
-    /// diagnosed mismatch cannot cascade into an unrelated aggregate lambda-result error.
-    fn check_lambda_return_value(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        lambda: ExprId,
-    ) -> Ty {
-        let Some(expected) = self.lambda_returns.expected_type(lambda) else {
-            return self.expr(scope, expression);
-        };
-        let returned = self.expr_expected(scope, expression, expected);
-        let actual =
-            self.recorded_expression_type_for_expected(scope, expression, returned, expected);
-        self.narrow_platform_value(expected, expression, PlatformNarrowing::Declaration);
-        self.expect_assignable(expected, actual, self.span(expression), "return");
-        if returned == Ty::Error {
-            Ty::Error
-        } else {
-            expected
-        }
-    }
-
-    /// Validate a valueless exit at the resolved lambda boundary. A fixed `Unit` or `Unit?` result
-    /// preserves Kotlin's implicit Unit value (and nullable widening); ordinary assignability to a
-    /// wider type such as `Any` does not turn the source construct into a value-returning exit. Open
-    /// results retain `Unit` as an inference contribution, which is what permits a bare exit to make
-    /// an otherwise-generic lambda `Unit`.
-    fn check_lambda_valueless_return(&mut self, lambda: ExprId, span: Span) -> Ty {
-        let Some(expected) = self.lambda_returns.expected_type(lambda) else {
-            return Ty::Unit;
-        };
-        if expected != Ty::Error && expected.non_null() != Ty::Unit {
-            self.report_assignability_error(expected, Ty::Unit, span, "return");
-        }
-        expected
     }
 
     /// Type-check a local function declaration (`fun` inside a function body). Non-capturing local
@@ -20400,7 +20394,7 @@ fun box(): String {
     }
 
     #[test]
-    fn applied_common_supertype_rejects_equal_depth_semantic_owners() {
+    fn applied_common_supertype_keeps_equal_depth_semantic_owners_as_an_intersection() {
         let mut diagnostics = DiagSink::new();
         let file = parse_file(
             "interface First\n\
@@ -20426,12 +20420,12 @@ fun box(): String {
                 Ty::obj("Left"),
                 Ty::obj("Right")
             ),
-            None
+            Some(Ty::intersection(&[Ty::obj("First"), Ty::obj("Second")]))
         );
     }
 
     #[test]
-    fn applied_common_supertype_rejects_incomparable_owners_at_different_depths() {
+    fn applied_common_supertype_keeps_incomparable_depths_as_an_intersection() {
         let mut diagnostics = DiagSink::new();
         let file = parse_file(
             "interface First\n\
@@ -20458,7 +20452,7 @@ fun box(): String {
                 Ty::obj("Left"),
                 Ty::obj("Right")
             ),
-            None
+            Some(Ty::intersection(&[Ty::obj("First"), Ty::obj("ViaSecond")]))
         );
     }
 
@@ -21438,9 +21432,9 @@ fun use() {
             "cannot access 'fun m(): Int': it is private in 'C.Inner'.",
         );
         // …and an unrelated top-level class still cannot reach the companion's private member.
-        err_contains(
+        err_exact(
             "class C { companion object { private fun m(): Int = 1 } }\nclass D { fun f(): Int = C.m() }",
-            "it is private in 'C$Companion'",
+            "cannot access 'fun m(): Int': it is private in 'C.Companion'.",
         );
     }
 
@@ -21465,16 +21459,14 @@ fun use() {
     }
 
     #[test]
-    fn protected_super_companion_property_access_obeys_language_feature() {
-        let source =
+    fn a_subclass_reads_a_protected_const_of_its_superclass_companion() {
+        // A `const` is a static field of the superclass. Without
+        // `AllowAccessToProtectedFieldFromSuperCompanion` it is reported instead, which
+        // `companion_protected_non_static_e2e` compares with kotlinc.
+        ok(
             "open class Base { companion object { protected const val secret: Int = 1 } }\n\
-            class Derived : Base() { fun read(): Int = secret }";
-        ok(source);
-
-        let errors = check_with_detected_features(&format!(
-            "// LANGUAGE: -AllowAccessToProtectedFieldFromSuperCompanion\n{source}"
-        ));
-        assert_eq!(errors, ["Unresolved reference 'secret'."]);
+            class Derived : Base() { fun read(): Int = secret }",
+        );
     }
 
     #[test]
@@ -23430,6 +23422,8 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         stmt_return_targets: HashMap::default(),
         expr_return_targets: HashMap::default(),
         discarded_exprs: crate::fx_hash::HashSet::default(),
+        return_value_suppressed: crate::fx_hash::HashSet::default(),
+        safe_call_selector_types: crate::fx_hash::HashMap::default(),
         narrowed_read_base: HashMap::default(),
         declined_read_targets: HashMap::default(),
         silent_error_exprs: crate::fx_hash::HashSet::default(),
@@ -25537,6 +25531,10 @@ struct Checker<'a> {
     stmt_return_targets: HashMap<StmtId, ReturnTarget>,
     expr_return_targets: HashMap<ExprId, ReturnTarget>,
     discarded_exprs: crate::fx_hash::HashSet<ExprId>,
+    return_value_suppressed: crate::fx_hash::HashSet<ExprId>,
+    /// A safe call's selector type, before the safe call makes it nullable: the unused return
+    /// value checker asks whether nobody can use the selector's own value.
+    safe_call_selector_types: crate::fx_hash::HashMap<ExprId, Ty>,
     /// Declared type of a local read whose type a narrowing shadow replaced (a `t = null` write
     /// narrows the flow type to `Nothing?`). kotlinc still resolves a member against the DECLARED
     /// type before rejecting the access on the narrowed nullable receiver, so the nullable-receiver
@@ -27836,9 +27834,9 @@ impl<'a> Checker<'a> {
                     let display = self
                         .source_callable_display(candidate)
                         .unwrap_or_else(|| Self::callable_candidate_display(name, candidate));
-                    self.diags.error(
+                    self.diags.report_error(
                         self.member_name_span(expression, name),
-                        format!("inapplicable candidate(s): {display}"),
+                        crate::diagnostic_wording::inapplicable_candidate(&display),
                     );
                 }
                 return Some(Ty::Error);
@@ -28082,118 +28080,6 @@ impl<'a> Checker<'a> {
         self.set(expression, ty);
     }
 
-    fn record_callable_property_ref(
-        &mut self,
-        expression: ExprId,
-        binding: CallableReferenceBinding,
-        receiver: Ty,
-        mut property: crate::symbol_resolver::ResolvedPropertyRef,
-        expected: Option<Ty>,
-    ) -> Option<Ty> {
-        crate::trace_compiler!(
-            "resolve",
-            "property ref target name={} binding={binding:?} getter={}.{}{} interface={} getter_visibility={:?} setter_visibility={:?}",
-            property.getter.name,
-            property.getter.owner.render(),
-            property.getter.name,
-            property.getter.descriptor,
-            property.getter.owner_is_interface,
-            property.getter_visibility,
-            property.setter_visibility,
-        );
-        if property.context_count > 0 && !self.file.language.callable_references_to_contextual {
-            return Some(
-                self.report_context_property_reference(
-                    expression,
-                    &property.name,
-                    reference_context_arguments::ContextualPropertyDisplay {
-                        context_names: &property.context_names,
-                        context_types: property.context_types(),
-                        extension_receiver: property
-                            .extension_facade
-                            .as_ref()
-                            .and_then(|_| property.getter.params.first().copied()),
-                        property_type: property.prop_ty,
-                        mutable: property.setter.is_some(),
-                    },
-                ),
-            );
-        }
-        if self.rejects_synthetic_property_reference(expression, &property) {
-            return Some(Ty::Error);
-        }
-        if !self.property_reference_exposes_setter(&property, receiver) {
-            property.setter = None;
-        }
-        let property_ty = property.prop_ty;
-        let unbound = matches!(binding, CallableReferenceBinding::Unbound);
-        let (arity, type_args) = if unbound {
-            (1, vec![receiver, property_ty])
-        } else {
-            (0, vec![property_ty])
-        };
-        let ty = self
-            .property_ref_ty(arity, property.setter.is_some(), &type_args)
-            .or_else(|| match expected {
-                // A property reference is also a function value. Its nominal KProperty carrier is
-                // not required when a concrete function expectation already supplies the complete
-                // callable shape (notably while checking common expect defaults against a platform
-                // actual with a declaration-only symbol provider).
-                Some(function) if function.is_fun() => Some(function),
-                Some(_) | None => None,
-            })?;
-        self.expr_lowers.insert(
-            expression,
-            ExprLowering::CallableReference {
-                binding,
-                target: CallableReferenceTarget::Property(Box::new(property)),
-            },
-        );
-        Some(ty)
-    }
-
-    fn record_classifier_property_ref(
-        &mut self,
-        expression: ExprId,
-        owner: TypeName,
-        name: &str,
-        property: crate::libraries::ClassifierProperty,
-    ) -> Option<Ty> {
-        let ty = self.property_ref_ty(0, false, &[property.ty])?;
-        self.expr_lowers.insert(
-            expression,
-            ExprLowering::CallableReference {
-                binding: CallableReferenceBinding::Bound,
-                target: CallableReferenceTarget::ClassifierProperty {
-                    owner,
-                    name: name.to_string(),
-                    property: Box::new(property),
-                },
-            },
-        );
-        Some(ty)
-    }
-
-    fn select_callable_property_ref(
-        &self,
-        property: Option<&crate::symbol_resolver::ResolvedPropertyRef>,
-        callable_params: &[Ty],
-        expected: Option<Ty>,
-    ) -> Option<crate::symbol_resolver::ResolvedPropertyRef> {
-        property
-            .filter(|property| match expected.map(|ty| ty.kind()) {
-                Some(TyKind::Fun(expected)) => self.callable_ref_is_compatible(
-                    callable_params,
-                    property.prop_ty,
-                    false,
-                    expected,
-                    true,
-                ),
-                Some(_) | None => true,
-            })
-            .cloned()
-    }
-
     fn select_adapted_instance_ref(
         &self,
         overloads: &[crate::libraries::FunctionInfo],
@@ -28349,6 +28235,7 @@ impl<'a> Checker<'a> {
             return self.reject_member_extension_reference(expression, &member.name);
         }
         self.check_data_class_copy_usage(self.member_name_span(expression, &member.name), &member);
+        self.report_companion_protected_member_reference(expression, &member);
         self.replace_call_type_arguments(
             expression,
             type_arguments.into_iter().map(Some).collect(),
@@ -28426,6 +28313,7 @@ impl<'a> Checker<'a> {
             return Some(self.reject_member_extension_reference(expression, &member.name));
         }
         self.check_data_class_copy_usage(self.member_name_span(expression, &member.name), &member);
+        self.report_companion_protected_member_reference(expression, &member);
         self.apply_checked_source_callable_result(receiver, &mut member);
         if member.ret == Ty::Nothing {
             return None;
@@ -38842,6 +38730,7 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         expression_finalization::finalize(self, scope, e, t);
+        self.finish_return_value_check(e, t);
         self.active_lexical_policies.truncate(policy_depth);
         self.expectation_frames.pop();
         self.expr_depth -= 1;
@@ -42227,6 +42116,7 @@ impl<'a> Checker<'a> {
             if !rt.is_reference() {
                 return self.set(e, result);
             }
+            self.safe_call_selector_types.insert(e, result);
             // The safe-call result is nullable: `T` becomes `T?`; scalar member values are boxed
             // (or `null`) in lowering. A non-boxable primitive (unsigned/value) stays unsupported.
             if !result.is_reference() && result != Ty::Error {

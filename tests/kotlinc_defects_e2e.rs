@@ -181,6 +181,13 @@ fun box(): String {
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
+/// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
+/// under different parameter names, and each of two others calls its own dependency's by name.
+/// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
+/// both calls reach `second`'s.
+const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
+    include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
+
 /// The program that shows `quirk`, for a defect or a platform behavior. Every quirk is named, so a
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
@@ -273,13 +280,24 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("ccc".to_string()),
             fixed: Outcome::Answer("ggc".to_string()),
         }),
+        Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[],
+            source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
+            java: &[],
+            with_defect: Outcome::Answer("second/second second/second".to_string()),
+            fixed: Outcome::Answer("first/first second/second".to_string()),
+        }),
         Quirk::ClassStaticsInitializeBeforeCompanionBody
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26
         | Quirk::FunctionReferenceNumbersBoundReceiver
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
-        | Quirk::TailrecElvisLeftOperandIsTail => None,
+        | Quirk::TailrecElvisLeftOperandIsTail
+        | Quirk::FragmentSessionIgnoresNonKlibDependency
+        | Quirk::FragmentSessionLacksJvmStandardLibrary
+        | Quirk::ReturnValueCheckerHasNoDefaultMode => None,
     }
 }
 
@@ -437,6 +455,12 @@ fn kotlinc_outcome(platform: Platform, defect: &Defect) -> Option<Outcome> {
                 ))
             })
         }
+        Platform::Native if source.contains("// MODULE:") => {
+            common::kotlin_native_multimodule_outcome(source).map(|outcome| match outcome {
+                common::NativeModulesOutcome::Answer(answer) => Outcome::Answer(answer),
+                common::NativeModulesOutcome::Rejected(_) => Outcome::Rejected,
+            })
+        }
         Platform::Native => common::kotlin_native_box_run_with(source, &language_arguments(source))
             .map(|run| match run {
                 common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
@@ -569,38 +593,62 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
         return None;
     }
     let work = common::scratch_dir().expect("allocate the Native fixture");
+    let program = krusty_native_program(&work, source);
+    let outcome = program.map(|(sources, libraries)| {
+        let result = std::process::Command::new(common::krusty_binary())
+            .arg("kotlinc-native")
+            .args(language_arguments(source))
+            .args(arguments)
+            .args(&sources)
+            .args(
+                libraries
+                    .iter()
+                    .flat_map(|library| [std::ffi::OsStr::new("-l"), library.as_os_str()]),
+            )
+            .arg("-o")
+            .arg(work.join("program"))
+            .output()
+            .expect("run krusty kotlinc-native");
+        if !result.status.success() {
+            return Outcome::Rejected;
+        }
+        let run = std::process::Command::new(work.join("program.kexe"))
+            .output()
+            .expect("run the krusty Native program");
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
+            return Outcome::Signal(signal);
+        }
+        assert!(
+            run.status.success(),
+            "the krusty Native program exited with {}:\n{}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stdout = String::from_utf8(run.stdout).expect("box() answers text");
+        Outcome::Answer(match stdout.split_once(krusty::backend::BOX_RESULT_FRAME) {
+            Some((_, answer)) => answer.to_string(),
+            None => stdout,
+        })
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    outcome
+}
+
+/// The sources krusty compiles `source` from and the KLIBs it links, under `work`. A `// MODULE:`
+/// graph's other modules are KLIBs kotlinc-native builds, as a program's libraries are: `None`
+/// when kotlin-native is not provisioned. Their order is the oracle's.
+fn krusty_native_program(
+    work: &Path,
+    source: &str,
+) -> Option<(Vec<std::path::PathBuf>, Vec<std::path::PathBuf>)> {
+    if source.contains("// MODULE:") {
+        let program = common::kotlin_native_module_klibs(&work.join("modules"), source)?;
+        return Some((program.sources, program.libraries));
+    }
     let path = work.join("box.kt");
     std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
         .expect("write the Native fixture");
-    let result = std::process::Command::new(common::krusty_binary())
-        .arg("kotlinc-native")
-        .args(language_arguments(source))
-        .args(arguments)
-        .arg(&path)
-        .arg("-o")
-        .arg(work.join("program"))
-        .output()
-        .expect("run krusty kotlinc-native");
-    if !result.status.success() {
-        let _ = std::fs::remove_dir_all(&work);
-        return Some(Outcome::Rejected);
-    }
-    let run = std::process::Command::new(work.join("program.kexe"))
-        .output()
-        .expect("run the krusty Native program");
-    let _ = std::fs::remove_dir_all(&work);
-    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
-        return Some(Outcome::Signal(signal));
-    }
-    assert!(
-        run.status.success(),
-        "the krusty Native program exited with {}:\n{}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
-    Some(Outcome::Answer(
-        String::from_utf8(run.stdout).expect("box() answers text"),
-    ))
+    Some((vec![path], Vec::new()))
 }
 
 fn collect_classes(root: &Path, dir: &Path, classes: &mut Vec<(String, Vec<u8>)>) {

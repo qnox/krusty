@@ -73,7 +73,7 @@ impl Checker<'_> {
                 .map(|candidate| self.member_candidate_display(name, candidate))
                 .collect::<Vec<_>>();
             match displays.as_slice() {
-                [display] => format!("inapplicable candidate(s): {display}"),
+                [display] => crate::diagnostic_wording::inapplicable_candidate(display).into(),
                 displays => {
                     let reasons = displays
                         .iter()
@@ -81,7 +81,10 @@ impl Checker<'_> {
                             format!("{display}:\n  Inapplicable candidate(s): {display}")
                         })
                         .collect::<Vec<_>>();
-                    format!("{INAPPLICABLE_OVERLOAD_PREFIX}\n\n{}", reasons.join("\n\n"))
+                    crate::diag::Finding::from(format!(
+                        "{INAPPLICABLE_OVERLOAD_PREFIX}\n\n{}",
+                        reasons.join("\n\n")
+                    ))
                 }
             }
         } else {
@@ -92,13 +95,16 @@ impl Checker<'_> {
                         .iter()
                         .map(|candidate| self.member_candidate_display(name, candidate))
                         .collect::<Vec<_>>();
-                    format!("{INAPPLICABLE_OVERLOAD_PREFIX}\n\n{}", displays.join("\n"))
+                    crate::diag::Finding::from(format!(
+                        "{INAPPLICABLE_OVERLOAD_PREFIX}\n\n{}",
+                        displays.join("\n")
+                    ))
                 }
             }
         };
         if self.silent_error_exprs.insert(expression) {
             self.diags
-                .error(self.member_name_span(expression, name), message);
+                .report_finding(self.member_name_span(expression, name), message);
         }
         MisfitReference::Reported
     }

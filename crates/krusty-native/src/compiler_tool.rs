@@ -14,7 +14,7 @@ use crate::NativeTarget;
 use krusty::compilation_target::CompilationTarget;
 use krusty::diag::DiagSink;
 use krusty::features::LangFeatures;
-use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
+use krusty::klib_libraries::{KlibLibraryInput, KlibSignatureLink, KlibStdlibSemantics};
 use krusty::source::{SourceFragment, SourceInput};
 
 /// One program compilation, as Kotlin/Native's `kotlinc-native` takes it.
@@ -113,6 +113,18 @@ pub struct NativeCompiled {
     pub warnings: String,
 }
 
+/// How a program compiled under `profile` links a signature several of its libraries declare: as
+/// kotlinc-native does, to the last library declaring it
+/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), or to the
+/// declaration each call was bound to.
+fn signature_link(profile: krusty::kotlin_version::ReferenceProfile) -> KlibSignatureLink {
+    if profile.has(krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt) {
+        KlibSignatureLink::LastLibrary
+    } else {
+        KlibSignatureLink::DeclaringModule
+    }
+}
+
 /// Compile and link the program `options` describe and write it.
 pub fn compile_native(
     options: &NativeCompileOptions,
@@ -148,9 +160,13 @@ pub fn compile_native(
         stdlib,
         KlibStdlibSemantics::Native,
     ));
-    let (libraries, imports) = NativeKlibInputs::open(&inputs, options.target)
-        .map_err(|error| failed(error.to_string()))?
-        .into_parts();
+    let (libraries, imports) = NativeKlibInputs::open(
+        &inputs,
+        options.target,
+        signature_link(options.features.reference()),
+    )
+    .map_err(|error| failed(error.to_string()))?
+    .into_parts();
 
     let mut texts = Vec::new();
     let mut stems = Vec::new();

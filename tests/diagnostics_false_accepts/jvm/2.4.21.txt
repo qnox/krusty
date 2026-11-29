@@ -325,7 +325,6 @@ compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/suspen
 compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/suspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperFunInterface.kt
 compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/suspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperinterface.kt
 compiler/testData/diagnostics/tests/crashOnPlusAssignInBuildList.kt
-compiler/testData/diagnostics/tests/crvDisabled/disabledChecker.kt
 compiler/testData/diagnostics/tests/crvDisabled/oldMustUse.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/classIndirectlyInheritsNested.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/classInheritsNested.kt
@@ -1292,7 +1291,6 @@ compiler/testData/diagnostics/tests/visibility/packagePrivateStaticInterfaceMeth
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticViaInternal.kt
 compiler/testData/diagnostics/tests/visibility/privateDeclarationInAnotherFile.kt
 compiler/testData/diagnostics/tests/visibility/privateToThis.kt
-compiler/testData/diagnostics/tests/visibility/protectedInCompanion.kt
 compiler/testData/diagnostics/tests/visibility/visibleDeclarationThroughInvisibleTypeAlias.kt
 compiler/testData/diagnostics/tests/when/AnnotatedWhenStatement.kt
 compiler/testData/diagnostics/tests/when/ExhaustiveOnTypeParameterWithSealedUpperBound.kt
