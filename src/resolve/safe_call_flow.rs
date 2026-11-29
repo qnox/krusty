@@ -8,11 +8,12 @@
 //! [`Checker::null_proof_or_decline`], and every consumer of a null proof through
 //! [`Checker::implied_null_narrowings`].
 
+use crate::ast::{Expr, ExprId};
 use crate::diag::Span;
 use crate::types::{Ty, TyKind};
 
-use super::scope::{ImplyingQuestion, NarrowPath};
-use super::{Checker, CheckerScope, Local};
+use super::scope::{ImplyingQuestion, NarrowPath, PathRoot, PropertyPathStability};
+use super::{Checker, CheckerScope, Local, StablePathRead};
 
 impl Checker<'_> {
     /// The facts recorded for the stable value at `path` that its being non-null (`non_null`) or
@@ -67,6 +68,149 @@ impl Checker<'_> {
         }
     }
 
+    /// Apply the proofs made by entering a safe call's selector.
+    pub(super) fn narrow_safe_call_selector(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        selector_scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        safe_rt: Ty,
+    ) {
+        if let Some(path) = self.expr_access_path(receiver).filter(|path| {
+            self.stable_path_ty(scope, path, self.span(receiver))
+                .is_some()
+        }) {
+            self.apply_narrowing_unchecked(selector_scope, &path, safe_rt);
+            // The same branch also proves the receiver's own safe-call ORIGIN non-null: a chain
+            // stored in a local (`val parent = explicit?.let { … }`) is null whenever its base
+            // is, so reaching the selector proves the base non-null too. Without it,
+            // `parent?.let { explicit.name }` reads `explicit` as still nullable.
+            self.apply_implied_non_null_narrowing(selector_scope, &path, self.span(receiver));
+        } else {
+            // A receiver that is itself a safe-call chain (`a?.f()?.g(a)`) is no access path,
+            // but reaching this selector proves it non-null, which is the `chain != null`
+            // proof: every link held, so the chain's stable root is non-null here too.
+            let mut proven = Vec::new();
+            let root =
+                self.collect_non_null_narrowings(scope, receiver, &mut proven, &mut Vec::new());
+            if let Some(root) = root {
+                let site = self.span(receiver);
+                if let Some(target) = self.declined_property_proof(scope, &root, site) {
+                    selector_scope.decline_property_cast(root, target);
+                }
+            }
+            for (path, ty) in proven {
+                self.apply_narrowing_unchecked(selector_scope, &path, ty);
+            }
+        }
+    }
+
+    /// A single unstable property read on a stable receiver can explain a declined smart cast.
+    fn declined_property_proof(
+        &self,
+        scope: &CheckerScope<'_>,
+        path: &NarrowPath,
+        site: Span,
+    ) -> Option<Ty> {
+        let property = match path.segments.split_last() {
+            Some((property, prefix)) => {
+                let receiver = NarrowPath {
+                    root: path.root.clone(),
+                    segments: prefix.to_vec(),
+                };
+                StablePathRead::new(self).ty(scope, &receiver, site)?;
+                property
+            }
+            None => match &path.root {
+                PathRoot::TopLevel(property) => property,
+                _ => return None,
+            },
+        };
+        matches!(
+            property.stability,
+            PropertyPathStability::Mutable
+                | PropertyPathStability::OpenOrCustomGetter
+                | PropertyPathStability::Delegated
+        )
+        .then(|| proven_non_null(property.ty))
+        .flatten()
+    }
+
+    /// Capture the selected property path after expression checking, once implicit and explicit
+    /// receivers have both published their identities.
+    pub(super) fn record_declined_property_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) {
+        if !matches!(
+            self.file.expr(expression),
+            Expr::Name(_) | Expr::Member { .. }
+        ) {
+            return;
+        }
+        let Some(path) = self.expr_access_path(expression) else {
+            return;
+        };
+        let property = path.segments.last().or(match &path.root {
+            PathRoot::TopLevel(property) => Some(property),
+            _ => None,
+        });
+        let Some(property) = property else { return };
+        let span = self.span(expression);
+        if let Some(target) = scope.declined_property_cast(&path) {
+            self.declined_read_targets.insert(
+                span,
+                DeclinedRead {
+                    name: property.name.clone(),
+                    target,
+                    property_stability: Some(property.stability),
+                },
+            );
+        } else {
+            self.declined_read_targets.remove(&span);
+        }
+    }
+
+    /// Emit the failed proof only when its target would satisfy this use's requirement.
+    pub(super) fn report_declined_read(&mut self, span: Span, expected: Ty) -> bool {
+        let Some(read) = self.declined_read_targets.get(&span) else {
+            return false;
+        };
+        if !self.receiver_is_assignable(read.target, self.declared_function_semantic_type(expected))
+        {
+            return false;
+        }
+        let message = match read.property_stability {
+            Some(PropertyPathStability::Mutable) => format!(
+                "smart cast to '{}' is impossible, because '{}' is a mutable property that could be mutated concurrently.",
+                read.target.source_name(), read.name,
+            ),
+            Some(PropertyPathStability::OpenOrCustomGetter) => format!(
+                "smart cast to '{}' is impossible, because '{}' is a property that has an open or custom getter.",
+                read.target.source_name(), read.name,
+            ),
+            Some(PropertyPathStability::Delegated) => format!(
+                "smart cast to '{}' is impossible, because '{}' is a delegated property.",
+                read.target.source_name(), read.name,
+            ),
+            None => Self::declined_smartcast_message(&read.name, read.target),
+            _ => return false,
+        };
+        if read.property_stability.is_some() {
+            self.diags.report_error(
+                span,
+                crate::diag::NamedMessage {
+                    name: crate::diag::names::SMARTCAST_IMPOSSIBLE,
+                    message,
+                },
+            );
+        } else {
+            self.diags.error(span, message);
+        }
+        true
+    }
+
     pub(super) fn null_proof_or_decline(
         &self,
         scope: &CheckerScope<'_>,
@@ -96,10 +240,17 @@ impl Checker<'_> {
     }
 }
 
+/// A failed smart-cast proof attached to its checked read for assignment diagnostics.
+pub(super) struct DeclinedRead {
+    pub(super) name: String,
+    pub(super) target: Ty,
+    pub(super) property_stability: Option<PropertyPathStability>,
+}
+
 /// The type a value of type `ty` is proven to have once it is known not to be null: `T?` is `T`,
 /// and a type parameter whose upper bound admits null (`V : S?`) is its definitely-non-null
 /// `V & Any`. A type that already excludes null proves nothing new.
-fn proven_non_null(ty: Ty) -> Option<Ty> {
+pub(super) fn proven_non_null(ty: Ty) -> Option<Ty> {
     match ty.kind() {
         TyKind::Nullable(inner) => Some(inner),
         TyKind::TyParam(..) if ty.upper_bound_admits_null() => Some(ty.definitely_non_null()),

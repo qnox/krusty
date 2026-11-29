@@ -277,6 +277,31 @@ pub fn expect_identical_rejection(result: &CompilerDiagnosticResult, tag: &str) 
     );
 }
 
+/// Compare CLI diagnostics in their original emission order, including module diagnostics,
+/// source excerpts, and carets. Only the scratch path and krusty's exact error footer differ.
+pub fn assert_same_cli_diagnostic_stream(
+    krusty: &std::process::Output,
+    reference_code: i32,
+    reference_stderr: &str,
+    scratch: &std::path::Path,
+    arguments: &[&str],
+) {
+    let path = scratch.to_string_lossy();
+    let normalize = |stderr: &str| {
+        stderr
+            .replace("\r\n", "\n")
+            .replace(path.as_ref(), "<work>")
+    };
+    let actual = normalize(&String::from_utf8_lossy(&krusty.stderr));
+    let trailer = format!("krusty: {} error(s)\n", compiler_errors(&actual).len());
+    let actual = actual.strip_suffix(trailer.as_str()).unwrap_or(&actual);
+    assert_eq!(
+        (krusty.status.code(), actual),
+        (Some(reference_code), normalize(reference_stderr).as_str()),
+        "{arguments:?}"
+    );
+}
+
 pub struct CompilerDiagnosticResult {
     pub krusty_code: i32,
     pub krusty_stdout: String,

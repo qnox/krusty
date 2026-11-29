@@ -153,20 +153,25 @@ pub enum NativeBoxRun {
 /// How the program kotlinc-native builds from `source` ends: `box()`'s answer, or the signal that
 /// killed it. `None` when kotlin-native is not provisioned and no recording exists.
 pub fn kotlin_native_box_run(source: &str) -> Option<NativeBoxRun> {
+    kotlin_native_box_run_with(source, &[])
+}
+
+/// Run the Native box with explicit compiler arguments and preserve its exit signal.
+pub fn kotlin_native_box_run_with(source: &str, args: &[String]) -> Option<NativeBoxRun> {
     let program = format!("{source}\nfun main() {{ print(box()) }}\n");
     let sources = [("box.kt", program.as_str())];
     let files = recorded(
         CompilationTarget::Native,
         "program",
         &sources,
-        &[],
+        args,
         |work| {
             let paths = super::common::write_fixture_sources(work, &sources);
             let built = run_reference(
                 CompilationTarget::Native,
                 work,
                 &paths,
-                &[],
+                args,
                 Output::Program,
             )?;
             assert!(

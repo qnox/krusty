@@ -1596,5 +1596,10 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
         crate::fir::FirIntrinsic::EnumValues { classifier } => crate::ir::IrIntrinsic::EnumValues {
             classifier: classifier.get(),
         },
+        crate::fir::FirIntrinsic::EnumEntries { classifier } => {
+            crate::ir::IrIntrinsic::EnumEntries {
+                classifier: classifier.get(),
+            }
+        }
     }
 }

@@ -126,6 +126,45 @@ fn finally_input(
 }
 
 impl Body<'_> {
+    /// Emit the recorded exception for a zero divisor at the top of the stack.
+    pub(super) fn emit_zero_divisor_check(
+        &mut self,
+        operand: ValType,
+        check: krusty::ir::ZeroDivisorCheck,
+    ) -> Result<(), Unsupported> {
+        let identity = check.exception().classifier();
+        if self.classifiers.classifier(identity).is_none() {
+            return Err("the checked divisor exception has no authenticated ArithmeticException representation".into());
+        }
+        let is_zero = match operand {
+            ValType::I64 => EQZ64,
+            ValType::I32 => EQZ32,
+            _ => return Err("a checked divisor with a non-integer carrier".into()),
+        };
+        let structure = self
+            .runtime
+            .exception_class(self.module, self.classifiers, identity)?;
+        let divisor = self.local(operand);
+        self.code.local_tee(divisor);
+        self.code.op(is_zero);
+        self.code.if_(BlockType::Empty);
+        let message = check.message().map(|text| {
+            self.string_constant(text);
+            let local = self.local(STRING);
+            self.code.local_set(local);
+            local
+        });
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            structure,
+            message,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag).end();
+        self.code.local_get(divisor);
+        Ok(())
+    }
+
     /// A reference assertion keeps its precise heap carrier and evaluates its input once. Its
     /// failed edge throws the authenticated Kotlin NPE through the ordinary exception tag.
     pub(super) fn assert_nonnull_reference(

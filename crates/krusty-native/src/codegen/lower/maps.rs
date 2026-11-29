@@ -23,7 +23,7 @@ fn is_map(file: &FileLowering<'_>, ty: Ty) -> bool {
         .is_some_and(|collection| collection.kind == krusty::types::CollectionKind::Map)
 }
 
-fn is_set(file: &FileLowering<'_>, ty: Ty) -> bool {
+pub(super) fn is_set(file: &FileLowering<'_>, ty: Ty) -> bool {
     file.mapped_collection(ty)
         .is_some_and(|collection| collection.kind == krusty::types::CollectionKind::Set)
 }
@@ -193,6 +193,27 @@ fn set_symbol(
         ("clear", [], Ty::Unit) if mutates => ("kt_map_clear", vec![any()], Ty::Unit),
         _ => return None,
     })
+}
+
+/// The runtime function answering a member of a set receiver, with the types it is carried at,
+/// or `None` when the receiver is no set or the runtime does not realize the member.
+///
+/// It says what the runtime does with a set IT made. Whether the receiver is one is the caller's
+/// question: a call through the selected interface member asks the object
+/// (`kt_is_runtime_collection`) and sends any other object through the member's stub.
+pub(super) fn set_runtime_member(
+    file: &FileLowering<'_>,
+    ty: Ty,
+    signature: super::super::super::intrinsics::FunctionSignature<'_>,
+) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    if !is_set(file, ty) {
+        return None;
+    }
+    set_symbol(
+        file.ir.reference,
+        set_declaration(file, signature)?,
+        signature,
+    )
 }
 
 /// The exact declaration a set member was selected from; see
@@ -376,7 +397,8 @@ impl BodyLowering<'_, '_, '_> {
         Ok(Some(set))
     }
 
-    /// A member of a runtime map, set or map entry, or `None` when the receiver is none of them.
+    /// A member of a runtime map or map entry, or `None` when the receiver is neither. A set's
+    /// members are a collection's, answered with the list's (see [`set_runtime_member`]).
     pub(super) fn map_member(
         &mut self,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
@@ -385,12 +407,12 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let ty = self.checked_type(receiver)?;
-        // A file that declares its own set or entry puts an object of ITS own behind that type,
-        // and the runtime would read a header that is not there. No static type tells the two
-        // apart within a shape, so a receiver of a shape the file implements declines — the same
-        // position `lists.rs` takes, and by the same test. A map is the exception: the runtime
-        // asks a program class implementing `Map` for its own members (`KType.map_members`).
-        if self.file.implements_collection_of(ty) && !is_map(self.file, ty) {
+        // A file that declares its own entry puts an object of ITS own behind that type, and the
+        // runtime would read a header that is not there. No static type tells the two apart
+        // within a shape, so a receiver of a shape the file implements declines. A map is the
+        // exception: the runtime asks a program class implementing `Map` for its own members
+        // (`KType.map_members`).
+        if self.file.implements_collection_of(ty) && is_map_entry(self.file, ty) {
             return None;
         }
         let declaration = signature.owner.semantic_classifier().and_then(|owner| {
@@ -402,12 +424,6 @@ impl BodyLowering<'_, '_, '_> {
             } else {
                 map_symbol(declaration?, signature)?
             }
-        } else if is_set(self.file, ty) {
-            set_symbol(
-                self.file.ir.reference,
-                set_declaration(self.file, signature)?,
-                signature,
-            )?
         } else if is_map_entry(self.file, ty) {
             map_entry_symbol(declaration, signature)?
         } else {
@@ -434,8 +450,9 @@ impl BodyLowering<'_, '_, '_> {
         ))
     }
 
-    /// A checked read of a map's or set's property the runtime answers — `m.size`, `m.keys` — by
-    /// the RECEIVER, as every other one here is.
+    /// A checked read of a map's or entry's property the runtime answers — `m.size`, `m.keys` —
+    /// by the RECEIVER, as every other one here is. A set's `size` is a collection's (see
+    /// [`BodyLowering::list_getter`]).
     pub(super) fn map_getter(
         &self,
         target: krusty::fir::ExternalPropertyId,
@@ -443,9 +460,8 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Option<MapProperty> {
         let ty = self.checked_type(receiver)?;
         // As for a member call: only a map's runtime reads answer for the program's maps too.
-        if (self.file.implements_collection_of(ty) && !is_map(self.file, ty))
-            || !(is_map(self.file, ty) || is_set(self.file, ty) || is_map_entry(self.file, ty))
-        {
+        let entry = is_map_entry(self.file, ty);
+        if (self.file.implements_collection_of(ty) && entry) || !(is_map(self.file, ty) || entry) {
             return None;
         }
         let property = self.file.callables.property(target)?;
@@ -479,9 +495,6 @@ impl BodyLowering<'_, '_, '_> {
         let kind = self.file.mapped_collection(ty)?.kind;
         let (symbol, carried, answer) = match kind {
             krusty::types::CollectionKind::Map => map_symbol(declaration, signature)?,
-            krusty::types::CollectionKind::Set => {
-                set_symbol(self.file.ir.reference, declaration, signature)?
-            }
             krusty::types::CollectionKind::MapEntry => {
                 map_entry_symbol(Some(declaration), signature)?
             }

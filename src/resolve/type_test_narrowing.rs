@@ -44,6 +44,25 @@ impl Checker<'_> {
         };
         // The target is computed before the stability gate so a DECLINED proof can still name it.
         let stable_ty = self.stable_path_ty(scope, &path, site);
+        // A successful test of an ordinary cast can prove the original operand non-null if
+        // its read is stable. It proves no tested type about that operand, even for an unstable
+        // local. A safe cast is different: its non-null result proves the tested type directly.
+        if matches!(
+            self.file.expr(operand),
+            Expr::As {
+                nullable: false,
+                ..
+            }
+        ) {
+            if !nullable {
+                out.extend(
+                    stable_ty
+                        .and_then(super::safe_call_flow::proven_non_null)
+                        .map(|narrowed| (path, narrowed)),
+                );
+            }
+            return;
+        }
         let tt = self
             .resolved_type_tys
             .get(&(ty.span.lo, ty.span.hi))

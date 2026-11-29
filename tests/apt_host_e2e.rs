@@ -98,6 +98,7 @@ fn apt_generates_across_two_rounds() {
         )],
         std::slice::from_ref(&procdir),
         std::slice::from_ref(&procdir),
+        &[],
     );
     cleanup(&procdir);
     let (dir, classes) = out.expect("APT compile succeeds");
@@ -127,6 +128,7 @@ fn kotlin_calls_apt_generated_class() {
         )],
         std::slice::from_ref(&procdir),
         std::slice::from_ref(&procdir),
+        &[],
     );
     cleanup(&procdir);
     let (aptdir, apt_classes) = out.expect("APT compile succeeds");
@@ -170,6 +172,7 @@ fn apt_processor_error_fails_compile() {
         ],
         std::slice::from_ref(&procdir),
         std::slice::from_ref(&procdir),
+        &[],
     );
     cleanup(&procdir);
     assert!(

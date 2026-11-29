@@ -14,12 +14,13 @@ use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
 use krusty::plugins::registry::{Activation, NativePlugins, PluginRegistry};
-use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes};
+use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode};
 use krusty_jvm::JvmBackend;
 
 use crate::kotlinc_arguments::{self, Catalog, Disposition, Lifecycle, Origin, ValueKind};
 
 mod arguments;
+mod fragment_libraries;
 mod fragments;
 mod language_features;
 mod source_roots;
@@ -114,6 +115,9 @@ pub struct Options {
     /// kotlinc's configuration errors (a feature that cannot be disabled), in its words. They are
     /// reported before the configuration warnings and fail the invocation.
     pub configuration_errors: Vec<String>,
+    /// kotlinc's `info:` lines about the libraries a common fragment is compiled against, in its
+    /// words.
+    pub fragment_library_notes: Vec<String>,
     /// Named CLI warnings and their configured severity. These are evaluated before compilation;
     /// an `error` level fails the invocation and `disabled` removes the diagnostic entirely.
     pub warning_policy: WarningPolicy,
@@ -184,15 +188,17 @@ pub struct Options {
     /// `-Xexplicit-api=strict|warning|disable`: kotlinc's explicit API mode, applied to the
     /// language settings once they are built.
     pub explicit_api: Option<String>,
+    /// `-Xreturn-value-checker=default|check|full|disable`: kotlinc's return value checker mode,
+    /// applied to the language settings once they are built.
+    pub return_value_checker: Option<String>,
     /// `-XXexplicit-return-types=strict|warning|disable`: only the return-type checks of explicit
     /// API mode.
     pub explicit_return_types: Option<String>,
     /// `-Xassertions=always-enable|always-disable|legacy`: the `assert(...)` mode, applied to the
     /// language settings once they are built.
     pub assertions: Option<String>,
-    /// `-Xstring-concat=inline`: build every string concatenation with `StringBuilder`, whatever
-    /// the JVM target.
-    pub inline_string_concat: bool,
+    /// `-Xstring-concat`: how a string concatenation is built.
+    pub string_concat: StringConcatMode,
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
     pub inline_scopes_numbers: bool,
@@ -234,6 +240,7 @@ impl Default for Options {
             unknown_extra_flags: Vec::new(),
             language_feature_problems: Vec::new(),
             configuration_errors: Vec::new(),
+            fragment_library_notes: Vec::new(),
             warning_policy: WarningPolicy::default(),
             diagnostic_names: krusty::diag::DiagnosticNames::Hidden,
             warnings: Vec::new(),
@@ -260,8 +267,9 @@ impl Default for Options {
             plugins: PluginConfig::default(),
             explicit_api: None,
             explicit_return_types: None,
+            return_value_checker: None,
             assertions: None,
-            inline_string_concat: false,
+            string_concat: StringConcatMode::default(),
             inline_scopes_numbers: false,
             opt_in: Vec::new(),
             suppress_version_warnings: false,
@@ -472,6 +480,23 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     }
     opts.configuration_errors
         .extend(fragments.configuration_errors);
+    let libraries = fragment_libraries::load(
+        &fragments.libraries,
+        &fragments.common_sessions,
+        reference_version,
+    );
+    for library in libraries.classpath {
+        if !opts.classpath.contains(&library) {
+            opts.classpath.push(library.clone());
+        }
+        if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
+            opts.friend_paths.push(library);
+        }
+    }
+    opts.fragment_library_notes = libraries.notes;
+    for refusal in libraries.refusals {
+        opts.refuse(refusal);
+    }
     opts.plugins.finish();
     opts.errors.append(&mut opts.plugins.errors);
     let lifecycle = kotlinc_arguments::lifecycle_warnings(&tokenized, reference_version)
@@ -652,7 +677,7 @@ impl Options {
             .with_jvm_default(self.jvm_default)
             .with_java_parameters(self.java_parameters)
             .with_lambda_modes(self.lambda_modes)
-            .with_inline_string_concat(self.inline_string_concat)
+            .with_string_concat(self.string_concat)
             .with_inline_scopes_numbers(self.inline_scopes_numbers)
             .with_param_assertions(!self.no_param_assertions)
             .with_call_assertions(!self.no_call_assertions)
@@ -689,6 +714,9 @@ impl Options {
     pub(super) fn install_language_settings(&mut self, mut settings: LanguageSettings) {
         if let Some(mode) = &self.explicit_api {
             settings.features.apply_explicit_api_mode(mode);
+        }
+        if let Some(mode) = &self.return_value_checker {
+            settings.features.apply_return_value_checker_mode(mode);
         }
         if let Some(mode) = &self.explicit_return_types {
             settings.features.apply_explicit_return_types_mode(mode);
@@ -1282,14 +1310,22 @@ mod tests {
     }
 
     #[test]
-    fn string_concat_selects_inline_only() {
-        let parsed = parse_args(&["-Xstring-concat=inline", "x.kt"]);
-        assert_eq!(parsed.errors, Vec::<String>::new());
-        assert!(parsed.inline_string_concat);
-        assert!(!parse_args(&["x.kt"]).inline_string_concat);
+    fn string_concat_selects_the_build_shape() {
+        for (argument, mode) in [
+            ("-Xstring-concat=inline", StringConcatMode::Inline),
+            (
+                "-Xstring-concat=indy-with-constants",
+                StringConcatMode::IndyWithConstants,
+            ),
+            ("-Xstring-concat=indy", StringConcatMode::Indy),
+        ] {
+            let parsed = parse_args(&[argument, "x.kt"]);
+            assert_eq!(parsed.errors, Vec::<String>::new());
+            assert_eq!(parsed.string_concat, mode);
+        }
         assert_eq!(
-            parse_args(&["-Xstring-concat=indy", "x.kt"]).errors,
-            vec!["-Xstring-concat=indy selects an output shape krusty does not emit"]
+            parse_args(&["x.kt"]).string_concat,
+            StringConcatMode::IndyWithConstants
         );
         assert_eq!(
             parse_args(&["-Xstring-concat=sideways", "x.kt"]).errors,
@@ -2102,6 +2138,48 @@ mod tests {
             [
                 "unknown value for parameter -Xexplicit-api: 'bogus'. Value should be one of \
               {disable, strict, warning}"
+            ]
+        );
+    }
+
+    /// `-Xreturn-value-checker` selects kotlinc's mode; `default`, which leaves the language
+    /// version to decide, exists only in the releases that have it, and anything else is refused
+    /// with kotlinc's wording.
+    #[test]
+    fn return_value_checker_takes_kotlincs_modes() {
+        for mode in ["check", "full", "disable"] {
+            let options = parse_args(&[&format!("-Xreturn-value-checker={mode}"), "f.kt"]);
+            assert_eq!(options.errors, Vec::<String>::new(), "{mode}");
+            assert_eq!(options.return_value_checker.as_deref(), Some(mode));
+        }
+        for release in KotlinVersion::supported() {
+            let options = parse_args(&[
+                &format!("-Xkotlin-reference-version={release}"),
+                "-Xreturn-value-checker=default",
+                "f.kt",
+            ]);
+            if krusty::kotlin_version::ReferenceProfile::of_release(release)
+                .has(krusty::kotlin_version::Quirk::ReturnValueCheckerHasNoDefaultMode)
+            {
+                assert_eq!(
+                    options.errors,
+                    [
+                        "unknown value for parameter -Xreturn-value-checker: 'default'. Value \
+                         should be one of {disable, check, full}"
+                    ],
+                    "{release}"
+                );
+                assert_eq!(options.return_value_checker, None, "{release}");
+            } else {
+                assert_eq!(options.errors, Vec::<String>::new(), "{release}");
+                assert_eq!(options.return_value_checker.as_deref(), Some("default"));
+            }
+        }
+        assert_eq!(
+            parse_args(&["-Xreturn-value-checker=bogus", "f.kt"]).errors,
+            [
+                "unknown value for parameter -Xreturn-value-checker: 'bogus'. Value should be \
+                 one of {disable, check, full}"
             ]
         );
     }
