@@ -112,6 +112,9 @@ pub(crate) struct PassContext<'a> {
     /// The body is kept for an inlining caller, suspension markers and all: kotlinc writes it
     /// without optimizing it, as a method `canBeOptimized` turns away.
     pub kept_for_inlining: bool,
+    /// Labels the `goto` and jump passes leave alone: kotlinc generates the jumps to them after
+    /// those passes would see them.
+    pub pinned: &'a BTreeSet<LabelId>,
 }
 
 /// What the passes did to the method.
@@ -173,7 +176,7 @@ impl Run {
                     context.post_coroutine,
                 ) {
                     Some(done) => {
-                        self.pinned = done.pinned;
+                        self.pinned.extend(done.pinned);
                         true
                     }
                     None => false,
@@ -208,6 +211,7 @@ impl Run {
 pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Outcome {
     let mut run = Run {
         removed_locals: vec![false; method.local_variables.len()],
+        pinned: context.pinned.clone(),
         ..Run::default()
     };
     let optimizable = !context.kept_for_inlining && fits_optimization(method);
@@ -266,13 +270,49 @@ mod tests {
         );
     }
 
-    fn context(value_classes: &ValueClassDescriptors) -> PassContext<'_> {
+    fn context<'a>(
+        value_classes: &'a ValueClassDescriptors,
+        pinned: &'a BTreeSet<LabelId>,
+    ) -> PassContext<'a> {
         PassContext {
             value_classes,
             parameter_slots: 0,
             post_coroutine: false,
             kept_for_inlining: false,
+            pinned,
         }
+    }
+
+    #[test]
+    fn a_goto_to_a_pinned_label_stays() {
+        // `iconst_0; goto L; L: ireturn` with `L` pinned by the method's emitter: kotlinc writes
+        // that jump after its redundant-`goto` pass, so every step leaves it.
+        let mut method = MethodNode::new(0x0009, "f", "()I");
+        let after = method.new_label();
+        method.nodes = vec![
+            Node::Insn(Insn::Op(0x03)),
+            Node::Insn(Insn::Jump {
+                op: 0xa7,
+                target: after,
+            }),
+            Node::Label(after),
+            Node::Insn(Insn::Op(0xac)),
+        ];
+        let value_classes = ValueClassDescriptors::default();
+        let pinned = BTreeSet::from([after]);
+        let outcome = optimize(&mut method, &context(&value_classes, &pinned));
+        assert_eq!(outcome, Outcome::Unchanged);
+        assert_eq!(
+            method.instructions().cloned().collect::<Vec<_>>(),
+            [
+                Insn::Op(0x03),
+                Insn::Jump {
+                    op: 0xa7,
+                    target: after
+                },
+                Insn::Op(0xac)
+            ]
+        );
     }
 
     #[test]
@@ -296,7 +336,7 @@ mod tests {
             [Insn::Op(0x03), Insn::Op(0x00), Insn::Op(0xac)]
         );
         let value_classes = ValueClassDescriptors::default();
-        let outcome = optimize(&mut method, &context(&value_classes));
+        let outcome = optimize(&mut method, &context(&value_classes, &BTreeSet::new()));
         assert_eq!(
             outcome,
             Outcome::Changed {
@@ -336,7 +376,7 @@ mod tests {
         ];
         let value_classes = ValueClassDescriptors::default();
         assert_eq!(
-            optimize(&mut method, &context(&value_classes)),
+            optimize(&mut method, &context(&value_classes, &BTreeSet::new())),
             Outcome::Changed {
                 removed_locals: Vec::new()
             }
@@ -399,7 +439,7 @@ mod tests {
         ];
         let value_classes = ValueClassDescriptors::default();
         assert!(matches!(
-            optimize(&mut method, &context(&value_classes)),
+            optimize(&mut method, &context(&value_classes, &BTreeSet::new())),
             Outcome::Changed { .. }
         ));
         assert!(
@@ -471,7 +511,7 @@ mod tests {
     fn only_dead_code_runs(mut method: MethodNode, kept: &[Insn]) {
         let value_classes = ValueClassDescriptors::default();
         assert_eq!(
-            optimize(&mut method, &context(&value_classes)),
+            optimize(&mut method, &context(&value_classes, &BTreeSet::new())),
             Outcome::Changed {
                 removed_locals: Vec::new()
             }
@@ -483,7 +523,7 @@ mod tests {
     fn analyzed(mut method: MethodNode) {
         let value_classes = ValueClassDescriptors::default();
         assert_eq!(
-            optimize(&mut method, &context(&value_classes)),
+            optimize(&mut method, &context(&value_classes, &BTreeSet::new())),
             Outcome::Declined
         );
     }
@@ -521,7 +561,7 @@ mod tests {
         method.nodes = vec![Node::Insn(Insn::Op(0x03)), Node::Insn(Insn::Op(0xac))];
         let value_classes = ValueClassDescriptors::default();
         assert_eq!(
-            optimize(&mut method, &context(&value_classes)),
+            optimize(&mut method, &context(&value_classes, &BTreeSet::new())),
             Outcome::Unchanged
         );
     }
@@ -568,7 +608,7 @@ mod tests {
         ];
         let value_classes = ValueClassDescriptors::default();
         assert_eq!(
-            optimize(&mut method, &context(&value_classes)),
+            optimize(&mut method, &context(&value_classes, &BTreeSet::new())),
             Outcome::Changed {
                 removed_locals: vec![false, true]
             }

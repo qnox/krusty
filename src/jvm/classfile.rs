@@ -1985,6 +1985,9 @@ pub struct CodeBuilder {
     /// The body is kept for an inlining caller, suspension markers and all; kotlinc's optimizer
     /// leaves it as written.
     kept_for_inlining: bool,
+    /// Labels a `goto` reaches that kotlinc's redundant-`goto` pass leaves alone, by index (see
+    /// [`Self::goto_kept`]).
+    kept_goto_targets: Vec<u32>,
     /// Whether a dropped dead instruction named a constant. The constant stays interned, where
     /// kotlinc's writer, which never sees the instruction, interns nothing; the method's pool
     /// entries are then laid out again like a rewritten method's.
@@ -2030,6 +2033,7 @@ impl CodeBuilder {
             implicit_void_return_pc: None,
             dead: false,
             kept_for_inlining: false,
+            kept_goto_targets: Vec::new(),
             dropped_constant: false,
             dead_bound: Vec::new(),
             bind_sequence: Vec::new(),

@@ -162,6 +162,21 @@ impl CodeBuilder {
         self.dead = true;
     }
 
+    /// A `goto l` that kotlinc's optimizer keeps even where `l` is bound right after it: kotlinc
+    /// generates the jump after its redundant-`goto` pass would see it. The optimizer passes
+    /// neither remove it nor thread jumps through `l`.
+    pub fn goto_kept(&mut self, l: Label) {
+        if l.builder == self.id {
+            self.kept_goto_targets.push(l.index);
+        }
+        self.goto(l);
+    }
+
+    /// The labels [`Self::goto_kept`] jumps to, by index.
+    pub(crate) fn kept_goto_targets(&self) -> &[u32] {
+        &self.kept_goto_targets
+    }
+
     /// `tableswitch low..=high`, one target per key in range. The table is four-byte aligned from
     /// the code-array start, and each four-byte target offset is measured from the opcode.
     pub fn tableswitch(&mut self, low: i32, high: i32, default: Label, targets: &[Label]) {

@@ -194,6 +194,16 @@ quirks! {
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Output,
     }
+    /// `==`/`!=` between two primitive `Float`s or `Double`s (kotlinc's `Ieee754Equals`)
+    /// materializes its Boolean before a condition branches on it, and `!=` negates that Boolean
+    /// with a second branch. From 2.5 kotlinc branches on the `fcmpg`/`dcmpg` result directly; a
+    /// value-position `!=` materializes once, and a jump on inequality is followed by a `goto` to
+    /// the next instruction.
+    Ieee754EqualityMaterializesInConditions {
+        since: None,
+        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        kind: Output,
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still

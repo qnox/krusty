@@ -225,6 +225,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ClassStaticsInitializeBeforeCompanionBody
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26
+        | Quirk::Ieee754EqualityMaterializesInConditions
         | Quirk::FunctionReferenceNumbersBoundReceiver
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall

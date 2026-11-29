@@ -345,7 +345,7 @@ impl ClassWriter {
             &self.methods[index],
             source,
             node.clone(),
-            None,
+            NodeLabels::default(),
             stage,
             &mut pool,
         );
@@ -361,7 +361,14 @@ impl ClassWriter {
                 );
                 self.intern_wanted(&wanted);
                 let mut pool = PoolLookup::new(&self.cp, &self.bootstrap_methods);
-                self.optimized(&self.methods[index], source, node, None, stage, &mut pool)
+                self.optimized(
+                    &self.methods[index],
+                    source,
+                    node,
+                    NodeLabels::default(),
+                    stage,
+                    &mut pool,
+                )
             }
             _ => optimized,
         }
@@ -410,6 +417,7 @@ impl ClassWriter {
         let Some(FinishedNode {
             node,
             implicit_return,
+            pinned,
         }) = self.finished_node(method, source, bytes, pool)
         else {
             self.trace_as_emitted(identity, format_args!("its body does not read back"));
@@ -432,13 +440,17 @@ impl ClassWriter {
         } else {
             BodyStage::Emitted
         };
-        self.optimized(method, identity, node, implicit_return, stage, pool)
+        let labels = NodeLabels {
+            implicit_return,
+            pinned,
+        };
+        self.optimized(method, identity, node, labels, stage, pool)
     }
 
     /// kotlinc's optimizer passes (see [`pipeline`]) over `node`, the body `method` currently holds
     /// (its code, and the tables keyed by its offsets), or `None` when none applies or the result
-    /// could not be proven to keep its frames. `implicit_return` labels the method's implicit
-    /// `return`, if it has one. The optimized body looks its constants up in `pool`, which records
+    /// could not be proven to keep its frames. `labels` names the method's implicit `return`, if it
+    /// has one, and the labels the passes leave alone. The optimized body looks its constants up in `pool`, which records
     /// whether one was missing. This is the class-file boundary around the passes: it supplies the
     /// method's entry state, and lays the result out again with its local-variable table re-keyed
     /// and its frames proven.
@@ -447,7 +459,7 @@ impl ClassWriter {
         method: &MethodInfo,
         source: MethodIdentity<'_>,
         mut node: MethodNode,
-        implicit_return: Option<LabelId>,
+        labels: NodeLabels,
         stage: BodyStage,
         pool: &mut PoolLookup<'_>,
     ) -> Option<Rewritten> {
@@ -473,7 +485,9 @@ impl ClassWriter {
             parameter_slots: u16::try_from(entry.len()).ok()?,
             post_coroutine: stage == BodyStage::Transformed,
             kept_for_inlining: stage == BodyStage::KeptForInlining,
+            pinned: &labels.pinned,
         };
+        let implicit_return = labels.implicit_return;
         let removed_locals = match pipeline::optimize(&mut node, &context) {
             Outcome::Changed { removed_locals } => removed_locals,
             Outcome::Unchanged => return None,
@@ -573,6 +587,15 @@ impl ClassWriter {
             source.desc
         );
     }
+}
+
+/// The labels of a body read back for the optimizer passes.
+#[derive(Default)]
+pub(super) struct NodeLabels {
+    /// The method's implicit `return`.
+    implicit_return: Option<LabelId>,
+    /// The labels the passes leave alone: a kept `goto` reaches each.
+    pinned: std::collections::BTreeSet<LabelId>,
 }
 
 #[cfg(test)]

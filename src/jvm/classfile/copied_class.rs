@@ -241,6 +241,7 @@ impl ClassWriter {
             parameter_slots,
             post_coroutine: stage == BodyStage::Transformed,
             kept_for_inlining: false,
+            pinned: &std::collections::BTreeSet::new(),
         };
         let mut optimized = node.clone();
         match pipeline::optimize(&mut optimized, &context) {

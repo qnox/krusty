@@ -10,7 +10,7 @@
 //! so that where it lands can be read off the rewritten body.
 
 use crate::fx_hash::HashMap;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::constant_pool_queries::PoolLookup;
 use super::super::{ClassWriter, MethodInfo};
@@ -23,6 +23,8 @@ use crate::jvm::method_node::{CodeAttribute, Insn, LabelId, MethodNode, Node};
 pub(in crate::jvm::classfile) struct FinishedNode {
     pub node: MethodNode,
     pub implicit_return: Option<LabelId>,
+    /// The labels the builder's kept `goto`s reach, which the optimizer passes leave alone.
+    pub pinned: BTreeSet<LabelId>,
 }
 
 impl ClassWriter {
@@ -83,7 +85,10 @@ impl ClassWriter {
             let at = offsets.partition_point(|&at| at < usize::from(pc));
             (at, node.new_label())
         });
-        let builder_labels = builder_labels(&mut node, source, &offsets, code_len);
+        let BuilderLabels {
+            standing: builder_labels,
+            pinned,
+        } = builder_labels(&mut node, source, &offsets, code_len);
 
         // The labels an instruction gets besides the reader's: they stand right after the
         // reader's label there, ahead of its line numbers, as one run of labels does in kotlinc. A
@@ -132,8 +137,18 @@ impl ClassWriter {
         Some(FinishedNode {
             node,
             implicit_return: implicit_return.map(|(_, label)| label),
+            pinned,
         })
     }
+}
+
+/// The labels the builder linked, read into a node.
+struct BuilderLabels {
+    /// By the offset they stand at, in the order the builder bound them, each with whether it
+    /// stands after the offset's line number.
+    standing: BTreeMap<usize, Vec<(Node, bool)>>,
+    /// The ones a kept `goto` reaches.
+    pinned: BTreeSet<LabelId>,
 }
 
 /// Retarget each jump the builder linked to a label of its own, one per builder label, and return
@@ -143,7 +158,7 @@ fn builder_labels(
     source: &RewriteSource,
     offsets: &[usize],
     code_len: usize,
-) -> BTreeMap<usize, Vec<(Node, bool)>> {
+) -> BuilderLabels {
     let builder = &source.builder;
     let mut linked: HashMap<usize, u32> = HashMap::default();
     for &(operand, label) in &builder.fixups {
@@ -204,7 +219,12 @@ fn builder_labels(
             .or_default()
             .push((Node::Label(own[&label]), after_line));
     }
-    standing
+    let pinned = builder
+        .kept_goto_targets()
+        .iter()
+        .filter_map(|label| own.get(label).copied())
+        .collect();
+    BuilderLabels { standing, pinned }
 }
 
 #[cfg(test)]

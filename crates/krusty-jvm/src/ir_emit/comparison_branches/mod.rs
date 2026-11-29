@@ -117,6 +117,30 @@ impl Emitter<'_> {
                 self.emit_value(operand, code);
                 return;
             }
+            // kotlinc materializes `Not` over a comparison by jumping to the `false` arm when the
+            // comparison holds, so no Boolean of the comparison's own is materialized first. Over
+            // an equality that is the opposite equality's value: `!=` is itself `Not` over `==`,
+            // and two negations cancel.
+            if self.is_comparison(inner) {
+                let (op, lhs, rhs, mode) = self.comparison_parts(inner);
+                let opposite = match op {
+                    IrBinOp::Eq => Some(IrBinOp::Ne),
+                    IrBinOp::Ne => Some(IrBinOp::Eq),
+                    IrBinOp::RefEq => Some(IrBinOp::RefNe),
+                    IrBinOp::RefNe => Some(IrBinOp::RefEq),
+                    _ => None,
+                };
+                if let Some(opposite) = opposite {
+                    self.at_comparison_line(inner, |this| {
+                        this.emit_comparison_value(opposite, lhs, rhs, mode, code)
+                    });
+                } else {
+                    let f = code.new_label();
+                    let _ = self.emit_cond_branch(inner, f, true, code);
+                    self.materialize_cmp_bool(f, code);
+                }
+                return;
+            }
         }
         let (op, lhs, rhs, mode) = self.comparison_parts(expression);
         self.at_comparison_line(expression, |this| {
@@ -136,6 +160,25 @@ impl Emitter<'_> {
         self.at_comparison_line(expression, |this| {
             this.emit_compare_branch(ComparisonParts { op, lhs, rhs, mode }, target, jt, code)
         });
+    }
+
+    /// Whether `expression` is a comparison: a relational or equality operator.
+    fn is_comparison(&self, expression: ExprId) -> bool {
+        match self.ir.expr(expression) {
+            IrExpr::PrimitiveBinOp { op, .. } => matches!(
+                op,
+                IrBinOp::Lt
+                    | IrBinOp::Le
+                    | IrBinOp::Gt
+                    | IrBinOp::Ge
+                    | IrBinOp::Eq
+                    | IrBinOp::Ne
+                    | IrBinOp::RefEq
+                    | IrBinOp::RefNe
+            ),
+            IrExpr::Equality { .. } => true,
+            _ => false,
+        }
     }
 
     fn comparison_parts(
@@ -189,6 +232,13 @@ impl Emitter<'_> {
             None => matches!(op, IrBinOp::Eq | IrBinOp::Ne) && self.is_ieee754_equality(lhs, rhs),
         };
         if matches!(op, IrBinOp::Eq | IrBinOp::Ne) && ieee {
+            if op == IrBinOp::Ne && self.ieee754_equality_branches() {
+                let f = code.new_label();
+                self.emit_ieee754_compare(lhs, rhs, code);
+                code.ifeq(f);
+                self.materialize_cmp_bool(f, code);
+                return;
+            }
             self.emit_ieee754_equals(lhs, rhs, code);
             if op == IrBinOp::Ne {
                 self.negate_material_bool(code);
@@ -254,11 +304,19 @@ impl Emitter<'_> {
         matches!(left, Ty::Float | Ty::Double) && self.value_ty(rhs) == left
     }
 
-    /// Put kotlinc's `Ieee754Equals` result for two primitive operands on the operand stack.
-    ///
-    /// The intrinsic marks the comparison's line before its `fcmpg`/`dcmpg` and always materializes
-    /// the Boolean (`ifne F; iconst_1; goto E; F: iconst_0; E:`); a condition then branches on it.
-    fn emit_ieee754_equals(&mut self, lhs: ExprId, rhs: ExprId, code: &mut CodeBuilder) {
+    /// Whether the reference release branches on an `Ieee754Equals` comparison directly rather
+    /// than on its materialized Boolean
+    /// ([`krusty::kotlin_version::Quirk::Ieee754EqualityMaterializesInConditions`]).
+    fn ieee754_equality_branches(&self) -> bool {
+        !self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::Ieee754EqualityMaterializesInConditions)
+    }
+
+    /// The `fcmpg`/`dcmpg` of kotlinc's `Ieee754Equals` on two primitive operands, after marking
+    /// the comparison's line.
+    fn emit_ieee754_compare(&mut self, lhs: ExprId, rhs: ExprId, code: &mut CodeBuilder) {
         self.emit_comparison_operands(lhs, rhs, code);
         self.mark_comparison_decision(&[lhs, rhs], code);
         if self.value_ty(lhs) == Ty::Double {
@@ -266,7 +324,46 @@ impl Emitter<'_> {
         } else {
             code.fcmpg();
         }
+    }
+
+    /// Put kotlinc's `Ieee754Equals` result for two primitive operands on the operand stack: the
+    /// intrinsic materializes the Boolean (`ifne F; iconst_1; goto E; F: iconst_0; E:`).
+    fn emit_ieee754_equals(&mut self, lhs: ExprId, rhs: ExprId, code: &mut CodeBuilder) {
+        self.emit_ieee754_compare(lhs, rhs, code);
         self.negate_material_bool(code);
+    }
+
+    /// Branch to `target` when `lhs <op> rhs` (`==`/`!=` under `Ieee754Equals`) is `jt`. Before
+    /// 2.5 the condition branches on the materialized Boolean. From 2.5 it branches on the
+    /// comparison result: a jump on equality is one `ifeq`, and a jump on inequality is an `ifne`
+    /// followed by kotlinc's `goto` to the next instruction.
+    fn emit_ieee754_equality_branch(
+        &mut self,
+        parts: ComparisonParts,
+        target: Label,
+        jt: bool,
+        code: &mut CodeBuilder,
+    ) {
+        let ComparisonParts { op, lhs, rhs, .. } = parts;
+        let jump_on_equality = (op == IrBinOp::Eq) == jt;
+        if !self.ieee754_equality_branches() {
+            self.emit_ieee754_equals(lhs, rhs, code);
+            if jump_on_equality {
+                code.ifne(target);
+            } else {
+                code.ifeq(target);
+            }
+            return;
+        }
+        self.emit_ieee754_compare(lhs, rhs, code);
+        if jump_on_equality {
+            code.ifeq(target);
+        } else {
+            code.ifne(target);
+            let next = code.new_label();
+            code.goto_kept(next);
+            self.bind(next, code);
+        }
     }
 
     /// Tail of a value-position comparison: the caller has emitted a conditional branch to `f` taken
@@ -363,12 +460,7 @@ impl Emitter<'_> {
         if matches!(op, Eq | Ne)
             && (recorded_ieee || (mode.is_none() && self.is_ieee754_equality(lhs, rhs)))
         {
-            self.emit_ieee754_equals(lhs, rhs, code);
-            if (op == Eq) == jt {
-                code.ifne(target);
-            } else {
-                code.ifeq(target);
-            }
+            self.emit_ieee754_equality_branch(parts, target, jt, code);
             return true;
         }
         let op = match op {
