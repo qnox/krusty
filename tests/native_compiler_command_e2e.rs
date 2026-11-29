@@ -520,3 +520,150 @@ fn expect_and_actual_outside_a_multiplatform_project_are_reported() {
     assert!(!scratch.join("plain.kexe").exists());
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
+
+const LIBRARY: &str = "\
+class Greeter(private val name: String) {
+    fun greet(): String = \"Hello, \" + name
+}
+
+fun answer(): Int = 42
+";
+
+const LIBRARY_USER: &str = "\
+fun box(): String {
+    if (answer() != 42) return \"answer\"
+    if (Greeter(\"krusty\").greet() != \"Hello, krusty\") return \"greet\"
+    return \"OK\"
+}
+
+fun main() {
+    val result = box()
+    if (result != \"OK\") throw IllegalStateException(result)
+}
+";
+
+/// `-produce library` writes the module as a KLIB, the packed `.klib` or with `-nopack` the same
+/// entries as a directory, and `-library` takes either into a program that runs.
+#[test]
+fn a_library_is_produced_packed_or_unpacked_and_a_program_runs_against_it() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let library = scratch.join("lib.kt");
+    let user = scratch.join("main.kt");
+    std::fs::write(&library, LIBRARY).expect("write lib.kt");
+    std::fs::write(&user, LIBRARY_USER).expect("write main.kt");
+
+    let produce = |extra: &[&str], output: &str| {
+        let produced = Command::new(common::krusty_binary())
+            .args([
+                "kotlinc-native",
+                "-p",
+                "library",
+                "-module-name",
+                "greeting",
+            ])
+            .args(extra)
+            .arg("-o")
+            .arg(scratch.join(output))
+            .arg(&library)
+            .output()
+            .expect("run krusty kotlinc-native -p library");
+        assert_eq!(
+            completed(produced),
+            (Some(0), String::new(), String::new()),
+            "the library compiles silently"
+        );
+    };
+    produce(&[], "packed");
+    produce(&["-nopack"], "unpacked");
+    let packed = scratch.join("packed.klib");
+    let unpacked = scratch.join("unpacked");
+    assert!(packed.is_file(), "a packed library is the .klib file");
+    assert!(unpacked.is_dir(), "an unpacked library is the directory");
+    assert!(unpacked.join("default/manifest").is_file());
+
+    for (name, library) in [("packed", &packed), ("unpacked", &unpacked)] {
+        let manifest = krusty::klib::KlibArchive::open(library)
+            .expect("the produced library opens")
+            .manifest()
+            .expect("the produced library has a manifest");
+        assert_eq!(
+            manifest.unique_name(),
+            Some("greeting"),
+            "{name} library's module"
+        );
+        let app = scratch.join(format!("{name}-app"));
+        let compiled = Command::new(common::krusty_binary())
+            .args(["kotlinc-native", "-l"])
+            .arg(library)
+            .arg("-o")
+            .arg(&app)
+            .arg(&user)
+            .output()
+            .expect("run krusty kotlinc-native against the library");
+        assert_eq!(
+            completed(compiled),
+            (Some(0), String::new(), String::new()),
+            "the program compiles against the {name} library"
+        );
+        let run = common::run_freshly_written(&mut Command::new(app.with_extension("kexe")))
+            .expect("run the Native program");
+        assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    }
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A library compiled against another records it in its manifest's `depends`, so a consumer
+/// resolves the chain.
+#[test]
+fn a_library_records_the_libraries_it_compiled_against() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let base = scratch.join("base.kt");
+    let top = scratch.join("top.kt");
+    std::fs::write(&base, "package base\n\nfun one(): Int = 1\n").expect("write base.kt");
+    std::fs::write(
+        &top,
+        "package top\n\nimport base.one\n\nfun two(): Int = one() + 1\n",
+    )
+    .expect("write top.kt");
+    let produce = |args: &[&std::ffi::OsStr]| {
+        let produced = Command::new(common::krusty_binary())
+            .args(["kotlinc-native", "-p", "library"])
+            .args(args)
+            .output()
+            .expect("run krusty kotlinc-native -p library");
+        assert_eq!(
+            completed(produced),
+            (Some(0), String::new(), String::new()),
+            "the library compiles silently"
+        );
+    };
+    let base_klib = scratch.join("base.klib");
+    produce(&[
+        "-module-name".as_ref(),
+        "base".as_ref(),
+        "-o".as_ref(),
+        scratch.join("base").as_os_str(),
+        base.as_os_str(),
+    ]);
+    produce(&[
+        "-module-name".as_ref(),
+        "top".as_ref(),
+        "-l".as_ref(),
+        base_klib.as_os_str(),
+        "-o".as_ref(),
+        scratch.join("top").as_os_str(),
+        top.as_os_str(),
+    ]);
+    let manifest = krusty::klib::KlibArchive::open(&scratch.join("top.klib"))
+        .expect("the produced library opens")
+        .manifest()
+        .expect("the produced library has a manifest");
+    assert_eq!(manifest.depends(), vec!["stdlib", "base"]);
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}

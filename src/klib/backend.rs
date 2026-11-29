@@ -36,6 +36,9 @@ pub struct KlibBackend {
     stamp: KlibStamp,
     native_target: Option<NativeKlibTarget>,
     annotations_in_metadata: bool,
+    /// The `unique_name` of each library the module was compiled against, which its manifest
+    /// records as `depends`.
+    dependencies: Vec<String>,
 }
 
 /// One validated pairing of krusty's target model with Kotlin/Native's serialized identity.
@@ -83,7 +86,15 @@ impl KlibBackend {
             stamp,
             native_target: None,
             annotations_in_metadata: true,
+            dependencies: Vec::new(),
         }
+    }
+
+    /// Record the libraries (by manifest `unique_name`) the module was compiled against, as the
+    /// manifest's `depends` lists them.
+    pub fn with_dependencies(mut self, dependencies: Vec<String>) -> Self {
+        self.dependencies = dependencies;
+        self
     }
 
     /// Bind Native library output to the exact target selected by executable emission.
@@ -383,16 +394,23 @@ impl KlibBackend {
             writer.add_fragment(&package, fragment);
         }
         let inline_ir = super::inline_ir::artifacts(&state.inline_functions, state.main.as_ref());
-        if !inline_ir.is_empty() {
-            // The serialized types use Kotlin built-ins. This is the standard module edge a full
-            // KLIB records; metadata-only libraries did not previously need one.
-            writer.set_property(
-                "depends",
-                match self.platform {
-                    KlibPlatform::Native => "stdlib",
-                    KlibPlatform::WasmJs | KlibPlatform::WasmWasi => "kotlin",
-                },
-            );
+        // The serialized inline-function types use Kotlin built-ins, so a library that carries
+        // them depends on the platform's built-ins module, the standard edge a full KLIB records.
+        let builtins = (!inline_ir.is_empty()).then_some(match self.platform {
+            KlibPlatform::Native => "stdlib",
+            KlibPlatform::WasmJs | KlibPlatform::WasmWasi => "kotlin",
+        });
+        let mut depends = Vec::new();
+        for name in builtins
+            .into_iter()
+            .chain(self.dependencies.iter().map(String::as_str))
+        {
+            if !depends.contains(&name) {
+                depends.push(name);
+            }
+        }
+        if !depends.is_empty() {
+            writer.set_property("depends", &depends.join(" "));
         }
         for (path, bytes) in inline_ir {
             writer.add_file(&path, bytes);
