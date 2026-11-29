@@ -4852,7 +4852,6 @@ compiler/testData/diagnostics/tests/regressions/kt307.kt
 compiler/testData/diagnostics/tests/regressions/kt31975.kt
 compiler/testData/diagnostics/tests/regressions/kt328.kt
 compiler/testData/diagnostics/tests/regressions/kt334.kt
-compiler/testData/diagnostics/tests/regressions/kt353.kt
 compiler/testData/diagnostics/tests/regressions/kt3810.kt
 compiler/testData/diagnostics/tests/regressions/kt398.kt
 compiler/testData/diagnostics/tests/regressions/kt399.kt
