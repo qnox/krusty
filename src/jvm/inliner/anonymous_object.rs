@@ -630,10 +630,13 @@ pub fn regenerate(
         if dropped_continuations.contains(&inner.name) {
             continue;
         }
-        // The copy's code names a nested singleton's copy, but kotlinc visits the class's
-        // `InnerClasses` rows before it transforms the methods, so a row still names the original.
-        // A nested object built with `new` and captures is renamed in its row.
-        let regenerated_in_turn = regenerated_originals.contains(&inner.name);
+        // The copy's code names a nested singleton's or a SAM wrapper's copy, but kotlinc visits
+        // the class's `InnerClasses` rows before it transforms the methods, so a row still names
+        // the original. A nested object built with `new` and captures is renamed in its row.
+        let regenerated_in_turn = regenerated_originals.contains(&inner.name)
+            || sam_wrappers
+                .iter()
+                .any(|wrapper| wrapper.original == inner.name);
         let spec = InnerClassSpec {
             inner: if regenerated_in_turn {
                 inner.name.clone()
