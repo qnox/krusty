@@ -2178,11 +2178,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         site: u32,
         internal: TypeName,
         args: &[u32],
-        selected: Option<&[Ty]>,
-        declared: Option<&[Ty]>,
+        constructor: ConstructorParams<'_>,
         defaulted: Option<&[u32]>,
         placement: super::frame_objects::Placement,
     ) -> Result<Option<Value>, Unsupported> {
+        let ConstructorParams { selected, declared } = constructor;
         // A class another file declares is constructed through the entry its declaring file
         // realizes for the selected constructor (see `krusty::backend::instance_links`); its
         // layout and constructor are that file's.
@@ -2874,4 +2874,12 @@ impl BodyLowering<'_, '_, '_> {
         }
         Ok(self.builder.inst_results(call).first().copied())
     }
+}
+
+/// The constructor parameter types a construction records: those of the selected constructor
+/// (absent for a synthesized one) and those of the declaration's own constructor.
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorParams<'a> {
+    pub(super) selected: Option<&'a [Ty]>,
+    pub(super) declared: Option<&'a [Ty]>,
 }
