@@ -500,7 +500,11 @@ impl super::Emitter<'_> {
             } => {
                 let c = &self.ir.classes[*class as usize];
                 let fid = c.methods[*index as usize];
-                if jvm_static_members::singleton_static_owner(self.ir, fid).is_some() {
+                if jvm_static_members::singleton_static_owner(self.ir, fid).is_some()
+                    || (jvm_static_members::protected_companion_static_proxy(self.ir, fid)
+                        .is_some()
+                        && args.iter().all(Option::is_some))
+                {
                     self.emit_singleton_static_call(e, fid, *receiver, args, code);
                     return;
                 }

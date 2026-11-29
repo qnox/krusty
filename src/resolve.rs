@@ -5302,7 +5302,7 @@ impl<'a> Checker<'a> {
             }
             TopLevelPropertySelection::None => return None,
         };
-        self.record_associated_property_read(expression, &property.property);
+        self.record_static_scope_property_read(expression, name, &property.property);
         if let Some(ty) = self.record_top_level_source_constant(expression, &property.property) {
             return Some(ty);
         }
