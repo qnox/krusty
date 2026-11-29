@@ -933,7 +933,7 @@ mod tests {
         let diagnostic = analysis.files[0]
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.msg == "no value passed for parameter 'right'.")
+            .find(|diagnostic| diagnostic.msg == "No value passed for parameter 'right'.")
             .expect("missing-argument diagnostic");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
@@ -991,7 +991,7 @@ mod tests {
             krusty::diag::Span::new(positional, positional + 1),
         );
         let missing = (
-            "no value passed for parameter 'a'.",
+            "No value passed for parameter 'a'.",
             krusty::diag::Span::new(callee, callee + 4),
         );
         // The LSP boundary consumes the compiler's alternate editor span, but preserves the
@@ -1022,7 +1022,7 @@ mod tests {
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(
             diagnostics[0].msg,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
         );
         assert_eq!(
             &source[diagnostics[0].span.lo as usize..diagnostics[0].span.hi as usize],

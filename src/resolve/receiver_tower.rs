@@ -67,8 +67,8 @@ pub(super) fn reject_unsafe_implicit_receiver_member(
         .implicit_receivers(scope)
         .into_iter()
         .find_map(|receiver| {
-            let non_null = receiver.ty.non_null();
-            (receiver.ty != non_null
+            let non_null = receiver.ty.non_null().definitely_non_null();
+            (crate::assignable::can_be_null(checker, receiver.ty)
                 && matches!(
                     checker.select_property_read(scope, non_null, name),
                     Ok(Some(PropertyReadSelection::Member(_)))

@@ -87,7 +87,6 @@ basics/k42000_1.kt
 basics/k42000_2.kt
 basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
-basics/unchecked_cast1.kt
 basics/unchecked_cast6.kt
 basics/unit4.kt
 bce/bceCases.kt
@@ -390,7 +389,6 @@ collections/addCollectionStubWithCovariantOverride.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
-companion/delegatedPropertyOnCompanion.kt
 companion/genericLambdaOnStringCompanion.kt
 companion/protectedConstValFromSuperCompanion.kt
 companionBlocksAndExtensions/basicBlockAndExtension.kt
@@ -496,7 +494,6 @@ contextParameters/callableReferences/contextual/simple.kt
 contextParameters/callableReferences/contextual/suspend.kt
 contextParameters/callableReferences/contextual/throughInline.kt
 contextParameters/callableReferences/contextual/valueClassContextArg.kt
-contextParameters/choosingTheNearestContext.kt
 contextParameters/classCastException.kt
 contextParameters/classMemberAndTopLevelExtensionWithContext.kt
 contextParameters/classMemberAndTopLevelWithContext.kt
@@ -1169,15 +1166,8 @@ delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/capturePropertyInClosure.kt
-delegatedProperty/delegateByOtherProperty.kt
-delegatedProperty/delegateByTopLevelProperty.kt
 delegatedProperty/delegateToCastReceiver.kt
 delegatedProperty/delegateToFailingCastReceiver.kt
-delegatedProperty/delegateToFinalProperty/chain.kt
-delegatedProperty/delegateToFinalProperty/delegateToFinalInstanceProperty.kt
-delegatedProperty/delegateToFinalProperty/delegateToFinalObjectProperty.kt
-delegatedProperty/delegateToFinalProperty/delegateToFinalProperty.kt
-delegatedProperty/delegateToFinalProperty/finalPropertyInAnotherFile.kt
 delegatedProperty/delegateToSmartCastReceiver.kt
 delegatedProperty/delegateToThis/delegateToOuterThis.kt
 delegatedProperty/delegateToThis/delegateToThis.kt
@@ -1186,7 +1176,6 @@ delegatedProperty/delegateWithPrivateSet.kt
 delegatedProperty/delegatedByExtensionMemberProperty.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/extensionPropertyAndExtensionGetValue.kt
-delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
 delegatedProperty/kt4138.kt
@@ -1198,7 +1187,6 @@ delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
 delegatedProperty/local/kt23117.kt
 delegatedProperty/local/kt78073.kt
-delegatedProperty/map.kt
 delegatedProperty/observable.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
@@ -1210,7 +1198,6 @@ delegatedProperty/optimizedDelegatedProperties/kt42253.kt
 delegatedProperty/optimizedDelegatedProperties/kt48825.kt
 delegatedProperty/optimizedDelegatedProperties/mixedArgumentSizes.kt
 delegatedProperty/privateVar.kt
-delegatedProperty/protectedVarWithPrivateSet.kt
 delegatedProperty/provideDelegate/commonCaseForInference.kt
 delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/inClass.kt
@@ -1222,7 +1209,6 @@ delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/provideDelegate/local.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
-delegatedProperty/twoPropByOneDelegete.kt
 delegatedProperty/useKPropertyLater.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegatedAnonymousObject_noParametersOnDelegate.kt
@@ -1375,7 +1361,6 @@ extensionFunctions/suspendConversionForExtensionFunAsASuperType.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithAnonymousExtensionFun.kt
 extensionProperties/extensionPropertyWithAnonymousExtensionFunWithTypeParam.kt
-extensionProperties/extensionPropertyWithExtensionAsReceiver.kt
 extensionProperties/extensionPropertyWithExtensionNestedType.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
@@ -2610,7 +2595,6 @@ regressions/companionConstructorRecursion.kt
 regressions/companionInitializedByHolderConstruction.kt
 regressions/concreteAccessorOverrideOfGenericMember.kt
 regressions/conditionalArgumentBranchView.kt
-regressions/constructorReferenceClasses.kt
 regressions/constructorReferenceDeclaredSignature.kt
 regressions/contextArgumentWithinDependentBound.kt
 regressions/contextArgumentWithinFunctionBound.kt
@@ -2898,7 +2882,6 @@ reified/reifiedIntersectionType.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt
-reified/safecast.kt
 reified/sameIndexRecursive.kt
 reified/spreads.kt
 reified/vararg.kt
@@ -3043,7 +3026,6 @@ traits/doubleGenericDiamond.kt
 traits/interfaceWithNonAbstractFunIndirect.kt
 traits/interfaceWithNonAbstractFunIndirectGeneric.kt
 traits/kt2399.kt
-traits/multiple.kt
 traits/receiverOfIntersectionType.kt
 traits/traitImplDelegationWithCovariantOverride.kt
 traits/traitWithPrivateExtension.kt
@@ -3053,7 +3035,6 @@ try/finally12.kt
 try/finally9.kt
 try/kt47891.kt
 try/returnsDifferentTypes.kt
-typeErasure/funWithReifiedTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/funWithTypeParameterAndContextParameter.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiver.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
@@ -3062,7 +3043,6 @@ typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 typeMapping/nothing.kt
 typeMapping/nullableNothing.kt
 typealias/abbreviationWithCapturedType.kt
-typealias/callTypeAliasWithInnerRhsInStaticScope.kt
 typealias/importNestedTypealiasFromAnotherModule.kt
 typealias/incorrectTypeOfTypealiasForSuspendFTMM.kt
 typealias/localTypeAliases.kt

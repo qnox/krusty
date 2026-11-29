@@ -67,6 +67,78 @@ pub fn argument_type_mismatch(actual: &str, expected: &str) -> NamedMessage {
     }
 }
 
+/// `CANNOT_INFER_PARAMETER_TYPE`: a call's type parameter that inference left without a type.
+pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::CANNOT_INFER_PARAMETER_TYPE,
+        message: format!(
+            "Cannot infer type for type parameter '{type_parameter}'. Specify it explicitly."
+        ),
+    }
+}
+
+/// `NO_VALUE_FOR_PARAMETER`: a call that passes no argument to a parameter without a default.
+pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::NO_VALUE_FOR_PARAMETER,
+        message: format!("No value passed for parameter '{parameter}'."),
+    }
+}
+
+/// `UNINITIALIZED_VARIABLE`: a read of a local that no path has definitely assigned yet.
+pub fn uninitialized_variable(name: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::UNINITIALIZED_VARIABLE,
+        message: format!("Variable '{name}' must be initialized."),
+    }
+}
+
+/// `OVERLOAD_RESOLUTION_AMBIGUITY`: equally specific candidates, each rendered on its own line in
+/// candidate order.
+pub fn overload_resolution_ambiguity<S: AsRef<str>>(
+    candidates: impl IntoIterator<Item = S>,
+) -> NamedMessage {
+    let mut message = String::from("Overload resolution ambiguity between candidates:");
+    for candidate in candidates {
+        message.push('\n');
+        message.push_str(candidate.as_ref());
+    }
+    NamedMessage {
+        name: names::OVERLOAD_RESOLUTION_AMBIGUITY,
+        message,
+    }
+}
+
+/// The header of kotlinc's `CONFLICTING_OVERLOADS` message, before its declaration lines.
+pub const CONFLICTING_OVERLOADS_HEADER: &str = "Conflicting overloads:";
+
+/// `CONFLICTING_OVERLOADS`: a declaration whose identity other declarations share, each rendered
+/// on its own line.
+pub fn conflicting_overloads<S: AsRef<str>>(
+    declarations: impl IntoIterator<Item = S>,
+) -> NamedMessage {
+    let mut message = String::from(CONFLICTING_OVERLOADS_HEADER);
+    for declaration in declarations {
+        message.push('\n');
+        message.push_str(declaration.as_ref());
+    }
+    NamedMessage {
+        name: names::CONFLICTING_OVERLOADS,
+        message,
+    }
+}
+
+/// `UNSAFE_CALL`: a member that exists only on the non-null type, called on a nullable receiver.
+pub fn unsafe_call(receiver: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::UNSAFE_CALL,
+        message: format!(
+            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver \
+             of type '{receiver}'."
+        ),
+    }
+}
+
 /// `UNRESOLVED_IMPORT`: an import path segment that names nothing. kotlinc renders it as it renders
 /// `UNRESOLVED_REFERENCE`.
 pub fn unresolved_import(segment: &str) -> NamedMessage {

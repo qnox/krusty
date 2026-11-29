@@ -34,7 +34,7 @@ impl ClassInitializers {
     ) -> Result<Self, Unsupported> {
         let plan = ClassStaticPlan::new(
             ir,
-            krusty::kotlin_version::class_statics_in_program_order(ir.reference.quirks()),
+            krusty::kotlin_version::class_statics_in_program_order(ir.reference),
         )
         .map_err(|unordered| format!("a static property of `{}`", unordered.owner.render()))?;
         let classes = plan

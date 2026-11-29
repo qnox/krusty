@@ -92,10 +92,35 @@ abstract class KrustyKotlinPlugin @Inject constructor(
 
 private const val AGGREGATE_TASK_PROPERTY = "krusty.aggregateTaskProvider"
 
-/** The Gradle property that asks krusty to fix kotlinc's defects, and the argument it passes. */
-internal const val FIX_KOTLINC_DEFECTS_PROPERTY = "krusty.fixKotlincDefects"
+/**
+ * A kind of kotlinc quirk krusty fixes in the compiles it runs, instead of reproducing it: the Gradle
+ * property that asks for it and the argument it passes.
+ */
+internal enum class QuirkFix(val property: String, val argument: String, val kept: String) {
+    /** kotlinc's defects: programs it rejects or compiles wrongly. */
+    DEFECTS("krusty.fixKotlincDefects", "-Xfix-kotlinc-defects", "kotlinc's defects"),
 
-internal const val FIX_KOTLINC_DEFECTS_ARGUMENT = "-Xfix-kotlinc-defects"
+    /** Where a platform's kotlinc behaves otherwise than kotlinc on the JVM. */
+    JVM_PLATFORM_BEHAVIOR("krusty.jvmPlatformBehavior", "-Xjvm-platform-behavior", "kotlinc's platform behavior");
+
+    /**
+     * The argument a property value asks for: `true` fixes every quirk of the kind, `false` none,
+     * and anything else names the quirks to fix, separated by commas.
+     */
+    fun argumentFor(value: String): String? {
+        val request = value.trim()
+        return when {
+            request.isEmpty() || request.equals("false", ignoreCase = true) -> null
+            request.equals("true", ignoreCase = true) -> argument
+            else -> "$argument=$request"
+        }
+    }
+
+    companion object {
+        /** The fix an argument [argumentFor] produced asks for. */
+        fun of(argument: String): QuirkFix? = values().firstOrNull { argument.substringBefore('=') == it.argument }
+    }
+}
 
 private const val KOTLIN_JVM_PLUGIN_ID = "org.jetbrains.kotlin.jvm"
 
@@ -155,10 +180,16 @@ private fun replaceKotlinJvmCompiles(
         )
         releasedCompiler(release, releases, gradleUserHome, offline).absolutePath
     }
-    // `-Pkrusty.fixKotlincDefects=true`: krusty fixes the reference release's defects in the
-    // compiles it replaces instead of reproducing them. A compile left to kotlinc keeps them.
-    val defectFixes = project.providers.gradleProperty(FIX_KOTLINC_DEFECTS_PROPERTY)
-        .map(String::toBoolean).orElse(false)
+    // `-Pkrusty.fixKotlincDefects=true` and `-Pkrusty.jvmPlatformBehavior=true` (or a list of quirk
+    // names): krusty fixes those quirks of the reference release in the compiles it replaces
+    // instead of reproducing them. A compile left to kotlinc keeps them.
+    val quirkFixes = QuirkFix.values()
+        .map { fix ->
+            project.providers.gradleProperty(fix.property)
+                .map { value -> listOfNotNull(fix.argumentFor(value)) }
+                .orElse(emptyList())
+        }
+        .reduce { left, right -> left.zip(right) { first, second -> first + second } }
     val binaryPath = project.providers.gradleProperty("krusty.binary")
         .orElse(project.providers.environmentVariable("KRUSTY_BIN"))
         .orElse(releasedBinary)
@@ -243,7 +274,7 @@ private fun replaceKotlinJvmCompiles(
             kotlinPluginVersion.set(pluginVersion)
             binary.set(project.layout.file(binaryPath.map(::File)))
             refusals.set(compilerChoice)
-            fixKotlincDefects.set(defectFixes)
+            quirkFixArguments.set(quirkFixes)
         }
         // KGP infers producer dependencies from task inputs as well as explicit dependsOn.
         // Every classpath reader needs that complete graph. The Kotlin task also depends on
@@ -298,14 +329,14 @@ private fun replaceKotlinJvmCompiles(
             compilerPluginClasspath.from(kotlinTask.pluginClasspath)
             compilerPluginOptions.set(compilerPluginArguments)
             binary.set(project.layout.file(binaryPath.map(::File)))
-            // The verify compile is compared with kotlinc's, so it reproduces kotlinc's defects.
-            fixKotlincDefects.convention(false)
+            // The verify compile is compared with kotlinc's, so it reproduces every kotlinc quirk.
+            quirkFixArguments.convention(emptyList())
         }
         replacement.configure {
             group = kotlinTask.group ?: "build"
             description = "${kotlinTask.description ?: kotlinTask.name}, using krusty"
             configureCompilation()
-            fixKotlincDefects.set(defectFixes)
+            quirkFixArguments.set(quirkFixes)
             destinationDirectory.set(kotlinTask.destinationDirectory)
             kotlinTaskPath.set(kotlinTask.path)
             handoff.set(project.layout.buildDirectory.file("krusty/${kotlinTask.name}/handoff.txt"))
@@ -484,9 +515,9 @@ abstract class KrustyCompilation : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val binary: RegularFileProperty
 
-    /** Whether krusty fixes the reference release's defects (`-Xfix-kotlinc-defects`). */
+    /** The quirks of the reference release krusty fixes, as arguments ([QuirkFix]). */
     @get:Input
-    abstract val fixKotlincDefects: Property<Boolean>
+    abstract val quirkFixArguments: ListProperty<String>
 
     /**
      * The Kotlin and Java sources krusty compiles, in path order. None without a Kotlin source:
@@ -543,7 +574,7 @@ abstract class KrustyCompilation : DefaultTask() {
         kotlinJavaToolchainRefusal(kotlinJavaVersion.get(), javaVersion.get())?.let { throw GradleException(it) }
         val pluginVersion = supportedKotlinPluginVersion(kotlinPluginVersion.get())
         arguments.add("-Xkotlin-reference-version=$pluginVersion")
-        if (fixKotlincDefects.get()) arguments.add(FIX_KOTLINC_DEFECTS_ARGUMENT)
+        arguments.addAll(quirkFixArguments.get())
         if ("-no-jdk" !in arguments) {
             arguments.add("-jdk-home")
             arguments.add(jdkHome.get())
@@ -807,9 +838,9 @@ abstract class KrustySupportCheckTask @Inject constructor(
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val binary: RegularFileProperty
 
-    /** Whether the build asked krusty to fix kotlinc's defects, which a compile left to kotlinc keeps. */
+    /** The quirk fixes the build asked krusty for ([QuirkFix]), which a compile left to kotlinc keeps. */
     @get:Input
-    abstract val fixKotlincDefects: Property<Boolean>
+    abstract val quirkFixArguments: ListProperty<String>
 
     @get:OutputFile
     abstract val refusals: RegularFileProperty
@@ -855,11 +886,12 @@ abstract class KrustySupportCheckTask @Inject constructor(
             compileTaskPath.get(),
             refused.joinToString("\n") { "  $it" },
         )
-        if (fixKotlincDefects.get()) {
+        for (fix in quirkFixArguments.get().mapNotNull(QuirkFix::of).distinct()) {
             logger.warn(
-                "krusty: task '{}' keeps kotlinc's defects: {} applies only to compiles krusty runs",
+                "krusty: task '{}' keeps {}: {} applies only to compiles krusty runs",
                 compileTaskPath.get(),
-                FIX_KOTLINC_DEFECTS_PROPERTY,
+                fix.kept,
+                fix.property,
             )
         }
         refusals.get().asFile.writeText(refused.joinToString("\n", postfix = "\n"))

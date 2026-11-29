@@ -712,7 +712,6 @@ pub(super) fn emit_func_ref_class(
 fn bound_receiver_parameter(ir: &IrFile) -> &'static str {
     if ir
         .reference
-        .quirks()
         .has(krusty::kotlin_version::Quirk::FunctionReferenceNumbersBoundReceiver)
     {
         "receiver0"

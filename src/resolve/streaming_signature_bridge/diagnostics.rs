@@ -70,7 +70,7 @@ impl ProductionSignatureDiagnostic {
             .iter()
             .map(|candidate| with_published_result(candidate, published))
             .collect::<Vec<_>>();
-        crate::resolve::Checker::ambiguous_candidates_message(&named.spelling, &candidates)
+        crate::resolve::Checker::ambiguous_candidates_message(&named.spelling, &candidates).message
     }
 }
 
@@ -273,7 +273,7 @@ impl ProductionSignatureSemantics<'_> {
         self.record_source_diagnostic(declaration, origin, report)
     }
 
-    /// Report `UNSAFE_CALL` when the member exists on the receiver's non-null type; otherwise report
+    /// Report `UNSAFE_CALL` when the callee exists on the receiver's non-null type; otherwise report
     /// `UNRESOLVED_REFERENCE` with the same receiver facts as body checking.
     pub(super) fn record_missing_member(
         &self,
@@ -282,25 +282,17 @@ impl ProductionSignatureSemantics<'_> {
         receiver: Ty,
         spelling: &str,
     ) -> crate::fir::DiagnosticId {
-        let non_null_member = if matches!(receiver.kind(), TyKind::Nullable(_)) {
-            match self.with_resolver(scope, |resolver| {
-                Some(
-                    resolver
-                        .resolve_symbol(
-                            crate::symbol_resolver::SymRecv::Value(receiver.non_null()),
-                            spelling,
-                            &[],
-                            &[],
-                        )
-                        .is_some(),
-                )
-            }) {
-                Ok(exists) => exists,
-                Err(diagnostic) => return diagnostic,
-            }
-        } else {
-            false
-        };
+        let non_null_member =
+            if matches!(receiver.kind(), TyKind::Nullable(_) | TyKind::TyParam(..)) {
+                match self.with_resolver(scope, |resolver| {
+                    Some(resolver.unsafe_receiver_member_exists(receiver, spelling))
+                }) {
+                    Ok(exists) => exists,
+                    Err(diagnostic) => return diagnostic,
+                }
+            } else {
+                false
+            };
         let location = match self.headers.signature_origins.get(origin) {
             Some(crate::fir::Origin::Source { file, span }) => Some((file, span)),
             _ => None,
@@ -309,12 +301,8 @@ impl ProductionSignatureSemantics<'_> {
             Some((file, span)) if non_null_member => self.record_source_diagnostic_at(
                 scope.owner,
                 file,
-                Span::new(span.lo.saturating_sub(1), span.hi),
-                format!(
-                    "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable \
-                     receiver of type '{}'.",
-                    receiver.source_name()
-                ),
+                Span::new(span.lo.saturating_sub(1), span.lo),
+                crate::diagnostic_wording::unsafe_call(&receiver.source_name()),
             ),
             _ => self.record_unresolved_member(scope, origin, receiver, spelling),
         }

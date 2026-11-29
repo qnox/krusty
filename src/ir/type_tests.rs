@@ -74,6 +74,7 @@ impl IrFile {
         mut value: ExprId,
         operand_type: Ty,
         target: Ty,
+        erased: Option<Ty>,
         temporary: impl FnOnce() -> u32,
     ) -> ExprId {
         // A safe cast to either `Nothing` or `Nothing?` can never produce a non-null value. Fold
@@ -105,6 +106,7 @@ impl IrFile {
 
         // A safe cast to a primitive tests and retains its nullable wrapper. Reference targets and
         // erased type parameters already have a reference representation of their own.
+        let nullable_target = target.is_nullable();
         let target = target.non_null();
         let runtime_target = if target == Ty::Unit {
             Ty::obj("kotlin/Unit")
@@ -129,6 +131,13 @@ impl IrFile {
         };
         let read = self.add_expr(IrExpr::GetValue(operand_slot));
         let matches = self.instance_check(false, read, runtime_target);
+        if let IrExpr::TypeOp {
+            erased: test_erased,
+            ..
+        } = &mut self.exprs[matches as usize]
+        {
+            *test_erased = erased;
+        }
         let read = self.add_expr(IrExpr::GetValue(operand_slot));
         // `as? T` yields `T?`. A concrete primitive already names its boxed wrapper (`Int?`).
         // A type parameter does not: an inline call later substitutes `T` with `Int`, and a
@@ -139,11 +148,13 @@ impl IrFile {
         } else {
             runtime_target
         };
-        let cast = self.add_expr(IrExpr::type_op(IrTypeOp::Cast, read, cast_target));
+        let cast =
+            self.add_expr(IrExpr::type_op(IrTypeOp::Cast, read, cast_target).with_erased(erased));
         let null = self.add_expr(IrExpr::Const(IrConst::Null));
         let result = self.add_expr(IrExpr::When {
             branches: vec![(Some(matches), cast), (None, null)],
         });
+        self.whens.safe_casts.insert(result, nullable_target);
         self.set_logical_type(result, Ty::nullable(cast_target));
         match declaration {
             Some(declaration) => self.add_expr(IrExpr::Block {
@@ -204,11 +215,11 @@ impl IrFile {
         };
         let nullable_read = self.add_expr(IrExpr::GetValue(slot));
         let null = self.add_expr(IrExpr::Const(IrConst::Null));
-        let null_test = self.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::RefEq,
-            lhs: nullable_read,
-            rhs: null,
-        });
+        let null_test = self.add_expr(IrExpr::primitive_bin_op(
+            IrBinOp::RefEq,
+            nullable_read,
+            null,
+        ));
         let instance_read = self.add_expr(IrExpr::GetValue(slot));
         let instance_test = self.instance_check(false, instance_read, target);
         // `JvmBackendContext.oror` is a plain `when`, not a source `||`: its true branch is a

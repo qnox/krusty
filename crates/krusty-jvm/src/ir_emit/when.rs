@@ -297,6 +297,10 @@ impl Emitter<'_> {
                 .any(|(_, body)| self.ends_in_polymorphic_call(*body));
         let is_stmt = is_stmt && !keeps_value;
         let terminal_target = is_stmt.then_some(enclosing_terminal_target).flatten();
+        if self.emit_erased_any_safe_cast(expression, branches, code) {
+            discard_joined_value(discarded, result_ty, code);
+            return;
+        }
         // A `when` comparing ONE Int, Char or String local against constants is a JVM switch in kotlinc, not a chain
         // of comparisons. Everything above (the result type, the statement/value decision, the entry
         // height) applies unchanged; only the dispatch differs.

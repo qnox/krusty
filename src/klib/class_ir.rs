@@ -256,7 +256,7 @@ fn prepared_class(
         name: class_name(class)?,
         flags: crate::metadata::declaration_flags::class_flags(ir, class),
         self_type,
-        supertypes: supertypes(class)?,
+        supertypes: supertypes(ir, class),
         members,
     })
 }
@@ -389,16 +389,21 @@ fn class_name(class: &IrClass) -> Option<String> {
     }
 }
 
-/// The supertypes Kotlin records: the ones the class names, or `kotlin.Any` when it names none.
-/// `None` when it names both a superclass and an interface, whose source order common IR keeps
-/// only in its supertype list.
-fn supertypes(class: &IrClass) -> Option<Vec<Ty>> {
-    let superclass = !class.superclass.matches("kotlin/Any");
-    match (superclass, class.interfaces.is_empty()) {
-        (_, true) => Some(vec![Ty::obj_name(class.superclass)]),
-        (false, false) => Some(class.interfaces.iter().map(Ty::obj_name).collect()),
-        (true, false) => None,
+/// The supertypes Kotlin records, in source order: the interfaces the class names with its
+/// superclass where the source wrote it, or `kotlin.Any` when it names none.
+fn supertypes(ir: &IrFile, class: &IrClass) -> Vec<Ty> {
+    let mut supertypes: Vec<Ty> = class.interfaces.iter().map(Ty::obj_name).collect();
+    if !class.superclass.matches("kotlin/Any") || supertypes.is_empty() {
+        let position = ir
+            .class_superclass_positions
+            .get(&class.fq_name_id())
+            .map_or(0, |position| *position as usize);
+        supertypes.insert(
+            position.min(supertypes.len()),
+            Ty::obj_name(class.superclass),
+        );
     }
+    supertypes
 }
 
 /// The superclass constructor a constructor of `class` delegates to.
@@ -485,8 +490,11 @@ fn prepared_property(
         || !property.type_params.is_empty()
         || !property.annotations.is_empty()
         || property.needs_access_bridge
-        || property.visibility != Visibility::Public
-        || property.setter_visibility != Visibility::Public
+        || !matches!(
+            property.visibility,
+            Visibility::Public | Visibility::Private
+        )
+        || property.setter_visibility != property.visibility
         || !matches!(property.origin, crate::ir::IrPropertyOrigin::Declaration)
     {
         return None;
@@ -522,10 +530,14 @@ fn prepared_property(
         } else {
             crate::backend::ExportedPropertyAccessor::Getter(id)
         };
-        let (_, identity) = exports
+        let Some((_, identity)) = exports
             .property_accessors()
             .iter()
-            .find(|(exported, _)| *exported == operation)?;
+            .find(|(exported, _)| *exported == operation)
+        else {
+            // A private property's accessor is declared by this file and exported by none.
+            return scope.declarations.private_accessor(operation).cloned();
+        };
         match &identity.declaration {
             KlibDeclarationSignature::Accessor(signature) => Some(signature.clone()),
             _ => None,
@@ -538,7 +550,8 @@ fn prepared_property(
     if !supported_type(ty, &[]) {
         return None;
     }
-    let (overridden_getters, overridden_setters) = overridden_accessors(ir, class, id, facts)?;
+    let (overridden_getters, overridden_setters) =
+        overridden_accessors(ir, class, id, scope.declarations, facts)?;
     let modality = match modifiers.modality {
         crate::ir::IrPropertyModality::Final => 0,
         crate::ir::IrPropertyModality::Open => 1,
@@ -574,7 +587,7 @@ fn prepared_property(
         file_name: file_name.to_owned(),
         flags: accessor_flags,
         inline_only: false,
-        inline: false,
+        prepared: None,
         dispatch_receiver: Some(self_type),
         parameters,
         context_count: 0,
@@ -646,6 +659,7 @@ fn overridden_accessors(
     ir: &IrFile,
     class: &IrClass,
     property: crate::fir::PropertyId,
+    declarations: &DeclarationSignatures,
     facts: &BodyFacts<'_>,
 ) -> Option<(Vec<CallTarget>, Vec<CallTarget>)> {
     let mut getters = Vec::new();
@@ -662,7 +676,7 @@ fn overridden_accessors(
         let accessor = |setter: bool| -> Option<KlibAccessorIdSignature> {
             let target = match edge.overridden {
                 ResolvedPropertyOverrideTarget::Module(overridden) => {
-                    property_accessor(ir, facts.exports, overridden, setter)?
+                    property_accessor(ir, facts.exports, declarations, overridden, setter)?
                 }
                 // An external edge names the overridden getter; its setter is not named yet.
                 ResolvedPropertyOverrideTarget::External(getter) => {

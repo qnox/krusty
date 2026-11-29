@@ -1995,7 +1995,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 op,
                 arg,
                 type_operand,
-                ..
+                erased,
             } => {
                 if matches!(
                     op,
@@ -2005,8 +2005,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         | IrTypeOp::CastNonNull
                 ) && self.is_unresolved_reified_operation(id, type_operand)
                 {
-                    // The operand precedes kotlinc's reified-operation marker and therefore keeps
-                    // any side effect or exception it produces before the marker's own failure.
+                    // The operand precedes kotlinc's reified-operation marker, keeping its effects.
                     let _ = self.expression(arg)?;
                     if self.terminated {
                         return Ok(None);
@@ -2017,11 +2016,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         op,
                         arg,
                         type_operand,
+                        erased,
                         self.file.ir.declaration_result_coercions.contains(&id),
                     )
                 }
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs } => self.binary(id, op, lhs, rhs),
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => self.binary(id, op, lhs, rhs),
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs),
             IrExpr::PrimitiveNeg { operand, ty } => self.negate(operand, ty),
             IrExpr::StringConcat(parts) => self.concat(&parts),

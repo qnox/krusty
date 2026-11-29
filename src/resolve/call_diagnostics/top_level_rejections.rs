@@ -143,11 +143,10 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                         .get(formal.as_str())
                         .is_none_or(|binding| binding.non_null() == Ty::Nothing);
                     if inferred_from_callable_reference && unresolved {
-                        checker.diags.error(
+                        checker.diags.report_error(
                             checker.span(call),
-                            format!(
-                                "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                                crate::types::type_parameter_source_name(formal)
+                            crate::diagnostic_wording::cannot_infer_parameter_type(
+                                crate::types::type_parameter_source_name(formal),
                             ),
                         );
                         return true;
@@ -529,7 +528,7 @@ fn explicit_bound_lambda_rejection(
         let Some(signature) = candidate.generic_sig.as_ref() else {
             return false;
         };
-        signature.formals.len() == explicit_type_args.len()
+        signature.admits_explicit_type_arguments(explicit_type_args.len())
             && !crate::symbol_resolver::generic_bindings_satisfy_bounds(
                 signature,
                 &crate::symbol_resolver::seeded_gsig_binds(signature, explicit_type_args),

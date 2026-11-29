@@ -52,7 +52,7 @@ pub fn expand(
     stub: &Node,
     target: &ReifiedTarget<'_>,
 ) -> Option<Vec<Node>> {
-    let Node::Insn(Insn::Type { op, .. }) = stub else {
+    let Node::Insn(Insn::Type { op, class }) = stub else {
         return None;
     };
     if !writes_code(mode, stub, target.nullable, target.intrinsic.is_some()) {
@@ -69,7 +69,15 @@ pub fn expand(
             nodes.extend(cast(target));
             Some(nodes)
         }
-        (SAFE_AS, CHECKCAST) => Some(safe_cast(node, target)),
+        (SAFE_AS, CHECKCAST) => {
+            let mut nodes = safe_cast(node, target);
+            // kotlinc's processAs retains the erased placeholder after the specialized cast
+            // when the template has a narrower result carrier than Object.
+            if class != "java/lang/Object" {
+                nodes.push(stub.clone());
+            }
+            Some(nodes)
+        }
         _ => None,
     }
 }

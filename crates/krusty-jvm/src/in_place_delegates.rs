@@ -1,7 +1,10 @@
-//! JVM realization of a delegated property whose delegate is a singleton or a constant.
+//! JVM realization of a delegated property whose delegate is a singleton, a constant, or a read
+//! of a final stored top-level value or member property.
 //!
 //! kotlinc's `SingletonOrConstantDelegationLowering`: such a delegate needs no storage, because
-//! evaluating it again yields the same value. The JVM therefore declares no `x$delegate` field.
+//! evaluating it again yields the same value. A member's delegate may read its class's instance
+//! receiver (`by store` for a final `val store`), which the static delegate method takes as its
+//! first parameter. The JVM therefore declares no `x$delegate` field.
 //! Each accessor evaluates the delegate where it read the field, and a private static
 //! `get<X>$delegate` method returns it for reflection's `getDelegate`, named from the property's
 //! `JvmPropertySignature`. A singleton is still evaluated where the field was initialized, since
@@ -15,22 +18,41 @@
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{
     ClassId, ExprId, FnParamInfo, FunId, IrConst, IrExpr, IrFile, IrFunction,
-    IrGeneratedParameterRole, IrLocalPropertyLayout, IrParameterIdentity, IrTypeOp,
+    IrGeneratedParameterRole, IrLocalPropertyLayout, IrParameterIdentity, IrPropertyModality,
+    IrStatic, IrStaticAccessor, IrTypeOp,
 };
 use krusty::types::{Ty, TyKind, TypeName, Visibility};
 
+use crate::property_realizations::{PropertyRealization, PropertyRealizations};
 use crate::property_reference_delegates::{DelegateMethodValue, PropertyReferenceDelegates};
 
 /// What evaluating a delegate in place keeps at its initialization site.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InPlaceDelegate {
-    /// An object, companion or enum entry: reading it may run its class initializer.
+    /// An object, companion or enum entry, or a read of a final stored property: the value is
+    /// still evaluated where the field was initialized, since reading it may run a class
+    /// initializer.
     Singleton,
     /// A literal: nothing to evaluate.
     Constant,
 }
 
-fn in_place_delegate(ir: &IrFile, delegate: ExprId) -> Option<InPlaceDelegate> {
+/// Where a delegate is evaluated: a package property's initializer has no instance receiver, while
+/// a member's is evaluated on its class's `this`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DelegateScope {
+    Package,
+    Member,
+}
+
+/// kotlinc's `isInlineable`: a constant, a singleton, the class's own instance receiver, or a call
+/// of a final property's default getter whose receivers are themselves inlineable.
+fn in_place_delegate(
+    ir: &IrFile,
+    realizations: &PropertyRealizations,
+    scope: DelegateScope,
+    delegate: ExprId,
+) -> Option<InPlaceDelegate> {
     match ir.expr(delegate) {
         // A callable reference is no singleton for kotlinc, though the JVM realizes an unbound
         // one as its class's instance.
@@ -50,15 +72,82 @@ fn in_place_delegate(ir: &IrFile, delegate: ExprId) -> Option<InPlaceDelegate> {
             IrConst::UByte(_) | IrConst::UShort(_) | IrConst::UInt(_) | IrConst::ULong(_),
         ) => None,
         IrExpr::Const(_) => Some(InPlaceDelegate::Constant),
+        // A final top-level `val` whose getter is the default one reads the same stored value
+        // however often it is read, so kotlinc evaluates it in place like a singleton.
+        IrExpr::GetStatic(index) if reads_final_stored_value(&ir.statics[*index as usize]) => {
+            Some(InPlaceDelegate::Singleton)
+        }
+        // A member initializer's value 0 is its class's instance receiver, which every accessor
+        // and the generated delegate method also read as value 0.
+        IrExpr::GetValue(0) if scope == DelegateScope::Member => Some(InPlaceDelegate::Singleton),
+        IrExpr::PropertyRead {
+            receiver,
+            operation,
+            ..
+        } if reads_final_stored_member(ir, realizations, operation.unwrap_or(delegate))
+            && receiver.is_none_or(|receiver| {
+                in_place_delegate(ir, realizations, scope, receiver).is_some()
+            }) =>
+        {
+            Some(InPlaceDelegate::Singleton)
+        }
         _ => None,
     }
 }
 
+/// kotlinc's `isInlineable` for a top-level property read: a final property whose getter is the
+/// default accessor returning its final backing field.
+fn reads_final_stored_value(declaration: &IrStatic) -> bool {
+    !declaration.is_var
+        && !declaration.is_lateinit
+        && !declaration.property_delegate
+        && declaration.accessors.getter != IrStaticAccessor::Declared
+}
+
+/// kotlinc's `isInlineable` for a property read: the read selects a final member property of this
+/// module, declared by the class it is read on, whose getter is the default accessor returning its
+/// final backing field. A read through a subclass names a fake override, which kotlinc does not
+/// inline.
+fn reads_final_stored_member(
+    ir: &IrFile,
+    realizations: &PropertyRealizations,
+    operation: ExprId,
+) -> bool {
+    let Some(PropertyRealization::Local(target)) = realizations.get(operation) else {
+        return false;
+    };
+    let Some(IrLocalPropertyLayout::Member {
+        class, property, ..
+    }) = ir.local_property_layouts.get(target)
+    else {
+        return false;
+    };
+    let declared = &ir.classes[*class as usize];
+    if ir
+        .dispatch_classes
+        .get(&operation)
+        .is_some_and(|dispatch| *dispatch != declared.fq_name)
+    {
+        return false;
+    }
+    let declaration = &declared.properties[*property as usize];
+    !declaration.is_var
+        && declaration.modifiers.modality == IrPropertyModality::Final
+        && !declaration.modifiers.declared_getter
+        && !declaration.modifiers.delegated
+        && !declaration.modifiers.lateinit
+        && declaration.backing_field.is_some()
+}
+
 /// Realize every package and member delegated property whose delegate is a singleton or constant,
 /// and add the `get<X>$delegate` method of each property-reference delegate `references` lowered.
-pub(crate) fn realize(ir: &mut IrFile, references: &PropertyReferenceDelegates) {
-    realize_package_delegates(ir, references);
-    realize_member_delegates(ir, references);
+pub(crate) fn realize(
+    ir: &mut IrFile,
+    references: &PropertyReferenceDelegates,
+    realizations: &PropertyRealizations,
+) {
+    realize_package_delegates(ir, references, realizations);
+    realize_member_delegates(ir, references, realizations);
 }
 
 /// Extend each generated delegate method from its getter's final internal JVM name.
@@ -87,7 +176,11 @@ pub(crate) fn follow_internal_getter_names(ir: &mut IrFile, old_names: &HashMap<
     }
 }
 
-fn realize_package_delegates(ir: &mut IrFile, references: &PropertyReferenceDelegates) {
+fn realize_package_delegates(
+    ir: &mut IrFile,
+    references: &PropertyReferenceDelegates,
+    realizations: &PropertyRealizations,
+) {
     let candidates = ir
         .package_properties
         .iter()
@@ -140,7 +233,8 @@ fn realize_package_delegates(ir: &mut IrFile, references: &PropertyReferenceDele
         let Some(delegate) = ir.statics[storage as usize].init else {
             continue;
         };
-        let Some(kind) = in_place_delegate(ir, delegate) else {
+        let Some(kind) = in_place_delegate(ir, realizations, DelegateScope::Package, delegate)
+        else {
             continue;
         };
         let storage_ty = ir.statics[storage as usize].ty;
@@ -178,7 +272,11 @@ fn realize_package_delegates(ir: &mut IrFile, references: &PropertyReferenceDele
     }
 }
 
-fn realize_member_delegates(ir: &mut IrFile, references: &PropertyReferenceDelegates) {
+fn realize_member_delegates(
+    ir: &mut IrFile,
+    references: &PropertyReferenceDelegates,
+    realizations: &PropertyRealizations,
+) {
     let mut removed = HashMap::<ClassId, HashSet<u32>>::default();
     for class in 0..ir.classes.len() {
         let class = class as ClassId;
@@ -278,11 +376,19 @@ fn realize_member_delegates(ir: &mut IrFile, references: &PropertyReferenceDeleg
                     let Some((store, delegate)) = delegate_store(ir, class, field) else {
                         continue;
                     };
-                    let Some(kind) = in_place_delegate(ir, delegate) else {
+                    let Some(kind) =
+                        in_place_delegate(ir, realizations, DelegateScope::Member, delegate)
+                    else {
                         continue;
                     };
                     let stored = &ir.classes[class as usize].fields[field as usize];
-                    let (storage_ty, line) = (stored.ty, stored.constructor_store_line);
+                    // kotlinc evaluates the delegate, and builds its method, at the delegate
+                    // expression's own offsets.
+                    let (storage_ty, line) = (
+                        stored.ty,
+                        ir.source_line(delegate)
+                            .unwrap_or(stored.constructor_store_line),
+                    );
                     replace_operations(
                         ir,
                         |expression| {
@@ -563,14 +669,16 @@ fn delegate_store(ir: &IrFile, class: ClassId, field: u32) -> Option<(ExprId, Ex
         })
 }
 
-/// Rewrite every expression `retired` matches into the delegate itself. The delegate is a leaf, so
-/// each read becomes an independent copy that keeps the read's own identity and debug facts.
+/// Rewrite every expression `retired` matches into its own copy of the delegate. Each read keeps
+/// its identity and debug facts; a delegate that reads its class's instance receiver reads it as
+/// the accessor's own value 0.
 fn replace_operations(ir: &mut IrFile, retired: impl Fn(&IrExpr) -> bool, delegate: ExprId) {
-    let value = ir.expr(delegate).clone();
-    for expression in &mut ir.exprs {
-        if retired(expression) {
-            *expression = value.clone();
-        }
+    let reads = (0..ir.exprs.len() as ExprId)
+        .filter(|&expression| retired(ir.expr(expression)))
+        .collect::<Vec<_>>();
+    for read in reads {
+        let (copy, _) = krusty::ir::clone_expression_dag(ir, delegate);
+        ir.exprs[read as usize] = ir.expr(copy).clone();
     }
 }
 
@@ -630,7 +738,8 @@ struct DelegateMethod {
 
 /// What a delegate method returns.
 enum MethodValue {
-    /// A copy of the in-place delegate, a leaf, built with the method at its offsets.
+    /// A copy of the in-place delegate, built with the method at its offsets. Its instance
+    /// receiver is the method's first parameter, value 0.
     InPlace { delegate: ExprId, storage_ty: Ty },
     /// The reflective reference a property-reference delegate lowered to, at the reference's own
     /// offsets.
@@ -646,10 +755,7 @@ fn add_delegate_method(ir: &mut IrFile, method: DelegateMethod) -> u32 {
             delegate,
             storage_ty,
         } => {
-            let value = ir.add_expr(ir.expr(delegate).clone());
-            if ir.source_line(delegate).is_some() {
-                ir.copy_position(delegate, value);
-            }
+            let (value, _) = krusty::ir::clone_expression_dag(ir, delegate);
             ir.set_logical_type(value, storage_ty);
             if storage_ty.is_jvm_scalar() {
                 ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, result))

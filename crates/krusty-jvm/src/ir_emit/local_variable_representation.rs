@@ -460,7 +460,17 @@ impl Emitter<'_> {
                 {
                     self.emit_consumed_operand(uncast, code)
                 } else {
-                    self.emit_consumed_operand(initializer, code)
+                    // An unnamed holder of a plain local argument is kotlinc's `genOrGetLocal`: the
+                    // local is loaded with no line, and the call's line starts at the store of
+                    // the parameter it feeds.
+                    let plain_local =
+                        std::mem::take(&mut self.operand_lines.binds_external_operand)
+                            && self.plain_local_operand(initializer);
+                    let saved = self.operand_lines.suppress_unsigned_local_line;
+                    self.operand_lines.suppress_unsigned_local_line |= plain_local;
+                    let source = self.emit_consumed_operand(initializer, code);
+                    self.operand_lines.suppress_unsigned_local_line = saved;
+                    source
                 }
             };
         let semantic = self.ir.logical_type(initializer).unwrap_or(source);

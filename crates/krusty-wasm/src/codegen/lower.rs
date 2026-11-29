@@ -1177,7 +1177,17 @@ impl<'a> Body<'a> {
 
     /// Emit `id`, leaving its value on the stack when it has one.
     fn expression(&mut self, id: u32) -> Result<(), Unsupported> {
-        let node = self.ir.expr(id).clone();
+        // The checker recorded the runtime target of a cast to a type parameter. Use it for both
+        // the cast and the instance test that guards a lowered safe cast.
+        let node = match self.ir.expr(id).clone() {
+            IrExpr::TypeOp {
+                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::InstanceOf),
+                arg,
+                erased: Some(erased),
+                ..
+            } => IrExpr::type_op(op, arg, erased),
+            node => node,
+        };
         if let Some(result) = self.class_is_instance_expression(id, &node) {
             return result;
         }
@@ -1322,7 +1332,7 @@ impl<'a> Body<'a> {
                 let target = self.find_loop(label.as_deref())?.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs } => self.binary(id, op, lhs, rhs)?,
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => self.binary(id, op, lhs, rhs)?,
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
             IrExpr::RefGet { holder, elem } => self.shared_cell_read(holder, elem)?,
             IrExpr::RefSet {
@@ -1746,11 +1756,8 @@ impl<'a> Body<'a> {
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
                 arg,
-                type_operand, .. } if type_operand.non_null().is_array()
-                || self.class_structure(type_operand)?.is_some()
-                || self.interface_of_type(type_operand).is_some()
-                || self.library_interface_of_type(type_operand).is_some() =>
-            {
+                type_operand, ..
+            } if self.is_classifier_cast(type_operand) => {
                 self.cast(arg, type_operand, op == IrTypeOp::CastNonNull)?
             }
             // `as Int` and `as Int?` on a reference check it against the primitive's box.

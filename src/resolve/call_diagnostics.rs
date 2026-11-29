@@ -254,11 +254,10 @@ impl Checker<'_> {
                 if constrained {
                     continue;
                 }
-                self.diags.error(
+                self.diags.report_error(
                     self.call_callee_name_span(call),
-                    format!(
-                        "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                        crate::types::type_parameter_source_name(formal)
+                    crate::diagnostic_wording::cannot_infer_parameter_type(
+                        crate::types::type_parameter_source_name(formal),
                     ),
                 );
             }
@@ -317,11 +316,10 @@ impl Checker<'_> {
                     .as_ref()
                     .and_then(|signature| signature.formals.get(type_args.len()))
                 {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.call_callee_name_span(call),
-                        format!(
-                            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                            crate::types::type_parameter_source_name(formal)
+                        crate::diagnostic_wording::cannot_infer_parameter_type(
+                            crate::types::type_parameter_source_name(formal),
                         ),
                     );
                 }
@@ -425,11 +423,10 @@ impl Checker<'_> {
                         .all(|&bound| self.receiver_is_assignable(actual, bound))
                 });
                 if !satisfies_bounds {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.span(call),
-                        format!(
-                            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                            crate::types::type_parameter_source_name(formal)
+                        crate::diagnostic_wording::cannot_infer_parameter_type(
+                            crate::types::type_parameter_source_name(formal),
                         ),
                     );
                     return Some(Ty::Error);
@@ -754,12 +751,11 @@ impl Checker<'_> {
         implicit_lambda_label: Option<&str>,
     ) {
         let ContextualFormal { signature, formal } = inferred;
-        let message = format!(
-            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-            crate::types::type_parameter_source_name(formal)
+        let report = crate::diagnostic_wording::cannot_infer_parameter_type(
+            crate::types::type_parameter_source_name(formal),
         );
         self.diags
-            .error(self.call_callee_name_span(call), message.clone());
+            .report_error(self.call_callee_name_span(call), report.clone());
 
         for (source, &argument) in args.iter().enumerate() {
             let Some(parameter) = argument_parameters
@@ -774,7 +770,7 @@ impl Checker<'_> {
             let Expr::Lambda { params, body } = self.file.expr(argument).clone() else {
                 continue;
             };
-            self.diags.error(self.span(argument), message.clone());
+            self.diags.report_error(self.span(argument), report.clone());
             // The selected declaration still owns the lambda's shape, with its context, receiver
             // and value roles: `(T) -> String` gives it an implicit `it`. Only the formal that
             // could not be inferred is unavailable, and its uses read as `Any`.
@@ -833,30 +829,11 @@ impl Checker<'_> {
                 continue;
             }
 
-            let declared = self.file.lambda_param_types.get(&argument.0);
-            let roles = self.file.lambda_parameter_roles.get(&argument.0);
-            let spans = self.file.lambda_param_spans.get(&argument.0);
-            for (index, parameter) in params.iter().enumerate() {
-                let explicitly_typed = declared
-                    .and_then(|types| types.get(index))
-                    .is_some_and(Option::is_some);
-                let named = roles
-                    .and_then(|roles| roles.get(index))
-                    .is_none_or(|role| *role == LambdaParameterRole::Named);
-                if explicitly_typed || !named {
-                    continue;
-                }
-                let span = spans
-                    .and_then(|spans| spans.get(index))
-                    .copied()
-                    .unwrap_or_else(|| self.span(argument));
-                self.diags.error(
-                    span,
-                    format!(
-                        "cannot infer type for value parameter '{parameter}'. Specify it explicitly."
-                    ),
-                );
-            }
+            self.report_uninferrable_lambda_parameters(
+                argument,
+                true,
+                unshaped_lambdas::LambdaShapeCoverage::Standalone,
+            );
         }
     }
 
@@ -1272,11 +1249,10 @@ impl Checker<'_> {
             .bindings(&self.fed_source(), &signature);
             for formal in &signature.formals {
                 if !receiver_bindings.contains_key(formal.as_str()) {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.call_callee_name_span(call),
-                        format!(
-                            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                            crate::types::type_parameter_source_name(formal)
+                        crate::diagnostic_wording::cannot_infer_parameter_type(
+                            crate::types::type_parameter_source_name(formal),
                         ),
                     );
                 }

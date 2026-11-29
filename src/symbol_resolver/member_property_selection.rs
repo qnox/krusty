@@ -66,7 +66,7 @@ impl SymbolResolver<'_> {
         access: PropertyAccess,
         property_applicable: impl Fn(&crate::libraries::PropertyInfo) -> Option<(bool, usize)>,
     ) -> Option<SelectedMemberProperty> {
-        if recv.is_nullable()
+        if self.can_be_null(recv)
             || (!matches!(recv.non_null().kind(), TyKind::Intersection(_))
                 && recv.kotlin_class_internal().is_none())
         {

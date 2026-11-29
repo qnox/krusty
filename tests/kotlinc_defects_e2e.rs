@@ -1,26 +1,29 @@
-//! kotlinc's defects ([`Quirk::is_defect`]), each shown by one program. For every defect the
-//! reference release has, kotlinc still compiles the program wrongly and krusty reproduces that by
-//! default; under `-Xfix-kotlinc-defects` krusty compiles it as the fixed releases do. Where the
-//! reference release no longer has the defect, kotlinc and krusty agree on the fixed outcome in
-//! either mode, so the table's release range is checked against kotlinc too.
+//! kotlinc's defects and platform behaviors (every [`Quirk`] that is not a [`QuirkKind::Output`]),
+//! each shown by one program. For every one the reference release has, kotlinc still compiles the
+//! program that way and krusty reproduces that by default. Under the flag of the quirk's kind
+//! (`-Xfix-kotlinc-defects` for a defect, `-Xjvm-platform-behavior` for a platform behavior),
+//! alone or naming the quirk, krusty compiles it as the fixed releases do, or as kotlinc on the
+//! JVM does; the other kind's flag leaves it alone. Where the reference release no longer has the
+//! quirk, kotlinc and krusty agree on the fixed outcome in every mode, so the table's release range
+//! is checked against kotlinc too.
 //!
-//! A library defect belongs to the platforms whose standard library has it; on another platform
-//! the program already gives the fixed outcome, which is what the fix mode gives on the defect's.
+//! A library quirk belongs to the platforms whose standard library has it; on another platform
+//! the program already gives the fixed outcome, which is what the fix gives on the quirk's.
 //!
-//! The defect mode is process-wide, so krusty compiles each program in a CLI process of its own.
+//! The fixes are process-wide, so krusty compiles each program in a CLI process of its own.
 //! kotlinc-native answers from its recording when its distribution is not provisioned, and a Native
 //! check runs where the host links Native programs, as every Native test does. A Kotlin/Wasm
 //! program runs under the exact kotlinc-wasm and Node.js.
 //!
-//! krusty compiles Kotlin/Wasm programs in process only, under the default defect mode, so its
-//! Wasm programs are checked by the Wasm lane's own test (`tests/wasm_kotlinc_defects.rs`), which
+//! krusty compiles Kotlin/Wasm programs in process only, reproducing every quirk, so its Wasm
+//! programs are checked by the Wasm lane's own test (`tests/wasm_kotlinc_defects.rs`), which
 //! requires them to give what kotlinc-wasm gives. No krusty entry point compiles Kotlin/Wasm under
-//! `-Xfix-kotlinc-defects` yet.
+//! a fix flag yet.
 
 use std::path::Path;
 
 use krusty::compilation_target::CompilationTarget;
-use krusty::kotlin_version::{Quirk, Quirks};
+use krusty::kotlin_version::{Quirk, QuirkKind, ReferenceProfile};
 
 use super::common;
 
@@ -42,7 +45,8 @@ enum Platform {
     WasmWasi,
 }
 
-/// A program that a defect makes kotlinc compile wrongly.
+/// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
+/// platform's kotlinc compile otherwise than kotlinc on the JVM.
 struct Defect {
     /// The platforms whose kotlinc has the defect.
     platforms: &'static [Platform],
@@ -166,8 +170,8 @@ fun box(): String {
 }
 "#;
 
-/// The program that shows `quirk`, for a defect. Every quirk is named, so a new one has to say
-/// here whether it is a defect and, if so, which program shows it.
+/// The program that shows `quirk`, for a defect or a platform behavior. Every quirk is named, so a
+/// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
         Quirk::VarargReferenceTakesTypeVariableInputAsElement => Some(Defect {
@@ -230,7 +234,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
 
 /// Every defect, with what the reference release gives for its program.
 fn defects() -> Vec<(Quirk, Defect, Outcome)> {
-    let release = Quirks::of_release(krusty::kotlin_version::environment_release());
+    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
     Quirk::ALL
         .iter()
         .filter_map(|&quirk| {
@@ -246,9 +250,13 @@ fn defects() -> Vec<(Quirk, Defect, Outcome)> {
 }
 
 #[test]
-fn every_defect_and_only_a_defect_has_a_program() {
+fn every_fixable_quirk_and_only_one_has_a_program() {
     for &quirk in Quirk::ALL {
-        assert_eq!(defect(quirk).is_some(), quirk.is_defect(), "{quirk:?}");
+        assert_eq!(
+            defect(quirk).is_some(),
+            quirk.kind() != QuirkKind::Output,
+            "{quirk:?}"
+        );
     }
 }
 
@@ -281,18 +289,38 @@ fn krusty_reproduces_each_defect_by_default() {
     }
 }
 
+/// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
-fn fixing_kotlinc_defects_fixes_each_defect() {
-    for (quirk, defect, _) in defects() {
+fn the_flag_of_each_quirks_kind_fixes_it() {
+    for (quirk, defect, reference) in defects() {
+        let flag = quirk
+            .kind()
+            .fix_argument()
+            .expect("a fixable quirk has a flag");
+        let other = [QuirkKind::Defect, QuirkKind::PlatformBehavior]
+            .into_iter()
+            .find(|&kind| kind != quirk.kind())
+            .and_then(QuirkKind::fix_argument)
+            .expect("the other fixable kind has a flag");
+        let named = format!("{flag}={}", quirk.name());
         for &platform in defect.platforms {
-            if let Some(outcome) = krusty_outcome(platform, &defect, &["-Xfix-kotlinc-defects"]) {
-                assert_eq!(outcome, defect.fixed, "{quirk:?} on {platform:?}");
+            for arguments in [flag, named.as_str()] {
+                if let Some(outcome) = krusty_outcome(platform, &defect, &[arguments]) {
+                    assert_eq!(
+                        outcome, defect.fixed,
+                        "{quirk:?} on {platform:?} {arguments}"
+                    );
+                }
+            }
+            if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
+                assert_eq!(outcome, reference, "{quirk:?} on {platform:?} {other}");
             }
         }
     }
 }
 
-/// On a platform without a library defect, kotlinc and krusty already give the fixed outcome.
+/// On a platform without the quirk, such as the JVM for a platform behavior, kotlinc and krusty
+/// already give the fixed outcome.
 #[test]
 fn the_fix_is_what_the_platforms_without_the_defect_give() {
     for (quirk, defect, _) in defects() {

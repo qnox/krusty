@@ -34,7 +34,6 @@ mod constant_folding;
 mod construction_target_tests;
 mod constructors;
 mod data_classes;
-mod delegate_inline;
 mod delegated_properties;
 mod dependency_templates;
 #[cfg(test)]
@@ -44,6 +43,7 @@ mod erased_parameters;
 mod error;
 mod expect_realization;
 mod expression;
+mod external_delegate_calls;
 mod external_references;
 #[cfg(test)]
 mod fact_completeness_tests;
@@ -987,6 +987,9 @@ fn lower_captured_receiver(
         }
         crate::fir::FirCapturedReceiver::Lambda(label) => {
             crate::ir::IrCapturedReceiver::Lambda(label.clone())
+        }
+        crate::fir::FirCapturedReceiver::SuspendLambda(label) => {
+            crate::ir::IrCapturedReceiver::SuspendLambda(label.clone())
         }
         crate::fir::FirCapturedReceiver::Context { kind, types, index } => {
             crate::ir::IrCapturedReceiver::Context {

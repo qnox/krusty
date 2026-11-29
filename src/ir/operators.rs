@@ -29,6 +29,25 @@ pub enum IrBinOp {
     Ushr,
 }
 
+impl super::IrExpr {
+    /// A primitive binary operation of `op` on `lhs` and `rhs`. Every producer builds it here, so
+    /// a fact the operation gains later is added at this one place.
+    pub fn primitive_bin_op(op: IrBinOp, lhs: super::ExprId, rhs: super::ExprId) -> Self {
+        Self::PrimitiveBinOp { op, lhs, rhs }
+    }
+
+    /// This primitive binary operation with its operands replaced, every other part of its payload
+    /// kept. A pass that rebuilds the operation over rewritten operands copies it through here, so
+    /// a fact the operation records survives the rewrite.
+    pub fn with_operands(mut self, new_lhs: super::ExprId, new_rhs: super::ExprId) -> Self {
+        if let Self::PrimitiveBinOp { lhs, rhs, .. } = &mut self {
+            *lhs = new_lhs;
+            *rhs = new_rhs;
+        }
+        self
+    }
+}
+
 impl IrBinOp {
     /// The binary operation an exact builtin operator member realizes (`Int.plus`, `Long.and`,
     /// `Int.shl`): the operation its source operator form lowers to. Every backend realizes the
@@ -95,7 +114,16 @@ impl super::IrExpr {
             op,
             arg,
             type_operand,
+            erased: None,
         }
+    }
+
+    /// This type operation recording the erasure a cast to a type parameter checks.
+    pub fn with_erased(mut self, erasure: Option<crate::types::Ty>) -> Self {
+        if let Self::TypeOp { erased, .. } = &mut self {
+            *erased = erasure;
+        }
+        self
     }
 
     /// This expression with its operand replaced by `new_arg`, every other part of the payload
@@ -147,16 +175,29 @@ mod cast_operator_tests {
 
     #[test]
     fn with_arg_replaces_only_the_operand() {
-        let original = IrExpr::type_op(IrTypeOp::SafeCast, 1, Ty::obj("kotlin/String"));
+        let original = IrExpr::type_op(IrTypeOp::Cast, 1, Ty::ty_param("T", Ty::obj("kotlin/Any")))
+            .with_erased(Some(Ty::obj("kotlin/String")));
         let IrExpr::TypeOp {
             op,
             arg,
             type_operand,
+            erased,
         } = original.with_arg(7)
         else {
             panic!("a type operation stays a type operation");
         };
-        assert_eq!((op, arg), (IrTypeOp::SafeCast, 7));
-        assert_eq!(type_operand, Ty::obj("kotlin/String"));
+        assert_eq!((op, arg), (IrTypeOp::Cast, 7));
+        assert!(type_operand.is_ty_param());
+        assert_eq!(erased, Some(Ty::obj("kotlin/String")));
+    }
+
+    #[test]
+    fn with_operands_replaces_only_the_operands() {
+        let IrExpr::PrimitiveBinOp { op, lhs, rhs } =
+            IrExpr::primitive_bin_op(super::IrBinOp::Div, 1, 2).with_operands(7, 8)
+        else {
+            panic!("a binary operation stays a binary operation");
+        };
+        assert_eq!((op, lhs, rhs), (super::IrBinOp::Div, 7, 8));
     }
 }

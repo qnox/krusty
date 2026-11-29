@@ -78,9 +78,10 @@ fn the_original_nullable_and_nonnullable_inputs_keep_the_reference_binding_toget
 }
 
 fn assert_reference_binding(program: &str, nullable: bool) {
-    let element =
-        krusty::kotlin_version::Quirks::of_release(krusty::kotlin_version::environment_release())
-            .has(Quirk::VarargReferenceTakesTypeVariableInputAsElement);
+    let element = krusty::kotlin_version::ReferenceProfile::of_release(
+        krusty::kotlin_version::environment_release(),
+    )
+    .has(Quirk::VarargReferenceTakesTypeVariableInputAsElement);
     let source = source(program);
     let reference = common::kotlinc_box_result(&source);
     assert_eq!(reference, expected(element, nullable), "kotlinc");

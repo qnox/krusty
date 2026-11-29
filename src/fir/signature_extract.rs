@@ -2808,7 +2808,6 @@ impl SignatureConstraintExtractor {
         if file
             .language
             .reference
-            .quirks()
             .has(crate::kotlin_version::Quirk::NotNullOperatorDropsIntersectionApproximation)
         {
             SigExpr::NonNullable(value)

@@ -17,7 +17,9 @@
 //! position in the case by its file's position, never by searching for the file's text. Like
 //! JetBrains' runner, the lane checks only the case's own files, not the helpers a directive adds,
 //! and leaves out `UNDERSCORE_USAGE_WITHOUT_BACKTICKS` where `// CHECK_TYPE` adds its helper, whose
-//! `checkType { _<T>() }` idiom kotlinc's command line reports.
+//! `checkType { _<T>() }` idiom kotlinc's command line reports. Nor does it score a case kotlinc
+//! crashes on (a `.fail` file beside it, whose exception JetBrains' runner expects in place of the
+//! markers).
 //!
 //! The cases whose ledgers differ ratchet in `tests/diagnostics_ledger_mismatches/jvm/<version>.txt`:
 //! a case joining or leaving the list fails until the list is updated, and
@@ -444,6 +446,13 @@ fn diagnostics_ledger_worker() {
         .expect("the worker serves until its input closes");
 }
 
+/// A case beside a `<name>.fail` file records the exception kotlinc's frontend throws on it.
+/// JetBrains' runner then expects that exception instead of comparing the markers, so the markers
+/// are no ledger of what kotlinc reports and the case is not scored.
+fn kotlinc_crashes(file: &Path) -> bool {
+    file.with_extension("fail").is_file()
+}
+
 fn top(counts: &BTreeMap<String, usize>, limit: usize) -> Vec<(&String, &usize)> {
     let mut sorted: Vec<_> = counts.iter().collect();
     sorted.sort_by(|left, right| right.1.cmp(left.1).then(left.0.cmp(right.0)));
@@ -462,6 +471,9 @@ fn krusty_reports_kotlinc_s_diagnostics_in_its_diagnostics_test_data() {
         deadline: case_deadline(),
     };
     let cases: Vec<Case> = cases(&root)
+        .into_iter()
+        .filter(|file| !kotlinc_crashes(file))
+        .collect::<Vec<_>>()
         .par_iter()
         .map(|file| run_case(&root, &workers, file, version))
         .collect();

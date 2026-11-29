@@ -261,6 +261,7 @@ impl<'a> Checker<'a> {
     ) -> CallableRefCandidates {
         if self.drop_members_hidden_by_extensions(receiver, &mut candidates.overloads) {
             candidates.method = crate::symbol_resolver::select_instance_reference_from_functions(
+                self,
                 receiver,
                 &candidates.overloads,
             );

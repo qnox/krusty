@@ -86,7 +86,7 @@ pub(crate) use local_signatures::{
     publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
     publish_checked_local_signatures_in_pass_two_root,
 };
-use postponed_argument_mapping::{typed_argument_evidence, MappedTopLevelSelection};
+use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
 use type_resolution::SelectedTypeSite;
 
@@ -561,17 +561,8 @@ impl ProductionSignatureSemantics<'_> {
             }
             None => (stub.source.raw(), stub.range),
         };
-        let message = format!("variable '{spelling}' must be initialized.");
-        let mut diagnostics = self.diagnostics.borrow_mut();
-        if let Some(index) = diagnostics.iter().position(|diagnostic| {
-            diagnostic.file == file && diagnostic.span == span && diagnostic.message == message
-        }) {
-            return crate::fir::DiagnosticId::from_raw(index as u32 + 1);
-        }
-        diagnostics.push(ProductionSignatureDiagnostic::conditional(
-            owner, file, span, message,
-        ));
-        crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
+        let report = crate::diagnostic_wording::uninitialized_variable(spelling);
+        self.record_source_finding_at(owner, (file, span), report.into(), None)
     }
 
     fn record_unresolved_reference_at(
@@ -776,9 +767,9 @@ impl ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,
         span: Span,
-        message: String,
+        finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
-        self.record_source_finding_at(declaration, (source.raw(), span), message.into(), None)
+        self.record_source_finding_at(declaration, (source.raw(), span), finding.into(), None)
     }
 
     /// A finding reported on every exit, once per `identity`.

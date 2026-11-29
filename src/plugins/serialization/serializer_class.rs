@@ -726,6 +726,7 @@ fn add_write_self(
             // kotlinc's copy is bounded by `Any?` whatever the class parameter's bound, and
             // records that bound explicitly.
             bounds: vec![(any, false)],
+            erased_upper_bound: crate::ir::erased_upper_bound(&[(any, false)]),
             variance: crate::types::TypeVariance::Invariant,
             reified: false,
             captured_from_enclosing: false,

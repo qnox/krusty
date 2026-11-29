@@ -2,7 +2,7 @@
 //! defaults, generic and field signatures. Lowering records them once; backends read them by class.
 
 use super::{ExprId, IrClass, IrFile, IrGenericSig, IrTypeParameter};
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TyKind, TypeName};
 
 /// The Kotlin visibility a plugin gives a class it generates without a declaration. No declaration
 /// record describes the class, so its synthetic-class `@Metadata` records this one.
@@ -165,6 +165,32 @@ impl IrFile {
 
     pub fn class_signature_name(&self, internal: crate::types::TypeName) -> Option<&IrGenericSig> {
         self.class_signatures.get(&internal)
+    }
+
+    /// What a value read as the type parameter `ty` is checked against: the erasure recorded on
+    /// the parameter's own declaration, found in the signature of `function` or of `class`.
+    /// `None` when `ty` is not a declared parameter of either, or erases to `Any?`.
+    pub fn declared_parameter_erasure(
+        &self,
+        ty: Ty,
+        function: Option<u32>,
+        class: Option<TypeName>,
+    ) -> Option<Ty> {
+        let (TyKind::TyParam(name, _) | TyKind::Var(name, _)) = ty.non_null().kind() else {
+            return None;
+        };
+        let class = class.or_else(|| {
+            function.and_then(|function| self.functions[function as usize].dispatch_receiver)
+        });
+        let signatures = function
+            .and_then(|function| self.signatures.get(&function))
+            .into_iter()
+            .chain(class.and_then(|class| self.class_signature_name(class)));
+        let recorded = signatures
+            .flat_map(|signature| signature.declared_type_parameters())
+            .find(|parameter| parameter.semantic_name == name.as_str())?
+            .erased_upper_bound?;
+        (recorded.non_null() != Ty::obj("kotlin/Any")).then_some(recorded)
     }
 
     /// Record the signature a lowering gives a class it generated, when it differs from the

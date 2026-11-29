@@ -230,17 +230,24 @@ struct FoundMember {
     specification: BridgeMember,
     method: MethodSig,
     class_bindings: HashMap<String, Ty>,
-    /// The parameter names a Kotlin superclass's metadata gives the inherited method. A Java
-    /// method has none, and its fake override's parameters are kotlinc's generated `p0`, `p1`.
+    /// The declaration's parameter names, when the provider has them.
     declared_parameter_names: Option<Vec<String>>,
 }
 
-/// The value parameter names `info`'s Kotlin metadata declares for `method`.
+/// Metadata owns the names of Kotlin parameters. Java names have already been normalized by the
+/// declaration provider and are looked up by the physical method selected for the bridge.
 fn declared_parameter_names(
     classpath: &Classpath,
     info: &ClassInfo,
     method: &MethodSig,
 ) -> Option<Vec<String>> {
+    if !info.meta.is_present() {
+        return classpath.java_member_parameter_names(
+            info.this_class,
+            &method.name,
+            &method.descriptor,
+        );
+    }
     classpath
         .class_members(info)
         .class_functions
@@ -626,7 +633,6 @@ fn member_bridges(
     if specialized_name != specification.physical_name
         && !ir
             .reference
-            .quirks()
             .has(krusty::kotlin_version::Quirk::JavaRenamedBuiltinEntryOverridesJavaMember)
         && inherits_method(
             classpath,
@@ -995,24 +1001,10 @@ fn erase_type_parameters(ty: Ty) -> Ty {
     }
 }
 
-/// kotlinc's `erasedUpperBound` of a type-parameter occurrence, star-projected. Each occurrence
-/// already carries its declaration's primary bound, so the chain is followed through the carried
-/// bounds; a chain that returns to a parameter it visited erases to `Any`.
+/// kotlinc's `erasedUpperBound` of a type-parameter occurrence, star-projected and non-null: the
+/// common erasure ([`krusty::ir::erased_occurrence`]), `Any` where it has none.
 fn erased_upper_bound(ty: Ty) -> Ty {
-    let mut current = ty.non_null();
-    let mut visited = HashSet::default();
-    loop {
-        match current.kind() {
-            TyKind::TyParam(name, bound) if visited.insert(name) => current = bound.non_null(),
-            TyKind::DefinitelyNotNull(inner) => current = inner.non_null(),
-            TyKind::Obj(name, arguments) => {
-                let stars =
-                    vec![Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))); arguments.len()];
-                return Ty::obj_args_name(name, &stars);
-            }
-            _ => return Ty::obj("kotlin/Any"),
-        }
-    }
+    krusty::ir::erased_occurrence(ty).map_or(Ty::obj("kotlin/Any"), Ty::non_null)
 }
 
 fn reference_of(ty: Ty) -> Ty {

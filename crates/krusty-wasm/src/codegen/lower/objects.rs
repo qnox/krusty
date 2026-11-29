@@ -1480,11 +1480,12 @@ impl Body<'_> {
         self.laid_out_classes.published_structure(&identity)
     }
 
-    /// `x as C`: the value, cast to a class `C` with a physical layout, or to an interface of the
-    /// module or of a library. Kotlin checks the cast, so a value that is no `C` throws the
-    /// runtime `ClassCastException` through the Kotlin exception tag instead of trapping, and,
-    /// with `non_null`, a null throws the Kotlin NPE as any other cast to a non-null type does.
-    /// A class cast then reads the checked reference as the class's structure.
+    /// `x as C`: the value, cast to the classifier `C` — a class or an interface of the module or
+    /// of a library, an array type, `String` or `Any`, tested as `is C` tests it. Kotlin checks
+    /// the cast, so a value that is no `C` throws the runtime `ClassCastException` through the
+    /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws the Kotlin
+    /// NPE as any other cast to a non-null type does. A cast to a class with a physical layout or
+    /// to `String` then reads the checked reference as that structure.
     pub(super) fn cast(&mut self, arg: u32, target: Ty, non_null: bool) -> Result<(), Unsupported> {
         let tested = target.non_null();
         let structure = if tested.is_array() {
@@ -1509,6 +1510,8 @@ impl Body<'_> {
         }
         if let Some(structure) = structure {
             self.code.ref_cast(!non_null, HeapType::Concrete(structure));
+        } else if tested == Ty::String {
+            self.code.ref_cast(!non_null, STRING_HEAP);
         }
         Ok(())
     }
@@ -1525,21 +1528,47 @@ impl Body<'_> {
         interface.then_some(name)
     }
 
-    /// The library interface `ty` names, which no file of the program declares.
-    pub(super) fn library_interface_of_type(&self, ty: Ty) -> Option<TypeName> {
+    /// Whether a checked `as` to `target` tests the value against a classifier: a class, an
+    /// interface or an array type of the program or of a library, `String` and `Any` included.
+    /// The checker decided the cast is checked and against which type; the test itself is this
+    /// generator's, and a classifier it cannot test declines the cast rather than reading the
+    /// value unchecked. A number, a value class and `Unit` are carried as scalars or unboxed
+    /// values, which their own casts read.
+    pub(super) fn is_classifier_cast(&self, target: Ty) -> bool {
+        let tested = target.non_null();
+        if tested.is_array() {
+            return true;
+        }
+        let TyKind::Obj(name, _) = tested.kind() else {
+            return false;
+        };
+        matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
+            && tested != Ty::Unit
+            && self.classifiers.classifier(name).is_none_or(|fact| {
+                fact.value_declaration.is_none() && fact.value_underlying.is_none()
+            })
+    }
+
+    /// The library classifier `ty` names, which no file of the program declares and which has no
+    /// structure of its own to test: a library interface, or a library class whose instances are
+    /// the program's classes below it and the builtin values below it (`Number`, `StringBuilder`).
+    fn library_classifier_of_type(&self, ty: Ty) -> Option<TypeName> {
         let TyKind::Obj(name, _) = ty.non_null().kind() else {
             return None;
         };
         self.classifiers
             .classifier(name)
-            .is_some_and(|fact| !fact.source && fact.is_interface() && !fact.is_annotation())
+            .is_some_and(|fact| {
+                !fact.source && !fact.is_annotation() && fact.value_declaration.is_none()
+            })
             .then_some(name)
     }
 
-    /// Replace the reference on the stack with whether it is an instance of the library interface
-    /// `interface` — or null, when `nullable`. Its instances are the program's classes below it and
-    /// the builtin values its builtin subclasses carry (`crate::builtin_instances`).
-    fn library_interface_test(&mut self, interface: TypeName, nullable: bool) {
+    /// Replace the reference on the stack with whether it is an instance of the library
+    /// classifier `interface` — or null, when `nullable`. Its instances are the program's classes
+    /// below it, which record each classifier of their hierarchy, and the builtin values its
+    /// builtin subclasses carry (`crate::builtin_instances`).
+    fn library_classifier_test(&mut self, interface: TypeName, nullable: bool) {
         if let Some(arity) = self.function_arity(Ty::obj_name(interface)) {
             self.function_type_test(arity, nullable, false);
             return;
@@ -1703,8 +1732,8 @@ impl Body<'_> {
                 (None, Some(structure)) => {
                     self.code.ref_test(nullable, HeapType::Concrete(structure));
                 }
-                (None, None) => match self.library_interface_of_type(tested) {
-                    Some(interface) => self.library_interface_test(interface, nullable),
+                (None, None) => match self.library_classifier_of_type(tested) {
+                    Some(classifier) => self.library_classifier_test(classifier, nullable),
                     None => return self.cross_file_type_test(tested, nullable),
                 },
             },

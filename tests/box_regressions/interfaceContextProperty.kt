@@ -20,11 +20,9 @@ class Counter : Cell {
         get() = left + right.toInt() + stored
 }
 
-fun readThrough(cell: Cell): Int {
-    return with(2) { cell.amount }
-}
-fun writeThrough(cell: Cell, value: Int) {
-    with(2) { cell.amount = value }
+fun readThrough(cell: Cell, scale: Int): Int = with(scale) { cell.amount }
+fun writeThrough(cell: Cell, scale: Int, value: Int) {
+    with(scale) { cell.amount = value }
 }
 
 fun box(): String {
@@ -33,10 +31,9 @@ fun box(): String {
     if (writes != 1 || reads != 0) return "setter: " + writes + "/" + reads
     if (with(3) { cell.amount } != 21 || reads != 1) return "getter at the same context"
     if (with(5) { cell.amount } != 35 || reads != 2) return "getter at another context"
-    if (readThrough(cell) != 14 || reads != 3) return "getter through a function"
-    writeThrough(cell, 50)
-    if (writes != 2 || with(1) { cell.amount } != 25) return "setter through a function"
-    val sum = with(10) { with(20L) { cell.sum } }
-    if (sum != 55) return "two context parameters"
+    if (readThrough(cell, 2) != 14 || reads != 3) return "getter through a function"
+    writeThrough(cell, 2, 50)
+    if (writes != 2 || readThrough(cell, 1) != 25) return "setter through a function"
+    if (with(10) { with(20L) { cell.sum } } != 55) return "two context parameters"
     return "OK"
 }

@@ -115,7 +115,10 @@ fn receiver_name(receiver: &IrCapturedReceiver, dispatch: usize) -> String {
         IrCapturedReceiver::Callable { label, .. } | IrCapturedReceiver::Lambda(Some(label)) => {
             format!("$this_{label}")
         }
-        IrCapturedReceiver::Lambda(None) => "$this".to_string(),
+        IrCapturedReceiver::SuspendLambda(Some(label)) => format!("$$this${label}"),
+        IrCapturedReceiver::Lambda(None) | IrCapturedReceiver::SuspendLambda(None) => {
+            "$this".to_string()
+        }
         IrCapturedReceiver::Context { kind, types, index } => match kind {
             CapturedContextKind::Anonymous | CapturedContextKind::FunctionType => {
                 format!(

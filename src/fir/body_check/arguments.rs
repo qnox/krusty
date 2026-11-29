@@ -1547,7 +1547,6 @@ impl BodyFirChecker<'_> {
                 .file
                 .language
                 .reference
-                .quirks()
                 .has(crate::kotlin_version::Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver)
             {
                 self.body.record_receiver_ordered_context_argument(value);

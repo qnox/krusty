@@ -20,6 +20,7 @@
 //! reference binds for the property's context parameters are fields of the object after its
 //! receiver; its descriptor lists their offsets, which equality and hashing read.
 
+use super::type_checks::ErasureOwner;
 use super::*;
 use krusty::fir::FirPropertyReferenceTarget;
 
@@ -880,7 +881,8 @@ impl<'a> FileLowering<'a> {
                     }
                     Access::TopLevel { property } => {
                         let ty = body.top_level_written_ty(&property)?;
-                        let written = body.check_erased_value(params[2], ty)?;
+                        let written =
+                            body.check_erased_value(params[2], ty, ErasureOwner::default())?;
                         let Some(value) = body.convert(written, Some(any()), ty)? else {
                             return Err(declined!("a `Unit` value assigned to `{name}`"));
                         };
@@ -890,7 +892,11 @@ impl<'a> FileLowering<'a> {
                         let ty = body.written_property_ty(class, index)?;
                         let object = receiver(body, params, receiver_offset);
                         body.null_check(object)?;
-                        let written = body.check_erased_value(params[2], ty)?;
+                        let owner = ErasureOwner {
+                            function: None,
+                            class: Some(body.file.ir.classes[class as usize].fq_name),
+                        };
+                        let written = body.check_erased_value(params[2], ty, owner)?;
                         let Some(value) = body.convert(written, Some(any()), ty)? else {
                             return Err(declined!("a `Unit` value assigned to `{name}`"));
                         };
@@ -910,7 +916,14 @@ impl<'a> FileLowering<'a> {
                             .last()
                             .copied()
                             .ok_or_else(|| format!("a setter of `{name}` without a value"))?;
-                        let written = body.check_erased_value(params[2], written_ty)?;
+                        let written = body.check_erased_value(
+                            params[2],
+                            written_ty,
+                            ErasureOwner {
+                                function: Some(setter),
+                                class: None,
+                            },
+                        )?;
                         body.accessor_of(setter, object, Some(written))?;
                     }
                     Access::ContextAccessor {
@@ -929,7 +942,14 @@ impl<'a> FileLowering<'a> {
                             .last()
                             .copied()
                             .ok_or_else(|| format!("a setter of `{name}` without a value"))?;
-                        let written = body.check_erased_value(params[2], written_ty)?;
+                        let written = body.check_erased_value(
+                            params[2],
+                            written_ty,
+                            ErasureOwner {
+                                function: Some(setter),
+                                class: None,
+                            },
+                        )?;
                         let contexts = bound_contexts(body, params[0], context_offset, contexts);
                         body.context_accessor_of(setter, owner, object, &contexts, Some(written))?;
                     }
@@ -1272,85 +1292,6 @@ impl BodyLowering<'_, '_, '_> {
              cannot be dispatched to",
             owner.render().replace('/', ".")
         )
-    }
-
-    /// `p.getValue(thisRef, property)` and `p.setValue(thisRef, property, value)`.
-    ///
-    /// `val x by ::top` delegates to the property reference itself, through two stdlib operators
-    /// that are `inline` one-liners: `getValue` is `get()` on a `KProperty0` and `get(thisRef)` on
-    /// a `KProperty1`, and `setValue` the same for `set`. A dependency `inline` body is not here to
-    /// splice, so they are realized rather than inlined. The selected declaration's role records
-    /// how many receivers cross the reference-object slot.
-    ///
-    /// `property` is the metadata object, which these operators ignore; it is still evaluated,
-    /// because a program that can see the difference is entitled to.
-    pub(super) fn reference_delegate(
-        &mut self,
-        role: Option<krusty::types::SemanticCallRole>,
-        receiver: u32,
-        args: &[u32],
-        ret: Ty,
-    ) -> Option<Result<Option<Value>, Unsupported>> {
-        use krusty::types::SemanticCallRole;
-        // Which operands reach the slot: a `KProperty1` is handed `thisRef`, a `KProperty0` is not,
-        // and the written value is always the last one.
-        let slots = ReferenceSlots::new();
-        let (slot, kept): (u32, Vec<usize>) = match role {
-            Some(SemanticCallRole::KotlinPropertyReferenceDelegateGet(arity))
-                if args.len() == 2 && arity <= 1 =>
-            {
-                (slots.get, (arity == 1).then_some(0).into_iter().collect())
-            }
-            Some(SemanticCallRole::KotlinPropertyReferenceDelegateSet(arity))
-                if args.len() == 3 && arity <= 1 =>
-            {
-                (
-                    slots.set,
-                    (arity == 1).then_some(0).into_iter().chain([2]).collect(),
-                )
-            }
-            _ => return None,
-        };
-        Some(self.delegate_call(slot, receiver, args, &kept, ret))
-    }
-
-    fn delegate_call(
-        &mut self,
-        slot: u32,
-        receiver: u32,
-        args: &[u32],
-        kept: &[usize],
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        let object = self.reference(receiver)?;
-        // Every argument is evaluated, in source order, whether or not the slot is handed it.
-        let mut evaluated = Vec::with_capacity(args.len());
-        for argument in args {
-            evaluated.push(self.reference(*argument)?);
-        }
-        if self.terminated {
-            return Ok(None);
-        }
-        let mut arguments: Vec<Value> = kept.iter().map(|index| evaluated[*index]).collect();
-        // A bound reference's slot ignores the receiver operand; a null keeps one signature for
-        // both shapes, exactly as `reference_call` does.
-        let slots = ReferenceSlots::new();
-        let expected = usize::from(slot == slots.set) + 1;
-        while arguments.len() < expected {
-            arguments.insert(0, self.builder.ins().iconst(types::I64, 0));
-        }
-        let params = vec![any(); arguments.len()];
-        let answer = self.dispatch(
-            object,
-            slot,
-            &params,
-            if slot == slots.set { Ty::Unit } else { any() },
-            &arguments,
-        )?;
-        let Some(answer) = answer else {
-            return Ok(None);
-        };
-        self.convert(answer, Some(any()), ret)
     }
 
     fn reference_call(

@@ -6,7 +6,7 @@
 
 use crate::types::Ty;
 
-use super::{CallableId, DeclarationFlags, ResolvedModuleIndex};
+use super::{CallableId, DeclarationFlags, DeclaredReceiver, ResolvedModuleIndex};
 
 impl ResolvedModuleIndex {
     /// The parameters (context parameters, then the extension receiver, then the declared value
@@ -36,14 +36,15 @@ impl ResolvedModuleIndex {
             .iter()
             .map(|parameter| carried(parameter.get()))
             .collect::<Vec<_>>();
-        if !flags.has(DeclarationFlags::COMPANION) {
-            if let Some(receiver) = header.shape.extension_receiver {
-                let position = header.shape.context_parameter_count as usize;
-                if position > parameters.len() {
-                    return None;
-                }
-                parameters.insert(position, receiver.get());
+        if let Some(receiver) = self
+            .callable_receiver(header)
+            .and_then(DeclaredReceiver::value)
+        {
+            let position = header.shape.context_parameter_count as usize;
+            if position > parameters.len() {
+                return None;
             }
+            parameters.insert(position, receiver.get());
         }
         Some((parameters, carried(signature.result.get())))
     }

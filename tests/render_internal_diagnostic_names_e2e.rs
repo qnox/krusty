@@ -418,6 +418,160 @@ fun f(b: Boolean, a: Any) {
             ],
             errors: 14,
         },
+        // A construct whose language feature the compilation does not enable: one a later
+        // language version enables, and an experimental one.
+        Case {
+            file: "Unsupported.kt",
+            source: "\
+fun f(): Int {
+    val [a, b] = listOf(1, 2)
+    return a + b
+}
+value class V(val a: Int, val b: Int)
+",
+            arguments: &[],
+            diagnostics: &[
+                "Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5",
+                "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '-XXLanguage:+FullValueClasses', but note that no stability guarantees are provided.",
+            ],
+            errors: 2,
+        },
+        // A context-parameter clause under a language version before the feature's.
+        Case {
+            file: "ContextOff.kt",
+            source: "\
+context(a: String)
+fun f(): String = a
+",
+            arguments: &["-language-version", "2.1"],
+            diagnostics: &[
+                "warning: [DEPRECATED_LANGUAGE_VERSION] Language version 2.1 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.",
+                "ContextOff.kt:1:1: error: [UNSUPPORTED_FEATURE] The feature \"context parameters\" is only available since language version 2.4",
+            ],
+            errors: 1,
+        },
+        // Checker errors that kotlinc reports under their own names.
+        Case {
+            file: "Checks.kt",
+            source: "\
+annotation class A(val x: Int)
+var n = 1
+@A(n) fun a() {}
+fun b(s: String?) = s.length
+inline fun c(f: () -> Unit) { val g = f; g() }
+class In<in T>(val t: T)
+fun d() { val v = 1; v = 2 }
+fun e(s: String?) = s.trim()
+",
+            arguments: &[],
+            diagnostics: &[
+                "Checks.kt:3:4: error: [ANNOTATION_ARGUMENT_MUST_BE_CONST] Annotation argument must be a compile-time constant.",
+                "Checks.kt:4:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                "Checks.kt:5:39: error: [USAGE_IS_NOT_INLINABLE] Illegal usage of inline parameter 'f: () -> Unit'. Add 'noinline' modifier to the parameter declaration.",
+                "Checks.kt:6:23: error: [TYPE_VARIANCE_CONFLICT_ERROR] Type parameter 'T' is declared as 'in' but occurs in 'out' position in type 'T (of class In<in T>)'.",
+                "Checks.kt:7:22: error: [VAL_REASSIGNMENT] 'val' cannot be reassigned.",
+                "Checks.kt:8:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+            ],
+            errors: 6,
+        },
+        // Definite-assignment errors of deferred locals.
+        Case {
+            file: "Flow.kt",
+            source: "\
+fun a(): Int { val x: Int; return x }
+fun b() { val x: Int; val f = { x = 1 }; f() }
+fun c(f: Boolean) { val x: Int; if (f) x = 1; x = 2 }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Flow.kt:1:35: error: [UNINITIALIZED_VARIABLE] Variable 'x' must be initialized.",
+                "Flow.kt:2:33: error: [CAPTURED_VAL_INITIALIZATION] Captured values cannot be initialized because of possible reassignments.",
+                "Flow.kt:3:47: error: [VAL_REASSIGNMENT] 'val' cannot be reassigned.",
+            ],
+            errors: 3,
+        },
+        // A call whose type parameter inference leaves without a type.
+        Case {
+            file: "Infer.kt",
+            source: "\
+fun <T> make(): List<T> = emptyList()
+fun use() { make() }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Infer.kt:2:13: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+            ],
+            errors: 1,
+        },
+        // Equally specific top-level, member and `invoke` candidates, listed in declaration order.
+        Case {
+            file: "Amb.kt",
+            source: "\
+fun tie(a: Long): String = \"\"
+fun tie(a: Byte): String = \"\"
+class C { fun m(a: Long) {}; fun m(a: Byte) {}; operator fun invoke(a: Long) {}; operator fun invoke(a: Byte) {} }
+fun use(c: C) { tie(1); c.m(1); c(1) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Amb.kt:4:17: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "fun tie(a: Long): String",
+                "fun tie(a: Byte): String",
+                "Amb.kt:4:27: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "fun m(a: Long): Unit",
+                "fun m(a: Byte): Unit",
+                "Amb.kt:4:33: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "fun invoke(a: Long): Unit",
+                "fun invoke(a: Byte): Unit",
+            ],
+            errors: 3,
+        },
+        // Declarations sharing one identity: each lists the others with their resolved results.
+        Case {
+            file: "Conflicts.kt",
+            source: "\
+fun f(a: Int) {}
+fun f(a: Int) {}
+class D { fun m(a: Int): Int = 1; fun m(a: Int) {}; fun m(a: Int): String = \"\" }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Conflicts.kt:1:1: error: [CONFLICTING_OVERLOADS] Conflicting overloads:",
+                "fun f(a: Int): Unit",
+                "Conflicts.kt:2:1: error: [CONFLICTING_OVERLOADS] Conflicting overloads:",
+                "fun f(a: Int): Unit",
+                "Conflicts.kt:3:11: error: [CONFLICTING_OVERLOADS] Conflicting overloads:",
+                "fun m(a: Int): Unit",
+                "fun m(a: Int): String",
+                "Conflicts.kt:3:35: error: [CONFLICTING_OVERLOADS] Conflicting overloads:",
+                "fun m(a: Int): Int",
+                "fun m(a: Int): String",
+                "Conflicts.kt:3:53: error: [CONFLICTING_OVERLOADS] Conflicting overloads:",
+                "fun m(a: Int): Int",
+                "fun m(a: Int): Unit",
+            ],
+            errors: 5,
+        },
+        // A parameter without a default that the call leaves unpassed: source, constructor,
+        // annotation and library callees all report it at the callee's name.
+        Case {
+            file: "Missing.kt",
+            source: "\
+fun two(a: Int, b: Int) = a + b
+class P(val x: Int, val y: Int)
+annotation class Tag(val value: String)
+@Tag fun tagged() {}
+fun use() { two(1); P(y = 2); listOf(1).subList(0) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Missing.kt:4:2: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'value'.",
+                "Missing.kt:5:13: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'b'.",
+                "Missing.kt:5:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'x'.",
+                "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
+            ],
+            errors: 4,
+        },
         Case {
             file: "Forbidden.kt",
             source: "\

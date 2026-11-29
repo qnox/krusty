@@ -216,6 +216,7 @@ impl BodyLowering<'_> {
                 };
                 bounds.push((bound, interface));
             }
+            let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
             parameters.push(IrTypeParameter {
                 name: crate::types::type_parameter_source_name(name).to_owned(),
                 semantic_name: name.to_owned(),
@@ -224,6 +225,7 @@ impl BodyLowering<'_> {
                 // A serialized body with a reified formal is declined where it is bound.
                 reified: false,
                 captured_from_enclosing: false,
+                erased_upper_bound,
             });
         }
         Ok(parameters)

@@ -30,6 +30,12 @@ pub enum GenericReturnPolicy {
 }
 
 impl GenericSig {
+    /// Whether `count` explicit type arguments apply to this declaration: none were written, or
+    /// exactly one per formal type parameter.
+    pub fn admits_explicit_type_arguments(&self, count: usize) -> bool {
+        count == 0 || self.formals.len() == count
+    }
+
     /// The first declared upper bound, or Kotlin's implicit `Any?` when none was written.
     pub fn primary_formal_bound(&self, index: usize) -> Ty {
         self.formal_bounds

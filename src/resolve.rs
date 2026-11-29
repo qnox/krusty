@@ -80,6 +80,7 @@ use argument_parameter_mapping::{
     named_whole_array_varargs,
 };
 mod call_site_publication;
+mod constructor_delegation_cycles;
 mod constructor_references;
 mod implicit_source_member_lambda;
 mod null_check_narrowing;
@@ -169,6 +170,7 @@ mod cast_erasure;
 mod cast_narrowing;
 mod catch_flow;
 mod checker_module_symbols;
+mod scope_type_parameter_bounds;
 use checker_module_symbols::CheckerModuleSymbols;
 mod checker_symbol_queries;
 mod class_body_bindings;
@@ -279,6 +281,7 @@ mod unnarrowed_member_receiver;
 use lexical_value_invoke::{DeferredInvokePeers, DeferredLexicalInvoke, LexicalInvokeSite};
 mod lambda_call_shapes;
 mod property_read_selection;
+mod unshaped_lambdas;
 use lambda_call_shapes::{
     ExplicitTypeArgumentBounds, ExplicitTypeArgumentProbe, UntypedLambdaCall,
 };
@@ -313,6 +316,7 @@ mod member_extension_selection;
 pub use member_extension_properties::MemberExtPropSig;
 use member_extension_properties::MemberExtensionProperty;
 mod assignment_targets;
+mod conflicting_overload_displays;
 mod member_overload_clash;
 mod missing_dependency_supertypes;
 mod name_read_demand;
@@ -551,7 +555,6 @@ pub(crate) use streaming_signature_bridge::{
 const MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES: usize = 64;
 const MAX_OVERLOAD_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 const MAX_CONFLICTING_OVERLOAD_DIAGNOSTIC_BYTES: usize = 4 * 1024 * 1024;
-const CONFLICTING_OVERLOAD_PREFIX: &str = "conflicting overloads:";
 const INAPPLICABLE_OVERLOAD_PREFIX: &str = "none of the following candidates is applicable:";
 
 fn header_type_has_annotation(
@@ -1970,35 +1973,6 @@ struct LibraryConstructorOptions<'a> {
     selected: ConstructorPreselection<'a>,
 }
 
-fn constructor_delegation_cycles(edges: &[Option<usize>]) -> Vec<Vec<usize>> {
-    let mut state = vec![0u8; edges.len()];
-    let mut cycles = Vec::new();
-    for start in 0..edges.len() {
-        if state[start] != 0 {
-            continue;
-        }
-        let mut path = Vec::new();
-        let mut current = Some(start);
-        while let Some(node) = current.filter(|&node| node < edges.len()) {
-            if state[node] != 0 {
-                if state[node] == 1 {
-                    if let Some(offset) = path.iter().position(|&candidate| candidate == node) {
-                        cycles.push(path[offset..].to_vec());
-                    }
-                }
-                break;
-            }
-            state[node] = 1;
-            path.push(node);
-            current = edges[node];
-        }
-        for node in path {
-            state[node] = 2;
-        }
-    }
-    cycles
-}
-
 pub type DestructureComponentTarget = Box<ResolvedCall>;
 
 #[derive(Clone, Debug)]
@@ -2636,6 +2610,11 @@ pub enum ExprLowering {
         target: Ty,
         same_erased_upper_bound: bool,
     },
+    /// Runtime plan of a checked cast `x as T` or `x as? T`. `erased` is the erasure the cast
+    /// checks when `T` is a type parameter.
+    RuntimeCast {
+        erased: Option<Ty>,
+    },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
     /// parameters, result, and suspend bit); `result` is the same shape with only the extension
@@ -2717,6 +2696,9 @@ pub enum ExprLowering {
         /// Whether an inner constructor receives its outer instance as a callable parameter or
         /// captures an explicitly/implicitly selected value.
         outer: ConstructorReferenceOuter,
+        /// Whether the constructed classifier is inner, so the reference carries an outer
+        /// instance, whichever provider declared the classifier.
+        has_outer_instance: bool,
         /// Explicit only when the expected function shape applies defaults or packs a vararg.
         /// Lowering may realize this plan or decline; it must not repeat constructor selection.
         argument_mapping: Option<Vec<AdaptedRefArgument>>,
@@ -3739,55 +3721,6 @@ impl CheckerScope<'_> {
         self.tparam_binding(name)
             .and_then(|(parameter, _, reified)| reified.then_some(parameter))
     }
-
-    /// Bounds beyond the first for whichever in-scope parameter has `bound` as its first. A type
-    /// parameter reaches the body already erased to its first bound, so that erasure — not the
-    /// parameter's name — is what a member lookup has in hand; this maps back from it.
-    fn tparam_extra_bounds(&self, bound: Ty) -> Vec<Ty> {
-        if let TyKind::TyParam(identity, _) | TyKind::Var(identity, _) = bound.non_null().kind() {
-            for rung in self.classifier_rungs() {
-                let mut matched = None;
-                rung.own_bindings(Ns::Classifier, |_, binding| {
-                    if let ScopeBinding::TypeParam {
-                        bound,
-                        extra_bounds,
-                        ..
-                    } = binding
-                    {
-                        if bound.non_null().ty_param_name() == Some(identity.as_str()) {
-                            matched = Some(extra_bounds.clone());
-                        }
-                    }
-                });
-                if let Some(bounds) = matched {
-                    return bounds;
-                }
-            }
-            return Vec::new();
-        }
-        let Some(want) = bound.obj_internal() else {
-            return Vec::new();
-        };
-        self.classifier_rungs()
-            .map(|rung| {
-                let mut out = Vec::new();
-                rung.own_bindings(Ns::Classifier, |_, binding| {
-                    if let ScopeBinding::TypeParam {
-                        bound,
-                        extra_bounds,
-                        ..
-                    } = binding
-                    {
-                        if bound.obj_internal() == Some(want) {
-                            out.extend(extra_bounds.iter().copied());
-                        }
-                    }
-                });
-                out
-            })
-            .find(|bounds: &Vec<Ty>| !bounds.is_empty())
-            .unwrap_or_default()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -4727,9 +4660,9 @@ impl<'a> Checker<'a> {
             }
             return ret;
         }
-        if rt.is_nullable() {
+        if crate::assignable::can_be_null(self, rt) {
             let exists_on_non_null = |this: &Self, recv: Ty| {
-                let non_null = recv.non_null();
+                let non_null = recv.non_null().definitely_non_null();
                 matches!((non_null, name), (Ty::String, "length"))
                     || (name == "size" && non_null.array_elem().is_some())
                     || !matches!(this.select_property_read(scope, non_null, name), Ok(None))
@@ -4764,15 +4697,8 @@ impl<'a> Checker<'a> {
             {
                 if report_diagnostics {
                     let nullable_member_span =
-                        Span::new(diagnostic_span.lo.saturating_sub(1), diagnostic_span.hi);
-                    let receiver = self.diagnostic_type_name(rt, &[rt]);
-                    self.diags.error(
-                        nullable_member_span,
-                        format!(
-                            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '{}'.",
-                            receiver
-                        ),
-                    );
+                        Span::new(diagnostic_span.lo.saturating_sub(1), diagnostic_span.lo);
+                    self.report_nullable_receiver(nullable_member_span, rt);
                 }
                 return Ty::Error;
             }
@@ -5671,8 +5597,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let signature = candidate.semantic_signature();
-            if !generics.type_args.is_empty() && signature.formals.len() != generics.type_args.len()
-            {
+            if !signature.admits_explicit_type_arguments(generics.type_args.len()) {
                 continue;
             }
             let Some(indices) = call_argument_parameter_indices(
@@ -6144,20 +6069,18 @@ impl<'a> Checker<'a> {
             if applicable_only {
                 return None;
             }
-            let mut message = "overload resolution ambiguity between candidates:".to_string();
-            for member in &sam_tied {
-                message.push('\n');
-                // Render from the selected semantic record itself. Looking back into a source AST
-                // would make diagnostics depend on declaration origin and can match the wrong sibling
-                // overload when return types coincide.
-                let parameters =
-                    Self::callable_ref_parameters(&member.params, &member.call_sig.param_names);
-                message.push_str(&format!(
-                    "fun {name}({parameters}): {}",
-                    member.ret.source_name()
-                ));
-            }
-            self.diags.error(self.call_callee_name_span(call), message);
+            // Render from the selected semantic record itself. Looking back into a source AST would
+            // make diagnostics depend on declaration origin and can match the wrong sibling
+            // overload when return types coincide.
+            let message = crate::diagnostic_wording::overload_resolution_ambiguity(
+                sam_tied.iter().map(|member| {
+                    let parameters =
+                        Self::callable_ref_parameters(&member.params, &member.call_sig.param_names);
+                    format!("fun {name}({parameters}): {}", member.ret.source_name())
+                }),
+            );
+            self.diags
+                .report_error(self.call_callee_name_span(call), message);
             return Some(Ty::Error);
         }
         if applicable_only && applicable_scored.is_empty() {
@@ -7844,7 +7767,7 @@ impl<'a> Checker<'a> {
                         match resolution {
                             InvokeResolution::Selected(result) => return result,
                             InvokeResolution::Ambiguous(overloads) => {
-                                self.diags.error(
+                                self.diags.report_error(
                                     span,
                                     self.ambiguous_member_candidates_message(
                                         CALLABLE_INVOKE_OPERATOR,
@@ -7930,7 +7853,7 @@ impl<'a> Checker<'a> {
                             match resolution {
                                 InvokeResolution::Selected(result) => return result,
                                 InvokeResolution::Ambiguous(overloads) => {
-                                    self.diags.error(
+                                    self.diags.report_error(
                                         span,
                                         self.ambiguous_member_candidates_message(
                                             CALLABLE_INVOKE_OPERATOR,
@@ -8949,7 +8872,7 @@ impl<'a> Checker<'a> {
                 // classpath fallbacks. Its arity and types come from `FnSig`; no FunctionN classifier
                 // name is decoded here.
                 if let Some(invoke_ty) = explicit_invoke_ty {
-                    if rt.is_nullable() {
+                    if crate::assignable::can_be_null(self, rt) {
                         self.report_nullable_receiver_call(call, rt);
                         return Ty::Error;
                     }
@@ -9212,8 +9135,8 @@ impl<'a> Checker<'a> {
                     }
                     return Ty::Error;
                 }
-                if rt.is_nullable() {
-                    let non_null = rt.non_null();
+                if crate::assignable::can_be_null(self, rt) {
+                    let non_null = rt.non_null().definitely_non_null();
                     let callable_property_exists =
                         match self.select_property_read(scope, non_null, &name) {
                             Ok(Some(selection)) if is_function_property_shape(selection.ty()) => {
@@ -11491,7 +11414,7 @@ impl<'a> Checker<'a> {
                             };
                             // A written function classifier (`Function1<Any?, *>`) is the same
                             // function shape as its `(Any?) -> Any?` spelling.
-                            self.declared_function_semantic_type(parameter)
+                            self.lambda_parameter_shape(scope, parameter)
                         });
                         if let (Some(TyKind::Fun(expected_function)), true) = (
                             lambda_parameter.map(|ty| ty.non_null().kind()),
@@ -12722,13 +12645,9 @@ impl<'a> Checker<'a> {
                 });
                 if let Some(candidates) = ambiguous {
                     if !error_argument {
-                        let mut message =
-                            "overload resolution ambiguity between candidates:".to_string();
-                        for candidate in &candidates {
-                            message.push('\n');
-                            message.push_str(&Self::callable_candidate_display(&fname, candidate));
-                        }
-                        self.diags.error(self.call_callee_name_span(call), message);
+                        let message = Self::ambiguous_candidates_message(&fname, &candidates);
+                        self.diags
+                            .report_error(self.call_callee_name_span(call), message);
                     }
                     return Ty::Error;
                 }
@@ -12853,7 +12772,7 @@ impl<'a> Checker<'a> {
                     ) {
                         InvokeResolution::Selected(t) => return t,
                         InvokeResolution::Ambiguous(candidates) => {
-                            self.diags.error(
+                            self.diags.report_error(
                                 span,
                                 self.ambiguous_member_candidates_message(
                                     CALLABLE_INVOKE_OPERATOR,
@@ -13861,7 +13780,7 @@ impl<'a> Checker<'a> {
         match found {
             Some((storage_ty, is_var, nominal_read_ty)) => {
                 if !is_var {
-                    self.report_val_reassignment(target_span, "'val' cannot be reassigned.");
+                    self.report_val_reassignment(target_span);
                 }
                 let read_ty = if local.is_some() {
                     self.local_narrowing(scope, &name)
@@ -14011,10 +13930,7 @@ impl<'a> Checker<'a> {
         if let Some((receiver, owner, ty, enum_entry_property)) = deferred_property {
             self.expect_assignable(ty, vt, self.value_diagnostic_span(value, vt), "assignment");
             if enum_entry_property.is_some() && scoped.is_some_and(|local| !local.is_var) {
-                self.report_val_reassignment(
-                    self.assignment_target_span(s),
-                    "'val' cannot be reassigned.",
-                );
+                self.report_val_reassignment(self.assignment_target_span(s));
                 return;
             }
             if let Some(ReceiverFnValueOrigin::DispatchProperty {
@@ -14079,7 +13995,7 @@ impl<'a> Checker<'a> {
             match local {
                 Some((lty, is_var)) => {
                     if !is_var {
-                        self.report_val_reassignment(target_span, "'val' cannot be reassigned.");
+                        self.report_val_reassignment(target_span);
                     }
                     self.expect_assignable(
                         lty,
@@ -14170,10 +14086,7 @@ impl<'a> Checker<'a> {
                                 }
                             }
                             if !resolution.is_var {
-                                self.report_val_reassignment(
-                                    target_span,
-                                    "'val' cannot be reassigned.",
-                                );
+                                self.report_val_reassignment(target_span);
                             }
                             self.expect_assignable(
                                 resolution.property_ty,
@@ -14188,10 +14101,7 @@ impl<'a> Checker<'a> {
                         }
                         PropertyWriteSelection::Receiverless(property) => {
                             if property.property.setter.is_none() {
-                                self.report_val_reassignment(
-                                    target_span,
-                                    "'val' cannot be reassigned.",
-                                );
+                                self.report_val_reassignment(target_span);
                             }
                             self.expect_assignable(
                                 property.property.ty,
@@ -14203,10 +14113,7 @@ impl<'a> Checker<'a> {
                                 .insert(s, StmtLowering::TopLevelPropertySet(property));
                         }
                         PropertyWriteSelection::ClassifierProperty(property) => {
-                            self.report_val_reassignment(
-                                target_span,
-                                "'val' cannot be reassigned.",
-                            );
+                            self.report_val_reassignment(target_span);
                             self.expect_assignable(
                                 property.ty,
                                 vt,
@@ -14350,10 +14257,7 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let Some(setter) = property.setter.as_ref() else {
-                    self.report_val_reassignment(
-                        self.assignment_target_span(s),
-                        "'val' cannot be reassigned.",
-                    );
+                    self.report_val_reassignment(self.assignment_target_span(s));
                     return;
                 };
                 let value_ty = self.expr_expected(scope, value, property.ty);
@@ -14416,19 +14320,17 @@ impl<'a> Checker<'a> {
             receiver_ty = projected;
         }
         let rt = if safe {
-            receiver_ty.non_null()
+            receiver_ty.non_null().definitely_non_null()
         } else {
             receiver_ty
         };
-        // A body-local classifier's inferred property is finalized in this active Pass-2 unit.
-        // Its checked overlay must shadow the immutable provider's deliberately unresolved local
-        // placeholder for explicit writes just as it already does for reads and implicit writes.
-        // Falling through below preserves the overlay's exact mutability and stable declaration.
-        let checked_local_member = !rt.is_nullable()
+        // The checked body-local overlay shadows the provider's unresolved placeholder.
+        let member_dispatch = !crate::assignable::can_be_null(self, rt);
+        let checked_local_member = member_dispatch
             && self
                 .checked_body_local_property_for_write(rt, &name)
                 .is_some();
-        let selected_member_property = (!rt.is_nullable() && !checked_local_member)
+        let selected_member_property = (member_dispatch && !checked_local_member)
             .then(|| {
                 self.resolver()
                     .select_member_property_write_applicable_where(rt, &name, |property| {
@@ -14485,7 +14387,7 @@ impl<'a> Checker<'a> {
                 && self.is_deferred_constructor_property_write(scope, receiver, &name, owner);
             if property.setter.is_none() && !deferred_constructor_write {
                 if !self.try_overloaded_assignment(scope, s, property.ty, value) {
-                    self.report_val_reassignment(target_span, "'val' cannot be reassigned.");
+                    self.report_val_reassignment(target_span);
                 }
                 return;
             }
@@ -17644,7 +17546,7 @@ val later = 1
 "#,
         );
         assert_eq!(errs.len(), 1);
-        assert_eq!(errs, ["variable 'later' must be initialized."]);
+        assert_eq!(errs, ["Variable 'later' must be initialized."]);
     }
 
     #[test]
@@ -18892,7 +18794,7 @@ fun box(): String {
             "expected class conflict, got {errs:?}"
         );
         assert!(
-            errs.iter().any(|e| e == "conflicting overloads:\nfun f()"),
+            errs.iter().any(|e| e == "Conflicting overloads:\nfun f()"),
             "expected fun conflict, got {errs:?}"
         );
     }
@@ -19259,7 +19161,7 @@ fun box(): String {
             fun extension(): Int = \"\".mixExt(b = 2, 1)";
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(FakeMemberPlatform));
         let mixing = "mixing named and positional arguments is not allowed unless the order of the arguments matches the order of the parameters.";
-        let missing = "no value passed for parameter 'a'.";
+        let missing = "No value passed for parameter 'a'.";
         // kotlinc reports in source order: the missing argument anchors on the callee, so it
         // precedes the mixing error at the positional `1`.
         let expected = ["knownPair", "known", "mixExt"]
@@ -21486,7 +21388,7 @@ fun use() {
         assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
         assert_eq!(
             diagnostics.diags[0].msg,
-            "overload resolution ambiguity between candidates:\n\
+            "Overload resolution ambiguity between candidates:\n\
              fun tie(a: Long): String\n\
              fun tie(a: Byte): String"
         );
@@ -22022,7 +21924,7 @@ fun use() {
         ok("fun a(x: Int): Int = x\nfun b(): Int = a(1)");
         err_contains(
             "fun a(x: Int): Int = x\nfun b(): Int = a()",
-            "no value passed for parameter 'x'.",
+            "No value passed for parameter 'x'.",
         );
         err_contains(
             "fun a(x: Int): Int = x\nfun b(): Int = a(\"s\")",
@@ -22038,7 +21940,7 @@ fun use() {
 
         assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
         let diagnostic = &diagnostics.diags[0];
-        assert_eq!(diagnostic.msg, "no value passed for parameter 'right'.");
+        assert_eq!(diagnostic.msg, "No value passed for parameter 'right'.");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
             "pair"
@@ -22058,7 +21960,7 @@ fun use() {
 
         assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
         let diagnostic = &diagnostics.diags[0];
-        assert_eq!(diagnostic.msg, "no value passed for parameter 'right'.");
+        assert_eq!(diagnostic.msg, "No value passed for parameter 'right'.");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
             "namedPair"
@@ -22130,13 +22032,13 @@ fun use() {
                 .map(|diagnostic| diagnostic.msg.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'C?'.",
-                "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
-                "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Holder?'.",
-                "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '(() -> Int)?'.",
-                "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Any?'.",
+                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'C?'.",
+                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Holder?'.",
+                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '(() -> Int)?'.",
+                "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Any?'.",
             ]
         );
         for diagnostic in &diagnostics.diags {
@@ -22175,7 +22077,7 @@ fun use() {
         assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
         assert_eq!(
             diagnostics.diags[0].msg,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
         );
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
@@ -22316,7 +22218,7 @@ fun use() {
         );
         err_contains(
             "class Point(val x: Int)\nfun f(): Point = Point()",
-            "no value passed for parameter 'x'.",
+            "No value passed for parameter 'x'.",
         );
         err_contains(
             "fun f(p: TextOnly): Int = 0",
@@ -23556,6 +23458,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         inferred_method_rets: HashMap::default(),
         operator_of_overloads: Vec::new(),
         collection_literal_ambiguities: std::cell::RefCell::default(),
+        unshaped_lambdas: Default::default(),
         inferred_source_member_rets: HashMap::default(),
         inferred_stable_declaration_rets: HashMap::default(),
         inferred_declaration_publications: Default::default(),
@@ -24560,6 +24463,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.narrow_script_template_receivers();
     c.publish_member_declaring_receivers();
     c.report_operator_of_overloads();
+    c.report_unshaped_lambda_parameters();
     let (enhanced_values, contract_descriptions) =
         (c.enhanced_value_heads(), c.contract_description_calls());
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
@@ -24596,6 +24500,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         inferred_method_rets,
         operator_of_overloads: _,
         collection_literal_ambiguities: _,
+        unshaped_lambdas: _,
         inferred_source_member_rets,
         inferred_stable_declaration_rets,
         inferred_declaration_publications,
@@ -25447,7 +25352,7 @@ struct Checker<'a> {
     stable_federated_symbol_cache: SymbolQueryCache,
     /// Whether the declaration being typed may not read this name AT ALL. An eager initializer runs
     /// in declaration order, so a module property declared later in the same file has no value yet;
-    /// kotlinc rejects `val eager = later` with "variable 'later' must be initialized". The symbol
+    /// kotlinc rejects `val eager = later` with "Variable 'later' must be initialized". The symbol
     /// table has no notion of position, so the engine records the rejected read at its source span.
     demand_rejects: Option<DemandReject<'a>>,
     expr_types: Vec<Ty>,
@@ -25613,6 +25518,7 @@ struct Checker<'a> {
     /// Collection literals passed for a type variable, with the literal-constructing bounds of
     /// that variable, published by the selection that won their call.
     collection_literal_ambiguities: std::cell::RefCell<HashMap<ExprId, Vec<Ty>>>,
+    unshaped_lambdas: unshaped_lambdas::UnshapedLambdas,
     inferred_source_member_rets: HashMap<crate::libraries::SourceMember, Ty>,
     inferred_stable_declaration_rets: HashMap<crate::fir::DeclarationId, Ty>,
     inferred_declaration_publications: declaration_publication::InferredDeclarationPublications,
@@ -26899,7 +26805,7 @@ impl<'a> Checker<'a> {
             receiver,
             unbound,
             expected,
-            self.file.language.reference.quirks(),
+            self.file.language.reference,
             self,
         ) {
             ExtensionReferenceChoice::Selected(selected) => {
@@ -27060,7 +26966,7 @@ impl<'a> Checker<'a> {
             ExtensionRefSelection::Ambiguous(candidates) => {
                 let message = Self::ambiguous_candidates_message(name, &candidates);
                 self.diags
-                    .error(self.member_name_span(expression, name), message);
+                    .report_error(self.member_name_span(expression, name), message);
                 Some(Ty::Error)
             }
             ExtensionRefSelection::Inaccessible => {
@@ -27185,16 +27091,21 @@ impl<'a> Checker<'a> {
         self.member_candidates_message(INAPPLICABLE_OVERLOAD_PREFIX, name, candidates)
     }
 
+    /// kotlinc's ambiguity over member `candidates`, each rendered once, in candidate order.
     fn ambiguous_member_candidates_message(
         &self,
         name: &str,
         candidates: &[crate::libraries::FunctionInfo],
-    ) -> String {
-        self.member_candidates_message(
-            "overload resolution ambiguity between candidates:",
-            name,
-            candidates,
-        )
+    ) -> crate::diag::NamedMessage {
+        let mut displays = Vec::<String>::new();
+        for candidate in candidates {
+            let display = self.member_candidate_display(name, candidate);
+            if !displays.contains(&display) {
+                displays.push(display);
+            }
+        }
+        displays.truncate(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES);
+        crate::diagnostic_wording::overload_resolution_ambiguity(displays)
     }
 
     fn member_candidates_message(
@@ -27601,7 +27512,7 @@ impl<'a> Checker<'a> {
             if callable_reference_selection::select_adapted_instance_candidate(
                 callable_reference_selection::ReferenceSource {
                     source: &source,
-                    quirks: self.file.language.reference.quirks(),
+                    profile: self.file.language.reference,
                 },
                 &candidates,
                 self.file.language.callable_references_to_contextual,
@@ -28016,16 +27927,12 @@ impl<'a> Checker<'a> {
             if maximal.is_empty() {
                 return None;
             }
-            let mut message = "overload resolution ambiguity between candidates:".to_string();
-            for index in maximal {
-                message.push('\n');
-                message.push_str(&Self::callable_candidate_display(
-                    name,
-                    &candidates[index].0,
-                ));
-            }
+            let message = Self::ambiguous_candidates_message(
+                name,
+                maximal.into_iter().map(|index| &candidates[index].0),
+            );
             self.diags
-                .error(self.member_name_span(expression, name), message);
+                .report_error(self.member_name_span(expression, name), message);
             return Some(Ty::Error);
         };
         let (
@@ -28110,8 +28017,9 @@ impl<'a> Checker<'a> {
         let mut failures = Vec::new();
         for candidate in overloads.iter().filter(|candidate| {
             self.source_callable_visible(candidate)
-                && (type_args.is_empty()
-                    || candidate.semantic_signature().formals.len() == type_args.len())
+                && candidate
+                    .semantic_signature()
+                    .admits_explicit_type_arguments(type_args.len())
         }) {
             let signature = candidate.semantic_signature();
             let Some(shape) = self.contextual_call_shape(
@@ -28363,7 +28271,7 @@ impl<'a> Checker<'a> {
             callable_reference_selection::select_adapted_instance_candidate(
                 callable_reference_selection::ReferenceSource {
                     source: &source,
-                    quirks: self.file.language.reference.quirks(),
+                    profile: self.file.language.reference,
                 },
                 overloads,
                 self.file.language.callable_references_to_contextual,
@@ -29133,14 +29041,7 @@ impl<'a> Checker<'a> {
     }
 
     fn report_nullable_receiver_call(&mut self, call: ExprId, receiver: Ty) {
-        let receiver = self.diagnostic_type_name(receiver, &[receiver]);
-        self.diags.error(
-            self.nullable_receiver_call_span(call),
-            format!(
-                "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '{}'.",
-                receiver
-            ),
-        );
+        self.report_nullable_receiver(self.nullable_receiver_call_span(call), receiver);
     }
 
     /// The declined smart cast a receiver use needed, if any: `probe` is the report site's own
@@ -29232,7 +29133,7 @@ impl<'a> Checker<'a> {
         // in the order mapping found them.
         let reported_from = self.diags.diags.len();
         for error in failure.errors {
-            let message = error.to_string();
+            let finding = error.finding();
             let compiler_span = match &error {
                 CallArgMappingError::NoParameterNamed { argument, .. }
                 | CallArgMappingError::AlreadyPassed { argument } => self
@@ -29250,10 +29151,10 @@ impl<'a> Checker<'a> {
                 self.diags.error_with_editor_span(
                     compiler_span,
                     self.call_callee_name_span(call),
-                    message,
+                    finding,
                 );
             } else {
-                self.diags.error(compiler_span, message);
+                self.diags.report_finding(compiler_span, finding);
             }
         }
         self.diags.sort_source_order_from(reported_from);
@@ -29833,28 +29734,21 @@ impl<'a> Checker<'a> {
         explicit_type_argument_count: usize,
     ) -> Option<String> {
         let signature = selected.generic_sig.as_ref()?;
-        let context_count = selected.context_count.min(selected.callable.params.len());
-        let value_signature = selected.call_sig.suffix(context_count);
-        let argument_parameters = call_argument_parameter_indices(
-            args.len(),
-            signature.params.len().saturating_sub(context_count),
+        unshaped_lambdas::argument_signature_parameters(
+            selected,
+            args,
             argument_names,
             trailing_lambda,
-            &value_signature,
-        )?;
-        argument_parameters
-            .into_iter()
-            .zip(args.iter().copied())
-            .find_map(|(parameter, argument)| {
-                if !Self::null_only_type(self.expr_types[argument.0 as usize]) {
-                    return None;
-                }
-                Self::dnn_inference_formal_for_parameter(
-                    signature,
-                    context_count + parameter,
-                    |formal_index| formal_index < explicit_type_argument_count,
-                )
+        )?
+        .into_iter()
+        .find_map(|(parameter, argument)| {
+            if !Self::null_only_type(self.expr_types[argument.0 as usize]) {
+                return None;
+            }
+            Self::dnn_inference_formal_for_parameter(signature, parameter, |formal_index| {
+                formal_index < explicit_type_argument_count
             })
+        })
     }
 
     fn dnn_inference_formal_for_parameter(
@@ -29900,9 +29794,9 @@ impl<'a> Checker<'a> {
         ) else {
             return false;
         };
-        self.diags.error(
+        self.diags.report_error(
             self.call_callee_name_span(call),
-            format!("cannot infer type for type parameter '{formal}'. Specify it explicitly."),
+            crate::diagnostic_wording::cannot_infer_parameter_type(&formal),
         );
         true
     }
@@ -29999,11 +29893,9 @@ impl<'a> Checker<'a> {
                 })
             });
             if required_dnn {
-                self.diags.error(
+                self.diags.report_error(
                     self.span(call),
-                    format!(
-                        "cannot infer type for type parameter '{name}'. Specify it explicitly."
-                    ),
+                    crate::diagnostic_wording::cannot_infer_parameter_type(name),
                 );
                 bindings.insert(crate::types::TyParamName::new(formal), Ty::Error);
             }
@@ -31308,33 +31200,6 @@ impl<'a> Checker<'a> {
         self.record_whole_array_delegation_arguments(arguments, &selected);
         self.resolved_ctor_delegations
             .insert((class, secondary), selected);
-    }
-
-    fn validate_ctor_delegation_graph(&mut self, class: DeclId, declaration: &ClassDecl) {
-        let edges = declaration
-            .secondary_ctors
-            .iter()
-            .enumerate()
-            .map(|(index, _)| {
-                self.resolved_ctor_delegations
-                    .get(&(class, index))
-                    .and_then(|resolved| match &resolved.target {
-                        ResolvedCtorDelegationTarget::ThisSecondary { index, .. } => Some(*index),
-                        _ => None,
-                    })
-            })
-            .collect::<Vec<_>>();
-        for cycle in constructor_delegation_cycles(&edges) {
-            if let Some(&index) = cycle.first() {
-                self.diags.error(
-                    declaration.secondary_ctors[index].span,
-                    "constructor delegation cycle".to_string(),
-                );
-            }
-            for index in cycle {
-                self.resolved_ctor_delegations.remove(&(class, index));
-            }
-        }
     }
 
     /// A MODULE class declared in THIS file's package, by source name (`Wrapper`, or the dotted
@@ -36950,7 +36815,7 @@ impl<'a> Checker<'a> {
                 self.diags.error_with_editor_span(
                     span,
                     editor_span,
-                    format!("no value passed for parameter '{parameter}'."),
+                    crate::diagnostic_wording::no_value_for_parameter(parameter),
                 );
                 return;
             }
@@ -38251,11 +38116,9 @@ impl<'a> Checker<'a> {
                     .get(type_parameter)
                     .map(|name| crate::types::type_parameter_source_name(name))
                     .unwrap_or("T");
-                self.diags.error(
+                self.diags.report_error(
                     self.span(call),
-                    format!(
-                        "cannot infer type for type parameter '{name}'. Specify it explicitly."
-                    ),
+                    crate::diagnostic_wording::cannot_infer_parameter_type(name),
                 );
                 *binding = Ty::Error;
             }
@@ -40369,7 +40232,7 @@ impl<'a> Checker<'a> {
                 if t == Ty::Null {
                     return self.set(e, Ty::Nothing);
                 }
-                let narrowed = t.not_null_operator_result(self.file.language.reference.quirks());
+                let narrowed = t.not_null_operator_result(self.file.language.reference);
                 // A successful assertion proves the same stable access path non-null for the rest
                 // of this lexical flow (`x!!.let { use(x) }`, and later statements). Reassignments
                 // invalidate the fact through the ordinary scope machinery; temporaries and
@@ -40934,6 +40797,7 @@ impl<'a> Checker<'a> {
                 .get(&e.0)
                 .cloned()
                 .unwrap_or_default();
+            let uninferrable = self.note_standalone_lambda(e);
             let bret = {
                 let lambda_scope = scope.child(ScopeKind::Function { receiver: None });
                 let scope = &lambda_scope;
@@ -40942,7 +40806,7 @@ impl<'a> Checker<'a> {
                         .get(i)
                         .and_then(|t| t.as_ref())
                         .map(|r| self.type_ref_ty(scope, r))
-                        .unwrap_or_else(|| Ty::obj("kotlin/Any"));
+                        .unwrap_or_else(|| unshaped_lambdas::untyped_ty(&uninferrable, i));
                     self.declare(scope, name, pty, false);
                     self.record_lexical_declaration(
                         scope,
@@ -40974,7 +40838,7 @@ impl<'a> Checker<'a> {
                         .get(i)
                         .and_then(|t| t.as_ref())
                         .map(|r| self.type_ref_ty(scope, r))
-                        .unwrap_or_else(|| Ty::obj("kotlin/Any"))
+                        .unwrap_or_else(|| unshaped_lambdas::untyped_ty(&uninferrable, i))
                 })
                 .collect();
             let ret = self.lambda_ret_ty(scope, e, bret, unit_from_exits);
@@ -41457,7 +41321,7 @@ impl<'a> Checker<'a> {
                     let message = ambiguous_classifier_message(candidates, |candidate| {
                         resolver.classifier(candidate)
                     });
-                    self.diags.error(r.span, message);
+                    self.diags.report_error(r.span, message);
                 }
             }
             return true;
@@ -41520,6 +41384,9 @@ impl<'a> Checker<'a> {
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
+            let erased = self.runtime_cast_erasure(scope, tt, nullable);
+            self.expr_lowers
+                .insert(e, ExprLowering::RuntimeCast { erased });
             if nullable {
                 Ty::nullable(tt)
             } else {
@@ -41712,10 +41579,7 @@ impl<'a> Checker<'a> {
                 {
                     Some((storage_ty, is_var)) => {
                         if !is_var {
-                            self.report_val_reassignment(
-                                self.span(target),
-                                "'val' cannot be reassigned.",
-                            );
+                            self.report_val_reassignment(self.span(target));
                         }
                         let selected = self.select_inc_dec(
                             scope,
@@ -44824,7 +44688,7 @@ impl<'a> Checker<'a> {
             )
         };
         if let Some(ty) = self.associated_callable_ref(expression, name, associated, expected) {
-            return UnboundRefSelection::Selected(ty);
+            return UnboundRefSelection::Selected(self.checked_static_reference_lhs(receiver, ty));
         }
         if self.reject_inaccessible_associated_reference(expression, internal, name) {
             return UnboundRefSelection::Selected(Ty::Error);
@@ -44878,7 +44742,7 @@ impl<'a> Checker<'a> {
                         callable_reference_selection::select_adapted_instance_candidate(
                             callable_reference_selection::ReferenceSource {
                                 source: &source,
-                                quirks: self.file.language.reference.quirks(),
+                                profile: self.file.language.reference,
                             },
                             &candidates,
                             self.file.language.callable_references_to_contextual,
@@ -45186,7 +45050,7 @@ impl<'a> Checker<'a> {
                     callable_reference_selection::select_adapted_instance_candidate(
                         callable_reference_selection::ReferenceSource {
                             source: &source,
-                            quirks: self.file.language.reference.quirks(),
+                            profile: self.file.language.reference,
                         },
                         &receiver_candidates.overloads,
                         self.file.language.callable_references_to_contextual,
@@ -46360,7 +46224,8 @@ impl<'a> Checker<'a> {
                 }
                 CallableCandidateSelection::Ambiguous(candidates, _) => {
                     let message = Self::ambiguous_candidates_message(name, &candidates);
-                    self.diags.error(self.call_callee_name_span(e), message);
+                    self.diags
+                        .report_error(self.call_callee_name_span(e), message);
                     // No candidate shapes the lambdas of an ambiguous call.
                     self.report_unshaped_lambda_diagnostics(scope, args, Some(name));
                     return Some(Ty::Error);
@@ -48068,6 +47933,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            let uninferrable = self.note_shaped_lambda(e, bind_types.len());
             if let Some(receiver) = extension_receiver {
                 self.mark_receiver_lambda(e, receiver);
             }
@@ -48136,7 +48002,7 @@ impl<'a> Checker<'a> {
                 let lambda_scope = scope
                     .function_child(current_receiver, current_receiver_name, &outer_receivers)
                     .with_lambda_expression(lambda_expression)
-                    .with_lambda_label(receiver_label.map(str::to_string))
+                    .with_receiver_lambda(receiver_label.map(str::to_string), mode.suspend)
                     .with_current_receiver_context(current_context);
                 let scope = &lambda_scope;
                 // Only an extension receiver's properties are lexical dispatch bindings. A
@@ -48164,7 +48030,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 for (i, name) in bind_names.iter().enumerate() {
-                    let pty = bind_types.get(i).copied().unwrap_or(Ty::obj("kotlin/Any"));
+                    let pty = unshaped_lambdas::shaped_parameter_ty(&bind_types, &uninferrable, i);
                     if i < named_context_count {
                         self.declare_context_parameter(scope, name, pty);
                     } else {
@@ -48214,12 +48080,11 @@ impl<'a> Checker<'a> {
                     pts.extend_from_slice(value_types);
                 }
             } else {
-                pts.extend((named_context_count..params.len()).map(|i| {
-                    bind_types
-                        .get(i)
-                        .copied()
-                        .unwrap_or_else(|| Ty::obj("kotlin/Any"))
-                }));
+                pts.extend(
+                    (named_context_count..params.len()).map(|i| {
+                        unshaped_lambdas::shaped_parameter_ty(&bind_types, &uninferrable, i)
+                    }),
+                );
             }
             let ret = self.lambda_result_type(
                 scope,

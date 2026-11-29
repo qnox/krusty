@@ -61,7 +61,6 @@ ieee754/smartCastsForDouble.kt
 ieee754/smartCastsForFloat.kt
 inaccessibleTypeInArray.kt
 inline/noFakeVariableForInlineOnlyFun.kt
-inline/reifiedSafeAsWithMutable.kt
 inline/syntheticPropertyReference.kt
 inlineClasses/boxingForNonLocalAndLabeledReturnsOfInlineClasses.kt
 inlineClasses/equalsIsCalledByInlineClass.kt
@@ -102,7 +101,6 @@ properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
 ranges/inMixedUnsignedRange.kt
 ranges/inMixedUnsignedRange_2.kt
-reifiedSafeAsCheck.kt
 statements/ifSingleBranch.kt
 storeStackBeforeInline/arrayConstructor.kt
 storeStackBeforeInline/withLambda.kt

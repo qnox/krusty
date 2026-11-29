@@ -25,11 +25,11 @@ mod language_features;
 mod source_roots;
 mod warning_policy;
 
+pub use arguments::CLASSPATH_SEPARATOR;
 use arguments::{
-    apply, finish_jvm_target, finish_language_settings, finish_warning_policy, take_defect_fixes,
+    apply, finish_jvm_target, finish_language_settings, finish_warning_policy, take_quirk_fixes,
     take_reference_version, unsupported, ParsedSettings,
 };
-pub use arguments::{CLASSPATH_SEPARATOR, FIX_KOTLINC_DEFECTS};
 pub use source_roots::diagnostic_path;
 use source_roots::{duplicate_source_root, SourceRoots};
 pub use warning_policy::{WarningDisposition, WarningLevel, WarningPolicy};
@@ -175,9 +175,8 @@ pub struct Options {
     /// (diagnostic wording, class-file details) this compilation reproduces. `None` leaves the
     /// choice to `KRUSTY_LANGUAGE_VERSION`, then the newest supported release.
     pub kotlin_reference_version: Option<KotlinVersion>,
-    /// `-Xfix-kotlinc-defects`: fix the reference release's defects instead of reproducing them,
-    /// so the compilation no longer matches kotlinc where one applies.
-    pub kotlinc_defects: krusty::kotlin_version::KotlincDefects,
+    /// Quirks selected by `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior`.
+    pub quirk_fixes: krusty::kotlin_version::QuirkFixes,
     /// `-Xmetadata-version <major.minor>`: the artifact stamp written as every `@kotlin.Metadata`
     /// `mv` and as the `.kotlin_module` header version (`[X, Y, 0]`). This does not select language
     /// semantics. `None` keeps the default stamp, the implemented language version.
@@ -250,7 +249,7 @@ impl Default for Options {
             jvm_enable_preview: false,
             jdk_release: None,
             kotlin_reference_version: None,
-            kotlinc_defects: krusty::kotlin_version::KotlincDefects::Reproduce,
+            quirk_fixes: krusty::kotlin_version::QuirkFixes::NONE,
             metadata_version: None,
             jvm_default: JvmDefaultMode::default(),
             java_parameters: false,
@@ -274,7 +273,7 @@ impl Default for Options {
 
 /// The newest `-jvm-target` the reference release accepts.
 fn newest_jvm_target(release: KotlinVersion) -> u16 {
-    if krusty::kotlin_version::Quirks::of_release(release)
+    if krusty::kotlin_version::ReferenceProfile::of_release(release)
         .has(krusty::kotlin_version::Quirk::JvmTargetsEndAt26)
     {
         26
@@ -354,16 +353,22 @@ pub enum LanguageArgument {
     WithValue,
 }
 
+/// The reference release a krusty command reproduces when its arguments name none: the one
+/// [`krusty::kotlin_version::REFERENCE_VERSION_VARIABLE`] selects, or the newest supported one. Every
+/// command-line driver (the compiler, `kotlinc-native`, `cinterop`, the language server) chooses
+/// its release through this once, and an invalid environment is an error, never another release.
+pub fn configured_reference() -> Result<KotlinVersion, String> {
+    krusty::kotlin_version::configured_target()
+}
+
 /// Whether `argument` selects language settings in the reference release's argument table: the
 /// language or API version, `-progressive`, `-XXLanguage`, or an `@Enables`/`@Disables`
 /// argument. A caller that mixes its own options with kotlinc's uses this to hand exactly these to
 /// [`language_settings`].
-pub fn language_argument(argument: &str) -> Option<LanguageArgument> {
+pub fn language_argument(reference: KotlinVersion, argument: &str) -> Option<LanguageArgument> {
     if argument.starts_with("-XXLanguage:") {
         return Some(LanguageArgument::Alone);
     }
-    let reference =
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest());
     let catalog = Catalog::for_version(reference)
         .expect("every supported reference release has an argument table");
     let key = argument.split_once('=').map_or(argument, |(key, _)| key);
@@ -381,9 +386,7 @@ pub fn language_argument(argument: &str) -> Option<LanguageArgument> {
 /// How `argument`, any argument of the reference release's table, occupies a command line: as
 /// kotlinc's tokenizer reads it, an argument with a value that is not joined by `=` takes the
 /// next one, and a boolean stands alone. `None` for an argument the table does not list.
-pub fn argument_occupancy(argument: &str) -> Option<LanguageArgument> {
-    let reference =
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest());
+pub fn argument_occupancy(reference: KotlinVersion, argument: &str) -> Option<LanguageArgument> {
     let catalog = Catalog::for_version(reference)
         .expect("every supported reference release has an argument table");
     let key = argument.split_once('=').map_or(argument, |(key, _)| key);
@@ -410,10 +413,12 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     let mut argfile_problems = Vec::new();
     let expanded = kotlinc_arguments::argfile::expand(argv, &mut argfile_problems);
     let arguments = take_reference_version(expanded, &mut opts);
-    let arguments = take_defect_fixes(arguments, &mut opts);
-    let reference_version = opts.kotlin_reference_version.unwrap_or_else(|| {
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest())
-    });
+    let arguments = take_quirk_fixes(arguments, &mut opts);
+    // An invalid environment is reported once, as a configuration error, by the driver that
+    // chooses the compilation's release (`main`); the arguments are still read in a release's table.
+    let reference_version = opts
+        .kotlin_reference_version
+        .unwrap_or_else(|| configured_reference().unwrap_or_else(|_| KotlinVersion::newest()));
     let catalog = Catalog::for_version(reference_version)
         .expect("every supported reference release has an argument table");
     let tokenized = kotlinc_arguments::tokenize(catalog, arguments, argfile_problems);
@@ -715,7 +720,7 @@ impl Options {
         {
             self.inline_scopes_numbers = settings.features.has(INLINE_SCOPES_NUMBERS_FEATURE);
         }
-        settings.features = settings.features.with_defects(self.kotlinc_defects);
+        settings.features = settings.features.with_fixes(self.quirk_fixes);
         self.language_settings = settings;
     }
 }
@@ -858,15 +863,21 @@ Common options (kotlinc-compatible):
                         pass an option to a plugin
   -Xkotlin-reference-version=<v>
                         reproduce this supported kotlinc release (default: the newest)
-  -Xfix-kotlinc-defects fix the reference release's defects (programs it rejects or compiles
-                        wrongly) instead of reproducing them; output then differs from kotlinc
+  -Xfix-kotlinc-defects[=<quirk>,...]
+                        fix the reference release's defects (programs it rejects or compiles
+                        wrongly), or only the ones named, instead of reproducing them; output then
+                        differs from kotlinc
+  -Xjvm-platform-behavior[=<quirk>,...]
+                        behave as kotlinc on the JVM where this platform's kotlinc differs from it
+                        (an initialization order, a library function's answer), or only in the
+                        quirks named; output then differs from this platform's kotlinc
   -help                 print this help and exit
 
 Sources may be .kt, .kts or .java files, or directories (scanned recursively).
 Arguments are parsed by kotlinc's rules for the selected release. A kotlinc argument krusty does not
 implement is an error, as are invalid values; an unknown option is kotlinc's own error or warning.
 krusty never compiles a command line into anything other than what kotlinc would produce, except
-where -Xfix-kotlinc-defects asks it to.";
+where -Xfix-kotlinc-defects or -Xjvm-platform-behavior asks it to.";
 
 #[cfg(test)]
 mod tests {
@@ -877,6 +888,41 @@ mod tests {
 
     fn parse_args(args: &[&str]) -> Options {
         parse(args.iter().map(|s| s.to_string()))
+    }
+
+    /// A caller's options are read in the argument table of the release its driver chose, for
+    /// every supported release: language arguments are recognized with their occupancy, and an
+    /// argument of the compilation alone is not a language argument.
+    #[test]
+    fn language_arguments_are_read_in_the_chosen_release_table() {
+        for release in KotlinVersion::supported() {
+            assert_eq!(
+                language_argument(release, "-language-version"),
+                Some(LanguageArgument::WithValue),
+                "{release}"
+            );
+            assert_eq!(
+                language_argument(release, "-language-version=2.4"),
+                Some(LanguageArgument::Alone),
+                "{release}"
+            );
+            assert_eq!(
+                language_argument(release, "-XXLanguage:+ContextParameters"),
+                Some(LanguageArgument::Alone),
+                "{release}"
+            );
+            assert_eq!(language_argument(release, "-d"), None, "{release}");
+            assert_eq!(
+                argument_occupancy(release, "-d"),
+                Some(LanguageArgument::WithValue),
+                "{release}"
+            );
+            assert_eq!(
+                argument_occupancy(release, "-no-such-argument"),
+                None,
+                "{release}"
+            );
+        }
     }
 
     /// `-progressive` turns on every progressive feature krusty models. A feature it would turn
@@ -955,23 +1001,37 @@ mod tests {
         }
     }
 
-    /// `-Xfix-kotlinc-defects` is krusty's own switch: it is read before kotlinc's table, so it is
-    /// neither an unknown argument nor a source, and the default reproduces kotlinc's defects.
+    /// `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior` are krusty's own switches: they are
+    /// read before kotlinc's table, so they are neither unknown arguments nor sources, and the
+    /// default reproduces every quirk.
     #[test]
-    fn the_defect_fixes_flag_is_krustys_own_switch() {
-        use krusty::kotlin_version::KotlincDefects;
+    fn the_quirk_fix_flags_are_krustys_own_switches() {
+        use krusty::kotlin_version::{Quirk, QuirkFixes, QuirkKind};
+        let defects = QuirkFixes::all(QuirkKind::Defect);
+        let platform = QuirkFixes::all(QuirkKind::PlatformBehavior);
         let parsed = parse_args(&["-Xfix-kotlinc-defects", "x.kt"]);
-        assert_eq!(parsed.kotlinc_defects, KotlincDefects::Fix);
+        assert_eq!(parsed.quirk_fixes, defects);
         assert_eq!(parsed.sources, vec!["x.kt".to_string()]);
         assert_eq!(parsed.errors, Vec::<String>::new());
         assert_eq!(parsed.unknown_extra_flags, Vec::<String>::new());
         assert_eq!(parsed.ignored, Vec::<String>::new());
-        assert_eq!(
-            parse_args(&["x.kt"]).kotlinc_defects,
-            KotlincDefects::Reproduce
-        );
+        let both = parse_args(&["-Xjvm-platform-behavior", "-Xfix-kotlinc-defects", "x.kt"]);
+        assert_eq!(both.quirk_fixes, defects.union(platform));
+        let named = parse_args(&[
+            "-Xjvm-platform-behavior=ArrayListAddAllGrowsBeforeReadingItsArgument",
+            "x.kt",
+        ]);
+        assert!(named
+            .quirk_fixes
+            .fixes(Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument));
+        let unknown = parse_args(&["-Xfix-kotlinc-defects=Nothing", "x.kt"]);
+        let refusal = QuirkFixes::from_argument("-Xfix-kotlinc-defects=Nothing")
+            .expect("a fix argument")
+            .expect_err("no quirk is named Nothing");
+        assert_eq!(unknown.errors, [refusal]);
+        assert_eq!(parse_args(&["x.kt"]).quirk_fixes, QuirkFixes::NONE);
         let after_separator = parse_args(&["--", "-Xfix-kotlinc-defects"]);
-        assert_eq!(after_separator.kotlinc_defects, KotlincDefects::Reproduce);
+        assert_eq!(after_separator.quirk_fixes, QuirkFixes::NONE);
     }
 
     #[test]

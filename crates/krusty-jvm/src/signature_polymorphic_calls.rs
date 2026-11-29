@@ -24,6 +24,7 @@ pub(super) fn cast_targets(ir: &IrFile) -> krusty::fx_hash::HashMap<ExprId, (Exp
             op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
             arg,
             type_operand,
+            ..
         } = expression
         {
             if matches!(ir.expr(*arg), IrExpr::Call { .. }) {
@@ -106,6 +107,7 @@ fn unpacked(ir: &IrFile, mut operand: ExprId) -> ExprId {
         op: IrTypeOp::ImplicitCoercion,
         arg,
         type_operand,
+        ..
     } = ir.expr(operand)
     {
         if krusty::jvm::names::type_descriptor(*type_operand)

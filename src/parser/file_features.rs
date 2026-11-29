@@ -48,7 +48,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         .map(|_| features.has("ForbidSamConstructorCallsWithMissingDependencySupertype"));
     file.language.lambda_implementation_uses_inferred_result =
         features.language_version() < crate::language_version::LanguageVersion::V2_4;
-    file.language.full_value_classes = features.has("FullValueClasses");
+    file.language.unsupported_full_value_classes =
+        crate::diag::unsupported_feature(features, "FullValueClasses");
     file.language.explicit_inline_value_classes = features.has("ExplicitInlineValueClassesSyntax");
     file.language.smart_cast_value_class_components =
         features.has("AllowSmartCastsOnValueClassUnderlyingProperties");
