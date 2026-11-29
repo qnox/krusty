@@ -8,6 +8,7 @@
 //! interface it implements gave them. What a slot physically is stays the target's, which is why
 //! the slot lookup is the caller's.
 
+use crate::fir::ResolvedPropertyOverrideTarget;
 use crate::ir::{ClassId, FunId, IrFile};
 
 use super::{local_property_target, SlotKey};
@@ -40,16 +41,9 @@ pub fn member_property_access<D>(
     role: AccessorRole,
     slot: impl FnOnce(&SlotKey) -> Option<D>,
 ) -> Option<MemberPropertyAccess<D>> {
-    let declaration = &ir.classes[class as usize];
-    let property = declaration.properties.get(index)?;
+    let property = ir.classes[class as usize].properties.get(index)?;
     let dispatched = local_property_target(ir, class, index)
-        .filter(|_| !declaration.is_value)
-        .and_then(|target| {
-            slot(&match role {
-                AccessorRole::Getter => SlotKey::Getter(target),
-                AccessorRole::Setter => SlotKey::Setter(target),
-            })
-        });
+        .and_then(|target| dispatched_accessor(ir, class, target, role, slot));
     if let Some(dispatch) = dispatched {
         return Some(MemberPropertyAccess::Dispatch(dispatch));
     }
@@ -61,6 +55,27 @@ pub fn member_property_access<D>(
         return Some(MemberPropertyAccess::Accessor(accessor));
     }
     property.backing_field.map(MemberPropertyAccess::Field)
+}
+
+/// The slot an access of `role` to property `target`, on a receiver of `class`, dispatches
+/// through, or `None` when it calls the accessor directly. A value class's properties are final, so
+/// they never dispatch. This is the one place that decides it, for a class's own properties
+/// ([`member_property_access`]) and for its member extension and context-parameter properties
+/// alike.
+pub fn dispatched_accessor<D>(
+    ir: &IrFile,
+    class: ClassId,
+    target: ResolvedPropertyOverrideTarget,
+    role: AccessorRole,
+    slot: impl FnOnce(&SlotKey) -> Option<D>,
+) -> Option<D> {
+    if ir.classes[class as usize].is_value {
+        return None;
+    }
+    slot(&match role {
+        AccessorRole::Getter => SlotKey::Getter(target),
+        AccessorRole::Setter => SlotKey::Setter(target),
+    })
 }
 
 #[cfg(test)]

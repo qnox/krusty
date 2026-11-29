@@ -2699,8 +2699,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .map(|(value, _)| value))
     }
 
-    /// [`Self::property_read_of`], with the type the produced value is carried at: the property's
-    /// own type through a dispatch slot, the getter's result, or the backing field's type.
     /// How an access to property `index` of `class` is carried out, through this file's model.
     pub(super) fn member_access(
         &self,
@@ -2713,6 +2711,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         })
     }
 
+    /// [`Self::property_read_of`], with the type the produced value is carried at: the property's
+    /// own type through a dispatch slot, the getter's result, or the backing field's type.
     pub(super) fn property_read_typed(
         &mut self,
         class: ClassId,

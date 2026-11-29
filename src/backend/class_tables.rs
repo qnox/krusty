@@ -64,7 +64,9 @@ use crate::fir::ResolvedPropertyOverrideTarget;
 use crate::ir::{ClassId, FunId, IrFile};
 use crate::types::{Ty, TypeName};
 
-pub use member_access::{member_property_access, AccessorRole, MemberPropertyAccess};
+pub use member_access::{
+    dispatched_accessor, member_property_access, AccessorRole, MemberPropertyAccess,
+};
 pub use members::{function_key, local_property_target};
 
 /// The construct a table declined, phrased for a diagnostic.
