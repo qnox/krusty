@@ -447,11 +447,9 @@ pub(super) fn declarations(
         }
         // So does a construction of one, whose box the unit's entry for the constructor builds.
         if constructor
-            && selected.class_contract().is_some_and(|class| {
-                class.has_unit_box()
-                    || (state.capabilities.target_boxes_arrays_by_overrides
-                        && class.is_array_value_class())
-            })
+            && selected
+                .class_contract()
+                .is_some_and(|class| class.has_unit_box())
         {
             walk_value_class_overrides(platform, bodies, selected, &mut state)?;
         }
@@ -538,11 +536,10 @@ pub(super) fn declarations(
             }
             // A member of a value class materializes the class, whose boxed instances dispatch to
             // its overrides.
-            if selected.class_contract().is_some_and(|class| {
-                class.has_unit_box()
-                    || (state.capabilities.target_boxes_arrays_by_overrides
-                        && class.is_array_value_class())
-            }) && selected.kind() == ExternalCallableKind::Member
+            if selected
+                .class_contract()
+                .is_some_and(|class| class.has_unit_box())
+                && selected.kind() == ExternalCallableKind::Member
             {
                 walk_value_class_overrides(platform, bodies, selected, &mut state)?;
             }

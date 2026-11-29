@@ -408,7 +408,6 @@ inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
 initializers/files/globalNotInitedAfterAccessingClassInternals.kt
 initializers/object.kt
-initializers/static_arrays.kt
 initializers/throw2.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
