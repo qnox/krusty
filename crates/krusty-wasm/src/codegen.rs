@@ -71,6 +71,9 @@ pub struct WasmModule {
     declined: bool,
     /// The function the program starts in, and the file that declares it, once one has.
     entry: Option<(u32, String)>,
+    /// The function that initializes the file declaring the entry, which the program touches
+    /// first, when that file initializes lazily.
+    entry_file_initialization: Option<u32>,
     /// The interface member numbers of the source module being lowered, by its name.
     slot_plan: Option<(
         String,
@@ -79,10 +82,10 @@ pub struct WasmModule {
     /// What the files lowered so far contribute to whether a call through `kotlin.Any`'s slots
     /// reaches another file's slot with no body.
     reach: any_member_reach::ModuleReach,
-    /// Each file's top-level property initializer, in file order. They all run before the entry,
-    /// as the native target runs them at program start: a program's first touch of a file is
-    /// through its entry or a call that follows it, so starting with every initializer is the same
-    /// order the JVM's lazy facade initialization observes for a program declared in one file.
+    /// The top-level property initializer of each file that initializes eagerly, in file order:
+    /// they all run before the entry. A source file initializes lazily instead, on its first
+    /// top-level property access, as kotlinc does; a dependency's file has no such access path
+    /// from another dependency's.
     initializers: Vec<u32>,
 }
 
@@ -344,6 +347,23 @@ impl Backend for WasmBackend {
                 dependency_exports: &file.dependency_exports,
                 module_name: file.module_name,
                 plan,
+                initialization: match file.kind {
+                    krusty::backend::CheckedIrUnitKind::Source
+                        if !file.ir.checked_properties.values().any(|property| {
+                            property
+                                .annotations
+                                .contains(&krusty::types::wk::eager_initialization())
+                        }) =>
+                    {
+                        lower::FileInitialization::Lazy(file.source)
+                    }
+                    krusty::backend::CheckedIrUnitKind::Source => {
+                        lower::FileInitialization::EagerEntry(file.source)
+                    }
+                    krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                        lower::FileInitialization::Eager
+                    }
+                },
             },
             lower::ModuleState {
                 module: &mut started.module,
@@ -386,7 +406,10 @@ impl Backend for WasmBackend {
                         self.entry.kind.declaration()
                     ),
                 ),
-                None => state.entry = Some((entry, stem)),
+                None => {
+                    state.entry = Some((entry, stem));
+                    state.entry_file_initialization = lowered.file_initialization;
+                }
             }
         }
         Vec::new()
@@ -439,6 +462,9 @@ impl Backend for WasmBackend {
         let mut locals = Vec::new();
         for initializer in &state.initializers {
             code.call(*initializer);
+        }
+        if let Some(file) = state.entry_file_initialization {
+            code.call(file);
         }
         match self.entry.kind {
             Entry::Main => {

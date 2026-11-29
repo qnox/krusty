@@ -302,8 +302,6 @@ inference/pcla/issues/kt74819e.kt
 inference/pcla/nestedNonExhaustiveIf.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
-initializers/files/globalNotInitedAfterAccessingClassInternals.kt
-initializers/object.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt

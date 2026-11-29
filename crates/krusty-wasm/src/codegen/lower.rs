@@ -28,6 +28,7 @@ mod callable_reference_identity;
 mod char_array_text;
 mod class_literals;
 mod class_statics;
+pub(in crate::codegen) use class_statics::FileInitialization;
 mod dependency_exports;
 mod enums;
 mod exceptions;
@@ -115,6 +116,8 @@ pub(super) struct LoweredFile {
     /// The function running this file's top-level property initializers in declaration order,
     /// when it has any.
     pub(super) initializer: Option<u32>,
+    /// The function that initializes the file on its first touch, when it initializes lazily.
+    pub(super) file_initialization: Option<u32>,
     /// The file's calls through `kotlin.Any`'s slots that can reach other files' objects, and its
     /// own slots with no body.
     pub(super) reach: FileReach,
@@ -133,6 +136,8 @@ pub(super) struct FileInput<'a> {
     /// The source module the file belongs to, which numbers its interfaces' members.
     pub(super) module_name: &'a str,
     pub(super) plan: &'a ModuleSlotPlan,
+    /// When the file's top-level initializers run.
+    pub(super) initialization: FileInitialization,
 }
 
 /// The program a file is lowered into.
@@ -162,6 +167,7 @@ pub(super) fn lower_file(
         dependency_exports,
         module_name,
         plan,
+        initialization,
     } = file;
     let ModuleState {
         module,
@@ -173,7 +179,7 @@ pub(super) fn lower_file(
     } = state;
     let globals = property_registry.prepare_file(ir, module, carrier)?;
     let class_initializers =
-        class_statics::ClassInitializers::declare(ir, module, property_registry)?;
+        class_statics::ClassInitializers::declare(ir, initialization, module, property_registry)?;
     let member_property_definitions = property_registry.prepare_member_properties(ir, module)?;
     let accessor_property_definitions =
         property_registry.prepare_accessor_properties(ir, module)?;
@@ -451,6 +457,7 @@ pub(super) fn lower_file(
     Ok(LoweredFile {
         functions: indices,
         initializer,
+        file_initialization: class_initializers.file_initialization(),
         reach,
     })
 }
@@ -1378,7 +1385,8 @@ impl<'a> Body<'a> {
                     .calls
                     .module(*target)
                     .ok_or_else(|| "an unregistered source callable identity".to_string())?;
-                self.direct_call(function, params, &args)?;
+                let file = self.declaring_file_initialization(*target);
+                self.direct_call(function, params, &args, file)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -1404,7 +1412,8 @@ impl<'a> Body<'a> {
                     Ty::Int,
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
-                self.direct_call(function, &frame, &args)?;
+                let file = self.declaring_file_initialization(*provider);
+                self.direct_call(function, &frame, &args, file)?;
             }
             // Only the file that declares the class lays its object out, so its entry for the
             // constructor's defaults constructs it.
@@ -1438,7 +1447,7 @@ impl<'a> Body<'a> {
                     Ty::Int,
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
-                self.direct_call(function, &frame, &args)?;
+                self.direct_call(function, &frame, &args, None)?;
             }
             // Only a function whose whole body is the call realizes `js(…)`, by importing it.
             IrExpr::Call {
@@ -2238,17 +2247,23 @@ impl<'a> Body<'a> {
         Ok(())
     }
 
+    /// Call `function` with `args`. A call to a top-level function of another file initializes
+    /// that file once the operands are evaluated, as the call is what first touches the file.
     fn direct_call(
         &mut self,
         function: u32,
         params: &[Ty],
         args: &[u32],
+        file: Option<u32>,
     ) -> Result<(), Unsupported> {
         if params.len() != args.len() {
             return Err("a call whose arguments do not match its parameters".into());
         }
         for (&arg, &param) in args.iter().zip(params) {
             self.argument(arg, param)?;
+        }
+        if let Some(file) = file {
+            self.code.call(file);
         }
         self.code.call(function);
         Ok(())
@@ -2833,6 +2848,7 @@ mod tests {
                 dependency_exports: &DependencyExportSignatures::default(),
                 module_name: "main",
                 plan: &ModuleSlotPlan::empty(),
+                initialization: FileInitialization::Eager,
             },
             ModuleState {
                 module: &mut started.module,

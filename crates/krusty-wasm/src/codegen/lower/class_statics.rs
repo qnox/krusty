@@ -21,6 +21,19 @@ struct ClassInitializer {
     flag: u32,
 }
 
+/// When a file's top-level initializers run.
+#[derive(Clone, Copy)]
+pub(in crate::codegen) enum FileInitialization {
+    /// Before the program's entry, with every other eager file's, for a file nothing else of the
+    /// module reaches.
+    Eager,
+    /// Before the program's entry, for a file of the module that asks for it
+    /// (`@EagerInitialization`). The file still defines the entry other files call.
+    EagerEntry(krusty::fir::SourceFileId),
+    /// When a body first touches one of the file's top-level properties or functions.
+    Lazy(krusty::fir::SourceFileId),
+}
+
 /// The plan of a file's class statics, the initializer of each class it gives statics, and the
 /// entries this file defines for other files and calls in them.
 pub(super) struct ClassInitializers {
@@ -31,12 +44,26 @@ pub(super) struct ClassInitializers {
     defined: Vec<(ClassId, ClassEntry, u32)>,
     /// The entry of another file's class each step of this file's activations calls.
     external: HashMap<(TypeName, ClassEntry), u32>,
+    /// What initializes this file when it initializes lazily, on its first top-level property
+    /// access as in kotlinc, and what initializes each other file whose properties it uses.
+    files: Option<FileInitializations>,
+}
+
+/// The file initialization entries of one lazily initialized file.
+struct FileInitializations {
+    /// The function this file defines, which runs its initializers at most once.
+    own: u32,
+    /// Whether the entry runs them, rather than the program's start having run them already.
+    lazy: bool,
+    /// The function each other file defines, by the file, for the files this one's bodies reach.
+    others: HashMap<krusty::fir::SourceFileId, u32>,
 }
 
 impl ClassInitializers {
     /// Plan the file's class statics and reserve each class's initializer and entries.
     pub(super) fn declare(
         ir: &IrFile,
+        file: FileInitialization,
         module: &mut Module,
         properties: &mut PropertyRegistry,
     ) -> Result<Self, Unsupported> {
@@ -106,12 +133,46 @@ impl ClassInitializers {
             .filter(|reserved| !defined.contains(reserved))
             .collect();
         defined.extend(reserved);
+        let files = match file {
+            FileInitialization::Eager => None,
+            FileInitialization::Lazy(source) | FileInitialization::EagerEntry(source) => {
+                let lazy = matches!(file, FileInitialization::Lazy(_));
+                let own = properties.file_entry(source, || module.declare());
+                let mut others = HashMap::default();
+                let referenced = ir
+                    .referenced_module_properties
+                    .values()
+                    .map(|property| property.source.source)
+                    .chain(
+                        ir.referenced_module_callables
+                            .values()
+                            .filter(|callable| callable.owner.is_none())
+                            .map(|callable| callable.source.source),
+                    );
+                for other in referenced {
+                    if other != source {
+                        let entry = properties.file_entry(other, || module.declare());
+                        others.insert(other, entry);
+                    }
+                }
+                Some(FileInitializations { own, lazy, others })
+            }
+        };
         Ok(Self {
             plan,
             classes,
             defined,
             external,
+            files,
         })
+    }
+
+    /// The function that initializes this file, when the file initializes lazily.
+    pub(super) fn file_initialization(&self) -> Option<u32> {
+        self.files
+            .as_ref()
+            .filter(|files| files.lazy)
+            .map(|files| files.own)
     }
 
     pub(super) fn plan(&self) -> &ClassStaticPlan {
@@ -143,34 +204,71 @@ impl ClassInitializers {
                 .filter(|(index, _)| !self.plan.is_deferred(*index as u32))
                 .map(|(_, static_global)| static_global)
         };
-        Ok(
-            if file_statics().any(|(property, _)| property.init.is_some()) {
-                let index = module.declare();
-                let ty = module.func_type(Vec::new(), Vec::new());
-                let mut body = Body::new(
-                    context,
-                    module,
-                    runtime,
-                    &[],
-                    file_statics()
-                        .filter_map(|(property, _)| property.init)
-                        .flat_map(|init| ir.declared_value_slot_types(init))
-                        .collect(),
-                    Ty::Unit,
-                );
-                for (property, global) in file_statics() {
-                    if let Some(init) = property.init {
-                        body.value(init, property.ty)?;
-                        body.code.global_set(*global);
-                    }
+        let initializer = if file_statics().any(|(property, _)| property.init.is_some()) {
+            let index = module.declare();
+            let ty = module.func_type(Vec::new(), Vec::new());
+            let mut body = Body::new(
+                context,
+                module,
+                runtime,
+                &[],
+                file_statics()
+                    .filter_map(|(property, _)| property.init)
+                    .flat_map(|init| ir.declared_value_slot_types(init))
+                    .collect(),
+                Ty::Unit,
+            );
+            for (property, global) in file_statics() {
+                if let Some(init) = property.init {
+                    body.value(init, property.ty)?;
+                    body.code.global_set(*global);
                 }
-                let Body { code, locals, .. } = body;
-                module.define(index, Function { ty, locals, code });
-                Some(index)
-            } else {
-                None
+            }
+            let Body { code, locals, .. } = body;
+            module.define(index, Function { ty, locals, code });
+            Some(index)
+        } else {
+            None
+        };
+        // A lazily initialized file defines the function its first property access calls; every
+        // file that lazily initializes defines one, since another may have reserved it.
+        let Some(files) = &self.files else {
+            return Ok(initializer);
+        };
+        if !files.lazy {
+            // Another file may call the entry; the program's start has run the initializers.
+            let ty = module.func_type(Vec::new(), Vec::new());
+            module.define(
+                files.own,
+                Function {
+                    ty,
+                    locals: Vec::new(),
+                    code: Code::default(),
+                },
+            );
+            return Ok(initializer);
+        }
+        let ty = module.func_type(Vec::new(), Vec::new());
+        let flag = module.global(ValType::I32);
+        let mut code = Code::default();
+        code.global_get(flag);
+        code.if_(BlockType::Empty);
+        code.return_();
+        code.end();
+        code.i32_const(1);
+        code.global_set(flag);
+        if let Some(initializer) = initializer {
+            code.call(initializer);
+        }
+        module.define(
+            files.own,
+            Function {
+                ty,
+                locals: Vec::new(),
+                code,
             },
-        )
+        );
+        Ok(None)
     }
 
     /// Define every class initializer and entry [`Self::declare`] reserved.
@@ -334,16 +432,58 @@ impl Body<'_> {
                 }) {
                     self.code.call(function);
                 }
+                if let Some(file) =
+                    self.ir
+                        .referenced_module_properties
+                        .get(&target)
+                        .and_then(|property| {
+                            self.class_initializers
+                                .files
+                                .as_ref()?
+                                .others
+                                .get(&property.source.source)
+                        })
+                {
+                    self.code.call(*file);
+                }
                 Ok(())
             }
         }
+    }
+
+    /// The function that initializes the file declaring top-level function `target`, when that
+    /// is another file of this module that initializes lazily.
+    pub(super) fn declaring_file_initialization(
+        &self,
+        target: krusty::fir::CallableId,
+    ) -> Option<u32> {
+        let callable = self.ir.referenced_module_callables.get(&target)?;
+        if callable.owner.is_some() {
+            return None;
+        }
+        self.class_initializers
+            .files
+            .as_ref()?
+            .others
+            .get(&callable.source.source)
+            .copied()
     }
 
     /// Initialize the class that owns static `index`, before that static is read or written.
     pub(super) fn initialize_static_owner(&mut self, index: u32) -> Result<(), Unsupported> {
         match self.class_initializers.plan.access_activation(index) {
             Some(class) => self.activate_class(class, |triggers| &triggers.on_static_use),
-            None => Ok(()),
+            None => {
+                if let Some(files) = self
+                    .class_initializers
+                    .files
+                    .as_ref()
+                    .filter(|files| files.lazy)
+                {
+                    self.code.call(files.own);
+                }
+                Ok(())
+            }
         }
     }
 }

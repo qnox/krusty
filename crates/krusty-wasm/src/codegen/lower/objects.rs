@@ -1156,6 +1156,7 @@ impl Body<'_> {
             // Another file's property realized through accessors also has a storage record when
             // its defining file was lowered first; the accessor entry is its access path.
             if let Some(entry) = self.module_accessor_property(target) {
+                self.initialize_storage_owner(target)?;
                 self.code.call(entry.getter);
                 return Ok(());
             }
@@ -1247,6 +1248,7 @@ impl Body<'_> {
                     .setter
                     .ok_or_else(|| "a read-only cross-file property was written".to_string())?;
                 self.value(value, entry.ty)?;
+                self.initialize_storage_owner(target)?;
                 self.code.call(setter);
                 return Ok(());
             }
