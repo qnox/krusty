@@ -88,12 +88,21 @@ fn check_active_diagnostic_unit(
                 .map(|span| (declaration, span))
         })
         .collect::<Vec<_>>();
+    // The same roots as the ordinary Pass 2 groups: every top-level declaration, and every named
+    // classifier, whose members the checker enters only from that classifier's own root. A local
+    // classifier stays with the body that declares it.
     let selected_roots = declarations
         .iter()
         .filter(|(declaration, _)| {
             index
                 .declaration_anchor(*declaration)
                 .is_some_and(|anchor| anchor.owner.is_none())
+                || index
+                    .declaration_header(*declaration)
+                    .is_some_and(|header| {
+                        header.kind == crate::fir::DeclarationKind::Classifier
+                            && !header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                    })
         })
         .map(|(_, span)| *span)
         .collect::<crate::fx_hash::HashSet<_>>();
