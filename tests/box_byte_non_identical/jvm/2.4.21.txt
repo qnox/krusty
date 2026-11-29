@@ -385,7 +385,6 @@ controlStructures/breakContinueInExpressions/kt45704_elvisInInlineFun.kt
 controlStructures/breakContinueInExpressions/popSizes.kt
 controlStructures/breakContinueInExpressions/tryFinally1.kt
 controlStructures/breakInFinally.kt
-controlStructures/compareBoxedIntegerToZero.kt
 controlStructures/continueInExpr.kt
 controlStructures/forArrayList.kt
 controlStructures/forArrayListMultiDecl.kt
@@ -1091,7 +1090,6 @@ increment/classWithGetSet.kt
 increment/genericClassWithGetSet.kt
 increment/memberExtOnLong.kt
 increment/mutableListElement.kt
-increment/nullable.kt
 increment/postfixIncrementOnClass.kt
 inference/capturedSelfInsideIntersection.kt
 inference/capturedSelfInsideIntersection2.kt
@@ -1440,7 +1438,6 @@ innerNested/superConstructorCall/objectOuterDiffersFromInnerOuter.kt
 interfaceCallsNCasts/finalMethod.kt
 intrinsics/kt10131.kt
 intrinsics/kt10131a.kt
-intrinsics/kt12125_2.kt
 intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
 ir/anonymousClassLeak.kt
@@ -1638,8 +1635,6 @@ platformTypes/primitives/inc.kt
 platformTypes/primitives/notEquals.kt
 platformTypes/primitives/plusAssign.kt
 primitiveTypes/equalityWithObject/boxedEqPrimitiveEvaluationOrder.kt
-primitiveTypes/equalityWithObject/generated/boxedEqPrimitiveByte.kt
-primitiveTypes/equalityWithObject/generated/boxedEqPrimitiveShort.kt
 primitiveTypes/equalityWithObject/generated/primitiveEqBoxedByte.kt
 primitiveTypes/equalityWithObject/generated/primitiveEqBoxedShort.kt
 primitiveTypes/equalityWithObject/intEqualsNullableInt.kt
@@ -2308,7 +2303,6 @@ vararg/varargInTailrec.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/emptyWhen.kt
 when/enumOptimization/nestedWhenInCondition.kt
-when/exhaustiveness/exhaustiveWithNegativeBoolean.kt
 when/kt45081.kt
 when/kt47365.kt
 when/kt5448.kt
