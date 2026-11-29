@@ -1287,3 +1287,31 @@ fn a_companion_block_member_reference_rejects_type_arguments_in_its_qualifier() 
         ],
     );
 }
+
+/// Delegated block properties stay on the classifiers that declare them. Two `var a by …`
+/// members, one on a class and one on an interface, would otherwise both publish `getA` on the
+/// file facade.
+#[test]
+fn delegated_block_properties_stay_on_their_declaring_classifiers() {
+    const SRC: &str = "import kotlin.properties.ReadWriteProperty\n\
+        import kotlin.reflect.KProperty\n\
+        class Store(var value: String) : ReadWriteProperty<Any?, String> {\n\
+        \x20   override fun getValue(thisRef: Any?, property: KProperty<*>) = value\n\
+        \x20   override fun setValue(thisRef: Any?, property: KProperty<*>, v: String) { value = v }\n\
+        }\n\
+        class C {\n\
+        \x20   companion {\n\
+        \x20       var a: String by Store(\"O\")\n\
+        \x20   }\n\
+        }\n\
+        interface I {\n\
+        \x20   companion {\n\
+        \x20       var a: String by Store(\"K\")\n\
+        \x20   }\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   val r = C.a + I.a\n\
+        \x20   return if (r == \"OK\") \"OK\" else r\n\
+        }\n";
+    assert_eq!(run(SRC).expect("delegated block properties"), "OK");
+}
