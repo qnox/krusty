@@ -2824,9 +2824,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 return Ok(());
             }
             Some(model::MemberPropertyAccess::Accessor(setter)) => {
+                // As for the getter: a value class's setter takes the VALUE as `this`, and what is
+                // in hand here is the object.
+                let classifier = self.file.ir.classes[class as usize].fq_name;
+                let this = if self.file.values.is_value_class(classifier) {
+                    self.unbox_value(object, classifier)?
+                } else {
+                    object
+                };
                 let id = self.file.functions[setter as usize].expect("a setter has a body");
                 let func_ref = self.func_ref(id);
-                self.emit_call(func_ref, &[object, value])?;
+                self.emit_call(func_ref, &[this, value])?;
                 return Ok(());
             }
             Some(model::MemberPropertyAccess::Field(field)) => field,
