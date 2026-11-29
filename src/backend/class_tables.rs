@@ -48,6 +48,7 @@ mod class_vtable;
 pub mod fixtures;
 mod hierarchy;
 pub mod lambda_object;
+mod member_access;
 mod members;
 pub mod module_classes;
 pub mod module_interfaces;
@@ -63,6 +64,7 @@ use crate::fir::ResolvedPropertyOverrideTarget;
 use crate::ir::{ClassId, FunId, IrFile};
 use crate::types::{Ty, TypeName};
 
+pub use member_access::{member_property_access, AccessorRole, MemberPropertyAccess};
 pub use members::{function_key, local_property_target};
 
 /// The construct a table declined, phrased for a diagnostic.
