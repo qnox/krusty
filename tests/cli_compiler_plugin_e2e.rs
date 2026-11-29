@@ -1024,10 +1024,11 @@ fn compose_report_destinations_fail_the_compile() {
 #[test]
 fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
     assert_atomicfu_rejects(
-        "atomicfu-boolean",
-        "class Flag { private val set = atomic(false) }\n",
-        "3:22: error: krusty's atomicfu compiler plugin does not support an AtomicBoolean yet",
-        23,
+        "atomicfu-boolean-extension",
+        "inline fun AtomicBoolean.whenSet(action: () -> Unit) { action() }\n",
+        "3:54: error: krusty's atomicfu compiler plugin does not support an extension function \
+         of an AtomicBoolean yet",
+        12,
     );
     assert_atomicfu_rejects(
         "atomicfu-top-level",

@@ -12,6 +12,7 @@
 //! expansion made, and the inline-copy marks on code an expansion copied into its caller.
 
 use super::{ClassId, ExprId, FunId, IrEnclosure, IrExpr, IrFile};
+use crate::fx_hash::HashSet;
 use crate::types::Ty;
 
 /// Where the provenance says a function is declared.
@@ -107,6 +108,7 @@ impl IrFile {
         {
             return DeclaringScope::Member(class as ClassId);
         }
+        let inline_bodies = self.lambda_inline_body_nodes();
         let mut nodes = self
             .exprs
             .iter()
@@ -114,7 +116,8 @@ impl IrFile {
             .filter_map(|(node, expression)| {
                 matches!(expression, IrExpr::Lambda { impl_fn, .. } if *impl_fn == function)
                     .then_some(node as ExprId)
-            });
+            })
+            .filter(|node| !inline_bodies.contains(node));
         let Some(node) = nodes.next() else {
             return DeclaringScope::Declaration;
         };
@@ -125,6 +128,30 @@ impl IrFile {
             .get(&node)
             .copied()
             .map_or(DeclaringScope::Unproven, DeclaringScope::LambdaNode)
+    }
+
+    /// The nodes the inline bodies of lambda nodes hold. A lambda declares its inline body for
+    /// the expansions that splice it, beside the implementation it also keeps, so a lambda
+    /// written inside it appears there once more without being created a second time.
+    fn lambda_inline_body_nodes(&self) -> HashSet<ExprId> {
+        let mut nodes = HashSet::default();
+        let mut pending = self
+            .exprs
+            .iter()
+            .filter_map(|expression| match expression {
+                IrExpr::Lambda {
+                    inline_body: Some(body),
+                    ..
+                } => Some(*body),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        while let Some(node) = pending.pop() {
+            if nodes.insert(node) {
+                crate::ir::for_each_child(&self.exprs, node, &mut |child| pending.push(child));
+            }
+        }
+        nodes
     }
 
     /// Whether `class` is a declaration's own class rather than an expansion's copy of one: no

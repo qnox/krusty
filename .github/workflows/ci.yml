@@ -413,15 +413,6 @@ jobs:
         with:
           path: ~/cross-packages
           key: ${{ steps.cross-packages.outputs.key }}
-      # The KLIB semantics, value-class and kotlinc-native oracle tests are ordinary e2e and unit
-      # tests: the e2e job and this one run them against the maximum-version Native distribution.
-      # The same entry the Native conformance row of this version restores.
-      - name: restore Kotlin/Native ${{ steps.max-version.outputs.version }}
-        id: kotlin-native
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/cache/kotlin-native/${{ steps.max-version.outputs.version }}
-          key: kotlin-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.max-version.outputs.version }}
       # The Wasm unit tests and the KLIB coverage ratchet read each release's exact wasm-wasi stdlib
       # KLIB from KRUSTY_DEPS_CACHE and download it on demand when it is missing. Without a cache
       # restored here, every run downloaded it from Maven Central in the middle of the tests, and a
@@ -465,16 +456,6 @@ jobs:
             mv "$file.part" "$file"
             sleep 5
           done
-      - name: provision Native for the normal test suites
-        run: |
-          root=$(just kotlin-native "$(just max-version)")
-          echo "KRUSTY_KOTLIN_NATIVE=$root" >> "$GITHUB_ENV"
-      - name: save Kotlin/Native ${{ steps.max-version.outputs.version }}
-        if: github.ref == 'refs/heads/master' && steps.kotlin-native.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/cache/kotlin-native/${{ steps.max-version.outputs.version }}
-          key: ${{ steps.kotlin-native.outputs.cache-primary-key }}
       # The session test compiles against the embedder. This is the Maven the plugin jobs
       # install; a missing install fails that test.
       # The Maven distribution is cached and checksum-pinned (scripts/install-maven.sh), so a
@@ -498,6 +479,15 @@ jobs:
           GRADLE_USER_HOME: ${{ runner.temp }}/krusty-build-tools-gradle-user-home
         with:
           maven: 'true'
+      # The KLIB semantics, value-class and kotlinc-native oracle tests are ordinary e2e and unit
+      # tests: the e2e job and this one run them against the maximum-version Native distribution.
+      - &native-through-package-cache
+        name: fetch Kotlin/Native releases through the package cache
+        run: echo "KRUSTY_KOTLIN_NATIVE_RELEASES=https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/github/JetBrains/kotlin/releases/download" >> "$GITHUB_ENV"
+      - name: provision Native for the normal test suites
+        run: |
+          root=$(just kotlin-native "$(just max-version)")
+          echo "KRUSTY_KOTLIN_NATIVE=$root" >> "$GITHUB_ENV"
       # Coverage measures these same suites, instrumented, every night (.github/workflows/coverage.yml).
       - name: own test suites
         id: own-tests
@@ -672,6 +662,10 @@ jobs:
   e2e:
     needs: [build-tool-bins]
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['e2e'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    permissions:
+      contents: read
+      # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The fallback pool is rust-4c-8gb and the suite runs one thread per core. The report at the
@@ -743,12 +737,12 @@ jobs:
           fi
           echo "write=$write" >> "$GITHUB_OUTPUT"
       # The KLIB semantics, value-class and kotlinc-native oracle tests run against the
-      # maximum-version Native distribution. The ci job saves this entry.
-      - name: restore Kotlin/Native ${{ steps.max-version.outputs.version }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # maximum-version Native distribution, fetched through Infragnite's package cache.
+      - name: send the Kotlin/Native download through the package cache
+        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
         with:
-          path: target/cache/kotlin-native/${{ steps.max-version.outputs.version }}
-          key: kotlin-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.max-version.outputs.version }}
+          gradle: 'false'
+      - *native-through-package-cache
       - name: provision kotlinc, the box corpus and Native
         run: |
           set -euo pipefail
@@ -805,10 +799,13 @@ jobs:
           set -euo pipefail
           source scripts/test-gate-defaults.sh
           source scripts/test-deadline.sh
+          source scripts/phase-timing.sh
+          source scripts/quiet-test-binary.sh
+          phase_log_prefix=e2e
           chmod +x e2e-bin krusty
           export KRUSTY_BIN="$PWD/krusty"
           # One thread per CPU, as many as memory holds: four on the 8 GB runners were OOM-killed.
-          run_with_deadline "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048)"
+          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048)"
       - name: save recorded kotlinc bytes
         if: steps.recorded-mode.outputs.write == '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -828,11 +825,14 @@ jobs:
           set -euo pipefail
           source scripts/test-gate-defaults.sh
           source scripts/test-deadline.sh
+          source scripts/phase-timing.sh
+          source scripts/quiet-test-binary.sh
+          phase_log_prefix=e2e
           export KRUSTY_BIN="$PWD/krusty"
           ignored_tests="$(./e2e-bin plugin_host_compiler_e2e:: --ignored --list --format=terse)"
           printf '%s\n' "$ignored_tests"
           grep -q ': test$' <<< "$ignored_tests"
-          run_with_deadline "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin plugin_host_compiler_e2e:: --include-ignored --test-threads=1
+          run_test_binary plugin-host-compiler "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin plugin_host_compiler_e2e:: --include-ignored --test-threads=1
       - *save-plugin-host-runtime
       - &save-maven-deps
         name: check for new Maven artifacts
@@ -878,6 +878,10 @@ jobs:
     # its suite deadline on these 8 GB runners; sharing decoded KLIB trees (#3274) halved its lane
     # and its peak memory. Separate target rows preserve independent measurements.
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['conformance'][format('{0}|{1}', matrix.version, matrix.target)] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    permissions:
+      contents: read
+      # The Native row's package-cache step exchanges the job's GitHub OIDC token for a cache token.
+      id-token: write
     env:
       KRUSTY_BOX_CASE_TIMEOUT_MS: '8000'
       # Every target row reads the reference plugin and runtime jars the plugin corpora name from
@@ -960,16 +964,20 @@ jobs:
         with:
           path: target/cache/krusty-deps
           key: wasm-target-klibs-v1-${{ matrix.target }}-${{ matrix.version }}
-      # Native cases are analyzed against this version's Kotlin/Native stdlib KLIB.
-      # `scripts/kotlin-native.sh` re-downloads a restored root whose stdlib payload is incomplete.
-      # The ci job restores the same entry for the maximum version.
-      - name: restore Kotlin/Native ${{ matrix.version }}
+      # Native cases are analyzed against this version's Kotlin/Native distribution, fetched
+      # through Infragnite's package cache.
+      - name: send the Kotlin/Native download through the package cache
         if: matrix.target == 'native'
-        id: kotlin-native
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
         with:
-          path: target/cache/kotlin-native/${{ matrix.version }}
-          key: kotlin-native-${{ runner.os }}-${{ runner.arch }}-${{ matrix.version }}
+          gradle: 'false'
+      - name: provision Kotlin/Native ${{ matrix.version }}
+        if: matrix.target == 'native'
+        run: |
+          set -euo pipefail
+          releases="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/github/JetBrains/kotlin/releases/download"
+          echo "KRUSTY_KOTLIN_NATIVE_RELEASES=$releases" >> "$GITHUB_ENV"
+          echo "KRUSTY_KOTLIN_NATIVE=$(KRUSTY_KOTLIN_NATIVE_RELEASES="$releases" just kotlin-native "${{ matrix.version }}")" >> "$GITHUB_ENV"
       # Every Native row replays the kotlinc-native results its box lane and focused checks
       # recorded: the box lane's owned multimodule fixtures alone run 68 kotlinc-native graphs,
       # about three quarters of a cold row's case time. Master records what is missing.
@@ -1328,12 +1336,6 @@ jobs:
         with:
           path: target/cache/krusty-deps
           key: ${{ steps.wasm-klibs.outputs.cache-primary-key }}
-      - name: save Kotlin/Native ${{ matrix.version }}
-        if: matrix.target == 'native' && github.ref == 'refs/heads/master' && steps.kotlin-native.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/cache/kotlin-native/${{ matrix.version }}
-          key: ${{ steps.kotlin-native.outputs.cache-primary-key }}
       - *save-maven-deps
       - *save-maven-deps-entry
       - name: save box corpus (${{ matrix.version }})
