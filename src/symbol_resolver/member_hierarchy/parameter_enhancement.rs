@@ -216,6 +216,18 @@ pub(super) fn enhance_overriding_flexible_parameters(
                     .call_sig
                     .platform_nullable_params
                     .set(index, false);
+                let mut enhanced = implementation
+                    .call_sig
+                    .enhanced_params
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>();
+                enhanced.resize(
+                    implementation.call_sig.platform_nullable_params.len(),
+                    false,
+                );
+                enhanced[index] = true;
+                implementation.call_sig.enhanced_params = enhanced.into();
                 // The declared parameter types follow the semantic parameters, which the
                 // extension receiver and context parameters precede on the callable.
                 if let Some(signature) = &mut implementation.generic_sig {
