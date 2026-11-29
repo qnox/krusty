@@ -1112,6 +1112,7 @@ impl Emitter<'_> {
             start: u16::try_from(code.bytes.len()).ok(),
             default,
             enclosing_peak: self.frame.begin_peak(),
+            scopes_numbered: self.inline_scopes.map(|scopes| scopes.inlined),
         });
     }
 
@@ -2444,6 +2445,9 @@ pub(super) struct PendingCopiedFrame {
     /// The frame's measurement of how far the callee's defaults reached, which the real body's
     /// marker lies above: the stub's locals keep their slots to its end.
     pub(super) enclosing_peak: u16,
+    /// How many inline scopes the method had numbered when the frame opened, under
+    /// `-Xuse-inline-scopes-numbers`: an inline call the defaults ran numbered more.
+    pub(super) scopes_numbered: Option<i32>,
 }
 
 /// What a same-module expansion's frame tracks between its first operand and its marker.
