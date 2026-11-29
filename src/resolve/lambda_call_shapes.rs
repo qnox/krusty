@@ -48,6 +48,11 @@ impl Checker<'_> {
     /// A nullable classifier (`FunctionN<P..., R>?`) projects onto the nullable function type.
     pub(super) fn declared_function_semantic_type(&self, ty: Ty) -> Ty {
         let nominal = ty.non_null();
+        if matches!(nominal.kind(), TyKind::Fun(_)) {
+            // A provider that decoded `Function1<*, *>` (a classfile or klib signature, or a
+            // typealias expansion) already published the function shape with its projections.
+            return ty.rewrap_nullability(projected_function_shape(nominal));
+        }
         let Some(internal) = nominal.kotlin_class_internal() else {
             return ty;
         };
