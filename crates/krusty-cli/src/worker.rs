@@ -381,8 +381,10 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
             }
             "--jvm_target" => {
                 let value = value_of(index, flag)?;
+                // `buildKotlinOptions` spells release 8 as kotlinc's `1.8`; javac takes `8`.
+                let kotlin_target = if value == "8" { "1.8" } else { value.as_str() };
                 unit.kotlinc_args.push("-jvm-target".to_string());
-                unit.kotlinc_args.push(value.clone());
+                unit.kotlinc_args.push(kotlin_target.to_string());
                 unit.java.jvm_target = Some(value);
                 index += 2;
             }
@@ -1270,6 +1272,26 @@ mod tests {
             ])
         );
         assert!(unit.inert.is_empty(), "{:?}", unit.inert);
+    }
+
+    /// The builder's `--jvm_target 8` is kotlinc's `-jvm-target 1.8`, as `buildKotlinOptions`
+    /// spells it; javac keeps `8`.
+    #[test]
+    fn jvm_target_8_is_kotlinc_1_8() {
+        let unit = translate(&args(&[
+            "--jvm_target",
+            "8",
+            "--srcs",
+            "A.kt",
+            "--out",
+            "o.jar",
+        ]))
+        .expect("must translate");
+        assert_eq!(unit.java.jvm_target, Some("8".to_string()));
+        assert_eq!(
+            unit.compiler_arguments(),
+            args(&["-d", "o.jar", "-jvm-target", "1.8", "A.kt"])
+        );
     }
 
     /// `--warn report` is the JPS builder's spelling of the compilers' default: it adds no kotlinc

@@ -240,9 +240,9 @@ is applied to an intellij-community checkout and leaves `jvm_library` in place. 
 if any, are compiled by javac inside the same action), no source jars, and no build-supplied
 compiler plugin in either the stubs or compile phase. Anything else stays on the JPS builder.
 
-The action sets `JAVA_HOME` from the build's tool Java runtime, which it declares as a tool (as
-`JvmCompile` does), so a work request lists only the target's own inputs: the JPS builder refuses
-a request with any other. It starts the worker with
+The action sets `JAVA_HOME` from the build's tool Java runtime and, like `JvmCompile`, declares
+none of the runtime's files: bazel lists tools among a work request's inputs, and the JPS builder
+refuses a request with any input that is not the target's own. It starts the worker with
 `--kotlinc-arg -no-stdlib`. The module classpath already contains `kotlin-stdlib`; the copied
 binary cannot walk up to a Kotlin distribution of its own. It also passes
 `-Xkotlin-reference-version` with the build's own Kotlin release (`_KOTLIN_VERSION` in

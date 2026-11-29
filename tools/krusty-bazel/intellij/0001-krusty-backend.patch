@@ -95,7 +95,7 @@ index e68fed938..7a2f1436c 100644
  load("//:rules/impl/builder-args.bzl", "init_builder_args")
  load("//:rules/impl/compiler-plugins.bzl", "collect_compiler_plugins_for_export", "compiler_plugins_from", "exported_compiler_plugins_from")
  load("//:rules/resource.bzl", "ResourceGroupInfo")
-@@ -234,30 +235,78 @@ def _run_jvm_builder(
+@@ -234,30 +235,76 @@ def _run_jvm_builder(
  
      java_runtime = ctx.attr._tool_java_runtime[java_common.JavaRuntimeInfo]
  
@@ -159,12 +159,10 @@ index e68fed938..7a2f1436c 100644
 +            },
 +            inputs = depset(srcs.all_srcs + all_resources, transitive = transitiveInputs),
 +            outputs = outputs,
-+            # The runtime is a tool, as it is for JvmCompile: a work request lists only the
-+            # target's own inputs, and the JPS builder refuses any other it is handed.
-+            tools = depset(
-+                [ctx.file._jvm_builder_launcher, ctx.file._jvm_builder],
-+                transitive = [java_runtime.files],
-+            ),
++            # Like JvmCompile, the action declares no runtime files: bazel lists tools among a
++            # work request's inputs, and the JPS builder refuses any input that is not the
++            # target's own. Analyzing the toolchain fetches the runtime repository.
++            tools = [ctx.file._jvm_builder_launcher, ctx.file._jvm_builder],
 +            executable = ctx.file._krusty,
 +            execution_requirements = {
 +                "supports-workers": "1",
