@@ -554,7 +554,15 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
         });
         match (body.is_empty(), owner) {
             (false, Some(owner)) => (1, owner),
-            _ => (0, sequence_rank(sequence).unwrap_or(usize::MAX)),
+            // Overloads share a sequence, yet each one's lambdas belong to its own declaration:
+            // they follow the declared members in source order.
+            _ => (
+                0,
+                declaring_member_order(ir, function).map_or_else(
+                    || sequence_rank(sequence).unwrap_or(usize::MAX),
+                    |order| order as usize,
+                ),
+            ),
         }
     };
     let mut lambdas = lambdas;
@@ -568,6 +576,19 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
         .zip(local_functions.into_iter().chain(lambdas))
     {
         members[slot] = function;
+    }
+}
+
+/// The source order of the declared member whose body writes `function`, a lifted lambda.
+fn declaring_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
+    let (sequence, site) = &ir.lifted_functions[function];
+    let entry = ir
+        .lifting_sequences
+        .get(sequence)?
+        .get(&own_position(&site.path)?)?;
+    match entry.container? {
+        krusty::ir::IrEnclosure::Function(member) => ir.fn_source_order.get(&member).copied(),
+        _ => None,
     }
 }
 
