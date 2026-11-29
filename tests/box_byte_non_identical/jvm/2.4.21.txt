@@ -2095,7 +2095,6 @@ regressions/memberExtensionNullableReceiverOverload.kt
 regressions/memberExtensionRecursiveOpenBound.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/boundExtensionReferences.kt
-regressions/multimodule/delegatedPropertiesExpandInlineLibraryConventions.kt
 regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyContextLambdaArguments.kt
 regressions/multimodule/dependencyInheritedAbstractMembers.kt
