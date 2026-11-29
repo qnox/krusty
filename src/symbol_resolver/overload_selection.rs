@@ -1139,7 +1139,7 @@ pub(super) fn generic_bounds_admit(
 /// `@OnlyInputTypes` are both declaration-owned constraints and must be decided before overload
 /// ranking; otherwise a synthesized common supertype can make an inapplicable member/extension win
 /// and the checker discovers the mismatch only after committing the wrong target.
-pub(super) fn generic_function_call_admits(
+fn generic_function_call_admits(
     src: &dyn SymbolSource,
     overload: &FunctionInfo,
     receiver: Ty,

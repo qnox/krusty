@@ -1132,17 +1132,23 @@ impl<'a> SymbolResolver<'a> {
                     logical_call_params(&self.src, candidate, binding_receiver, args, type_args);
                 // A candidate the explicit type arguments or the typed arguments already
                 // contradict is no shape for the lambda: the call is decided among the others.
+                // Arguments pair with parameters by position only for a declaration that takes
+                // exactly them; defaults or a vararg map separately, so only its type-argument
+                // arity is decided here.
+                let signature = candidate.semantic_signature();
+                let positional = candidate.call_sig.vararg_index.is_none()
+                    && signature
+                        .params
+                        .len()
+                        .saturating_sub(candidate.context_count)
+                        == args.len();
                 (parameters.len() == args.len()
-                    && parameters.iter().zip(args).all(|(parameter, argument)| {
-                        argument.fits_parameter(self.lib, &self.src, *parameter)
-                    })
-                    && overload_selection::generic_function_call_admits(
-                        &self.src,
-                        candidate,
-                        binding_receiver,
-                        args,
-                        type_args,
-                    ))
+                    && signature.admits_explicit_type_arguments(type_args.len())
+                    && (true
+                        || !positional
+                        || parameters.iter().zip(args).all(|(parameter, argument)| {
+                            argument.fits_parameter(self.lib, &self.src, *parameter)
+                        })))
                 .then_some(parameters)
             })
             .collect()
