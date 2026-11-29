@@ -339,6 +339,9 @@ impl BodyLowering<'_> {
             mode: SelectedOperandMode::Materialized,
         })?;
         self.record_inlined_type_parameter_receiver(&statements, receiver, declared_receiver);
+        if matches!(returned_value, Some(crate::fir::FirInlineValue::Receiver)) {
+            self.hold_receiver_before_evaluation(&statements, receiver);
+        }
         self.reuse_plain_function_argument(&mut statements, &mut args, lambda_parameter);
         for omitted in &defaults {
             let default = plan_defaults
@@ -1400,6 +1403,34 @@ impl BodyLowering<'_> {
             self.ir.suspend_calls.insert(expression, call.result.get());
         }
         Some(expression)
+    }
+
+    /// An expansion that returns its receiver (`also`, `apply`) reads that local twice. Over a
+    /// receiver expression that asserts a Java value not null, kotlinc keeps the receiver's slot
+    /// below the temporaries the expression allocates, such as a vararg array.
+    fn hold_receiver_before_evaluation(&mut self, statements: &[ExprId], receiver: Option<ExprId>) {
+        let Some(IrExpr::GetValue(slot)) = receiver.map(|read| self.ir.expr(read).clone()) else {
+            return;
+        };
+        let declaration =
+            statements
+                .iter()
+                .copied()
+                .find_map(|statement| match self.ir.expr(statement) {
+                    IrExpr::Variable {
+                        index,
+                        init: Some(init),
+                        ..
+                    } if *index == slot && self.ir.call_operand_bindings.contains(&statement) => {
+                        Some((statement, *init))
+                    }
+                    _ => None,
+                });
+        if let Some((declaration, init)) = declaration {
+            if crate::ir::contains_extension_receiver_assertion(&self.ir.exprs, init) {
+                self.ir.argument_evaluation_bindings.insert(declaration);
+            }
+        }
     }
 
     /// Replace one already-evaluated source lambda literal or checker-selected callable reference
