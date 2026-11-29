@@ -5,7 +5,7 @@
 mod file_headers;
 
 use crate::ast::*;
-use crate::diag::{unsupported_feature, DiagSink, Span};
+use crate::diag::{DiagSink, Span};
 use crate::features::LangFeatures;
 use crate::fx_hash::HashMap;
 use crate::kt_string::{KtString, KtStringBuf};
@@ -44,6 +44,7 @@ mod return_labels;
 mod scripts;
 mod statements;
 mod superclass_references;
+mod syntax_features;
 mod type_annotations;
 mod type_parameters;
 mod value_parameters;
@@ -631,17 +632,8 @@ struct Parser<'a> {
     i: usize,
     file: File,
     diags: &'a mut DiagSink,
-    /// `NameBasedDestructuring` language feature: allow square-bracket destructuring (`[a, b]`).
-    name_based_destructuring: bool,
-    explicit_backing_fields: bool,
-    /// `+EnableNameBasedDestructuringShortForm`: a plain paren entry `(a, b)` binds each variable to
-    /// the RECEIVER PROPERTY of the same name (not `componentN`). An explicit `(a = prop)` still
-    /// renames. Bracket `[a, b]` stays positional.
-    short_form_destructuring: bool,
-    unsupported_multi_dollar: Option<crate::diag::NamedMessage>,
-    unsupported_context_parameters: Option<crate::diag::NamedMessage>,
-    context_receivers: bool,
-    when_guards: bool,
+    /// The language features the grammar reads.
+    syntax: syntax_features::SyntaxFeatures,
     /// When set, `parse_postfix` does NOT attach a trailing `{ … }` to a call as a lambda argument —
     /// used where a following `{` belongs to an enclosing construct (a `: I by Impl()` delegate, whose
     /// `{` opens the class body, not a lambda on the delegate call).
@@ -822,13 +814,7 @@ impl<'a> Parser<'a> {
             i: 0,
             file,
             diags,
-            name_based_destructuring: features.has("NameBasedDestructuring"),
-            short_form_destructuring: features.has("EnableNameBasedDestructuringShortForm"),
-            unsupported_multi_dollar: unsupported_feature(features, "MultiDollarInterpolation"),
-            explicit_backing_fields: features.has("ExplicitBackingFields"),
-            unsupported_context_parameters: unsupported_feature(features, "ContextParameters"),
-            context_receivers: features.has("ContextReceivers"),
-            when_guards: features.has("WhenGuards"),
+            syntax: syntax_features::SyntaxFeatures::new(features),
             no_trailing_lambda: false,
             annotation_value_context: false,
             annotation_class_header: false,
@@ -1386,7 +1372,7 @@ impl<'a> Parser<'a> {
             }
             if self.t.get(j + 1)?.kind == TokenKind::Colon {
                 j += 2;
-            } else if !self.context_receivers {
+            } else if !self.syntax.context_receivers {
                 return None;
             }
 

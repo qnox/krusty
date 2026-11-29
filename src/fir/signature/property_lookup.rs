@@ -22,6 +22,11 @@ impl ResolvedModuleIndex {
         self.properties.get(&property).copied()
     }
 
+    /// Every published property, in no particular order.
+    pub(crate) fn property_headers(&self) -> impl Iterator<Item = ResolvedPropertyHeader> + '_ {
+        self.properties.values().copied()
+    }
+
     pub fn property_for_declaration(&self, declaration: DeclarationId) -> Option<PropertyId> {
         self.property_by_declaration.get(&declaration).copied()
     }

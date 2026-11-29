@@ -157,7 +157,7 @@ impl Parser<'_> {
                 }
                 break;
             }
-            if self.explicit_backing_fields
+            if self.syntax.explicit_backing_fields
                 && visibility != Some(Visibility::Private)
                 && explicit_backing_field.is_none()
                 && self.at(TokenKind::Ident)

@@ -5,7 +5,6 @@
 # The list only shrinks, except that a case new to the lane may be listed in the change that
 # adds it; a case the base already scored fails instead of being re-listed.
 annotations/annotationWithDefaultArgInDifferentModule.kt
-annotations/checkReturnValue.kt
 annotations/deserializedLocalClassArgument.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationEqHc.kt
