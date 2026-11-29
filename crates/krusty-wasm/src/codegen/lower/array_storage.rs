@@ -74,12 +74,19 @@ fn storage_property_element(array: TypeName, name: &str, result: Ty) -> Option<T
         .map(|(_, _, element)| element)
 }
 
-/// The element whose array form's storage a value of `storage` is.
+/// The element whose array form's storage a value of `storage` is, as the storage class's own
+/// members declare it. A `BooleanArray` keeps its elements in a `WasmByteArray` as well, but that
+/// class reads and writes `Byte`s: the stdlib converts between the two.
 fn storage_element(storage: Ty) -> Option<Ty> {
     let classifier = storage.obj_internal()?;
+    own_storage_element(classifier).filter(|_| storage == Ty::obj_name(classifier))
+}
+
+/// The element the members of the storage class `storage` read and write.
+fn own_storage_element(storage: TypeName) -> Option<Ty> {
     storage_classifiers()
         .into_iter()
-        .find(|(_, candidate, _)| *candidate == classifier && storage == Ty::obj_name(classifier))
+        .find(|(_, candidate, element)| *candidate == storage && *element != Ty::Boolean)
         .map(|(_, _, element)| element)
 }
 
@@ -193,9 +200,7 @@ impl Body<'_> {
         internal: TypeName,
         args: &[u32],
     ) -> Option<Result<(), Unsupported>> {
-        let (_, _, element) = storage_classifiers()
-            .into_iter()
-            .find(|(_, storage, _)| *storage == internal)?;
+        let element = own_storage_element(internal)?;
         let [size] = args else {
             return Some(Err("an array storage construction without its size".into()));
         };
@@ -311,6 +316,25 @@ mod tests {
             result: Ty::nullable(Ty::obj(int_storage)),
             ..getter("kotlin/IntArray", "storage", int_storage)
         }));
+    }
+
+    #[test]
+    fn a_byte_storage_class_reads_and_writes_bytes_whichever_array_it_backs() {
+        let bytes = Ty::obj("kotlin/wasm/internal/WasmByteArray");
+        assert_eq!(storage_element(bytes), Some(Ty::Byte));
+        assert_eq!(
+            own_storage_element(type_name("kotlin/wasm/internal/WasmByteArray")),
+            Some(Ty::Byte)
+        );
+        // The `storage` property of each array class still names its own element.
+        assert_eq!(
+            storage_property_element(type_name("kotlin/BooleanArray"), "storage", bytes),
+            Some(Ty::Boolean)
+        );
+        assert_eq!(
+            storage_property_element(type_name("kotlin/ByteArray"), "storage", bytes),
+            Some(Ty::Byte)
+        );
     }
 
     #[test]
