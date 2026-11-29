@@ -202,47 +202,54 @@ impl ProductionSignatureSemantics<'_> {
             type_arguments,
             trailing_lambda,
         } = call;
-        let (parameters, slots) = if let Some((kinds, slots)) =
-            Self::probe_call_arguments(callables.functions(), arguments, trailing_lambda)
-        {
-            let projected = self.project_postponed_callables(
-                scope,
-                receiver,
-                callables,
-                crate::symbol_resolver::FamilyArguments::Shared(&kinds),
-            );
-            use crate::symbol_resolver::CandidateSelection;
-            let all_typed = arguments
-                .iter()
-                .all(crate::fir::SigCallArgumentProbe::is_typed);
-            let parameters = match resolver.select_receiver_function_with_params_tracking(
-                receiver,
-                spelling,
-                crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
-                type_arguments,
-                projected.callables(),
-                None,
-            ) {
-                CandidateSelection::Selected((_, parameters, _)) => parameters,
-                // Typed arguments need no shape: an ambiguous family leaves a nested call open.
-                CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
-                _ => self.common_postponed_parameters(
-                    resolver,
-                    arguments,
-                    resolver.receiver_function_parameter_shapes(
-                        receiver,
-                        projected.arguments(),
-                        type_arguments,
-                        projected.callables(),
-                    ),
-                )?,
-            };
-            (parameters, slots)
-        } else {
-            let parameters =
-                self.common_candidate_mapped_parameters(resolver, callables.functions(), call)?;
-            let slots = (0..arguments.len()).map(Some).collect();
-            (parameters, slots)
+        let candidates = callables.functions().to_vec();
+        let shared = Self::probe_call_arguments(&candidates, arguments, trailing_lambda).and_then(
+            |(kinds, slots)| {
+                let projected = self.project_postponed_callables(
+                    scope,
+                    receiver,
+                    callables,
+                    crate::symbol_resolver::FamilyArguments::Shared(&kinds),
+                );
+                use crate::symbol_resolver::CandidateSelection;
+                let all_typed = arguments
+                    .iter()
+                    .all(crate::fir::SigCallArgumentProbe::is_typed);
+                let parameters = match resolver.select_receiver_function_with_params_tracking(
+                    receiver,
+                    spelling,
+                    crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
+                    type_arguments,
+                    projected.callables(),
+                    None,
+                ) {
+                    CandidateSelection::Selected((_, parameters, _)) => parameters,
+                    // Typed arguments need no shape: an ambiguous family leaves a nested call open.
+                    CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
+                    // No candidate the shared mapping leaves applicable: each declaration maps the
+                    // arguments itself below.
+                    _ => self.common_postponed_parameters(
+                        resolver,
+                        arguments,
+                        resolver.receiver_function_parameter_shapes(
+                            receiver,
+                            projected.arguments(),
+                            type_arguments,
+                            projected.callables(),
+                        ),
+                    )?,
+                };
+                Some((parameters, slots))
+            },
+        );
+        let (parameters, slots) = match shared {
+            Some(shared) => shared,
+            None => {
+                let parameters =
+                    self.common_candidate_mapped_parameters(resolver, &candidates, call)?;
+                let slots = (0..arguments.len()).map(Some).collect();
+                (parameters, slots)
+            }
         };
         let parameters = parameters
             .into_iter()
