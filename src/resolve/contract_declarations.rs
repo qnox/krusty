@@ -65,9 +65,11 @@ impl Checker<'_> {
         let Some(description) = Description::read(self.file, call) else {
             return;
         };
+        // A contract refers to the value parameters, which do not include the context ones.
         let params = function
             .params
             .iter()
+            .skip(function.context_count)
             .map(|parameter| parameter.name.clone())
             .collect::<Vec<_>>();
         let decoded = description.decode(
