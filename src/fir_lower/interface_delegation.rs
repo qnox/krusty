@@ -543,6 +543,7 @@ fn materialize_delegation(
                             getter,
                             setter,
                             visibility: crate::types::Visibility::Public,
+                            setter_visibility: crate::types::Visibility::Public,
                             type_params,
                             return_value_status,
                             accessor_annotations: Default::default(),
