@@ -1149,16 +1149,16 @@ fn realize_class(
     // body's INFERRED result, which a `Nothing`/`Nothing?` body pins to `Void` even when the
     // selected function type's return is wider.
     let template_result = template_result(ir, fid);
-    let result = match implementation_result(ir, fid, signature) {
-        _ if template_result.is_some() => template_result.expect("checked above"),
-        inferred if matches!(inferred.non_null(), Ty::Nothing | Ty::Null) => {
+    let result = match (template_result, implementation_result(ir, fid, signature)) {
+        (Some(template), _) => template,
+        (None, inferred) if matches!(inferred.non_null(), Ty::Nothing | Ty::Null) => {
             if inferred.admits_null() {
                 Ty::nullable(Ty::Nothing)
             } else {
                 Ty::Nothing
             }
         }
-        _ => match signature.ret {
+        (None, _) => match signature.ret {
             ret if sam.as_deref().is_some_and(|target| {
                 std::iter::once(target.declared_result)
                     .chain(target.overridden_results.iter().copied())
