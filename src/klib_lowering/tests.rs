@@ -18,6 +18,7 @@ mod control_forms;
 mod demo_package;
 mod elvis_blocks;
 mod enum_entries;
+mod enum_entry_frames;
 mod for_loop_bindings;
 mod generic_receiver_hierarchy;
 mod inline_calls;
@@ -32,6 +33,7 @@ mod safe_calls;
 mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
+mod super_call_roots;
 mod support;
 mod target_calls;
 mod target_members;
@@ -414,7 +416,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             };
             format!("{short_circuit}{exhaustive}when[{branches}]")
         }
-        IrExpr::PrimitiveBinOp { op, lhs, rhs } => {
+        IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => {
             let negation = if ir.negations.contains(&expression) {
                 "negation "
             } else {
@@ -578,6 +580,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             op,
             arg,
             type_operand,
+            ..
         } => format!(
             "{}{op:?}<{}>({})",
             if ir.written_casts.contains(&expression) {

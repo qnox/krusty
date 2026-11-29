@@ -2,7 +2,7 @@
 //! defaults, generic and field signatures. Lowering records them once; backends read them by class.
 
 use super::{ExprId, IrClass, IrFile, IrGenericSig, IrTypeParameter};
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TyKind, TypeName};
 
 /// The Kotlin visibility a plugin gives a class it generates without a declaration. No declaration
 /// record describes the class, so its synthetic-class `@Metadata` records this one.
@@ -15,6 +15,15 @@ pub enum IrDeclarationlessVisibility {
 }
 
 impl IrFile {
+    /// Record that `function` is a method of `class`. Specialization copies this edge instead of
+    /// scanning every class method list to rediscover it.
+    pub fn note_class_method(&mut self, class: u32, function: super::FunId) {
+        self.class_method_owners
+            .entry(function)
+            .or_default()
+            .push(class);
+    }
+
     /// The class and method index of `function` when it is a method of an open class, which a
     /// subclass may override, so a call reaches it through the class's dispatch table.
     pub(crate) fn overridable_method(
@@ -43,6 +52,30 @@ impl IrFile {
             previous.is_none_or(|previous| previous == self_type),
             "a class declaration cannot change its checked self application"
         );
+    }
+
+    /// Add a class the backend generates, such as a suspend lambda's. It declares no type
+    /// parameters of its own, so its self type is the bare class.
+    pub fn add_generated_class(&mut self, class: IrClass) -> super::ClassId {
+        assert!(
+            class.type_params.is_empty(),
+            "a generated class declares no type parameters"
+        );
+        self.record_declared_class_self_type(class.fq_name, Ty::obj_name(class.fq_name));
+        self.add_class(class)
+    }
+
+    /// Carry each recorded self application through a classifier rename: a local classifier
+    /// realized under its physical name keeps the self type its declaration checked.
+    pub(super) fn rename_declared_class_self_types(
+        &mut self,
+        rename: impl Fn(TypeName) -> TypeName,
+        retype: impl Fn(Ty) -> Ty,
+    ) {
+        self.declared_class_self_types = std::mem::take(&mut self.declared_class_self_types)
+            .into_iter()
+            .map(|(classifier, self_type)| (rename(classifier), retype(self_type)))
+            .collect();
     }
 
     /// A lowering checkpoint retains immutable declaration facts, including owners whose class
@@ -143,8 +176,35 @@ impl IrFile {
         self.class_signatures.get(&internal)
     }
 
-    /// Record the signature a plugin's IR lowering gives a class it generated, when it differs from
-    /// the declared one (kotlinx.serialization's bounded `$serializer` type parameters).
+    /// What a value read as the type parameter `ty` is checked against: the erasure recorded on
+    /// the parameter's own declaration, found in the signature of `function` or of `class`.
+    /// `None` when `ty` is not a declared parameter of either, or erases to `Any?`.
+    pub fn declared_parameter_erasure(
+        &self,
+        ty: Ty,
+        function: Option<u32>,
+        class: Option<TypeName>,
+    ) -> Option<Ty> {
+        let (TyKind::TyParam(name, _) | TyKind::Var(name, _)) = ty.non_null().kind() else {
+            return None;
+        };
+        let class = class.or_else(|| {
+            function.and_then(|function| self.functions[function as usize].dispatch_receiver)
+        });
+        let signatures = function
+            .and_then(|function| self.signatures.get(&function))
+            .into_iter()
+            .chain(class.and_then(|class| self.class_signature_name(class)));
+        let recorded = signatures
+            .flat_map(|signature| signature.declared_type_parameters())
+            .find(|parameter| parameter.semantic_name == name.as_str())?
+            .erased_upper_bound?;
+        (recorded.non_null() != Ty::obj("kotlin/Any")).then_some(recorded)
+    }
+
+    /// Record the signature a lowering gives a class it generated, when it differs from the
+    /// declared one: kotlinx.serialization's bounded `$serializer` type parameters, and a suspend
+    /// function's continuation class, which has no declaration.
     pub fn insert_lowered_class_signature(&mut self, internal: TypeName, sig: IrGenericSig) {
         self.lowered_class_signatures.insert(internal, sig);
     }

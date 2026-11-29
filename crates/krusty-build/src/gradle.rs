@@ -732,62 +732,30 @@ mod tests {
             .exists());
         assert!(module_metadata.is_file());
 
-        // A value-taking option introduced in 2.4.20 must consume its following token only under
-        // the grammar of 2.4.20 and later. Under 2.4.0/2.4.10, the same token is an unknown -X option and
-        // the following free -d remains visible to the plugin-owned destination check, which
-        // leaves the compile to kotlinc without asking krusty. Under 2.4.20 the option is one
-        // krusty does not implement, so the compile is left to kotlinc too. kotlinc itself runs
-        // only where it reads the option: before 2.4.20 the probe stops after the check.
+        // A value-taking option must consume its following token: the option is one krusty does
+        // not implement, so the compile is left to kotlinc, and the following free -d is the
+        // option's value rather than a destination the plugin-owned check refuses.
         clear_invocation_log(&log);
         clear_invocation_log(&fixture.probes);
-        let release = krusty::kotlin_version::KotlinVersion::parse(&kgp)
-            .unwrap_or_else(|| panic!("Kotlin Gradle plugin {kgp} is not a release version"));
-        let reads_option = release >= krusty::kotlin_version::KotlinVersion::V2_4_20;
-        let release_boundary = build()
+        let output = build()
             .property("krusty.negative", "release-specific-argument-boundary")
-            .tasks([if reads_option {
-                ":compiler:util:compileKotlin"
-            } else {
-                ":compiler:util:compileKotlinKrustyCheck"
-            }])
-            .run_output();
-        if reads_option {
-            let output = release_boundary
-                .unwrap_or_else(|error| panic!("release boundary probe failed: {error}"));
-            let check = single_invocation(&fixture.probes);
-            assert!(has_pair(&check, "-Xescaping-functions", "-d=forbidden"));
-            assert_left_to_kotlinc(
-                &output,
-                ":compiler:util:compileKotlin",
-                &["krusty does not implement the kotlinc argument '-Xescaping-functions=-d=forbidden'"
-                    .to_string()],
-            );
-            assert!(
-                !log.exists(),
-                "kotlinc, not krusty, compiles a refused argument"
-            );
-        } else {
-            let output = release_boundary
-                .unwrap_or_else(|error| panic!("{kgp}: release boundary probe failed: {error}"));
-            assert_left_to_kotlinc(
-                &output,
-                ":compiler:util:compileKotlin",
-                &["freeCompilerArg '-d=forbidden' conflicts with the plugin-owned destination; configure the structured Gradle input instead"
-                    .to_string()],
-            );
-            assert!(
-                !fixture.probes.exists(),
-                "{kgp}: the plugin refuses the free -d without asking krusty"
-            );
-            assert!(
-                !log.exists(),
-                "{kgp}: kotlinc, not krusty, compiles a refused argument"
-            );
-        }
+            .tasks([":compiler:util:compileKotlin"])
+            .run_output()
+            .unwrap_or_else(|error| panic!("release boundary probe failed: {error}"));
+        let check = single_invocation(&fixture.probes);
+        assert!(has_pair(&check, "-Xescaping-functions", "-d=forbidden"));
+        assert_left_to_kotlinc(
+            &output,
+            ":compiler:util:compileKotlin",
+            &["krusty does not implement the kotlinc argument '-Xescaping-functions=-d=forbidden'"
+                .to_string()],
+        );
+        assert!(
+            !log.exists(),
+            "kotlinc, not krusty, compiles a refused argument"
+        );
 
-        if kgp == "2.4.10" {
-            compiler_options::check(&fixture, &kotlin_classes);
-        }
+        compiler_options::check(&fixture, &kotlin_classes);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1219,55 +1187,83 @@ tasks.register<JavaExec>("runJvm") {
             .join("model/build/classes/kotlin/main/model/Point$$serializer.class")
             .is_file());
 
-        // A native plugin pass's refusal of the module is krusty's exit status 3 (the recording
-        // proxy stands in for it here; `cli_compiler_plugin_e2e` pins the real one). Only that
-        // task's Kotlin compile reruns, on kotlinc, and the build logs why; the refused krusty
-        // compile is the only one that ran.
+        // A krusty compile that does not compile the module never fails the build: only that
+        // task's Kotlin compile reruns, on kotlinc, and the build logs why with the failure's kind.
+        // The recording proxy stands in for krusty's exit status and report here;
+        // `cli_compiler_plugin_e2e` pins the real refusal status.
         let point = root.join("model/src/main/kotlin/model/Point.kt");
         let source = std::fs::read_to_string(&point).expect("Point.kt");
-        std::fs::write(&point, format!("{source}\n// refused\n")).expect("edit Point.kt");
-        std::fs::write(root.join("refuse-compile"), "3").expect("refusal marker");
-        clear_invocation_log(log);
-        clear_invocation_log(&fixture.probes);
-        let _ = std::fs::remove_dir_all(root.join("model/build/classes/kotlin"));
-        let output = fixture
-            .build()
-            .tasks([":model:compileKotlin"])
-            .run_output()
-            .unwrap_or_else(|error| panic!("a plugin refusal is handed to kotlinc: {error}"));
-        let header =
-            "krusty: task ':model:compileKotlinWithKrusty' is handed to kotlinc: a krusty \
-                      compiler plugin does not implement everything the module uses";
-        let lines = output.lines().collect::<Vec<_>>();
-        let at = lines
-            .iter()
-            .position(|line| *line == header)
-            .unwrap_or_else(|| panic!("{header}\n{output}"));
-        assert_eq!(lines[at + 1], format!("  {REFUSAL}"), "{output}");
-        let text = read_invocation_log(log).expect("invocation log");
-        assert_eq!(invocations(&text).len(), 1, "{text}");
-        assert!(root
-            .join("model/build/classes/kotlin/main/model/Point.class")
-            .is_file());
-
-        // Any other krusty failure stays a build failure: kotlinc does not run.
-        std::fs::write(&point, format!("{source}\n// failed\n")).expect("edit Point.kt");
-        std::fs::write(root.join("refuse-compile"), "1").expect("failure marker");
-        let _ = std::fs::remove_dir_all(root.join("model/build/classes/kotlin"));
-        let failure = fixture
-            .build()
-            .tasks([":model:compileKotlin"])
-            .run_output()
-            .expect_err("a krusty compile error fails the build");
-        let failure = task_failure(&failure.to_string(), ":model:compileKotlinWithKrusty");
-        assert_eq!(failure.len(), 1, "{failure:?}");
-        assert!(
-            failure[0].ends_with("exited with 1 for :model:compileKotlinWithKrusty"),
-            "{failure:?}"
-        );
-        assert!(!root
-            .join("model/build/classes/kotlin/main/model/Point.class")
-            .exists());
+        // The plugin reports the proxy's relative path from the project it ran in as an absolute one.
+        let refusal = format!("  {}/model/{REFUSAL}", root.display());
+        let internal_error = "error: krusty: internal compiler panic: no slot for Point.x";
+        for (round, (status, report, reason, detail)) in [
+            // Status 3: every error is a construct krusty does not implement yet.
+            (
+                "3",
+                None,
+                "krusty does not implement everything the module uses",
+                refusal.as_str(),
+            ),
+            // Any other compile error, which kotlinc compiles past: an error kotlinc does not report.
+            ("1", None, "krusty reported errors", refusal.as_str()),
+            // A crash, whatever its status.
+            (
+                "101",
+                Some(format!("{internal_error}\n")),
+                "krusty failed with an internal error",
+                "  error: krusty: internal compiler panic: no slot for Point.x",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            std::fs::write(&point, format!("{source}\n// handed off {round}\n"))
+                .expect("edit Point.kt");
+            std::fs::write(root.join("refuse-compile"), status).expect("status marker");
+            let stderr = root.join("refuse-compile.stderr");
+            match &report {
+                Some(report) => std::fs::write(&stderr, report).expect("report marker"),
+                None => {
+                    let _ = std::fs::remove_file(&stderr);
+                }
+            }
+            clear_invocation_log(log);
+            clear_invocation_log(&fixture.probes);
+            let _ = std::fs::remove_dir_all(root.join("model/build/classes/kotlin"));
+            let output = fixture
+                .build()
+                .tasks([":model:compileKotlin"])
+                .run_output()
+                .unwrap_or_else(|error| {
+                    panic!("exit status {status} is handed to kotlinc: {error}")
+                });
+            let header =
+                format!("krusty: task ':model:compileKotlin' is left to kotlinc: {reason}");
+            let lines = output.lines().collect::<Vec<_>>();
+            let at = lines
+                .iter()
+                .position(|line| *line == header)
+                .unwrap_or_else(|| panic!("{header}\n{output}"));
+            let details = lines[at + 1..]
+                .iter()
+                .take_while(|line| line.starts_with("  "))
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(details, [detail], "{output}");
+            assert_eq!(
+                std::fs::read_to_string(root.join("model/build/krusty/compileKotlin/handoff.txt"))
+                    .expect("handoff record"),
+                format!("{reason}\n{}\n", detail.trim_start()),
+                "{output}"
+            );
+            let text = read_invocation_log(log).expect("invocation log");
+            assert_eq!(invocations(&text).len(), 1, "{text}");
+            assert!(root
+                .join("model/build/classes/kotlin/main/model/Point.class")
+                .is_file());
+        }
+        let _ = std::fs::remove_file(root.join("refuse-compile"));
+        let _ = std::fs::remove_file(root.join("refuse-compile.stderr"));
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1288,8 +1284,8 @@ tasks.register<JavaExec>("runJvm") {
             .tasks([":compileKotlin"])
             .run_output()
             .unwrap_or_else(|error| panic!("a Compose refusal is handed to kotlinc: {error}"));
-        let header = "krusty: task ':compileKotlinWithKrusty' is handed to kotlinc: a krusty \
-                      compiler plugin does not implement everything the module uses";
+        let header = "krusty: task ':compileKotlin' is left to kotlinc: krusty does not implement \
+                      everything the module uses";
         let lines = output.lines().collect::<Vec<_>>();
         let at = lines
             .iter()
@@ -2069,8 +2065,8 @@ fun main() {
             let _ = std::fs::remove_dir_all(&root);
             let plugin_version =
                 std::env::var("KRUSTY_GRADLE_PLUGIN_VERSION").unwrap_or_else(|_| "0.0.1".into());
-            let kgp =
-                std::env::var("KRUSTY_GRADLE_KGP_VERSION").unwrap_or_else(|_| "2.4.20".into());
+            let kgp = std::env::var("KRUSTY_GRADLE_KGP_VERSION")
+                .unwrap_or_else(|_| krusty::kotlin_version::environment_release().to_string());
             write(&root, &plugin_version, &kgp);
             // Every fixture's builds share one daemon, which loads each fixture's plugin
             // classpath (KGP, KSP, AGP) in turn. Gradle's default 384 MiB metaspace ran out in
@@ -2316,18 +2312,23 @@ fun main() {
 
     /// The message `task` failed with, as Gradle reports it under "What went wrong", one entry
     /// per non-empty line. Gradle 9 names the plugin that registered the task in the header
-    /// (`Execution failed for task ':a' (registered by plugin 'dev.krustythecompiler').`);
-    /// Gradle 8 does not.
+    /// (`Execution failed for task ':a' (registered by plugin 'dev.krustythecompiler').`, or
+    /// `'org.jetbrains.kotlin.jvm'` for a Kotlin task); Gradle 8 does not.
     fn task_failure(rendered: &str, task: &str) -> Vec<String> {
         let header = format!("Execution failed for task '{task}'.");
-        let registered = format!(
-            "Execution failed for task '{task}' (registered by plugin 'dev.krustythecompiler')."
-        );
+        let registered = format!("Execution failed for task '{task}' (registered by plugin '");
+        let is_header = |line: &str| {
+            line == header
+                || line
+                    .strip_prefix(registered.as_str())
+                    .and_then(|plugin| plugin.strip_suffix("')."))
+                    .is_some_and(|plugin| !plugin.is_empty() && !plugin.contains('\''))
+        };
         let lines = rendered.lines().collect::<Vec<_>>();
         let at = lines
             .iter()
             .enumerate()
-            .filter(|(_, line)| line.trim() == header || line.trim() == registered)
+            .filter(|(_, line)| is_header(line.trim()))
             .map(|(at, _)| at)
             .collect::<Vec<_>>();
         assert_eq!(at.len(), 1, "{header}\n{rendered}");
@@ -2457,7 +2458,7 @@ if [ "$1" = refusals ] || [ "$1" = classpath-fingerprint ]; then
   exec 'ACTUAL' "$@"
 fi
 if [ -f 'REFUSALMARKER' ]; then
-  echo "REFUSALTEXT" >&2
+  if [ -f 'REFUSALMARKER.stderr' ]; then cat 'REFUSALMARKER.stderr' >&2; else echo "REFUSALTEXT" >&2; fi
   exit "$(cat 'REFUSALMARKER')"
 fi
 diagnostics="DIAGNOSTICSPATH.$$"
@@ -2481,6 +2482,12 @@ exit "$status"
         std::fs::write(path, script).expect("write recording krusty");
     }
 
+    /// The Gradle release the integration builds run on: `KRUSTY_GRADLE_VERSION`, else the
+    /// older maintained line's latest patch.
+    pub(super) fn gradle_version() -> String {
+        std::env::var("KRUSTY_GRADLE_VERSION").unwrap_or_else(|_| "8.14.8".to_owned())
+    }
+
     fn ensure_gradle() -> PathBuf {
         if let Some(bin) = std::env::var_os("KRUSTY_GRADLE_BIN").map(PathBuf::from) {
             assert!(
@@ -2490,8 +2497,7 @@ exit "$status"
             );
             return bin;
         }
-        let version =
-            std::env::var("KRUSTY_GRADLE_VERSION").unwrap_or_else(|_| "8.14.8".to_owned());
+        let version = gradle_version();
         let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/cache");
         let bin = cache.join(format!("gradle-{version}/bin/gradle"));
         if bin.is_file() {

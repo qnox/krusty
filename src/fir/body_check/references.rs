@@ -45,6 +45,9 @@ impl BodyFirChecker<'_> {
                 FirExprKind::CallableReference {
                     context_arguments, ..
                 }
+                | FirExprKind::PropertyReference {
+                    context_arguments, ..
+                }
                 | FirExprKind::LocalCallableReference {
                     context_arguments, ..
                 } => *context_arguments = materialized,
@@ -347,6 +350,7 @@ impl BodyFirChecker<'_> {
             internal: constructor_owner,
             constructor,
             outer,
+            has_outer_instance,
             argument_mapping,
             signature,
             ..
@@ -501,16 +505,8 @@ impl BodyFirChecker<'_> {
                 ));
             };
             let classifier = constructor_owner;
-            let outer_classifier = classifier_declaration
-                .and_then(|classifier| {
-                    self.index
-                        .declaration_header(classifier)
-                        .filter(|header| header.flags.has(crate::fir::DeclarationFlags::INNER))
-                        .and_then(|header| header.owner)
-                })
-                .and_then(|outer| self.index.classifier_header(outer));
-            let outer_type = outer_classifier
-                .map(|_| match &outer {
+            let outer_type = has_outer_instance
+                .then(|| match &outer {
                     // The selected reference signature owns the exact applied leading parameter.
                     // Rebuilding it from the outer classifier header erases type arguments fixed by
                     // a qualified inner/typealias LHS (`Foo<String>::InnerAlias`).
@@ -1278,6 +1274,7 @@ impl BodyFirChecker<'_> {
             binding,
             dispatch_receiver,
             extension_receiver,
+            context_arguments: Box::new([]),
             mutable,
             substitutions,
             adaptation: adaptation.map(Box::new),
@@ -1339,6 +1336,7 @@ impl BodyFirChecker<'_> {
             binding,
             dispatch_receiver,
             extension_receiver,
+            context_arguments: Box::new([]),
             mutable,
             substitutions: self.external_reference_substitutions(
                 expression,
@@ -1373,6 +1371,7 @@ impl BodyFirChecker<'_> {
             binding: FirCallableReferenceBinding::Static,
             dispatch_receiver: None,
             extension_receiver: None,
+            context_arguments: Box::new([]),
             mutable: false,
             substitutions: Box::new([]),
             adaptation: adaptation.map(Box::new),
@@ -1472,18 +1471,27 @@ impl BodyFirChecker<'_> {
                 AdaptedRefArgument::Vararg {
                     values,
                     whole_array,
-                } => values
-                    .into_iter()
-                    .map(|value| {
-                        u32::try_from(value).map_err(|_| {
-                            self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
+                    mapped_whole,
+                    array,
+                } => {
+                    let array_type = ResolvedTy::new(array).map_err(|error| {
+                        self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
+                    })?;
+                    values
+                        .into_iter()
+                        .map(|value| {
+                            u32::try_from(value).map_err(|_| {
+                                self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
+                            })
                         })
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(|values| FirAdaptedReferenceArgument::Vararg {
-                        values: values.into_boxed_slice(),
-                        whole_array,
-                    }),
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(|values| FirAdaptedReferenceArgument::Vararg {
+                            values: values.into_boxed_slice(),
+                            whole_array,
+                            mapped_whole,
+                            array_type,
+                        })
+                }
             })
             .collect::<Result<Vec<_>, _>>()?
             .into_boxed_slice();

@@ -21,6 +21,56 @@ impl Checker<'_> {
         self.intersection_member_receiver(&bounds, name)
     }
 
+    /// The result of `selected` called through a flow intersection. kotlinc's intersection
+    /// override returns the most specific result among the constituents' members of the same
+    /// shape, whichever constituent dispatches the call: on `Option<Pair<A, B>> & Some<*>`,
+    /// `get()` dispatches through `Some<*>` but returns `Pair<A, B>`, not `Some<*>`'s `Any?`.
+    /// `None` without such an override, or when its result is the selected one.
+    pub(super) fn flow_intersection_member_result(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        selected: &crate::libraries::FunctionInfo,
+    ) -> Option<Ty> {
+        // A member's own type arguments are inferred at the call and already applied to the
+        // selected result; the constituents' members carry only their receiver's substitution.
+        if selected
+            .generic_sig
+            .as_ref()
+            .is_some_and(|signature| !signature.formals.is_empty())
+        {
+            return None;
+        }
+        let path = self.flow_read_path(receiver)?;
+        let bounds = self.lookup_intersection_narrowing(scope, &path);
+        if bounds.len() < 2 {
+            return None;
+        }
+        let families = self.intersection_member_families(&bounds, &selected.callable.name);
+        let (_, result) = self.intersection_override(&families)?;
+        (result != selected.callable.ret).then_some(result)
+    }
+
+    /// The semantic intersection candidate collection sees for `receiver`: the expression's own
+    /// inferred intersection, else the incomparable constituents a smart cast proved for its
+    /// access path, so an extension declared on any one constituent applies (`Msg.toChain()` on a
+    /// value proved to be `Msg` and `Iterable<*>`) instead of only the narrowed read type's.
+    /// The expression keeps its denotable/physical type in its own slot; the selected declaration
+    /// records any required receiver conversion.
+    pub(super) fn receiver_intersection_view(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+    ) -> Option<Ty> {
+        let inferred = self.inferred_expression_intersection(receiver);
+        if inferred.len() > 1 {
+            return Some(Ty::intersection(&inferred));
+        }
+        let path = self.flow_read_path(receiver)?;
+        let proven = self.lookup_intersection_narrowing(scope, &path);
+        (proven.len() > 1).then(|| Ty::intersection(&proven))
+    }
+
     /// Project a flow intersection onto the constituent that supplies the selected property facet.
     /// A write requires a setter on that constituent; a read accepts the ordinary getter facet.
     pub(super) fn flow_intersection_property_receiver(
@@ -33,6 +83,46 @@ impl Checker<'_> {
         let path = self.flow_read_path(receiver)?;
         let bounds = self.lookup_intersection_narrowing(scope, &path);
         self.intersection_property_receiver(&bounds, name, write)
+    }
+
+    /// The receiver view of a bare property `name` read through an implicit receiver whose flow
+    /// type is an intersection (`this is B` on an incomparable declaration): the same projection
+    /// an explicit receiver's flow intersection gets, so checked FIR casts `this` to the
+    /// constituent that owns the selected property.
+    pub(super) fn implicit_intersection_property_view(
+        &self,
+        receiver: ImplicitReceiver,
+        name: &str,
+    ) -> ImplicitReceiver {
+        self.implicit_intersection_view(receiver, |bounds| {
+            self.intersection_property_receiver(bounds, name, false)
+        })
+    }
+
+    /// [`Self::implicit_intersection_property_view`] for a bare call of the member `name`.
+    pub(super) fn implicit_intersection_call_view(
+        &self,
+        receiver: ImplicitReceiver,
+        name: &str,
+    ) -> ImplicitReceiver {
+        self.implicit_intersection_view(receiver, |bounds| {
+            self.intersection_member_receiver(bounds, name)
+        })
+    }
+
+    /// A nullable intersection stays whole: a bare member through it is an unsafe call.
+    fn implicit_intersection_view(
+        &self,
+        receiver: ImplicitReceiver,
+        project: impl FnOnce(&[Ty]) -> Option<Ty>,
+    ) -> ImplicitReceiver {
+        if receiver.ty.is_nullable() {
+            return receiver;
+        }
+        let TyKind::Intersection(bounds) = receiver.ty.kind() else {
+            return receiver;
+        };
+        project(bounds.as_slice()).map_or(receiver, |ty| ImplicitReceiver { ty, ..receiver })
     }
 
     /// The path whose flow type `receiver` reads. A cast `(x as T)` denotes `x`'s path, but its
@@ -126,7 +216,9 @@ impl Checker<'_> {
                     .functions()
                     .iter()
                     .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
-                    .any(|candidate| same_callable_declaration(candidate, selected))
+                    .any(|candidate| {
+                        crate::symbol_resolver::same_callable_declaration(candidate, selected)
+                    })
             })
             .collect::<Vec<_>>();
         match matching.as_slice() {
@@ -143,7 +235,30 @@ impl Checker<'_> {
         if bounds.len() < 2 {
             return None;
         }
-        let member_families = bounds
+        let member_families = self.intersection_member_families(bounds, name);
+        if let [(bound, _)] = member_families.as_slice() {
+            return Some(*bound);
+        }
+        if let Some(overriding) =
+            self.overriding_constituent(member_families.iter().map(|(bound, _)| *bound))
+        {
+            return Some(overriding);
+        }
+        if let Some((bound, _)) = self.intersection_override(&member_families) {
+            return Some(bound);
+        }
+
+        self.intersection_property_receiver(bounds, name, false)
+    }
+
+    /// The member functions `name` each constituent of `bounds` declares, for the constituents
+    /// that declare any.
+    fn intersection_member_families(
+        &self,
+        bounds: &[Ty],
+        name: &str,
+    ) -> Vec<(Ty, Vec<crate::libraries::FunctionInfo>)> {
+        bounds
             .iter()
             .copied()
             .map(|bound| {
@@ -157,44 +272,52 @@ impl Checker<'_> {
                 (bound, members)
             })
             .filter(|(_, members)| !members.is_empty())
-            .collect::<Vec<_>>();
-        if let [(bound, _)] = member_families.as_slice() {
-            return Some(*bound);
-        }
-        let single = member_families
+            .collect()
+    }
+
+    /// Kotlin's synthetic intersection override over member families: when at least two
+    /// constituents each declare exactly one member of the same parameter shape, the override has
+    /// the uniquely most specific result. Returns the constituent declaring that result, and the
+    /// result itself.
+    fn intersection_override(
+        &self,
+        families: &[(Ty, Vec<crate::libraries::FunctionInfo>)],
+    ) -> Option<(Ty, Ty)> {
+        let single = families
             .iter()
             .filter_map(|(bound, members)| match members.as_slice() {
                 [member] => Some((*bound, member)),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        if single.len() == member_families.len() && single.len() > 1 {
-            let same_parameters = single.windows(2).all(|pair| {
-                pair[0].1.semantic_params() == pair[1].1.semantic_params()
-                    && pair[0].1.context_count == pair[1].1.context_count
-            });
-            if same_parameters {
-                let context = crate::assignable::TyCtx::new();
-                let winners = single
-                    .iter()
-                    .filter(|(_, candidate)| {
-                        single.iter().all(|(_, other)| {
-                            crate::assignable::is_subtype(
-                                &context,
-                                self,
-                                candidate.callable.ret,
-                                other.callable.ret,
-                            )
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                if let [winner] = winners.as_slice() {
-                    return Some(winner.0);
-                }
-            }
+        if single.len() != families.len() || single.len() < 2 {
+            return None;
         }
-
-        self.intersection_property_receiver(bounds, name, false)
+        let same_parameters = single.windows(2).all(|pair| {
+            pair[0].1.semantic_params() == pair[1].1.semantic_params()
+                && pair[0].1.context_count == pair[1].1.context_count
+        });
+        if !same_parameters {
+            return None;
+        }
+        let context = crate::assignable::TyCtx::new();
+        let winners = single
+            .iter()
+            .filter(|(_, candidate)| {
+                single.iter().all(|(_, other)| {
+                    crate::assignable::is_subtype(
+                        &context,
+                        self,
+                        candidate.callable.ret,
+                        other.callable.ret,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        match winners.as_slice() {
+            [(bound, member)] => Some((*bound, member.callable.ret)),
+            _ => None,
+        }
     }
 
     /// Select the concrete receiver view for a synthetic intersection property. Equivalent fake
@@ -224,6 +347,11 @@ impl Checker<'_> {
         if let [(bound, _)] = properties.as_slice() {
             return Some(*bound);
         }
+        if let Some(overriding) =
+            self.overriding_constituent(properties.iter().map(|(bound, _)| *bound))
+        {
+            return Some(overriding);
+        }
         let context = crate::assignable::TyCtx::new();
         let winners = properties
             .iter()
@@ -235,7 +363,6 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         match winners.as_slice() {
             [winner] => Some(winner.0),
-            [] => None,
             _ if winners.windows(2).all(|pair| pair[0].1 == pair[1].1) => winners
                 .into_iter()
                 .map(|winner| winner.0)
@@ -243,26 +370,25 @@ impl Checker<'_> {
             _ => None,
         }
     }
-}
 
-fn same_callable_declaration(
-    left: &crate::libraries::FunctionInfo,
-    right: &crate::libraries::FunctionInfo,
-) -> bool {
-    if let (Some(left), Some(right)) = (left.stable_declaration, right.stable_declaration) {
-        return left == right;
+    /// The constituent whose classifier inherits every other contributor of a member. The member
+    /// is then one declaration overridden down the class hierarchy (`Source<T>.value` beside
+    /// `IntBox.value`, `Buildee<T>.getTypeVariable()` beside its fake override in
+    /// `DerivedBuildee<*>`), and kotlinc dispatches it through that overriding constituent
+    /// whatever the results' type arguments.
+    fn overriding_constituent(&self, contributors: impl Iterator<Item = Ty> + Clone) -> Option<Ty> {
+        let mut overriding = contributors.clone().filter(|bound| {
+            contributors.clone().all(|other| {
+                other == *bound
+                    || crate::assignable::applied_supertype(
+                        self,
+                        bound.non_null(),
+                        other.non_null(),
+                    )
+                    .is_some()
+            })
+        });
+        let found = overriding.next()?;
+        overriding.next().is_none().then_some(found)
     }
-    if let (Some(left), Some(right)) = (left.source_member, right.source_member) {
-        return left == right;
-    }
-    if let (Some(left), Some(right)) = (
-        left.callable.external_identity,
-        right.callable.external_identity,
-    ) {
-        return left == right;
-    }
-    left.kind == right.kind
-        && left.callable.owner == right.callable.owner
-        && left.callable.name == right.callable.name
-        && left.callable.descriptor == right.callable.descriptor
 }

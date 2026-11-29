@@ -80,3 +80,102 @@ fun withArgument(): suspend (String) -> Nothing = { throw Error(it) }\n";
         .unwrap_or_else(|diff| panic!("{class} byte-identical to kotlinc: {diff}"));
     }
 }
+
+/// A generic suspend function's continuation class carries the function's type parameters, as
+/// kotlinc's does: `<T:Ljava/lang/Object;>Lkotlin/coroutines/jvm/internal/ContinuationImpl;`.
+#[test]
+fn a_generic_suspend_function_continuation_declares_its_type_parameters_like_kotlinc() {
+    const SOURCE: &str = r#"suspend fun next(): Int = 2
+
+suspend fun <T> keep(value: T): T {
+    next()
+    return value
+}
+
+suspend fun <T : CharSequence, U : Comparable<U>> both(text: T, order: U): T {
+    next()
+    return text
+}
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SuspendContinuationSignature",
+        SOURCE,
+        &[
+            "SuspendContinuationSignatureKt$keep$1",
+            "SuspendContinuationSignatureKt$both$1",
+        ],
+    );
+}
+
+/// A member suspend function's continuation class carries the function's type parameters like a
+/// top-level one's, and nothing for the receiver.
+#[test]
+fn a_member_suspend_function_continuation_declares_its_type_parameters_like_kotlinc() {
+    const SOURCE: &str = r#"suspend fun next(): Int = 2
+
+class Holder {
+    suspend fun <T> keep(value: T): T {
+        next()
+        return value
+    }
+
+    suspend fun plain(value: String): String {
+        next()
+        return value
+    }
+}
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SuspendMemberContinuationSignature",
+        SOURCE,
+        &["Holder$keep$1", "Holder$plain$1"],
+    );
+}
+
+/// A member suspend function of a generic class declares only its own type parameters on the
+/// continuation class, as kotlinc's does, but its captured receiver, `this$0`, and the constructor
+/// take the receiver as the class applied to its own type parameters: `Holder<C>`.
+#[test]
+fn a_generic_class_member_continuation_signs_its_receiver_like_kotlinc() {
+    const SOURCE: &str = r#"suspend fun next(): Int = 2
+
+class Holder<C> {
+    suspend fun <T> keep(value: T, other: C): T {
+        next()
+        return value
+    }
+
+    suspend fun plain(other: C): C {
+        next()
+        return other
+    }
+}
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SuspendGenericMemberContinuationSignature",
+        SOURCE,
+        &["Holder$keep$1", "Holder$plain$1"],
+    );
+}
+
+/// An inner class's receiver is applied to the enclosing class's type parameters as well as its
+/// own: `Outer<A>.Inner<B>` signs as `LOuter<TA;>.Inner<TB;>;`.
+#[test]
+fn an_inner_class_member_continuation_signs_its_receiver_like_kotlinc() {
+    const SOURCE: &str = r#"suspend fun next(): Int = 2
+
+class Outer<A> {
+    inner class Inner<B> {
+        suspend fun go(a: A, b: B): B {
+            next()
+            return b
+        }
+    }
+}
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SuspendInnerMemberContinuationSignature",
+        SOURCE,
+        &["Outer$Inner$go$1"],
+    );
+}

@@ -1,13 +1,14 @@
 //! How the box conformance lanes compile a corpus case with krusty, in process: the directive-
 //! selected command line of each unit, the per-thread classpath reuse, and the case topologies
 //! (single source, `// FILE:` sets with Java, and `// MODULE:` builds). The JVM box lane runs the
-//! classes this emits; the diagnostics lane only asks whether a compilation reports errors.
+//! classes this emits; the diagnostics lanes ask whether a compilation reports errors and, through
+//! [`recording_diagnostics`], which diagnostics it reports where.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use krusty::diag::DiagSink;
+use krusty::diag::{DiagSink, DiagnosticName, Severity, Span};
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::classreader::parse_class;
 
@@ -26,6 +27,9 @@ pub(super) enum CompileFailure {
     /// krusty reported errors: their messages, in the order it reported them, and the complete
     /// rendered report of every diagnostic.
     Rejected { errors: Vec<String>, report: String },
+    /// krusty refused the command line the case selects before reading a source: its messages, in
+    /// the order it reported them, as kotlinc's `error: <message>` lines.
+    CommandLineRefused(Vec<String>),
     /// The harness could not set up or finish the compilation: a command line krusty refuses, a
     /// `// MODULE:` shape it cannot split, javac refusing the case's Java, or a scratch write.
     Harness(String),
@@ -46,6 +50,7 @@ fn emitted(
     stems: &[String],
     diags: &DiagSink,
 ) -> Compiled<Vec<(String, Vec<u8>)>> {
+    record_reported(inputs, diags);
     if diags.has_errors() {
         return Err(CompileFailure::Rejected {
             errors: diags
@@ -72,6 +77,70 @@ fn emitted(
                 .map(|internal| (internal.to_string(), bytes))
         })
         .collect())
+}
+
+/// One source file a recorded compilation compiled, with the diagnostics krusty reported in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ReportedFile {
+    /// The file's text exactly as krusty compiled it, which the spans index.
+    pub(super) text: String,
+    pub(super) diagnostics: Vec<ReportedDiagnostic>,
+}
+
+/// A located diagnostic as krusty reported it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReportedDiagnostic {
+    pub(super) name: Option<DiagnosticName>,
+    pub(super) severity: Severity,
+    pub(super) span: Span,
+}
+
+thread_local! {
+    /// The files and diagnostics of the compilations [`recording_diagnostics`] is observing.
+    static REPORTED: std::cell::RefCell<Option<Vec<ReportedFile>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `compile` and return, beside its result, every file each of its krusty compilations
+/// compiled and the diagnostics reported in it, in compilation order: every module of a
+/// `// MODULE:` build, whether it compiled or was rejected.
+pub(super) fn recording_diagnostics<T>(compile: impl FnOnce() -> T) -> (T, Vec<ReportedFile>) {
+    /// Ends the recording even when `compile` panics, so the next case starts unobserved.
+    struct Recording;
+    impl Drop for Recording {
+        fn drop(&mut self) {
+            REPORTED.with(|reported| reported.borrow_mut().take());
+        }
+    }
+    REPORTED.with(|reported| *reported.borrow_mut() = Some(Vec::new()));
+    let recording = Recording;
+    let result = compile();
+    let files = REPORTED.with(|reported| reported.borrow_mut().take().unwrap_or_default());
+    drop(recording);
+    (result, files)
+}
+
+fn record_reported(inputs: &[krusty::source::SourceInput<'_>], diags: &DiagSink) {
+    REPORTED.with(|reported| {
+        let mut reported = reported.borrow_mut();
+        let Some(files) = reported.as_mut() else {
+            return;
+        };
+        files.extend(inputs.iter().enumerate().map(|(index, input)| {
+            ReportedFile {
+                text: input.text.to_string(),
+                diagnostics: diags
+                    .diags
+                    .iter()
+                    .filter(|diagnostic| diagnostic.file as usize == index)
+                    .map(|diagnostic| ReportedDiagnostic {
+                        name: diagnostic.name,
+                        severity: diagnostic.severity,
+                        span: diagnostic.span,
+                    })
+                    .collect(),
+            }
+        }));
+    });
 }
 
 thread_local! {
@@ -143,7 +212,21 @@ pub(super) fn unit_options<'a>(
     case: &str,
     unit: impl IntoIterator<Item = &'a str>,
 ) -> Result<krusty_cli::cli::Options, String> {
-    let configuration = krusty::conformance::unit_compiler_configuration(case, unit)?;
+    command_line(case, unit).map_err(|failure| match failure {
+        CompileFailure::CommandLineRefused(refusals) => refusals.join("\n"),
+        CompileFailure::Harness(reason) => reason,
+        CompileFailure::Rejected { report, .. } => report,
+    })
+}
+
+/// [`unit_options`], telling a command line krusty refuses
+/// ([`CompileFailure::CommandLineRefused`]) from a case the harness cannot configure.
+fn command_line<'a>(
+    case: &str,
+    unit: impl IntoIterator<Item = &'a str>,
+) -> Compiled<krusty_cli::cli::Options> {
+    let configuration =
+        krusty::conformance::unit_compiler_configuration(case, unit).map_err(harness)?;
     let mut options = krusty_cli::cli::parse(configuration.arguments.clone());
     let refusals: Vec<&str> = options
         .argument_errors
@@ -152,7 +235,14 @@ pub(super) fn unit_options<'a>(
         .map(String::as_str)
         .collect();
     if !refusals.is_empty() {
-        return Err(refusals.join("\n"));
+        return Err(CompileFailure::CommandLineRefused(
+            refusals.into_iter().map(str::to_string).collect(),
+        ));
+    }
+    if !options.configuration_errors.is_empty() {
+        return Err(CompileFailure::CommandLineRefused(
+            options.configuration_errors.clone(),
+        ));
     }
     options.inline_scopes_numbers = configuration.inline_scopes_numbers;
     if configuration.language_version.is_some() || configuration.api_version.is_some() {
@@ -167,7 +257,9 @@ pub(super) fn unit_options<'a>(
         });
         // The command line already read the feature settings; only the levels change.
         let feature_settings = options.language_settings.feature_settings();
-        options.override_language_versions(language_version, api_version, &feature_settings)?;
+        options
+            .override_language_versions(language_version, api_version, &feature_settings)
+            .map_err(|refusal| CompileFailure::CommandLineRefused(vec![refusal]))?;
     }
     Ok(options)
 }
@@ -196,6 +288,18 @@ fn jvm_libraries(
         .with_api_version(options.language_settings.api_version)
 }
 
+/// The JDK installation whose bootclasspath root is `modules` (`<home>/lib/modules`), which kotlinc
+/// is told as `-jdk-home` and which `-Xjdk-release` reads `lib/ct.sym` from. A root of another
+/// shape (the mock JDK's `rt.jar`) names no installation.
+pub(super) fn jdk_home_of(modules: &Path) -> Option<&Path> {
+    Some(modules)
+        .filter(|modules| modules.file_name().is_some_and(|name| name == "modules"))
+        .and_then(Path::parent)
+        .filter(|lib| lib.file_name().is_some_and(|name| name == "lib"))
+        .and_then(Path::parent)
+        .filter(|home| home.join("release").is_file())
+}
+
 fn compile_source(
     src: &str,
     stem: &str,
@@ -204,7 +308,11 @@ fn compile_source(
     progress: &dyn Fn(&str),
 ) -> Compiled<Vec<(String, Vec<u8>)>> {
     let mut diags = DiagSink::new();
-    let options = unit_options(src, [src]).map_err(harness)?;
+    let mut options = command_line(src, [src])?;
+    options.jdk_home = jdk_modules.and_then(jdk_home_of).map(Path::to_path_buf);
+    options.check_jdk_release().map_err(|errors| {
+        CompileFailure::CommandLineRefused(errors.iter().map(ToString::to_string).collect())
+    })?;
     // The stdlib is on krusty's classpath only for `// WITH_STDLIB` tests — the caller passes the
     // located jar (or `None`), exactly as a drop-in `kotlinc` user supplies `-classpath`.
     // Explicit classpath: the kotlin-stdlib jar (for `// WITH_STDLIB`) plus the JDK `lib/modules`
@@ -299,15 +407,12 @@ pub(super) fn compile_multifile(
     // cannot be ordered first — fall back to the KOTLIN-FIRST pipeline: signature stubs → krusty →
     // real javac.
     let mut java_classes: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut declared_java: Vec<(String, Vec<u8>)> = Vec::new();
     if !java_blocks.is_empty() {
-        match common::javac_compile(&java_blocks, cp_jars) {
-            Some((javadir, classes)) => {
-                // The classes were read into memory (BoxRunner loads from bytes, and krusty sees
-                // them as an overlay on the shared jar classpath), so the scratch tree can go now.
-                if let Some(root) = javadir.parent() {
-                    let _ = fs::remove_dir_all(root);
-                }
-                java_classes = classes;
+        match javac_first(&java_blocks, cp_jars) {
+            Some(classes) => {
+                java_classes = classes.shipped;
+                declared_java = classes.declared;
             }
             None => {
                 let sources = UnitSources {
@@ -331,11 +436,43 @@ pub(super) fn compile_multifile(
         java: &[],
         compiled_java: &java_blocks,
     };
-    let compiled =
-        compile_blocks_mixed(src, sources, cp_jars, &[], jdk_modules, None, &java_classes);
+    let compiled = compile_blocks_mixed(
+        src,
+        sources,
+        cp_jars,
+        &[],
+        jdk_modules,
+        None,
+        &declared_java,
+    );
     let mut out = compiled?;
     out.extend(java_classes);
     Ok(out)
+}
+
+/// A unit's Java compiled by javac before its Kotlin, read into memory (BoxRunner loads from bytes).
+struct JavacFirst {
+    /// The classes as kotlinc's box infrastructure's javac emits them: these ship and are scored.
+    shipped: Vec<(String, Vec<u8>)>,
+    /// The same Java compiled with `-parameters`: krusty's overlay. kotlinc reads the Java sources,
+    /// parameter names included, and these class files carry the names the sources declare.
+    declared: Vec<(String, Vec<u8>)>,
+}
+
+/// Compile `java` against `cp` ahead of the Kotlin, or `None` when javac rejects it on its own
+/// (the Java references Kotlin declarations, so it cannot be ordered first).
+fn javac_first(java: &[(String, String)], cp: &[PathBuf]) -> Option<JavacFirst> {
+    let read = |compiled: Option<common::JavacOutput>| {
+        let (dir, classes) = compiled?;
+        if let Some(root) = dir.parent() {
+            let _ = fs::remove_dir_all(root);
+        }
+        Some(classes)
+    };
+    Some(JavacFirst {
+        shipped: read(common::javac_compile(java, cp))?,
+        declared: read(common::javac_compile_proc(java, cp, &[], &["-parameters"]))?,
+    })
 }
 
 /// Kotlin-first mixed compilation for a test whose Java references Kotlin declarations. Kotlin and
@@ -449,7 +586,11 @@ fn compile_blocks_mixed(
         .chain(java_blocks)
         .chain(compiled_java)
         .map(|(_, source)| source.as_str());
-    let mut options = unit_options(case, unit).map_err(harness)?;
+    let mut options = command_line(case, unit)?;
+    options.jdk_home = jdk_modules.and_then(jdk_home_of).map(Path::to_path_buf);
+    options.check_jdk_release().map_err(|errors| {
+        CompileFailure::CommandLineRefused(errors.iter().map(ToString::to_string).collect())
+    })?;
     // A folded `dependsOn` chain is a multiplatform compilation even when the fixture does not
     // repeat the feature as a `// LANGUAGE:` directive. The common/platform source roles already
     // carry that topology into the frontend; enable the matching project feature on the exact
@@ -667,11 +808,11 @@ fn compile_module_units(
                 &[],
             )?
         } else {
-            match common::javac_compile(java_files, &cp) {
-                Some((javadir, java_classes)) => {
-                    if let Some(root) = javadir.parent() {
-                        let _ = fs::remove_dir_all(root);
-                    }
+            match javac_first(java_files, &cp) {
+                Some(JavacFirst {
+                    shipped: java_classes,
+                    declared,
+                }) => {
                     // A Java-only module has no Kotlin to compile.
                     let mut kotlin = if files.is_empty() {
                         Vec::new()
@@ -692,7 +833,7 @@ fn compile_module_units(
                             &friend_paths,
                             jdk_modules,
                             None,
-                            &java_classes,
+                            &declared,
                         )?
                     };
                     kotlin.extend(java_classes);
@@ -752,4 +893,46 @@ fn scratch_directory_classpaths_are_not_retained() {
     assert!(classpath_paths_are_cacheable(
         &[manifest.join("Cargo.toml")]
     ));
+}
+
+/// One worker thread compiles many cases against its reused classpath, and each case's Java is a
+/// fresh overlay. A field of the same physical shape as a previous case's (`JavaClass.X`) must read
+/// this case's constant, not the one the previous case's class carried.
+#[test]
+fn a_reused_classpath_reads_each_overlay_class_s_own_constants() {
+    let case = |java_field: &str| {
+        format!(
+            "// FILE: JavaClass.java\npublic class JavaClass {{\n    {java_field}\n}}\n\n\
+             // FILE: main.kt\nfun read(x1: String?): String {{\n    val x: String?\n    x = x1 ?: JavaClass.X\n    return x\n}}\n"
+        )
+    };
+    let constant = |text: &str| {
+        let compiled = compile_box_case(text, "main", &[], None, &|_| {})
+            .unwrap_or_else(|failure| panic!("compile:\n{text}\n{failure:?}"));
+        let main = &compiled
+            .flat
+            .iter()
+            .find(|(name, _)| name == "MainKt")
+            .expect("MainKt is emitted")
+            .1;
+        ["previousCase", "thisCase"]
+            .into_iter()
+            .filter(|sentinel| {
+                main.windows(sentinel.len())
+                    .any(|window| window == sentinel.as_bytes())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        constant(&case("public static final String X = \"previousCase\";")),
+        ["previousCase"]
+    );
+    assert_eq!(
+        constant(&case("public static final String X = \"thisCase\";")),
+        ["thisCase"]
+    );
+    assert_eq!(
+        constant(&case("public static final String X = null;")),
+        Vec::<&str>::new()
+    );
 }

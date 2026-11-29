@@ -9,6 +9,7 @@ use crate::ir::{
 };
 use crate::types::{Ty, TypeName};
 
+use super::dependency_templates::DependencyTemplateCache;
 use super::{
     body_local_ownership::{semantic_owner, SemanticOwner},
     generics::{
@@ -78,10 +79,11 @@ pub(super) fn set_accessor_parameter_identities(
         .map(super::resolved_parameter_identity)
         .collect::<Vec<_>>();
     // A companion extension's classifier receiver is a scope qualifier, not an accessor parameter.
-    let companion = index
-        .declaration_header(property)
-        .is_some_and(|header| header.flags.has(DeclarationFlags::COMPANION));
-    if property_header.extension_receiver.is_some() && !companion {
+    if index
+        .property_receiver(property_header)
+        .and_then(crate::fir::DeclaredReceiver::value)
+        .is_some()
+    {
         let source_name = index
             .declaration_name(property)
             .ok_or(FirFileLoweringFailure::MissingCallable(property))?;
@@ -268,12 +270,9 @@ fn publish_foreign_accessor_layouts(
             .ok_or(FirFileLoweringFailure::MissingProperty(
                 DeclarationId::from_raw(property_id.raw()),
             ))?;
-        let header = index
-            .declaration_header(shape.declaration)
-            .ok_or(FirFileLoweringFailure::MissingProperty(shape.declaration))?;
-        let extension = (!header.flags.has(DeclarationFlags::COMPANION))
-            .then_some(shape.extension_receiver)
-            .flatten()
+        let extension = index
+            .property_receiver(shape)
+            .and_then(crate::fir::DeclaredReceiver::value)
             .map(crate::fir::ResolvedTy::get);
         let context_parameters = index
             .signature(shape.declaration)
@@ -311,6 +310,7 @@ fn publish_foreign_accessor_layouts(
 pub(super) fn finalize_properties(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
+    templates: &mut DependencyTemplateCache,
 ) -> Result<(), FirFileLoweringFailure> {
     let mut properties = ir
         .checked_properties
@@ -368,9 +368,9 @@ pub(super) fn finalize_properties(
             ir.checked_properties.remove(&property_id);
             continue;
         }
-        let extension_receiver = (!property.flags.has(crate::fir::DeclarationFlags::COMPANION))
-            .then_some(shape.extension_receiver)
-            .flatten()
+        let extension_receiver = index
+            .property_receiver(shape)
+            .and_then(crate::fir::DeclaredReceiver::value)
             .map(crate::fir::ResolvedTy::get);
         match property.class {
             Some(class) if extension_receiver.is_some() => materialize_member_extension_property(
@@ -381,9 +381,12 @@ pub(super) fn finalize_properties(
                     property,
                     context_parameters,
                 },
-                class,
-                extension_receiver.expect("guarded member extension receiver"),
+                super::delegated_properties::MemberExtensionOwner {
+                    class_id: class,
+                    receiver: extension_receiver.expect("guarded member extension receiver"),
+                },
                 ir,
+                templates,
                 &mut realizations,
                 &mut initialization,
             )?,
@@ -398,6 +401,7 @@ pub(super) fn finalize_properties(
                     context_parameters,
                 },
                 ir,
+                templates,
                 &mut realizations,
                 &mut initialization,
             )?,
@@ -411,6 +415,7 @@ pub(super) fn finalize_properties(
                 },
                 extension_receiver,
                 ir,
+                templates,
                 &mut realizations,
             )?,
         }
@@ -524,12 +529,13 @@ struct PropertyMaterialization {
 fn materialize_member_extension_property(
     index: &ResolvedModuleIndex,
     materialization: PropertyMaterialization,
-    class_id: crate::ir::ClassId,
-    receiver: Ty,
+    owner: super::delegated_properties::MemberExtensionOwner,
     ir: &mut IrFile,
+    templates: &mut DependencyTemplateCache,
     realizations: &mut HashMap<crate::fir::PropertyId, IrLocalPropertyLayout>,
     initialization: &mut HashMap<crate::ir::ClassId, Vec<(u32, ExprId)>>,
 ) -> Result<(), FirFileLoweringFailure> {
+    let super::delegated_properties::MemberExtensionOwner { class_id, receiver } = owner;
     let PropertyMaterialization {
         source_order,
         property_id,
@@ -545,9 +551,9 @@ fn materialize_member_extension_property(
                 property,
                 context_parameters,
             },
-            class_id,
-            receiver,
+            super::delegated_properties::MemberExtensionOwner { class_id, receiver },
             ir,
+            templates,
             realizations,
             initialization,
         );
@@ -680,6 +686,7 @@ fn materialize_member_extension_property(
             setter,
             visibility: property.visibility,
             type_params,
+            return_value_status: Default::default(),
             accessor_annotations: ir
                 .accessor_annotations
                 .get(&property_id)
@@ -707,6 +714,7 @@ fn materialize_top_level_property(
     materialization: PropertyMaterialization,
     extension_receiver: Option<Ty>,
     ir: &mut IrFile,
+    templates: &mut DependencyTemplateCache,
     realizations: &mut HashMap<crate::fir::PropertyId, IrLocalPropertyLayout>,
 ) -> Result<(), FirFileLoweringFailure> {
     let PropertyMaterialization {
@@ -726,6 +734,7 @@ fn materialize_top_level_property(
             extension_receiver,
             index,
             ir,
+            templates,
             realizations,
         );
     }
@@ -766,6 +775,7 @@ fn materialize_top_level_property(
             accessor_lines: crate::ir::IrAccessorLines::default(),
             source_order,
             property_delegate: false,
+            deferred: false,
         });
         if companion_block_owner.is_some() {
             ir.companion_blocks.mark_storage(storage_index);
@@ -1004,6 +1014,11 @@ fn record_companion_block_property(
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
             field_annotations,
+            annotations: index
+                .declaration_annotations(property.declaration)
+                .to_vec()
+                .into_boxed_slice(),
+            flags: property.flags,
             ty: property.ty,
             is_var: property.flags.has(DeclarationFlags::MUTABLE),
             is_const: property.flags.has(DeclarationFlags::CONST),
@@ -1092,6 +1107,7 @@ fn materialize_member_property(
     index: &ResolvedModuleIndex,
     member: MemberProperty,
     ir: &mut IrFile,
+    templates: &mut DependencyTemplateCache,
     realizations: &mut HashMap<crate::fir::PropertyId, IrLocalPropertyLayout>,
     initialization: &mut HashMap<crate::ir::ClassId, Vec<(u32, ExprId)>>,
 ) -> Result<(), FirFileLoweringFailure> {
@@ -1130,6 +1146,7 @@ fn materialize_member_property(
             },
             class_id,
             ir,
+            templates,
             realizations,
             initialization,
         );
@@ -1171,6 +1188,7 @@ fn materialize_member_property(
             accessor_lines: crate::ir::IrAccessorLines::default(),
             source_order,
             property_delegate: false,
+            deferred: false,
         });
         ir.declared_class_statics
             .entry(owner)
@@ -1579,6 +1597,7 @@ pub(super) struct AccessorFunctionInput {
     value: ExprId,
     result: AccessorResult,
     returns_value: bool,
+    returns_at_value_line: bool,
     dispatch_receiver: Option<TypeName>,
 }
 
@@ -1597,6 +1616,7 @@ impl AccessorFunctionInput {
             value,
             result,
             returns_value: true,
+            returns_at_value_line: true,
             dispatch_receiver: None,
         }
     }
@@ -1609,7 +1629,18 @@ impl AccessorFunctionInput {
             value,
             result: AccessorResult::AsDeclared,
             returns_value: false,
+            returns_at_value_line: false,
             dispatch_receiver: None,
+        }
+    }
+
+    /// A delegated setter: kotlinc states its whole body at the property's offsets, so its return
+    /// marks the line of the convention call, as a getter's does. A source-written setter returns
+    /// without restating a line.
+    pub(super) fn delegated_setter(name: String, params: Vec<Ty>, value: ExprId) -> Self {
+        Self {
+            returns_at_value_line: true,
+            ..Self::setter(name, params, value)
         }
     }
 
@@ -1627,6 +1658,7 @@ pub(super) fn add_accessor_function(ir: &mut IrFile, input: AccessorFunctionInpu
         value,
         result,
         returns_value,
+        returns_at_value_line,
         dispatch_receiver,
     } = input;
     // A delegated getter returns the PROPERTY's type while the operator it calls returns the
@@ -1634,20 +1666,22 @@ pub(super) fn add_accessor_function(ir: &mut IrFile, input: AccessorFunctionInpu
     // CHECKED types differ — so the accessor carries one adaptation node and never one wrapping
     // another. Whether the node costs an unbox, a `checkcast` or no instruction at all is the
     // backend's to decide from the physical types.
-    // A getter returns at the line its value is stated on: after an inlined call there, the return
-    // marks that line again, as kotlinc's does. An expression body's recorded exit (its end line)
-    // takes precedence, as a function's does.
-    let line = returns_value.then(|| ir.source_line(value)).flatten();
+    // A getter or delegated setter returns at the line its value or call is stated on: after an
+    // inlined call there, the return marks that line again, as kotlinc's does. An expression
+    // body's recorded exit (its end line) takes precedence, as a function's does.
+    let line = returns_at_value_line
+        .then(|| ir.source_line(value))
+        .flatten();
     let crosses_boundary = match result {
         AccessorResult::Delegated(checked) => returns_value && checked != ret,
         AccessorResult::AsDeclared => false,
     };
     let value = if crosses_boundary {
-        ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::ImplicitCoercion,
-            arg: value,
-            type_operand: ret,
-        })
+        ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            value,
+            ret,
+        ))
     } else {
         value
     };

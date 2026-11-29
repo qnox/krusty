@@ -4,8 +4,9 @@ use krusty::fx_hash::{HashMap, HashSet};
 
 use super::declaration_types::jvm_is_erased_top;
 use super::frame_map::{FrameKey, Mark, TempRole, TempSlot};
+use super::local_variable_representation::is_defaulted_parameter;
 use super::{ir_ty_to_jvm, CodeBuilder, Emitter, Label, Ty};
-use krusty::ir::{IrDebugLocalProvenance, IrExpr};
+use krusty::ir::{IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 
 impl Emitter<'_> {
     /// Emit a block statement node, marking its start first when kotlinc's rule says a block of
@@ -222,6 +223,7 @@ impl Emitter<'_> {
         let mut dead = false;
         let mut reserved_inline_stack = None;
         let mut anchored_lambda_result = false;
+        let mut lambda_stack_closed = false;
         let mut deferred_invocation_result = None;
         let mut copied_frame_result = None;
         let optimized_postfix = self.emit_postfix_iinc(block, false, code);
@@ -229,6 +231,8 @@ impl Emitter<'_> {
             let mut normalize_at_lambda_frame = delays_stack_normalization;
             let opening = self.external_inline_body_opening(block, stmts);
             let mut bound_operands = 0;
+            let mut copied_frame_open = false;
+            let mut lambda_frame_open = false;
             for (index, &statement) in stmts.iter().enumerate() {
                 if bound_operands > 0 {
                     bound_operands -= 1;
@@ -238,12 +242,25 @@ impl Emitter<'_> {
                 self.enter_copied_function_frame(
                     copied_caller.is_some().then_some(block),
                     statement,
+                    &stmts[index..],
+                    &mut copied_frame_open,
                     code,
                 );
                 // The lambda-frame line owns any caller-stack stores that FixStack inserts at the
                 // opening marker. Emit the line first so those stores, not only the marker local
                 // that follows them, start the mapped inline interval.
                 self.mark_statement_line(statement, code);
+                // An inlined lambda's body is its own codegen in kotlinc, outside the condition its
+                // call stands in; the call's own mark after the body keeps the caller's state.
+                if enclosing_operands.is_some()
+                    && matches!(
+                        self.ir.debug_local_provenance(statement),
+                        Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
+                    )
+                {
+                    self.inside_condition = false;
+                    lambda_frame_open = true;
+                }
                 if normalize_at_lambda_frame
                     && matches!(
                         self.ir.debug_local_provenance(statement),
@@ -269,7 +286,11 @@ impl Emitter<'_> {
                     code.set_stack(base.max(0) as u16);
                     continue;
                 }
+                self.operand_lines.binds_external_operand = enclosing_operands.is_some()
+                    && !lambda_frame_open
+                    && self.feeds_lambda_receiver(&stmts[index..], value);
                 self.emit(statement, code);
+                self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
                     dead = true;
                     break;
@@ -325,6 +346,15 @@ impl Emitter<'_> {
                         self.emit_spliced_lambda_brace(block, code);
                         self.bind_unit_lambda_braces(brace_join_depth, code);
                         self.close_scope_locals(code, false);
+                        // kotlinc brackets only the lambda's body: the caller stack it saved is
+                        // back before `return this` loads the result on the call's line.
+                        if delays_stack_normalization
+                            && reserved_inline_stack.is_some()
+                            && self.inline_coercions.pending_for(block).is_none()
+                        {
+                            close_inline_stack(inline_stack_height, code);
+                            lambda_stack_closed = true;
+                        }
                         self.anchor_spliced_lambda_result(block, code);
                         self.emit_value(value, code);
                         anchored_lambda_result = true;
@@ -372,6 +402,7 @@ impl Emitter<'_> {
             self.adapt_copied_frame_result(result, code);
         }
         if normalizes_inline_stack
+            && !lambda_stack_closed
             && (!delays_stack_normalization || reserved_inline_stack.is_some())
         {
             self.close_or_defer_inline_stack(
@@ -466,6 +497,7 @@ impl Emitter<'_> {
                 op: krusty::ir::IrTypeOp::ImplicitCoercion,
                 arg,
                 type_operand,
+                ..
             } if tail.is_owned()
                 && self.erases_copied_frame_result(block)
                 && self.transformed_result(expression).is_none() =>
@@ -497,6 +529,7 @@ impl Emitter<'_> {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
+            ..
         } = *self.ir.expr(value)
         else {
             return None;
@@ -994,14 +1027,18 @@ impl Emitter<'_> {
         self.ir
             .external_inline_expansions
             .contains(&block)
-            .then_some(EnclosingOperandBinding(self.copied_operand_binding))
+            .then_some(EnclosingOperandBinding(
+                self.copied_operand_binding,
+                self.inside_condition,
+            ))
     }
 
     /// Leave a library inline expansion entered by [`Self::enter_external_operand_scope`],
     /// restoring the enclosing operand binding on every exit.
     fn leave_external_operand_scope(&mut self, enclosing: Option<EnclosingOperandBinding>) {
-        if let Some(EnclosingOperandBinding(binding)) = enclosing {
+        if let Some(EnclosingOperandBinding(binding, inside_condition)) = enclosing {
             self.copied_operand_binding = binding;
+            self.inside_condition = inside_condition;
         }
     }
 
@@ -1016,19 +1053,44 @@ impl Emitter<'_> {
         &mut self,
         copied_function: Option<u32>,
         statement: u32,
+        following: &[u32],
+        frame_open: &mut bool,
         code: &mut CodeBuilder,
     ) {
         let Some(block) = copied_function else {
             return;
         };
+        // The callee's frame opens where its operands end: at an omitted parameter's default, which
+        // kotlinc evaluates inside the frame, or at the marker when every parameter was supplied.
         let opens_frame = matches!(
             self.ir.debug_local_provenance(statement),
-            Some(IrDebugLocalProvenance::FunctionFrameMarker)
+            Some(
+                IrDebugLocalProvenance::FunctionFrameMarker
+                    | IrDebugLocalProvenance::DeadDefaultBranch
+                    | IrDebugLocalProvenance::InlineValue {
+                        role: IrInlineLocalRole::DefaultedValue,
+                        ..
+                    }
+            )
         );
         if !opens_frame {
-            self.copied_operand_binding = Some(statement);
+            if !*frame_open {
+                self.copied_operand_binding = Some(statement);
+                self.copied_frames.default_slots = self.defaulted_parameters(following);
+            }
             return;
         }
+        let dead_branch = matches!(
+            self.ir.debug_local_provenance(statement),
+            Some(IrDebugLocalProvenance::DeadDefaultBranch)
+        );
+        if *frame_open {
+            if dead_branch {
+                self.restate_dead_default_line(statement, code);
+            }
+            return;
+        }
+        *frame_open = true;
         self.inside_condition = false;
         if code.is_dead() {
             return;
@@ -1036,6 +1098,34 @@ impl Emitter<'_> {
         if let Some(line) = self.ir.source_line(block).filter(|l| *l != 0) {
             self.mark_expression_line(block, line, code);
             code.nop();
+        }
+        let default =
+            (dead_branch || is_defaulted_parameter(self.ir, statement)).then_some(statement);
+        if default.is_some() {
+            self.reserve_defaulted_parameter_slots(following);
+        }
+        if dead_branch {
+            self.restate_dead_default_line(statement, code);
+        }
+        self.copied_frames.open.push(PendingCopiedFrame {
+            block_depth: self.block_depth,
+            start: u16::try_from(code.bytes.len()).ok(),
+            default,
+            enclosing_peak: self.frame.begin_peak(),
+        });
+    }
+
+    /// The line a supplied parameter's removed default branch restated after its inline call. The
+    /// stub wrote it whatever line was in effect, so it is written again even where it repeats.
+    fn restate_dead_default_line(&mut self, branch: u32, code: &mut CodeBuilder) {
+        if code.is_dead() {
+            return;
+        }
+        if let Some(line) = self.ir.source_line(branch).filter(|line| *line != 0) {
+            // The stub's first line precedes it where the frame opens on this branch.
+            self.mark_expression_line(branch, line, code);
+            code.forget_line();
+            self.mark_expression_line(branch, line, code);
         }
     }
 
@@ -1120,6 +1210,59 @@ impl Emitter<'_> {
             self.mark_expression_line(opening.block, line, code);
             code.nop();
         }
+    }
+
+    /// Whether the variable `statements` starts with holds an argument that the next variable
+    /// stores straight into an inlined lambda's receiver, as `with(argument) { … }` does. kotlinc
+    /// loads a plain local there with no line, and the call's line starts at that store.
+    fn feeds_lambda_receiver(&self, statements: &[u32], block_value: Option<u32>) -> bool {
+        let [holder, receiver, ..] = statements else {
+            return false;
+        };
+        let IrExpr::Variable {
+            index,
+            init: Some(argument),
+            ..
+        } = self.ir.expr(*holder)
+        else {
+            return false;
+        };
+        // kotlinc marks a reference argument's load like any other value; only a primitive local
+        // is loaded with no line of its own.
+        let argument_ty = self
+            .ir
+            .logical_type(*argument)
+            .map_or_else(|| self.value_ty(*argument), |ty| ty.canonical_semantic());
+        if !matches!(
+            argument_ty,
+            Ty::Int
+                | Ty::Byte
+                | Ty::Short
+                | Ty::Long
+                | Ty::Float
+                | Ty::Double
+                | Ty::Boolean
+                | Ty::Char
+        ) {
+            return false;
+        }
+        let IrExpr::Variable {
+            init: Some(init), ..
+        } = self.ir.expr(*receiver)
+        else {
+            return false;
+        };
+        // An expansion that returns the argument (`apply`) reads the holder again, which kotlinc
+        // stores and loads like any other value.
+        let returned = block_value.is_some_and(
+            |value| matches!(self.ir.expr(value), IrExpr::GetValue(held) if held == index),
+        );
+        matches!(self.ir.expr(*init), IrExpr::GetValue(held) if held == index)
+            && !returned
+            && matches!(
+                self.ir.debug_local_provenance(*receiver),
+                Some(IrDebugLocalProvenance::InlineLambdaReceiver { .. })
+            )
     }
 
     fn opens_spliced_lambda_frame(&self, stmts: &[u32]) -> bool {
@@ -1397,6 +1540,8 @@ impl Emitter<'_> {
         let enclosing_operands = self.enter_external_operand_scope(block);
         let optimized_postfix = self.emit_postfix_iinc(block, true, code);
         let mut bound_operands = 0;
+        let mut copied_frame_open = false;
+        let mut lambda_frame_open = false;
         let mut unit_switch_value = false;
         for (index, statement) in stmts.iter().copied().enumerate() {
             if optimized_postfix {
@@ -1407,7 +1552,13 @@ impl Emitter<'_> {
                 continue;
             }
             self.open_external_inline_body(opening, index, statement, code);
-            self.enter_copied_function_frame(copied_function, statement, code);
+            self.enter_copied_function_frame(
+                copied_function,
+                statement,
+                &stmts[index..],
+                &mut copied_frame_open,
+                code,
+            );
             // FixStack replaces the opening marker with the saved caller stack. Keep that
             // generated store inside the lambda frame's mapped line interval.
             self.mark_statement_line(statement, code);
@@ -1459,7 +1610,17 @@ impl Emitter<'_> {
                 }
                 break;
             }
+            if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
+            ) {
+                lambda_frame_open = true;
+            }
+            self.operand_lines.binds_external_operand = enclosing_operands.is_some()
+                && !lambda_frame_open
+                && self.feeds_lambda_receiver(&stmts[index..], value);
             self.emit(statement, code);
+            self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 dead = true;
                 break;
@@ -1722,6 +1883,25 @@ impl Emitter<'_> {
         length: impl Fn(&OpenLocal) -> Option<u16>,
         code: &mut CodeBuilder,
     ) {
+        // The inliner lists a frame's parameters in parameter order, which is slot order: an
+        // omitted parameter is stored after the supplied one that follows it.
+        let operands = locals
+            .iter()
+            .enumerate()
+            .filter(|(_, local)| local.parameter_order)
+            .map(|(position, _)| position)
+            .collect::<Vec<_>>();
+        let mut sorted = operands.clone();
+        sorted.sort_by_key(|&position| (locals[position].inline_frame, locals[position].slot));
+        let mut slots = locals.into_iter().map(Some).collect::<Vec<_>>();
+        let moved = sorted
+            .iter()
+            .map(|&position| slots[position].take())
+            .collect::<Vec<_>>();
+        for (&position, local) in operands.iter().zip(moved) {
+            slots[position] = local;
+        }
+        let locals = slots.into_iter().flatten().collect::<Vec<_>>();
         let mut frames = Vec::new();
         for local in locals {
             if local.opens_inline_frame {
@@ -1973,7 +2153,7 @@ pub(super) struct OpenBlock {
 
 /// The same-module operand binding in effect when a library inline expansion began.
 #[derive(Clone, Copy)]
-struct EnclosingOperandBinding(Option<krusty::ir::ExprId>);
+struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool);
 
 /// How a block that may be an external inline expansion enters its inlined body.
 #[derive(Clone, Copy, Default)]
@@ -2206,6 +2386,9 @@ pub(super) struct OpenLocal {
     /// This local binds an inline call operand and starts with the next emitted inline frame,
     /// after all operands have been evaluated, rather than at its own store.
     pub(super) inline_operand: bool,
+    /// This local is a parameter of an expanded function: the inliner lists those in parameter
+    /// order, unlike the operands of a spliced lambda's invocation, which it stores last first.
+    pub(super) parameter_order: bool,
     /// Identity of the inline frame this entry belongs to. This is emission provenance, not a JVM
     /// spelling: locals opened before a frame marker are rebound when that marker is emitted.
     pub(super) inline_frame: Option<u64>,
@@ -2244,4 +2427,31 @@ struct CopiedFunctionCaller {
     line: Option<u16>,
     inside_condition: bool,
     operand_binding: Option<u32>,
+}
+
+/// A same-module callee's frame that has opened and awaits its frame marker.
+pub(super) struct PendingCopiedFrame {
+    /// The block holding the expansion's statements, and so its marker: a marker in a deeper
+    /// block belongs to an inline call evaluated inside it.
+    pub(super) block_depth: usize,
+    /// Where the frame opened, once an omitted parameter's default has begun it ahead of the
+    /// marker; the supplied operands' debug ranges start there.
+    pub(super) start: Option<u16>,
+    /// The first omitted parameter's declaration, when the frame opened at its default. kotlinc
+    /// inlines the callee's real body inside its `$default` stub, so the line mapper has forgotten
+    /// the default's line when the body begins and writes it again.
+    pub(super) default: Option<u32>,
+    /// The frame's measurement of how far the callee's defaults reached, which the real body's
+    /// marker lies above: the stub's locals keep their slots to its end.
+    pub(super) enclosing_peak: u16,
+}
+
+/// What a same-module expansion's frame tracks between its first operand and its marker.
+#[derive(Default)]
+pub(super) struct CopiedFrames {
+    /// Expansions whose frame has opened and awaits its marker, innermost last.
+    pub(super) open: Vec<PendingCopiedFrame>,
+    /// The omitted parameters of the expansion whose operands are being stored, by local index,
+    /// that have not yet taken their slots.
+    pub(super) default_slots: Vec<(u32, u32)>,
 }

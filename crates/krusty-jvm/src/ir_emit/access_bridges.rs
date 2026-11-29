@@ -3,6 +3,7 @@
 //! Each one forwards to an already-selected declaration; nothing here looks a target up, and the
 //! bridge's own shape follows that declaration's rather than the call site's.
 
+use super::inherited_member_target::InheritedMemberTarget;
 use super::*;
 
 pub(super) fn emit_function_reference_access_bridge(
@@ -122,14 +123,16 @@ pub(super) struct JdAccessBridgeMember<'a> {
     pub(super) suspend: bool,
 }
 
-/// Emit the `access$<name>$jd` bridge for an `enable`-mode interface default method. An ordinary
-/// bridge marks the non-virtual call; coroutine lowering gives a suspend bridge's whole generated
-/// body the interface declaration line.
-pub(super) fn emit_jd_access_bridge(
+/// Emit an `enable`-mode interface's `access$<name>$jd` bridge: for its own default method, or the
+/// one it republishes an inherited default under. The bridge declares `member`'s shape and calls
+/// the default as `target` declares it; an ordinary bridge marks the non-virtual call, and
+/// coroutine lowering gives a suspend bridge's whole generated body the declaration line.
+pub(super) fn emit_specialized_jd_access_bridge(
     cw: &mut ClassWriter,
     interface: krusty::types::TypeName,
     decl_line: u32,
     member: JdAccessBridgeMember<'_>,
+    target: InheritedMemberTarget<'_>,
 ) {
     let JdAccessBridgeMember {
         name: member_name,
@@ -145,7 +148,7 @@ pub(super) fn emit_jd_access_bridge(
         "an access bridge needs every declaration parameter identity"
     );
     let fq = interface.render();
-    let member_desc = method_descriptor(param_tys, ret);
+    let member_desc = method_descriptor(target.params, target.ret);
     let mut with_receiver = vec![Ty::obj_name(interface)];
     with_receiver.extend_from_slice(param_tys);
     let bridge_desc = method_descriptor(&with_receiver, ret);
@@ -158,16 +161,14 @@ pub(super) fn emit_jd_access_bridge(
         code.mark_line(decl_line);
     }
     code.aload(0);
-    let mut slot = 1u16;
-    for ty in param_tys {
-        load(*ty, slot, &mut code);
-        slot += slot_words(*ty);
-    }
+    target.load_arguments(cw, &mut code, 1, param_tys);
     if !suspend && decl_line != 0 {
         code.mark_line(decl_line);
     }
-    let target = cw.interface_methodref(&fq, member_name, &member_desc);
-    code.invokespecial(target, argument_words as i32, slot_words(ret) as i32);
+    let target_words = 1 + target.params.iter().map(|t| slot_words(*t)).sum::<u16>();
+    let member = cw.interface_methodref(&fq, member_name, &member_desc);
+    code.invokespecial(member, target_words as i32, slot_words(target.ret) as i32);
+    target.cast_result(cw, &mut code, ret);
     emit_return(ret, &mut code);
     code.ensure_locals(argument_words);
     code.link();

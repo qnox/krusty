@@ -184,6 +184,7 @@ impl BodyLowering<'_> {
                         FirAdaptedReferenceArgument::Vararg {
                             values,
                             whole_array,
+                            ..
                         } => {
                             let mut elements = Vec::with_capacity(values.len());
                             for source in values.iter().copied() {
@@ -258,7 +259,7 @@ impl BodyLowering<'_> {
         });
         self.ir
             .set_method_visibility(function, crate::types::Visibility::Private);
-        if reflective {
+        if reflective || adaptation.is_none() {
             let capture = match captures.as_slice() {
                 [] => None,
                 [capture] => Some(*capture),

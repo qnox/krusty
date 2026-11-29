@@ -75,7 +75,49 @@ pub struct JvmCompilationInputInventory {
     /// The release whose view of `jdk_modules` the compilation reads when that root is the JDK's
     /// `lib/ct.sym` (see [`JdkApi::for_release`]); `None` for the JDK's own API.
     ct_sym_release: Option<u8>,
+    /// The selected pre-jimage JDK's other runtime archives (see [`JdkApi`]).
+    jdk_companions: Vec<PathBuf>,
     common_expectation_klib: Option<PathBuf>,
+}
+
+/// One refusal of a `-Xjdk-release` selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JdkReleaseError {
+    message: String,
+    /// Whether kotlinc reports this refusal in these words (and so without krusty's prefix), as
+    /// opposed to a configuration error only krusty has.
+    kotlinc: bool,
+}
+
+impl JdkReleaseError {
+    fn kotlinc(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kotlinc: true,
+        }
+    }
+
+    fn krusty(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kotlinc: false,
+        }
+    }
+
+    /// The message line as the command line reports it.
+    pub fn report_line(&self) -> String {
+        if self.kotlinc {
+            format!("error: {}\n", self.message)
+        } else {
+            format!("krusty: error: {}\n", self.message)
+        }
+    }
+}
+
+impl std::fmt::Display for JdkReleaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
 /// The JDK API a compilation compiles against: a bootclasspath root, and the release view to read
@@ -84,14 +126,21 @@ pub struct JvmCompilationInputInventory {
 pub struct JdkApi {
     root: PathBuf,
     ct_sym_release: Option<u8>,
+    /// The runtime archives a pre-jimage JDK keeps beside `rt.jar` (`jre/lib/*.jar` and
+    /// `jre/lib/ext/*.jar`), which kotlinc reads as part of the JDK's classes. Empty for a JDK
+    /// with a module image and for a `ct.sym` release view.
+    companions: Vec<PathBuf>,
 }
 
 impl JdkApi {
     /// The selected JDK's own API: its module image, or `rt.jar` before JDK 9.
     fn own(jdk_home: Option<&Path>) -> Option<Self> {
-        selected_jdk_modules(jdk_home).map(|root| JdkApi {
+        let root = selected_jdk_modules(jdk_home)?;
+        let companions = pre_jimage_companions(&root);
+        Some(JdkApi {
             root,
             ct_sym_release: None,
+            companions,
         })
     }
 
@@ -107,27 +156,29 @@ impl JdkApi {
     pub fn for_release(
         jdk_home: Option<&Path>,
         release: Option<u16>,
-    ) -> Result<Option<JdkApi>, Vec<String>> {
+    ) -> Result<Option<JdkApi>, Vec<JdkReleaseError>> {
         let Some(release) = release else {
             return Ok(JdkApi::own(jdk_home));
         };
         let Some(home) = selected_jdk_home(jdk_home) else {
-            return Err(vec![format!(
+            return Err(vec![JdkReleaseError::krusty(format!(
                 "-Xjdk-release={release} needs a JDK: pass -jdk-home or set JAVA_HOME"
-            )]);
+            ))]);
         };
         let unavailable = |reason: String| {
             let mut errors = Vec::new();
             if release >= 9 {
-                errors.push("module java.base cannot be found in the module graph".to_string());
+                errors.push(JdkReleaseError::kotlinc(
+                    "module java.base cannot be found in the module graph",
+                ));
             }
-            errors.push(reason);
+            errors.push(JdkReleaseError::kotlinc(reason));
             errors
         };
         let symbols = home.join("lib").join("ct.sym");
         let releases = if symbols.is_file() {
             crate::jvm::classpath::ct_sym_index::ct_sym_releases(&symbols)
-                .map_err(|error| vec![error])?
+                .map_err(|error| vec![JdkReleaseError::kotlinc(error)])?
         } else {
             None
         };
@@ -144,25 +195,38 @@ impl JdkApi {
         {
             return match JdkApi::own(Some(&home)) {
                 Some(own) => Ok(Some(own)),
-                None => Err(vec![format!(
+                None => Err(vec![JdkReleaseError::krusty(format!(
                     "-Xjdk-release={release} is the JDK's own release, but {} has neither \
                      lib/modules nor jre/lib/rt.jar",
                     home.display()
-                )]),
+                ))]),
             };
         }
         match u8::try_from(release)
             .ok()
             .filter(|release| releases.contains(release))
         {
-            Some(release) => Ok(Some(JdkApi {
-                root: symbols,
-                ct_sym_release: Some(release),
+            Some(release) => {
+                crate::jvm::classpath::ct_sym_index::validate_module_descriptors(&symbols, release)
+                    .map_err(|error| vec![JdkReleaseError::kotlinc(error)])?;
+                Ok(Some(JdkApi {
+                    root: symbols,
+                    ct_sym_release: Some(release),
+                    companions: Vec::new(),
+                }))
+            }
+            None => Err(unavailable(match releases.last() {
+                // Before JDK 12 the archive keeps module descriptors in `<release>-modules`
+                // folders, and kotlinc names the missing signatures rather than the option.
+                Some(&own) if own < 12 => format!(
+                    "can't find modules signatures in `ct.sym` file for `-Xjdk-release={release}` in {}",
+                    symbols.display()
+                ),
+                _ => format!(
+                    "'-Xjdk-release={release}' option is not supported by used JDK: {}",
+                    home.display()
+                ),
             })),
-            None => Err(unavailable(format!(
-                "'-Xjdk-release={release}' option is not supported by used JDK: {}",
-                home.display()
-            ))),
         }
     }
 }
@@ -185,11 +249,19 @@ impl JvmCompilationInputInventory {
     /// [`JdkApi::for_release`] selected.
     pub fn from_explicit_classpath_and_jdk_api(classpath: &[PathBuf], api: Option<JdkApi>) -> Self {
         let mut effective_classpath = classpath.to_vec();
-        effective_classpath.extend(api.iter().map(|api| api.root.clone()));
+        if let Some(api) = &api {
+            effective_classpath.push(api.root.clone());
+            effective_classpath.extend(api.companions.iter().cloned());
+        }
         let ct_sym_release = api.as_ref().and_then(|api| api.ct_sym_release);
+        let companions = api
+            .as_ref()
+            .map(|api| api.companions.clone())
+            .unwrap_or_default();
         let mut inventory =
             Self::from_classpath_and_jdk(effective_classpath, api.map(|api| api.root));
         inventory.ct_sym_release = ct_sym_release;
+        inventory.jdk_companions = companions;
         inventory
     }
 
@@ -214,6 +286,7 @@ impl JvmCompilationInputInventory {
             effective_classpath,
             jdk_modules,
             ct_sym_release: None,
+            jdk_companions: Vec::new(),
             common_expectation_klib,
         }
     }
@@ -243,6 +316,7 @@ impl JvmCompilationInputInventory {
     pub fn implicit_files(&self) -> impl Iterator<Item = &Path> {
         self.jdk_modules()
             .into_iter()
+            .chain(self.jdk_companions.iter().map(PathBuf::as_path))
             .chain(self.common_expectation_klib())
     }
 }
@@ -284,6 +358,37 @@ pub(crate) fn selected_jdk_modules(jdk_home: Option<&Path>) -> Option<PathBuf> {
     }
     let rt_jar = base.join("jre").join("lib").join("rt.jar");
     rt_jar.is_file().then_some(rt_jar)
+}
+
+/// The runtime archives of a pre-jimage JDK besides `rt.jar`: the other jars of `jre/lib`, then
+/// those of `jre/lib/ext`, each directory in file-name order. Empty when `root` is not a
+/// `jre/lib/rt.jar`.
+fn pre_jimage_companions(root: &Path) -> Vec<PathBuf> {
+    if root.file_name().is_none_or(|name| name != "rt.jar") {
+        return Vec::new();
+    }
+    let Some(lib) = root.parent() else {
+        return Vec::new();
+    };
+    let jars_in = |directory: PathBuf| {
+        let mut jars: Vec<PathBuf> = std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("jar"))
+            })
+            .collect();
+        jars.sort();
+        jars
+    };
+    let mut companions = jars_in(lib.to_path_buf());
+    companions.retain(|path| path != root);
+    companions.extend(jars_in(lib.join("ext")));
+    companions
 }
 
 #[cfg(test)]
@@ -372,6 +477,50 @@ mod tests {
             .expect("start entry");
         std::io::Write::write_all(&mut archive, bytes).expect("write entry");
         archive.finish().expect("finish archive");
+    }
+
+    /// kotlinc reads the other runtime archives of a JDK 8 home (`charsets.jar`, `jce.jar`, the
+    /// `ext` jars) with `rt.jar`: `jre/lib` first, then `jre/lib/ext`, each in file-name order. A
+    /// JDK with a module image has none, and neither has a `ct.sym` release view.
+    #[test]
+    fn a_pre_jimage_jdk_home_reads_its_other_runtime_archives() {
+        let root = std::env::temp_dir().join(format!(
+            "krusty-jvm-jdk8-companions-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let lib = root.join("jre/lib");
+        std::fs::create_dir_all(lib.join("ext")).expect("mkdir");
+        for name in [
+            "rt.jar",
+            "jce.jar",
+            "charsets.jar",
+            "ext/sunjce_provider.jar",
+            "ext/dnsns.jar",
+            "ext/meta-index",
+            "classlist",
+        ] {
+            std::fs::write(lib.join(name), b"x").expect("write");
+        }
+        let inventory =
+            JvmCompilationInputInventory::from_explicit_classpath_and_jdk(&[], Some(&root));
+        let expected = [
+            "rt.jar",
+            "charsets.jar",
+            "jce.jar",
+            "ext/dnsns.jar",
+            "ext/sunjce_provider.jar",
+        ]
+        .map(|name| lib.join(name));
+        assert_eq!(inventory.effective_classpath(), expected);
+        assert_eq!(
+            inventory.implicit_files().collect::<Vec<_>>(),
+            expected.iter().map(PathBuf::as_path).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A JDK 8 home has no `lib/modules` jimage; its bootclasspath is `jre/lib/rt.jar`. The
@@ -486,6 +635,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A JDK before 12 stores module descriptors apart, and kotlinc then reports the missing
+    /// signatures in `ct.sym` instead of an unsupported option.
+    #[test]
+    fn a_release_a_jdk_before_12_does_not_describe_names_the_missing_module_signatures() {
+        let root = std::env::temp_dir().join(format!(
+            "krusty-jvm-jdk-release-old-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("lib")).expect("mkdir");
+        std::fs::write(root.join("lib/modules"), b"jimage").expect("modules");
+        let symbols = root.join("lib/ct.sym");
+        let file = std::fs::File::create(&symbols).expect("create ct.sym");
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in [
+            ("8/java/lang/Object.sig", b"unread".as_slice()),
+            ("9A/java/lang/Object.sig", b"unread".as_slice()),
+            ("9A-modules/java.base/module-info.sig", b"unread".as_slice()),
+            ("B/java/lang/Object.sig", b"unread".as_slice()),
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0".as_slice()),
+        ] {
+            archive.start_file(name, options).expect("start entry");
+            std::io::Write::write_all(&mut archive, bytes).expect("write entry");
+        }
+        archive.finish().expect("finish ct.sym");
+        assert_eq!(
+            JdkApi::for_release(Some(&root), Some(12)),
+            Err(vec![
+                JdkReleaseError::kotlinc("module java.base cannot be found in the module graph"),
+                JdkReleaseError::kotlinc(format!(
+                    "can't find modules signatures in `ct.sym` file for `-Xjdk-release=12` in {}",
+                    symbols.display()
+                )),
+            ])
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// `-Xjdk-release` selects from the releases `ct.sym` names: its newest is the JDK's own and
     /// reads the module image, an older one reads that release's signatures, and one it does not
     /// name, or a JDK without `ct.sym`, is reported in kotlinc's words.
@@ -511,13 +703,13 @@ mod tests {
         };
         assert_eq!(
             JdkApi::for_release(Some(&root), Some(8)),
-            Err(vec![missing(8)])
+            Err(vec![JdkReleaseError::kotlinc(missing(8))])
         );
         assert_eq!(
             JdkApi::for_release(Some(&root), Some(11)),
             Err(vec![
-                "module java.base cannot be found in the module graph".to_string(),
-                missing(11)
+                JdkReleaseError::kotlinc("module java.base cannot be found in the module graph"),
+                JdkReleaseError::kotlinc(missing(11))
             ])
         );
 
@@ -543,6 +735,7 @@ mod tests {
         let own = JdkApi {
             root: modules.clone(),
             ct_sym_release: None,
+            companions: Vec::new(),
         };
         assert_eq!(
             JdkApi::for_release(Some(&root), None),
@@ -555,6 +748,7 @@ mod tests {
                 Ok(Some(JdkApi {
                     root: symbols.clone(),
                     ct_sym_release: Some(release as u8),
+                    companions: Vec::new(),
                 })),
                 "release {release}"
             );
@@ -564,13 +758,13 @@ mod tests {
         };
         assert_eq!(
             JdkApi::for_release(Some(&root), Some(7)),
-            Err(vec![not_supported(7)])
+            Err(vec![JdkReleaseError::kotlinc(not_supported(7))])
         );
         assert_eq!(
             JdkApi::for_release(Some(&root), Some(11)),
             Err(vec![
-                "module java.base cannot be found in the module graph".to_string(),
-                not_supported(11)
+                JdkReleaseError::kotlinc("module java.base cannot be found in the module graph"),
+                JdkReleaseError::kotlinc(not_supported(11))
             ])
         );
 

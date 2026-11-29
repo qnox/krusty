@@ -81,10 +81,27 @@ pub(super) fn site_callable_accessible(
                     || (vis == Visibility::Protected
                         && (site.is_subtype(enclosing, owner)
                             || companion
-                                .is_some_and(|companion| site.is_subtype(companion, owner))))
+                                .is_some_and(|companion| site.is_subtype(companion, owner))
+                            || companion_of_extended_superclass(site, owner)))
             })
         }
     }
+}
+
+/// Whether `owner` is the companion object of a class a class enclosing the site extends. kotlinc
+/// sees a protected member of such a companion from the subclass, then reports the platforms that
+/// cannot compile the use (`SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC`).
+pub(super) fn companion_of_extended_superclass(
+    site: &impl SourceMemberSite,
+    owner: TypeName,
+) -> bool {
+    owner.nested_owner().is_some_and(|outer| {
+        site.companion_of(outer) == Some(owner)
+            && site
+                .access_classes()
+                .into_iter()
+                .any(|enclosing| enclosing != outer && site.is_subtype(enclosing, outer))
+    })
 }
 
 /// [`site_callable_accessible`], plus the protected-receiver constraint.
@@ -99,6 +116,8 @@ pub(super) fn site_receiver_callable_accessible(
         return false;
     }
     vis != Visibility::Protected
+        || (companion_of_extended_superclass(site, owner)
+            && site.receiver_assignable(receiver, owner))
         || site
             .protected_classes()
             .into_iter()
@@ -158,15 +177,15 @@ impl SourceMemberSite for Checker<'_> {
     }
 }
 
-/// The checker's member visibility, read by the resolver's overload selection so a member this
-/// site cannot see ranks below every accessible applicable candidate.
+/// The checker's callable visibility, read by the resolver's overload selection so a candidate
+/// this site cannot see ranks below every visible applicable candidate.
 ///
 /// A `@Suppress` of the visibility errors silences the diagnostic of a call that resolved to an
-/// invisible member; it does not make that member visible, so the ranking reads the real
+/// invisible candidate; it does not make that candidate visible, so the ranking reads the real
 /// visibility. Without it a protected `Object.clone` would outrank a visible `T.clone()` extension.
-impl crate::symbol_resolver::MemberAccessSite for Checker<'_> {
-    fn member_accessible(&self, member: &crate::libraries::FunctionInfo, receiver: Ty) -> bool {
-        self.member_candidate_accessible(member, Some(receiver))
+impl crate::symbol_resolver::CallableAccessSite for Checker<'_> {
+    fn callable_visible(&self, candidate: &crate::libraries::FunctionInfo, receiver: Ty) -> bool {
+        self.candidate_visible(candidate, Some(receiver))
     }
 }
 
@@ -220,11 +239,13 @@ impl<'a> Checker<'a> {
         &self,
         candidate: &crate::libraries::FunctionInfo,
     ) -> bool {
-        if self.suppresses_diagnostic("INVISIBLE_REFERENCE")
+        self.suppresses_diagnostic("INVISIBLE_REFERENCE")
             || self.suppresses_diagnostic("INVISIBLE_MEMBER")
-        {
-            return true;
-        }
+            || self.source_callable_declared_visible(candidate)
+    }
+
+    /// [`Self::source_callable_visible`] with a `@Suppress` of the visibility errors ignored.
+    fn source_callable_declared_visible(&self, candidate: &crate::libraries::FunctionInfo) -> bool {
         // A constructor's access is owned by its classifier and checked when it is committed.
         if candidate.constructor.is_some()
             || !matches!(
@@ -259,6 +280,7 @@ impl<'a> Checker<'a> {
     ) -> CallableRefCandidates {
         if self.drop_members_hidden_by_extensions(receiver, &mut candidates.overloads) {
             candidates.method = crate::symbol_resolver::select_instance_reference_from_functions(
+                self,
                 receiver,
                 &candidates.overloads,
             );
@@ -377,6 +399,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether this site can see a candidate of any kind, a `@Suppress` of the visibility errors
+    /// ignored. Kotlin ranks a visibility error below every resolved candidate, so overload
+    /// selection keeps the visible applicable candidates when any exists; the suppression only lets
+    /// an invisible candidate stand, at its own tower level, when none does.
+    pub(super) fn candidate_visible(
+        &self,
+        candidate: &crate::libraries::FunctionInfo,
+        receiver: Option<Ty>,
+    ) -> bool {
+        self.member_candidate_accessible(candidate, receiver)
+            && self.source_callable_declared_visible(candidate)
+    }
+
     /// [`Self::selected_member_accessible`] with a `@Suppress` of the visibility errors ignored.
     /// The suppression silences the diagnostic of a call that resolved to an invisible member; it
     /// does not make that member rank with the visible candidates of a nearer tower rung.
@@ -427,10 +462,8 @@ impl<'a> Checker<'a> {
         site_receiver_callable_accessible(self, vis, owner, receiver, callable)
     }
 
-    /// Property-only visibility exception controlled by Kotlin's
-    /// `AllowAccessToProtectedFieldFromSuperCompanion` language feature. Despite that historical
-    /// feature name, this is a semantic property access: FIR records the resolved property and the
-    /// target backend alone decides whether it becomes a field load or an accessor call.
+    /// Whether the site may access a receiver's property: [`Self::receiver_property_visible`], or
+    /// any property under a `@Suppress` of the visibility errors.
     pub(super) fn receiver_property_accessible(
         &self,
         visibility: Visibility,
@@ -438,38 +471,117 @@ impl<'a> Checker<'a> {
         receiver: Ty,
         callable: Option<crate::fir::ExternalCallableId>,
     ) -> bool {
-        if self.visibility_access_suppressed() {
-            return true;
+        self.visibility_access_suppressed()
+            || self.receiver_property_visible(visibility, owner, receiver, callable)
+    }
+
+    /// A receiver property's visibility, a `@Suppress` of the visibility errors ignored: what a
+    /// property read ranks by, so an invisible member property yields to a visible extension
+    /// property whether or not its access error is suppressed. A protected member of a
+    /// superclass's companion is visible from the subclass like any other callable; the platform
+    /// reports the uses it cannot compile ([`Self::report_companion_protected_subclass_use`]).
+    pub(super) fn receiver_property_visible(
+        &self,
+        visibility: Visibility,
+        owner: TypeName,
+        receiver: Ty,
+        callable: Option<crate::fir::ExternalCallableId>,
+    ) -> bool {
+        site_receiver_callable_accessible(
+            &UnsuppressedVisibility(self),
+            visibility,
+            owner,
+            receiver,
+            callable,
+        )
+    }
+
+    /// kotlinc's `SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC`: a class extending another
+    /// class uses a protected member of that superclass's companion object, which the platform
+    /// compiles only when the member is also a static member of the superclass. A use through a
+    /// generic superclass is not reported: kotlinc reports it only from the 2.5 language feature
+    /// `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`. Returns whether the use
+    /// was reported.
+    pub(super) fn report_companion_protected_subclass_use(
+        &mut self,
+        visibility: Visibility,
+        owner: TypeName,
+        declaration: Option<crate::fir::DeclarationId>,
+        external: Option<crate::fir::ExternalCallableId>,
+        is_const: bool,
+        span: Span,
+    ) -> bool {
+        if visibility != Visibility::Protected || self.visibility_access_suppressed() {
+            return false;
         }
-        if self.receiver_callable_accessible(visibility, owner, receiver, callable) {
-            return true;
-        }
-        if visibility != Visibility::Protected
-            || !self.file.allow_protected_super_companion_property_access
-            || receiver.non_null().obj_internal() != Some(owner)
+        let Some(outer) = owner.nested_owner() else {
+            return false;
+        };
+        if !companion_of_extended_superclass(self, owner)
+            || self
+                .access_classes()
+                .into_iter()
+                .any(|enclosing| enclosing == outer || enclosing.nested_owner() == Some(outer))
         {
             return false;
         }
-        let Some(superclass) = owner.nested_owner() else {
-            return false;
+        use crate::symbol_source::CompanionMemberDeclaration;
+        let declaration = match (declaration, self.resolved_index, external) {
+            (Some(declaration), Some(index), _) => CompanionMemberDeclaration::Source {
+                annotations: index.declaration_annotations(declaration),
+                is_const,
+            },
+            (None, _, Some(external)) => CompanionMemberDeclaration::Dependency(external),
+            _ => return false,
         };
-        let declared_companion = self
+        if self.libraries.companion_protected_member_exposure(
+            crate::symbol_source::CompanionMember {
+                outer,
+                declaration,
+                fields_exposed: self.file.protected_super_companion_fields_exposed,
+            },
+        ) != Some(false)
+        {
+            return false;
+        }
+        let generic = self
             .resolver()
-            .classifier(superclass)
-            .and_then(|class| {
-                class
-                    .companion_object
-                    .as_ref()
-                    .map(|(_, companion)| *companion)
-            })
-            .is_some_and(|companion| companion == owner);
-        declared_companion
-            && self
-                .lexical_source_class_names()
-                .into_iter()
-                .any(|enclosing| {
-                    enclosing != superclass && self.obj_name_is_subtype(enclosing, superclass)
-                })
+            .classifier(outer)
+            .is_some_and(|class| !class.type_params.is_empty());
+        if generic {
+            return false;
+        }
+        if self.suppresses_diagnostic("SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC") {
+            return true;
+        }
+        self.diags.error_named(
+            span,
+            crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC,
+            "using protected members that are not '@JvmStatic' in the superclass companion is not \
+             yet supported."
+                .to_string(),
+        );
+        true
+    }
+
+    /// [`Self::report_companion_protected_subclass_use`] for a reference to a member function.
+    pub(super) fn report_companion_protected_member_reference(
+        &mut self,
+        expression: ExprId,
+        member: &crate::libraries::LibraryMember,
+    ) {
+        let Some(owner) = member.owner else {
+            return;
+        };
+        let span = self.member_name_span(expression, &member.name);
+        self.report_companion_protected_subclass_use(
+            member.visibility,
+            owner,
+            member.stable_declaration,
+            member.external_identity,
+            false,
+            span,
+        );
     }
 
     /// Emit kotlinc's access diagnostic when a member of `owner` with visibility `vis` is not
@@ -533,7 +645,14 @@ impl<'a> Checker<'a> {
             selected.member.external_identity,
         ) || self.suppresses_diagnostic("INVISIBLE_REFERENCE")
         {
-            return false;
+            return self.report_companion_protected_subclass_use(
+                selected.member.visibility,
+                owner,
+                selected.member.stable_declaration,
+                selected.member.external_identity,
+                false,
+                span,
+            );
         }
         let visibility = match selected.member.visibility {
             Visibility::Private => "private",
@@ -566,7 +685,14 @@ impl<'a> Checker<'a> {
             function.callable.external_identity,
         ) || self.suppresses_diagnostic("INVISIBLE_REFERENCE")
         {
-            return false;
+            return self.report_companion_protected_subclass_use(
+                function.visibility,
+                owner,
+                function.stable_declaration,
+                function.callable.external_identity,
+                false,
+                span,
+            );
         }
         let visibility = match function.visibility {
             Visibility::Private => "private",

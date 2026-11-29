@@ -331,20 +331,44 @@ impl KlibBackend {
         else {
             return DependencyExportSignatures::default();
         };
-        let inline_functions = super::inline_ir::collect(
+        let file_name = format!("{simple_stem}.kt");
+        let facts = super::inline_ir::BodyFacts {
+            callables: &file.callables,
+            builtins: super::inline_ir::builtin_operators(),
+            exports: &package_exports.executables,
+        };
+        let inline_functions =
+            super::inline_ir::collect(ir, &file_name, &package_exports.declarations, &facts);
+        let prepared_classes = super::class_ir::collect(
             ir,
-            &format!("{simple_stem}.kt"),
+            &file_name,
+            &classes,
             &package_exports.declarations,
+            &facts,
         );
+        let top_level = inline_functions
+            .iter()
+            .filter(|function| function.dispatch_receiver.is_none())
+            .count();
         // Ordinary IR is an all-or-nothing module channel. The narrow writer currently owns one
         // exact file component, so publish it only for a single-source module whose every metadata
-        // declaration is one of the exact serialized templates. Otherwise retain the independently
-        // valid prepared component without claiming that it is the module's complete body graph.
-        state.complete_main_ir &= state.fragments.is_empty()
-            && classes.is_empty()
+        // declaration is one of the exact serialized declarations. Otherwise retain the
+        // independently valid prepared component without claiming that it is the module's
+        // complete body graph.
+        let complete = state.fragments.is_empty()
             && ir.package_properties.is_empty()
             && ir.package_type_aliases.is_empty()
-            && ir.package_functions.len() == inline_functions.len();
+            && ir.package_functions.len() == top_level;
+        state.main = match (state.main.take(), complete, prepared_classes) {
+            (None, true, Some(classes)) => Some(super::inline_ir::MainFile {
+                package: segments
+                    .iter()
+                    .map(|segment| (*segment).to_owned())
+                    .collect(),
+                classes,
+            }),
+            _ => None,
+        };
         state.inline_functions.extend(inline_functions);
         state.fragments.push((package, fragment));
         package_exports.executables
@@ -358,8 +382,7 @@ impl KlibBackend {
         for (package, fragment) in state.fragments {
             writer.add_fragment(&package, fragment);
         }
-        let inline_ir =
-            super::inline_ir::artifacts(&state.inline_functions, state.complete_main_ir);
+        let inline_ir = super::inline_ir::artifacts(&state.inline_functions, state.main.as_ref());
         if !inline_ir.is_empty() {
             // The serialized types use Kotlin built-ins. This is the standard module edge a full
             // KLIB records; metadata-only libraries did not previously need one.
@@ -380,20 +403,12 @@ impl KlibBackend {
 
 /// What the backend accumulates across the files of one module: each file's fragment and the
 /// package it declares into, in compilation order.
+#[derive(Default)]
 pub struct KlibModule {
     fragments: Vec<(String, Vec<u8>)>,
     inline_functions: Vec<super::inline_ir::PreparedFunction>,
-    complete_main_ir: bool,
-}
-
-impl Default for KlibModule {
-    fn default() -> Self {
-        Self {
-            fragments: Vec::new(),
-            inline_functions: Vec::new(),
-            complete_main_ir: true,
-        }
-    }
+    /// The module's one source file, while every declaration of it is written.
+    main: Option<super::inline_ir::MainFile>,
 }
 
 impl Backend for KlibBackend {
@@ -501,6 +516,25 @@ fn package_exports(
             }
         };
         declarations.record(source.function, signature.clone(), None);
+        if declaration.is_inline {
+            match super::prepared_inline::prepared_signature(
+                ir,
+                &package,
+                source.function,
+                None,
+                declaration.vararg,
+            ) {
+                Some(Ok(prepared)) => declarations.record_prepared(source.function, prepared),
+                Some(Err(error)) => {
+                    diags.error(
+                        crate::diag::Span::new(0, 0),
+                        format!("internal error: cannot sign a prepared inline copy: {error}"),
+                    );
+                    return None;
+                }
+                None => {}
+            }
+        }
         // Metadata retains inline templates and bodyless declarations because a dependent
         // frontend needs their semantic declarations (and, for an inline function, its KLIB
         // body). The target registry is narrower: it may publish only code this source unit
@@ -803,6 +837,20 @@ fn record_class_function_exports(
             // root; do not publish a raw receiver that would erase that declaration contract.
             if source.type_params.is_empty() && source.captured_type_params.is_empty() {
                 declarations.record(function, signature.clone(), receiver);
+                if declaration.is_inline && !declaration.is_static {
+                    let dispatch = crate::types::Ty::obj_name(source.fq_name_id());
+                    if let Some(prepared) = super::prepared_inline::prepared_signature(
+                        ir,
+                        package,
+                        function,
+                        Some(dispatch),
+                        declaration.vararg,
+                    ) {
+                        let prepared = prepared
+                            .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
+                        declarations.record_prepared(function, prepared);
+                    }
+                }
             }
             if !declaration.is_static {
                 let identity = crate::libraries::KlibDependencyCallable {
@@ -840,6 +888,7 @@ fn record_class_function_exports(
             container,
             exports,
         )?;
+        record_private_property_accessors(ir, source, (record, class), container, declarations)?;
     }
     Ok(())
 }
@@ -854,8 +903,8 @@ fn record_class_function_exports(
 /// another module through an entry: an annotation is instantiated from its declaration instead,
 /// and publishes no constructor. A generic class's entry takes its constructor's declared
 /// parameter types, which a KLIB target realizes as it realizes the class's own storage; an inner
-/// class's entry takes its enclosing instance first, as its constructor does. A class capturing
-/// type parameters of an enclosing declaration has no entry yet. Abstract and sealed classes
+/// class's entry takes its enclosing instance first, as its constructor does, and realizes the
+/// enclosing class's type parameters it captures the same way. Abstract and sealed classes
 /// retain initializer declarations for checked superclass delegation, without allocation exports.
 fn record_constructor_exports(
     ir: &IrFile,
@@ -881,7 +930,6 @@ fn record_constructor_exports(
         || source.is_companion
         || source.is_enum
         || source.is_annotation
-        || !source.captured_type_params.is_empty()
     {
         return Ok(());
     }
@@ -1008,6 +1056,26 @@ fn record_class_property_exports(
                     {
                         Some((Some(*property), Some(*getter), *setter, false))
                     }
+                    (
+                        PropertyOrigin::CompanionBlock(index),
+                        crate::ir::IrLocalPropertyLayout::TopLevelStorage {
+                            storage,
+                            getter,
+                            setter,
+                            qualifier: None,
+                        },
+                    ) if ir
+                        .companion_blocks
+                        .properties_of(name)
+                        .nth(*index)
+                        .is_some_and(|property| {
+                            property.storage == Some(*storage)
+                                && property.getter == *getter
+                                && property.setter == *setter
+                        }) =>
+                    {
+                        Some((Some(*property), *getter, *setter, true))
+                    }
                     _ => None,
                 });
         let first = selected.next();
@@ -1073,6 +1141,9 @@ fn record_class_property_exports(
             }
             (None, getter, setter, false)
         };
+        // A block property's accessors are receiver-less statics even when an interface declares
+        // it, so the interface's rules for member accessors do not apply to it.
+        let block_property = matches!(origin, PropertyOrigin::CompanionBlock(_));
         let accessor = |accessor| {
             package_property_accessor_signature(container, declaration, accessor)
                 .map(|signature| crate::libraries::KlibDependencyCallable {
@@ -1129,7 +1200,7 @@ fn record_class_property_exports(
                         exports.record_member_receiver(function, receiver);
                     }
                 }
-            } else if !source.is_interface
+            } else if (!source.is_interface || block_property)
                 && modifiers.is_default
                 && !modifiers.modality.is_abstract()
                 && !modifiers.is_external
@@ -1156,7 +1227,7 @@ fn record_class_property_exports(
                 };
                 exports.record_property_accessor(operation, accessor(role)?);
             } else if property.is_some()
-                && !source.is_interface
+                && (!source.is_interface || block_property)
                 && !modifiers.modality.is_abstract()
                 && !modifiers.is_external
                 && !declaration.is_external
@@ -1168,6 +1239,70 @@ fn record_class_property_exports(
                     declaration.name,
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Sign the default accessors of `source`'s private member properties with backing fields. No
+/// other module names them, so they are not exported; this file's IR declares and calls them.
+fn record_private_property_accessors(
+    ir: &IrFile,
+    source: &IrClass,
+    (record, class): (
+        &crate::metadata::class_declarations::ClassDeclarationRecord,
+        &crate::metadata::semantic::KotlinClass,
+    ),
+    container: MetadataContainer<'_>,
+    declarations: &mut super::inline_ir::DeclarationSignatures,
+) -> Result<(), String> {
+    let name = source.fq_name_id();
+    for (declaration, origin) in class.properties.iter().zip(&record.prop_origins) {
+        if declaration.visibility != crate::types::Visibility::Private {
+            continue;
+        }
+        let PropertyOrigin::Declared(index) = origin else {
+            continue;
+        };
+        let mut selected = ir
+            .local_property_layouts
+            .iter()
+            .filter_map(|(property, layout)| match layout {
+                crate::ir::IrLocalPropertyLayout::Member {
+                    owner,
+                    property: at,
+                    getter,
+                    setter,
+                    backing_field: Some(_),
+                    ..
+                } if *owner == name && *at as usize == *index => {
+                    Some((*property, *getter, *setter))
+                }
+                _ => None,
+            });
+        let (Some((property, getter, setter)), None) = (selected.next(), selected.next()) else {
+            continue;
+        };
+        for (written, role, present, operation) in [
+            (
+                getter,
+                MetadataAccessor::Getter,
+                true,
+                crate::backend::ExportedPropertyAccessor::Getter(property),
+            ),
+            (
+                setter,
+                MetadataAccessor::Setter,
+                declaration.is_var,
+                crate::backend::ExportedPropertyAccessor::Setter(property),
+            ),
+        ] {
+            if !present || written.is_some() {
+                continue;
+            }
+            let signature = package_property_accessor_signature(container, declaration, role)
+                .map_err(|error| format!("{}.{}: {error}", source.fq_name(), declaration.name))?;
+            declarations.record_private_accessor(operation, signature);
         }
     }
     Ok(())
@@ -1290,14 +1425,13 @@ fn unsupported_class_construct(ir: &IrFile, class: &IrClass) -> Option<&'static 
     None
 }
 
-/// Accessor-only block properties use the ordinary class metadata and exact receiver-less
-/// accessor export protocol. Stored properties still need their class initialization/storage
-/// publication; accepting their metadata alone would silently lose executable behavior.
+/// Block properties the writer can publish: an accessor-only property, whose accessors are
+/// receiver-less functions with bodies, or a stored one, whose declared accessors are the same and
+/// whose default accessors are exported as operations on its checked storage. The defining module
+/// initializes the owning class around each access.
 fn companion_accessor_bodies(ir: &IrFile, property: &crate::ir::IrCompanionBlockProperty) -> bool {
-    property.storage.is_none()
-        && property.getter.is_some()
-        && (!property.is_var || property.setter.is_some())
-        && property
+    let declared_accessors_have_bodies = || {
+        property
             .getter
             .into_iter()
             .chain(property.setter)
@@ -1305,6 +1439,19 @@ fn companion_accessor_bodies(ir: &IrFile, property: &crate::ir::IrCompanionBlock
                 let function = &ir.functions[function as usize];
                 function.dispatch_receiver.is_none() && function.body.is_some()
             })
+    };
+    match property.storage {
+        None => {
+            property.getter.is_some()
+                && (!property.is_var || property.setter.is_some())
+                && declared_accessors_have_bodies()
+        }
+        // A delegated property's storage is its delegate, whose accessors have no exported
+        // layout of their own yet.
+        Some(storage) => {
+            !ir.statics[storage as usize].property_delegate && declared_accessors_have_bodies()
+        }
+    }
 }
 
 /// The value a class `const val`'s static storage is initialized with.
@@ -1339,7 +1486,7 @@ mod target_binding_tests {
 
     fn stamp() -> KlibStamp {
         KlibStamp::new(
-            crate::kotlin_version::KotlinVersion::V2_4_20,
+            crate::kotlin_version::KotlinVersion::V2_4_21,
             crate::language_version::LanguageVersion::V2_4,
         )
     }
@@ -1360,7 +1507,7 @@ mod target_binding_tests {
             manifest(&neutral),
             "abi_version=2.4.0\n\
              builtins_platform=NATIVE\n\
-             compiler_version=2.4.20\n\
+             compiler_version=2.4.21\n\
              ir_signature_versions=1,2\n\
              metadata_version=2.4.0\n\
              native_targets=\n\
@@ -1375,7 +1522,7 @@ mod target_binding_tests {
             manifest(&targeted),
             "abi_version=2.4.0\n\
              builtins_platform=NATIVE\n\
-             compiler_version=2.4.20\n\
+             compiler_version=2.4.21\n\
              ir_signature_versions=1,2\n\
              metadata_version=2.4.0\n\
              native_targets=linux_x64\n\

@@ -325,31 +325,50 @@ impl BodyFirChecker<'_> {
         provenance: &crate::ast::LocalClassNameProvenance,
         expression: FirExprId,
     ) {
+        if let Some(provenance) = self.stable_class_name_provenance(provenance) {
+            self.body
+                .set_generated_class_provenance(expression, provenance);
+        }
+    }
+
+    /// Record the settled name of local or anonymous class `transient` (stable `class`), when
+    /// resolution changed what the file's naming walk numbered.
+    pub(super) fn record_settled_class_name(
+        &mut self,
+        transient: crate::ast::DeclId,
+        class: crate::fir::DeclarationId,
+    ) {
+        let info = self.info;
+        let Some(provenance) = info.generated_class_names.classes.get(&transient) else {
+            return;
+        };
+        if let Some(provenance) = self.stable_class_name_provenance(provenance) {
+            self.body.set_settled_class_name(class, provenance);
+        }
+    }
+
+    /// A naming provenance with its lexical owner as a stable classifier declaration.
+    fn stable_class_name_provenance(
+        &self,
+        provenance: &crate::ast::LocalClassNameProvenance,
+    ) -> Option<crate::fir::FirGeneratedClassProvenance> {
         let lexical_owner =
             match provenance.lexical_owner {
-                Some(owner) => {
-                    // The walk names the parser classifier that lexically contains the node. After
-                    // actualization that parser node is the expect class, whose header is gone, and
-                    // the same binding is aliased onto the actual classifier that is emitted. The
-                    // surviving header is the owner the JVM class is realized from.
-                    let Some(owner) = self.session.active_source.as_ref().and_then(|active| {
-                        active.canonical_classifier_declaration(owner, self.index)
-                    }) else {
-                        return;
-                    };
-                    Some(owner)
-                }
+                // The walk names the parser classifier that lexically contains the node. After
+                // actualization that parser node is the expect class, whose header is gone, and the
+                // same binding is aliased onto the actual classifier that is emitted. The surviving
+                // header is the owner the JVM class is realized from.
+                Some(owner) => Some(self.session.active_source.as_ref().and_then(|active| {
+                    active.canonical_classifier_declaration(owner, self.index)
+                })?),
                 None => None,
             };
-        self.body.set_generated_class_provenance(
-            expression,
-            crate::fir::FirGeneratedClassProvenance {
-                lexical_owner,
-                segments: provenance.segments.clone().into_boxed_slice(),
-                ordinal: provenance.ordinal,
-                parents: provenance.parents.clone().into_boxed_slice(),
-            },
-        );
+        Some(crate::fir::FirGeneratedClassProvenance {
+            lexical_owner,
+            segments: provenance.segments.clone().into_boxed_slice(),
+            ordinal: provenance.ordinal,
+            parents: provenance.parents.clone().into_boxed_slice(),
+        })
     }
 
     pub(super) fn checked_storage_read(
@@ -388,7 +407,13 @@ impl BodyFirChecker<'_> {
         // legacy checker can leave an `Error` cache entry for a nested function-type spelling even
         // though Pass 1 has already published the complete parameter type. Do not copy that stale
         // cache marker into FIR; use the selected binding type. Pending types remain hard errors.
-        let semantic = self.info.semantic_ty(source);
+        // A smart-cast argument whose parameter accepts the declared type keeps its own value.
+        let semantic = self
+            .info
+            .unnarrowed_dispatch_calls
+            .get(&source)
+            .copied()
+            .unwrap_or_else(|| self.info.semantic_ty(source));
         let result_ty = if semantic.mentions_error() {
             storage_ty
         } else {
@@ -417,7 +442,15 @@ impl BodyFirChecker<'_> {
         // manufactures a second singleton nor leaves the original slot value on the stack.
         let stored_unit_view = storage_ty.get().canonical_semantic() == Ty::Unit
             && result_ty.get() == crate::types::stored_value_ty(Ty::Unit);
-        let conversion = (!stored_unit_view)
+        // A read view only ever narrows its storage. Between two nullable references that is a
+        // smart cast (`a is String?` on a `CharSequence?`), not the nullability widening an
+        // argument boundary would read the same pair as.
+        let nullable_narrowing = storage_ty != result_ty
+            && storage_ty.get().is_nullable()
+            && result_ty.get().is_nullable()
+            && storage_ty.get().is_reference()
+            && result_ty.get().is_reference();
+        let conversion = (!stored_unit_view && !nullable_narrowing)
             .then(|| self.selected_type_conversion(storage_ty, result_ty, origin))
             .flatten()
             .or_else(|| {

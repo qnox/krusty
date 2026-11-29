@@ -675,13 +675,23 @@ fn physical_stub_result(result: Ty, boxed: bool) -> Ty {
 }
 
 /// The policy of the declaration a member of the builtin `owner` is, or overrides: `owner`'s own
-/// row first, then each builtin supertype's, nearest first.
+/// row first, then each builtin supertype's, nearest first. An `owner` that is the JVM interface a
+/// builtin collection maps onto (an `interface by` forwarder names the platform declaration) reads
+/// the rows of the Kotlin faces mapped onto it: the policy belongs to the Kotlin declaration.
 pub(super) fn overridden_declaration_policy<T>(
     classpath: &Classpath,
     owner: TypeName,
     policy: impl Fn(TypeName) -> Option<T>,
 ) -> Option<T> {
     let mut pending = std::collections::VecDeque::from([owner]);
+    pending.extend(
+        [
+            krusty::jvm::jvm_class_map::jvm_collection_to_kotlin_type_name(owner),
+            krusty::jvm::jvm_class_map::jvm_collection_to_kotlin_mutable_type_name(owner),
+        ]
+        .into_iter()
+        .flatten(),
+    );
     let mut seen = HashSet::default();
     while let Some(current) = pending.pop_front() {
         if !seen.insert(current) {
@@ -917,6 +927,7 @@ fn superclass_chain(
             for &function_id in &source.methods {
                 let function = &ir.functions[function_id as usize];
                 if function.is_static
+                    || !may_implement_collection_member(ir.suspend_funs.contains(&function_id))
                     || !inherited_along(ir.method_visibility(function_id), same_package_path)
                 {
                     continue;
@@ -1059,19 +1070,21 @@ fn superclass_chain(
                 // does not tell. A generated member has no declaration and only its descriptor.
                 // A suspend declaration's continuation is a real parameter its metadata signature
                 // omits, so it keeps its physical key and implements no non-suspend member.
-                let declaration =
-                    (is_kotlin && candidates.iter().any(|stub| stub.name == method.name))
-                        .then(|| {
-                            classpath.class_members(&info).class_functions.iter().find(
-                                |declaration| {
-                                    declaration.jvm_name == method.name
-                                        && declaration.jvm_desc == Some(method.descriptor.as_str())
-                                },
-                            )
+                let declaration = (is_kotlin
+                    && candidates.iter().any(|stub| stub.name == method.name))
+                .then(|| {
+                    classpath
+                        .class_members(&info)
+                        .class_functions
+                        .iter()
+                        .find(|declaration| {
+                            declaration.jvm_name == method.name
+                                && declaration.jvm_desc == Some(method.descriptor.as_str())
                         })
-                        .flatten()
-                        .filter(|declaration| !declaration.is_suspend())
-                        .and_then(|declaration| declaration.generic_sig.as_ref());
+                })
+                .flatten()
+                .filter(|declaration| may_implement_collection_member(declaration.is_suspend()))
+                .and_then(|declaration| declaration.generic_sig.as_ref());
                 let (key, result) = match declaration {
                     Some(signature) => {
                         let bindings = superclass_bindings(
@@ -1151,8 +1164,16 @@ pub(super) fn classifier_closure(
     closure
 }
 
+/// Whether a member can implement a collection declaration of the same name and parameters. A
+/// `suspend` member takes a continuation the declaration does not, so it never does: this one rule
+/// serves the class's own members, a source or dependency superclass's, and interface defaults.
+fn may_implement_collection_member(suspend: bool) -> bool {
+    !suspend
+}
+
 /// kotlinc's effective-override check: the class's own members, whatever their modality, and the
-/// non-abstract members it inherits from its superclasses and interface defaults.
+/// non-abstract members it inherits from its superclasses and interface defaults. A `suspend`
+/// member never overrides a collection member: it takes a continuation the declaration does not.
 /// Each key maps to the physical JVM parameters of the implementation the class reaches: its own
 /// member first, then the nearest superclass's, then an interface default.
 fn implemented_members(
@@ -1165,6 +1186,7 @@ fn implemented_members(
     for (function_id, function) in class
         .methods
         .iter()
+        .filter(|function| may_implement_collection_member(ir.suspend_funs.contains(function)))
         .map(|&function| (function, &ir.functions[function as usize]))
         .filter(|(_, function)| !function.is_static)
     {
@@ -1192,6 +1214,7 @@ fn implemented_members(
         .get(&class.fq_name_id())
         .into_iter()
         .flatten()
+        .filter(|default| may_implement_collection_member(default.suspend))
     {
         if let krusty::fir::InheritedMemberName::Function(name) = &default.name {
             implemented

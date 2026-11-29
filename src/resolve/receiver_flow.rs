@@ -7,9 +7,55 @@
 //! a binding, receiver or property from its spelling, so a proof about one receiver's property is
 //! never consumed by a read of a same-named property of a nearer receiver.
 
-use super::scope::{PathProperty, PathRoot};
+use super::scope::{PathProperty, PathRoot, PropertyPathStability};
 use super::*;
 use crate::types::TyKind;
+
+impl Checker<'_> {
+    /// Applies the flow facts for the unqualified `this` value to the nearest receiver rung.
+    ///
+    /// The facts change that rung's semantic type, not its runtime identity: bare member lookup
+    /// sees the narrowed type (`fun A?.bar() = if (this != null) foo() else ...`) while FIR keeps
+    /// materializing the exact receiver depth selected by the tower.
+    pub(super) fn narrow_current_implicit_receiver(
+        &self,
+        scope: &CheckerScope<'_>,
+        receivers: &mut [ImplicitReceiver],
+    ) {
+        let Some(narrowed) = self.actual_this_narrow(scope) else {
+            return;
+        };
+        let Some(current) = receivers.iter_mut().find(|receiver| receiver.current) else {
+            return;
+        };
+        // An `is B` proof on a receiver of an incomparable declared type keeps both: bare
+        // members of the declaration and of `B` stay visible (`check(this is B); field = x`).
+        current.ty = match self.declared_constituent_beside_proof(current.declared_ty, narrowed) {
+            Some(kept) => Ty::intersection(&[narrowed, kept]),
+            None => narrowed,
+        };
+    }
+}
+
+impl Checker<'_> {
+    /// Commit the constituent of a flow intersection that owns a selected member as the receiver's
+    /// view. A receiver whose value already carries a recorded smart-cast conversion (`this` after
+    /// `this is B`) converts to the projected constituent, not to the narrowed type it was read at.
+    pub(super) fn project_receiver_view(&mut self, receiver: ExprId, projected: Ty) -> Ty {
+        if let Some(conversion) = self.selected_value_smartcasts.get_mut(&receiver) {
+            *conversion = projected;
+        }
+        // A `this` expression denotes its implicit receiver, which is read at that same view. A
+        // property read through an implicit receiver (`delegate`, `a`) also records that receiver,
+        // but the projection is of the property's value, not of the receiver it was read from.
+        if matches!(self.file.expr(receiver), Expr::Name(name) if name == "this") {
+            if let Some(selection) = self.implicit_receiver_selections.get_mut(&receiver) {
+                selection.ty = projected;
+            }
+        }
+        self.set(receiver, projected)
+    }
+}
 
 impl Checker<'_> {
     /// The access path a checked expression denotes: the value its name read selected, followed by
@@ -70,7 +116,11 @@ impl Checker<'_> {
                 owner: *owner,
                 name: name.clone(),
                 ty: *declaration_ty,
-                stable: self.stable_property_reads.contains(&read),
+                stability: self
+                    .member_property_read_stability
+                    .get(&read)
+                    .copied()
+                    .unwrap_or_default(),
             }),
             _ => None,
         }
@@ -90,9 +140,11 @@ impl Checker<'_> {
             owner: property.owner,
             name: property.name.clone(),
             ty: property.ty,
-            stable: property.context_count == 0
-                && source_file == Some(self.file_index)
-                && property.read_stability == crate::libraries::PropertyReadStability::Stable,
+            stability: if property.context_count == 0 && source_file == Some(self.file_index) {
+                PropertyPathStability::for_read(property.read_stability, false, false)
+            } else {
+                PropertyPathStability::Unstable
+            },
         }
     }
 
@@ -198,6 +250,7 @@ impl Checker<'_> {
             if let Some((name, _)) = self.visible_flow_value(scope, *identity) {
                 crate::trace_compiler!("smartcast", "root narrowing shadows lexical value {name}");
                 self.declare_narrowing_shadow(scope, &name, ty);
+                scope.clear_local_flow_fact(&name);
             }
             return;
         }

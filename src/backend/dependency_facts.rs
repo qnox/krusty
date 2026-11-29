@@ -21,9 +21,7 @@ use crate::fx_hash::HashMap;
 use std::collections::hash_map::Entry;
 
 pub use crate::fir::BuiltinImplementation;
-use crate::fir::{
-    CharSequenceProtocol, CollectionProtocol, ExternalCallableId, ExternalPropertyId,
-};
+use crate::fir::{CharSequenceProtocol, ExternalCallableId, ExternalPropertyId};
 pub use crate::libraries::CompilerIntrinsic as BackendCompilerIntrinsic;
 pub use crate::libraries::DependencyGetterSignature;
 /// A dependency classifier a target may represent itself
@@ -123,6 +121,9 @@ pub struct BackendCallableFact {
     /// Qualified identities of the annotations the provider recorded on this declaration. A
     /// compiler plugin keys its own calling convention on them (Compose's `@Composable`).
     pub annotations: Box<[TypeName]>,
+    /// The JVM resolves a call to this declaration against the call site's descriptor
+    /// (`MethodHandle.invoke`), as the provider recorded from the declaration.
+    pub signature_polymorphic: bool,
 }
 
 impl BackendCallableFact {
@@ -386,6 +387,7 @@ mod tests {
             declares_parameter_defaults: false,
             composable_parameters: Default::default(),
             annotations: Box::new([]),
+            signature_polymorphic: false,
         }
     }
 
@@ -848,6 +850,7 @@ mod tests {
             declares_parameter_defaults: false,
             composable_parameters: Default::default(),
             annotations: Box::new([]),
+            signature_polymorphic: false,
         };
         assert!(fact.matches_dependency_body_call(&[Ty::Int], None, true));
         assert!(!fact.matches_dependency_body_call(&[Ty::Int], None, false));
@@ -933,7 +936,6 @@ pub struct CheckedBackendCallables {
     /// with the parameters a plugin's transform appended to each.
     plugin_runtime: HashMap<ExternalCallableId, Box<[Ty]>>,
     char_sequence_protocol: Option<CharSequenceProtocol>,
-    collection_protocol: Option<CollectionProtocol>,
 }
 
 impl CheckedBackendCallables {
@@ -1285,7 +1287,7 @@ impl CheckedBackendCallables {
 
     /// Freeze the `CharSequence` members resolution selected for a target whose `StringBuilder`
     /// reads an appended sequence through them
-    /// ([`crate::backend::Backend::appends_char_sequences_by_index`]); no source call need name
+    /// ([`crate::backend::Backend::reads_char_sequence_members`]); no source call need name
     /// them.
     pub(crate) fn freeze_char_sequence_protocol(
         &mut self,
@@ -1303,33 +1305,6 @@ impl CheckedBackendCallables {
     /// them; `None` for every other target.
     pub fn char_sequence_protocol(&self) -> Option<CharSequenceProtocol> {
         self.char_sequence_protocol
-    }
-
-    /// Freeze the collection members a target's own list reads another collection through
-    /// ([`crate::backend::Backend::reads_collections_through_interfaces`]); no source call need
-    /// name them.
-    pub(crate) fn freeze_collection_protocol(
-        &mut self,
-        protocol: CollectionProtocol,
-        provider: &dyn SymbolSource,
-    ) -> Result<(), DependencyFactError> {
-        let mut callable = |identity| provider.external_callable(identity);
-        for member in [
-            protocol.iterator,
-            protocol.has_next,
-            protocol.next,
-            protocol.contains,
-        ] {
-            self.freeze_callable(member, &mut callable)?;
-        }
-        self.collection_protocol = Some(protocol);
-        Ok(())
-    }
-
-    /// The collection members the handoff froze for a target whose list reads another collection
-    /// through them; `None` for every other target.
-    pub fn collection_protocol(&self) -> Option<CollectionProtocol> {
-        self.collection_protocol
     }
 
     /// Copy checker-produced builtin implementation facts for every selected external member.
@@ -1454,6 +1429,7 @@ impl CheckedBackendCallables {
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
                 let composable_parameters = realization.composable_parameters;
                 let callable = realization.callable;
+                let signature_polymorphic = callable.signature_polymorphic;
                 let annotations = callable.annotations.into_boxed_slice();
                 slot.insert(BackendCallableFact {
                     name: callable.name,
@@ -1501,10 +1477,25 @@ impl CheckedBackendCallables {
                     declares_parameter_defaults,
                     composable_parameters,
                     annotations,
+                    signature_polymorphic,
                 })
             }
         };
         Ok(fact)
+    }
+
+    pub(crate) fn apply_zero_divisor_message(&mut self, message: Option<&'static str>) {
+        use BackendCompilerIntrinsic::PrimitiveBinary;
+        for fact in self.callables.values_mut() {
+            if let Some(PrimitiveBinary(_, Some(check))) = &mut fact.compiler_intrinsic {
+                *check = check.with_message(message);
+            }
+            if let MemberRealization::Intrinsic(PrimitiveBinary(_, Some(check))) =
+                &mut fact.member_realization
+            {
+                *check = check.with_message(message);
+            }
+        }
     }
 
     /// The fact for a dependency callable identity this file's IR holds. `None` means the identity
@@ -1518,6 +1509,17 @@ impl CheckedBackendCallables {
         self.callables
             .get(&identity)
             .or_else(|| self.sam_declarations.get(&identity))
+    }
+
+    /// The dependency properties that store their value class's underlying value, by their
+    /// getters' identity, as their providers normalized them.
+    pub fn value_class_storage_properties(
+        &self,
+    ) -> impl Iterator<Item = crate::fir::ResolvedPropertyOverrideTarget> + '_ {
+        self.properties
+            .values()
+            .filter(|property| property.declares_value_class_storage)
+            .map(|property| crate::fir::ResolvedPropertyOverrideTarget::External(property.getter))
     }
 
     /// The fact for a dependency property identity this file's IR holds. `None` means the identity

@@ -92,10 +92,35 @@ abstract class KrustyKotlinPlugin @Inject constructor(
 
 private const val AGGREGATE_TASK_PROPERTY = "krusty.aggregateTaskProvider"
 
-/** The Gradle property that asks krusty to fix kotlinc's defects, and the argument it passes. */
-internal const val FIX_KOTLINC_DEFECTS_PROPERTY = "krusty.fixKotlincDefects"
+/**
+ * A kind of kotlinc quirk krusty fixes in the compiles it runs, instead of reproducing it: the Gradle
+ * property that asks for it and the argument it passes.
+ */
+internal enum class QuirkFix(val property: String, val argument: String, val kept: String) {
+    /** kotlinc's defects: programs it rejects or compiles wrongly. */
+    DEFECTS("krusty.fixKotlincDefects", "-Xfix-kotlinc-defects", "kotlinc's defects"),
 
-internal const val FIX_KOTLINC_DEFECTS_ARGUMENT = "-Xfix-kotlinc-defects"
+    /** Where a platform's kotlinc behaves otherwise than kotlinc on the JVM. */
+    JVM_PLATFORM_BEHAVIOR("krusty.jvmPlatformBehavior", "-Xjvm-platform-behavior", "kotlinc's platform behavior");
+
+    /**
+     * The argument a property value asks for: `true` fixes every quirk of the kind, `false` none,
+     * and anything else names the quirks to fix, separated by commas.
+     */
+    fun argumentFor(value: String): String? {
+        val request = value.trim()
+        return when {
+            request.isEmpty() || request.equals("false", ignoreCase = true) -> null
+            request.equals("true", ignoreCase = true) -> argument
+            else -> "$argument=$request"
+        }
+    }
+
+    companion object {
+        /** The fix an argument [argumentFor] produced asks for. */
+        fun of(argument: String): QuirkFix? = values().firstOrNull { argument.substringBefore('=') == it.argument }
+    }
+}
 
 private const val KOTLIN_JVM_PLUGIN_ID = "org.jetbrains.kotlin.jvm"
 
@@ -155,10 +180,16 @@ private fun replaceKotlinJvmCompiles(
         )
         releasedCompiler(release, releases, gradleUserHome, offline).absolutePath
     }
-    // `-Pkrusty.fixKotlincDefects=true`: krusty fixes the reference release's defects in the
-    // compiles it replaces instead of reproducing them. A compile left to kotlinc keeps them.
-    val defectFixes = project.providers.gradleProperty(FIX_KOTLINC_DEFECTS_PROPERTY)
-        .map(String::toBoolean).orElse(false)
+    // `-Pkrusty.fixKotlincDefects=true` and `-Pkrusty.jvmPlatformBehavior=true` (or a list of quirk
+    // names): krusty fixes those quirks of the reference release in the compiles it replaces
+    // instead of reproducing them. A compile left to kotlinc keeps them.
+    val quirkFixes = QuirkFix.values()
+        .map { fix ->
+            project.providers.gradleProperty(fix.property)
+                .map { value -> listOfNotNull(fix.argumentFor(value)) }
+                .orElse(emptyList())
+        }
+        .reduce { left, right -> left.zip(right) { first, second -> first + second } }
     val binaryPath = project.providers.gradleProperty("krusty.binary")
         .orElse(project.providers.environmentVariable("KRUSTY_BIN"))
         .orElse(releasedBinary)
@@ -243,7 +274,7 @@ private fun replaceKotlinJvmCompiles(
             kotlinPluginVersion.set(pluginVersion)
             binary.set(project.layout.file(binaryPath.map(::File)))
             refusals.set(compilerChoice)
-            fixKotlincDefects.set(defectFixes)
+            quirkFixArguments.set(quirkFixes)
         }
         // KGP infers producer dependencies from task inputs as well as explicit dependsOn.
         // Every classpath reader needs that complete graph. The Kotlin task also depends on
@@ -298,15 +329,16 @@ private fun replaceKotlinJvmCompiles(
             compilerPluginClasspath.from(kotlinTask.pluginClasspath)
             compilerPluginOptions.set(compilerPluginArguments)
             binary.set(project.layout.file(binaryPath.map(::File)))
-            // The verify compile is compared with kotlinc's, so it reproduces kotlinc's defects.
-            fixKotlincDefects.convention(false)
+            // The verify compile is compared with kotlinc's, so it reproduces every kotlinc quirk.
+            quirkFixArguments.convention(emptyList())
         }
         replacement.configure {
             group = kotlinTask.group ?: "build"
             description = "${kotlinTask.description ?: kotlinTask.name}, using krusty"
             configureCompilation()
-            fixKotlincDefects.set(defectFixes)
+            quirkFixArguments.set(quirkFixes)
             destinationDirectory.set(kotlinTask.destinationDirectory)
+            kotlinTaskPath.set(kotlinTask.path)
             handoff.set(project.layout.buildDirectory.file("krusty/${kotlinTask.name}/handoff.txt"))
             dependsOn(compilePrerequisites)
             dependsOn(supportCheck)
@@ -395,7 +427,7 @@ private fun replaceKotlinJvmCompiles(
         // Preserve the public task graph: callers and downstream tasks can still depend on
         // compileKotlin/compileTestKotlin. A skipped task runs its dependencies but none of its own
         // compiler actions, so no private action list is mutated. kotlinc runs only for a compile
-        // whose request krusty refused, or whose module a native compiler plugin pass handed back.
+        // whose request krusty refused, or whose module krusty did not compile.
         kotlinTask.dependsOn(replacement)
         val handedBack = replacement.flatMap { it.handoff }
         kotlinTask.onlyIf("krusty refused part of the compile's request, handed the module back, or the build verifies krusty") {
@@ -483,9 +515,9 @@ abstract class KrustyCompilation : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val binary: RegularFileProperty
 
-    /** Whether krusty fixes the reference release's defects (`-Xfix-kotlinc-defects`). */
+    /** The quirks of the reference release krusty fixes, as arguments ([QuirkFix]). */
     @get:Input
-    abstract val fixKotlincDefects: Property<Boolean>
+    abstract val quirkFixArguments: ListProperty<String>
 
     /**
      * The Kotlin and Java sources krusty compiles, in path order. None without a Kotlin source:
@@ -542,7 +574,7 @@ abstract class KrustyCompilation : DefaultTask() {
         kotlinJavaToolchainRefusal(kotlinJavaVersion.get(), javaVersion.get())?.let { throw GradleException(it) }
         val pluginVersion = supportedKotlinPluginVersion(kotlinPluginVersion.get())
         arguments.add("-Xkotlin-reference-version=$pluginVersion")
-        if (fixKotlincDefects.get()) arguments.add(FIX_KOTLINC_DEFECTS_ARGUMENT)
+        arguments.addAll(quirkFixArguments.get())
         if ("-no-jdk" !in arguments) {
             arguments.add("-jdk-home")
             arguments.add(jdkHome.get())
@@ -563,11 +595,13 @@ abstract class KrustyCompileTask @Inject constructor(
     @get:OutputDirectory
     abstract val destinationDirectory: DirectoryProperty
 
+    /** The Kotlin task this compile replaces, which compiles the module with kotlinc on a handoff. */
+    @get:Internal
+    abstract val kotlinTaskPath: Property<String>
+
     /**
-     * Empty when krusty compiled the module. Otherwise the errors of a native compiler plugin pass
-     * that does not implement a construct of the module yet, which krusty reports with its own exit
-     * status, [PLUGIN_REFUSAL_EXIT_STATUS]: the Kotlin task then compiles the module with kotlinc.
-     * Any other failure of krusty fails the build.
+     * Empty when krusty compiled the module. Otherwise why it did not ([KotlincHandoff]): the Kotlin
+     * task then compiles the module with kotlinc. A krusty failure never fails the build.
      */
     @get:OutputFile
     abstract val handoff: RegularFileProperty
@@ -585,33 +619,57 @@ abstract class KrustyCompileTask @Inject constructor(
         handoff.get().asFile.writeText("")
         if (sources.isEmpty()) return
 
+        classpathFingerprintFailure(classpathFingerprint.get().asFile)?.let { reason ->
+            handOff(internalErrorHandoff("$FINGERPRINT_FAILURE\n$reason"))
+            return
+        }
         val executable = binary.get().asFile.absolutePath
+        val projectDir = File(projectDirectory.get())
         val errors = ByteArrayOutputStream()
-        val result = execOperations.exec {
-            this.executable = executable
-            args(arguments)
-            errorOutput = TeeOutputStream(System.err, errors)
-            isIgnoreExitValue = true
-        }
-        when (result.exitValue) {
-            0 -> return
-            PLUGIN_REFUSAL_EXIT_STATUS -> {
-                val refused = errors.toString(Charsets.UTF_8).lines().filter { ": error: " in it }
-                logger.warn(
-                    "krusty: task '{}' is handed to kotlinc: a krusty compiler plugin does not implement " +
-                        "everything the module uses\n{}",
-                    path,
-                    refused.joinToString("\n") { "  $it" },
-                )
-                handoff.get().asFile.writeText(refused.joinToString("\n", postfix = "\n"))
+        val result = try {
+            execOperations.exec {
+                this.executable = executable
+                args(arguments)
+                workingDir = projectDir
+                errorOutput = TeeOutputStream(System.err, errors)
+                isIgnoreExitValue = true
             }
-            else -> throw GradleException("$executable exited with ${result.exitValue} for $path")
+        } catch (failure: GradleException) {
+            handOff(internalErrorHandoff("$executable could not be run: ${failure.message}"))
+            return
         }
+        if (result.exitValue == 0) return
+        // kotlinc writes the module's classes into the same directory; nothing krusty wrote stays.
+        fileSystemOperations.delete { delete(destination) }
+        destination.mkdirs()
+        val report = errors.toString(Charsets.UTF_8).lines().joinToString("\n") { absoluteDiagnostic(it, projectDir) }
+        handOff(kotlincHandoff(result.exitValue, report))
+    }
+
+    private fun handOff(handoff: KotlincHandoff) {
+        // The same line the support check logs for a request krusty refuses up front.
+        logger.warn(
+            "krusty: task '{}' is left to kotlinc: {}\n{}",
+            kotlinTaskPath.get(),
+            handoff.failure.description,
+            handoff.details.joinToString("\n") { "  $it" },
+        )
+        this.handoff.get().asFile.writeText(handoff.record())
     }
 }
 
-/** krusty's exit status for a compile that failed only on a native plugin pass's refusals. */
-private const val PLUGIN_REFUSAL_EXIT_STATUS = 3
+/**
+ * krusty prints a path under its working directory relative to it, as kotlinc does; the build
+ * output and the handoff keep the absolute path, as kotlinc's Gradle report does.
+ */
+private fun absoluteDiagnostic(line: String, workingDir: File): String {
+    val located = LOCATED_DIAGNOSTIC.find(line) ?: return line
+    val path = located.groupValues[1]
+    if (File(path).isAbsolute) return line
+    return File(workingDir, path).path + line.substring(path.length)
+}
+
+private val LOCATED_DIAGNOSTIC = Regex("^(.+?):\\d+:\\d+: error: ")
 
 /** Writes to both streams, so krusty's report reaches the build output and the task keeps it. */
 private class TeeOutputStream(private val first: OutputStream, private val second: OutputStream) : OutputStream() {
@@ -692,13 +750,24 @@ abstract class KrustyClasspathFingerprintTask @Inject constructor(
             isIgnoreExitValue = true
         }
         if (result.exitValue != 0) {
-            throw GradleException(
-                "$executable classpath-fingerprint exited with ${result.exitValue} for $path\n" +
-                    errors.toString(Charsets.UTF_8).trimEnd(),
+            // Not a build failure: the compile keyed on this fingerprint hands its module to kotlinc.
+            fingerprint.get().asFile.writeText(
+                "$FINGERPRINT_FAILURE\n$executable classpath-fingerprint exited with ${result.exitValue} for $path\n" +
+                    errors.toString(Charsets.UTF_8).trimEnd() + "\n",
             )
+            return
         }
         fingerprint.get().asFile.writeText(output.toString(Charsets.UTF_8))
     }
+}
+
+/** The first line of a fingerprint krusty could not take; what follows it says why. */
+private const val FINGERPRINT_FAILURE = "krusty classpath-fingerprint failed"
+
+/** Why krusty could not fingerprint a compile's classpath, or null when the fingerprint is one. */
+private fun classpathFingerprintFailure(fingerprint: File): String? {
+    val text = fingerprint.readText()
+    return if (text.startsWith("$FINGERPRINT_FAILURE\n")) text.removePrefix("$FINGERPRINT_FAILURE\n") else null
 }
 
 private fun normalized(file: File): File = file.toPath().toAbsolutePath().normalize().toFile()
@@ -769,9 +838,9 @@ abstract class KrustySupportCheckTask @Inject constructor(
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val binary: RegularFileProperty
 
-    /** Whether the build asked krusty to fix kotlinc's defects, which a compile left to kotlinc keeps. */
+    /** The quirk fixes the build asked krusty for ([QuirkFix]), which a compile left to kotlinc keeps. */
     @get:Input
-    abstract val fixKotlincDefects: Property<Boolean>
+    abstract val quirkFixArguments: ListProperty<String>
 
     @get:OutputFile
     abstract val refusals: RegularFileProperty
@@ -802,10 +871,12 @@ abstract class KrustySupportCheckTask @Inject constructor(
         when (result.exitValue) {
             0 -> refusals.get().asFile.writeText("")
             1 -> record(refused)
-            // A command line kotlinc itself rejects is no refusal: the build fails with the
-            // errors the compilation would report, and neither compiler runs.
-            2 -> throw GradleException(errors.toString(Charsets.UTF_8).trimEnd())
-            else -> throw GradleException("$executable exited with ${result.exitValue} for $path")
+            // A command line krusty rejects is left to kotlinc too: kotlinc reports it if it is
+            // invalid, and compiles it if krusty was wrong to reject it.
+            2 -> record(listOf("krusty rejects the command line") + errorLines(errors))
+            else -> record(
+                listOf("krusty refusals exited with ${result.exitValue}") + errorLines(errors),
+            )
         }
     }
 
@@ -815,11 +886,12 @@ abstract class KrustySupportCheckTask @Inject constructor(
             compileTaskPath.get(),
             refused.joinToString("\n") { "  $it" },
         )
-        if (fixKotlincDefects.get()) {
+        for (fix in quirkFixArguments.get().mapNotNull(QuirkFix::of).distinct()) {
             logger.warn(
-                "krusty: task '{}' keeps kotlinc's defects: {} applies only to compiles krusty runs",
+                "krusty: task '{}' keeps {}: {} applies only to compiles krusty runs",
                 compileTaskPath.get(),
-                FIX_KOTLINC_DEFECTS_PROPERTY,
+                fix.kept,
+                fix.property,
             )
         }
         refusals.get().asFile.writeText(refused.joinToString("\n", postfix = "\n"))
@@ -827,6 +899,9 @@ abstract class KrustySupportCheckTask @Inject constructor(
 }
 
 private fun File.refuses(): Boolean = length() > 0
+
+private fun errorLines(errors: ByteArrayOutputStream): List<String> =
+    errors.toString(Charsets.UTF_8).lines().map(String::trimEnd).filter(String::isNotBlank)
 
 /**
  * KGP's compiler-plugin request: the resolved plugin classpath (`-Xplugin`) and the structured

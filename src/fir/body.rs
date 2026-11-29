@@ -282,6 +282,11 @@ pub enum FirIntrinsic {
     EnumValues {
         classifier: ResolvedTy,
     },
+    /// `enumEntries<T>()` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumEntries {
+        classifier: ResolvedTy,
+    },
 }
 
 /// Language-defined callable contributed by a classifier. Its identity is the classifier plus this
@@ -689,9 +694,18 @@ pub struct FirLocalCallableRef {
 pub enum FirTypeOperation {
     Is(FirTypeTestPlan),
     NotIs(FirTypeTestPlan),
-    Cast,
-    SafeCast,
+    Cast(FirCastPlan),
+    SafeCast(FirCastPlan),
     NotNullAssertion,
+}
+
+/// Resolver-finalized facts of a checked cast `x as T` or `x as? T`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FirCastPlan {
+    /// What the cast checks at run time when `T` is a type parameter: its erasure, the first
+    /// upper bound reached through nested parameters. `None` for any other target, which is
+    /// checked as written.
+    pub erased: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -863,6 +877,13 @@ pub enum FirAdaptedReferenceArgument {
     Vararg {
         values: Box<[u32]>,
         whole_array: bool,
+        /// The checker's record that kotlinc mapped the single collected input as the whole array
+        /// before binding the vararg's element type to it (KT-90169). The input is still
+        /// collected, but the reference reports no vararg conversion.
+        mapped_whole: bool,
+        /// The declaration's vararg parameter type under the reference's specialization, which a
+        /// collected vararg is built as.
+        array_type: ResolvedTy,
     },
 }
 
@@ -874,6 +895,23 @@ pub struct FirReferenceAdaptation {
     pub parameter_types: Box<[ResolvedTy]>,
     pub result_type: ResolvedTy,
     pub suspend_conversion: bool,
+}
+
+impl FirReferenceAdaptation {
+    /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
+    /// kotlinc's argument mapping did not take as the whole array.
+    pub fn vararg_conversion(&self) -> bool {
+        self.arguments.iter().any(|argument| {
+            matches!(
+                argument,
+                FirAdaptedReferenceArgument::Vararg {
+                    whole_array: false,
+                    mapped_whole: false,
+                    ..
+                }
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -905,6 +943,9 @@ pub enum FirExprKind {
     ArrayLiteral {
         array_type: ResolvedTy,
         elements: Box<[FirArrayElement]>,
+        /// Whether the array is a vararg factory's argument (`arrayOf(…)`, `intArrayOf(…)`), which
+        /// kotlinc replaces the call by, rather than `emptyArray()`, a call of its own.
+        vararg_factory: bool,
     },
     /// A checker-selected sized array construction. `initializer`, when present, is the already
     /// checked `(Int) -> element_type` function value. Common lowering may synthesize allocation
@@ -1222,6 +1263,9 @@ pub enum FirExprKind {
         binding: FirCallableReferenceBinding,
         dispatch_receiver: Option<FirReceiver>,
         extension_receiver: Option<FirReceiver>,
+        /// Values the reference site selected for the declaration's leading context parameters
+        /// (`CallableReferencesToContextual`); empty for any other reference.
+        context_arguments: Box<[FirReceiver]>,
         mutable: bool,
         substitutions: Box<[FirTypeSubstitution]>,
         adaptation: Option<Box<FirReferenceAdaptation>>,
@@ -1249,6 +1293,7 @@ pub enum FirExprKind {
         operation: FirBinaryOperation,
         lhs: FirExprId,
         rhs: FirExprId,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` with the equality mode the checker selected from the static operand types.
     Equality {
@@ -1576,6 +1621,9 @@ pub struct FirBody {
     /// Naming provenance of each expression the reference compiler realizes as a class of its own
     /// (a callable reference). A naming fact, not a lowering decision.
     generated_class_provenance: HashMap<FirExprId, FirGeneratedClassProvenance>,
+    /// Settled naming provenance of each local or anonymous class this body declares, where
+    /// resolution changed what the naming walk numbered before it.
+    settled_class_names: HashMap<DeclarationId, FirGeneratedClassProvenance>,
     /// Source forms checking normalized away, which metadata's constant-initializer rule reads.
     source_forms: HashMap<FirExprId, FirSourceForm>,
     /// Local-storage blocks originating from postfix `++`/`--`, whose checked shape snapshots the
@@ -1670,6 +1718,7 @@ impl FirBody {
             destructuring_loop_containers: HashSet::default(),
             debug_lines: Default::default(),
             generated_class_provenance: HashMap::default(),
+            settled_class_names: HashMap::default(),
             source_forms: HashMap::default(),
             postfix_updates: HashSet::default(),
             implicit_context_arguments: HashSet::default(),
@@ -2417,6 +2466,20 @@ impl FirBody {
         expression: FirExprId,
     ) -> Option<&FirGeneratedClassProvenance> {
         self.generated_class_provenance.get(&expression)
+    }
+
+    pub(crate) fn set_settled_class_name(
+        &mut self,
+        class: DeclarationId,
+        provenance: FirGeneratedClassProvenance,
+    ) {
+        self.settled_class_names.insert(class, provenance);
+    }
+
+    /// The settled naming provenance of local or anonymous class `class`, when it replaces the one
+    /// published with the class's declaration.
+    pub fn settled_class_name(&self, class: DeclarationId) -> Option<&FirGeneratedClassProvenance> {
+        self.settled_class_names.get(&class)
     }
 
     pub fn expr(&self, id: FirExprId) -> Option<&FirExpr> {

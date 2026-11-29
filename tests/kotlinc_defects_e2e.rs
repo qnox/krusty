@@ -1,25 +1,29 @@
-//! kotlinc's defects ([`Quirk::is_defect`]), each shown by one program. For every defect the
-//! reference release has, kotlinc still compiles the program wrongly and krusty reproduces that by
-//! default; under `-Xfix-kotlinc-defects` krusty compiles it as the fixed releases do. Where the
-//! reference release no longer has the defect, kotlinc and krusty agree on the fixed outcome in
-//! either mode, so the table's release range is checked against kotlinc too.
+//! kotlinc's defects and platform behaviors (every [`Quirk`] that is not a [`QuirkKind::Output`]),
+//! each shown by one program. For every one the reference release has, kotlinc still compiles the
+//! program that way and krusty reproduces that by default. Under the flag of the quirk's kind
+//! (`-Xfix-kotlinc-defects` for a defect, `-Xjvm-platform-behavior` for a platform behavior),
+//! alone or naming the quirk, krusty compiles it as the fixed releases do, or as kotlinc on the
+//! JVM does; the other kind's flag leaves it alone. Where the reference release no longer has the
+//! quirk, kotlinc and krusty agree on the fixed outcome in every mode, so the table's release range
+//! is checked against kotlinc too.
 //!
-//! A library defect belongs to the platforms whose standard library has it; on another platform
-//! the program already gives the fixed outcome, which is what the fix mode gives on the defect's.
+//! A library quirk belongs to the platforms whose standard library has it; on another platform
+//! the program already gives the fixed outcome, which is what the fix gives on the quirk's.
 //!
-//! The defect mode is process-wide, so krusty compiles each program in a CLI process of its own.
+//! The fixes are process-wide, so krusty compiles each program in a CLI process of its own.
 //! kotlinc-native answers from its recording when its distribution is not provisioned, and a Native
 //! check runs where the host links Native programs, as every Native test does. A Kotlin/Wasm
 //! program runs under the exact kotlinc-wasm and Node.js.
 //!
-//! GAP: krusty's Wasm runtime lays out its own `ArrayList`, which reads `addAll`'s argument before it
-//! grows, so krusty's Wasm programs are not checked here yet. They will be once the target stdlib's
-//! `ArrayList` body replaces that runtime list (#3836).
+//! krusty compiles Kotlin/Wasm programs in process only, reproducing every quirk, so its Wasm
+//! programs are checked by the Wasm lane's own test (`tests/wasm_kotlinc_defects.rs`), which
+//! requires them to give what kotlinc-wasm gives. No krusty entry point compiles Kotlin/Wasm under
+//! a fix flag yet.
 
 use std::path::Path;
 
 use krusty::compilation_target::CompilationTarget;
-use krusty::kotlin_version::{Quirk, Quirks};
+use krusty::kotlin_version::{Quirk, QuirkKind, ReferenceProfile};
 
 use super::common;
 
@@ -30,6 +34,8 @@ enum Outcome {
     Rejected,
     /// `box()`'s answer.
     Answer(String),
+    /// The program dies of a signal instead of answering.
+    Signal(i32),
 }
 
 /// The platform a program is compiled for.
@@ -41,7 +47,8 @@ enum Platform {
     WasmWasi,
 }
 
-/// A program that a defect makes kotlinc compile wrongly.
+/// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
+/// platform's kotlinc compile otherwise than kotlinc on the JVM.
 struct Defect {
     /// The platforms whose kotlinc has the defect.
     platforms: &'static [Platform],
@@ -49,23 +56,41 @@ struct Defect {
     fixed_on: &'static [Platform],
     /// One `Main.kt`, its `// LANGUAGE:` directives included.
     source: &'static str,
+    /// Java sources `Main.kt` compiles against (JVM only), compiled by javac first.
+    java: &'static [(&'static str, &'static str)],
     /// What a release with the defect gives.
     with_defect: Outcome,
     /// What a release without it gives, and what the fix mode gives.
     fixed: Outcome,
 }
 
-/// KT-84393: a function value returning `String` passed where `() -> Unit` is expected.
-const UNIT_CONVERSION: &str = "// LANGUAGE: +UnitConversionsOnArbitraryExpressions\n\
-    fun consume(f: () -> Unit) { f() }\n\
-    var effects = \"\"\n\
-    fun produce(): String { effects += \"OK\"; return \"ignored\" }\n\
-    fun pass(g: () -> String) { consume(g) }\n\
-    fun box(): String { pass { produce() }; return effects }\n";
-
 /// KT-90169: `arr.let(::countG)` passes `arr` itself, an `Array<String>`, to the vararg.
 const VARARG_REFERENCE: &str = "fun <E> countG(vararg xs: E): Int = xs.size\n\
     fun box(): String { val arr = arrayOf(\"a\", \"b\"); return \"\" + arr.let(::countG) }\n";
+
+/// KT-89451: a `null` function value converted to a nullable suspend function type becomes an
+/// adapter, so the callee sees a non-null value.
+const NULL_FUNCTION_VALUE_CONVERSION: &str = "import kotlin.coroutines.*\n\
+    suspend fun observe(f: (suspend () -> String?)?): String = if (f == null) \"null\" else \"adapter:\" + f()\n\
+    suspend fun pass(f: (() -> String?)?) = observe(f)\n\
+    fun box(): String {\n\
+    \x20   var answer = \"unset\"\n\
+    \x20   suspend { pass(null) }.startCoroutine(Continuation(EmptyCoroutineContext) { answer = it.getOrThrow() })\n\
+    \x20   return answer\n\
+    }\n";
+
+/// A `null` function value held by a type parameter with a nullable function bound, converted to a
+/// nullable suspend function type: the adapter invokes it, so completing the coroutine throws.
+const NULL_TYPE_PARAMETER_FUNCTION_VALUE_CONVERSION: &str = "import kotlin.coroutines.*\n\
+    suspend fun observe(f: (suspend () -> String?)?): String = if (f == null) \"null\" else \"adapter:\" + f()\n\
+    suspend fun <F : (() -> String?)?> pass(f: F) = observe(f)\n\
+    fun box(): String {\n\
+    \x20   var answer = \"unset\"\n\
+    \x20   suspend { pass(null) }.startCoroutine(Continuation(EmptyCoroutineContext) {\n\
+    \x20       answer = it.fold({ r -> r }, { e -> if (e is NullPointerException) \"NPE\" else \"other\" })\n\
+    \x20   })\n\
+    \x20   return answer\n\
+    }\n";
 
 /// `ContextArgumentEvaluatedBeforeExtensionReceiver`: a context argument written after the
 /// receiver; `box()` reports the order the operands were evaluated in.
@@ -91,43 +116,120 @@ fun box(): String {
 }
 "#;
 
+/// `NativeClassInitializesAlone` and `WasmClassInitializesInItsConstructor`: a subclass is
+/// constructed from an argument; `box()` reports the order its superclass's statics, its own and
+/// the argument ran in.
+const CLASS_INITIALIZATION_ORDER: &str =
+    include_str!("kotlinc_defects/classInitializationOrder.kt");
+
 /// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends a range of itself.
-const LIST_ADD_ALL_OF_ITS_RANGE: &str = "fun box(): String {\n\
-    \x20   val list = ArrayList<Int>()\n\
-    \x20   list.add(1)\n\
-    \x20   list.add(2)\n\
-    \x20   list.add(3)\n\
-    \x20   val answer = try {\n\
-    \x20       list.addAll((list as List<Int>).subList(0, 2))\n\
-    \x20       \"appended\"\n\
-    \x20   } catch (e: ConcurrentModificationException) {\n\
-    \x20       \"raised\"\n\
-    \x20   }\n\
-    \x20   return \"$answer $list\"\n\
+const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
+
+/// `JavaRenamedBuiltinEntryOverridesJavaMember`: a Java `CharSequence` whose `charAt` realizes
+/// `get`, beside a `get(int)` of its own.
+const BOTH_GET_AND_CHAR_AT: &str = "public class Both implements CharSequence {\n\
+    \x20   public int length() { return 1; }\n\
+    \x20   public char charAt(int index) { return 'c'; }\n\
+    \x20   public char get(int index) { return 'g'; }\n\
+    \x20   public CharSequence subSequence(int start, int end) { return \"\"; }\n\
+    \x20   public String toString() { return \"Both\"; }\n\
     }\n";
 
-/// The program that shows `quirk`, for a defect. Every quirk is named, so a new one has to say
-/// here whether it is a defect and, if so, which program shows it.
+/// A Kotlin subclass of [`BOTH_GET_AND_CHAR_AT`] reads the Java `get` through itself and through
+/// `Both`, then the builtin `get` through `CharSequence`.
+const RENAMED_BUILTIN_OVER_JAVA_MEMBER: &str = "class Inherits : Both()\n\
+    fun box(): String {\n\
+    \x20   val inherits = Inherits()\n\
+    \x20   val both: Both = inherits\n\
+    \x20   val sequence: CharSequence = inherits\n\
+    \x20   return \"\" + inherits.get(0) + both.get(0) + sequence[0]\n\
+    }\n";
+
+/// A platform module's class over the class of a library its common module depends on. Compiled
+/// with `-Xseparate-kmp-compilation`, kotlinc-native crashes actualizing the application's
+/// fragments (KT-89466); compiled the way kotlinc's own Native box runner compiles a unit, with its
+/// fragments together, it builds the program.
+const PLATFORM_CLASS_OVER_LIBRARY_CLASS: &str = r#"// LANGUAGE: +MultiPlatformProjects
+
+// MODULE: lib-common
+class Some(val origin: String = "common")
+
+object Single {
+    fun origin(): String = "common"
+}
+
+// MODULE: lib-platform()()(lib-common)
+
+// MODULE: app-common(lib-common)
+fun accept(s: Some) {}
+
+// MODULE: app-platform(lib-platform)()(app-common)
+class Some(val origin: String = "platform")
+
+object Single {
+    fun origin(): String = "platform"
+}
+
+fun box(): String {
+    val some: Any = Some()
+    if (some !is Some) return "type test"
+    if (Single.origin() != "platform") return "object"
+    return if (Some().origin == "platform") "OK" else "constructor"
+}
+"#;
+
+const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
+    include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
+
+/// The program that shows `quirk`, for a defect or a platform behavior. Every quirk is named, so a
+/// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
-        Quirk::UnitConversionRejectsNonUnitResult => Some(Defect {
-            platforms: &[Platform::Jvm],
-            fixed_on: &[],
-            source: UNIT_CONVERSION,
-            with_defect: Outcome::Rejected,
-            fixed: Outcome::Answer("OK".to_string()),
+        Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[Platform::Jvm],
+            source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
+            java: &[],
+            with_defect: Outcome::Answer("<null>".to_string()),
+            fixed: Outcome::Answer("/ by zero".to_string()),
+        }),
+        Quirk::WasmIntegerDivisionByZeroHasPlatformMessage => Some(Defect {
+            platforms: &[Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[Platform::Jvm],
+            source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
+            java: &[],
+            with_defect: Outcome::Answer("Division by zero".to_string()),
+            fixed: Outcome::Answer("/ by zero".to_string()),
         }),
         Quirk::VarargReferenceTakesTypeVariableInputAsElement => Some(Defect {
             platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: VARARG_REFERENCE,
+            java: &[],
             with_defect: Outcome::Answer("1".to_string()),
             fixed: Outcome::Answer("2".to_string()),
+        }),
+        Quirk::NullFunctionValueConvertsToAdapter => Some(Defect {
+            platforms: &[Platform::Jvm],
+            fixed_on: &[],
+            source: NULL_FUNCTION_VALUE_CONVERSION,
+            java: &[],
+            with_defect: Outcome::Answer("adapter:null".to_string()),
+            fixed: Outcome::Answer("null".to_string()),
+        }),
+        Quirk::NullTypeParameterFunctionValueIsDereferenced => Some(Defect {
+            platforms: &[Platform::Jvm],
+            fixed_on: &[],
+            source: NULL_TYPE_PARAMETER_FUNCTION_VALUE_CONVERSION,
+            java: &[],
+            with_defect: Outcome::Answer("NPE".to_string()),
+            fixed: Outcome::Answer("null".to_string()),
         }),
         Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver => Some(Defect {
             platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: CONTEXT_ARGUMENT_ORDER,
+            java: &[],
             with_defect: Outcome::Answer("crv".to_string()),
             fixed: Outcome::Answer("rcv".to_string()),
         }),
@@ -135,22 +237,54 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             platforms: &[Platform::Native, Platform::WasmJs, Platform::WasmWasi],
             fixed_on: &[Platform::Jvm],
             source: LIST_ADD_ALL_OF_ITS_RANGE,
+            java: &[],
             with_defect: Outcome::Answer("raised [1, 2, 3, null, null]".to_string()),
             fixed: Outcome::Answer("appended [1, 2, 3, 1, 2]".to_string()),
         }),
-        Quirk::DelegateFailureNamesFirstRungOnly
-        | Quirk::SuspendUnitTailCallKeepsCalleeResult
-        | Quirk::AnonymousContextParameterIsNotLocal
-        | Quirk::AnonymousContextOrdinalAfterHash
-        | Quirk::SyntheticClassXiOmitsVisibility
-        | Quirk::AnnotationImplCarriesNullability
-        | Quirk::KlibLegacyMetadataVersionBelowLanguage23 => None,
+        Quirk::NullReceiverIsNotChecked => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[Platform::Jvm],
+            source: include_str!("kotlinc_defects/nullReceiverMemberCall.kt"),
+            java: &[],
+            with_defect: Outcome::Signal(libc::SIGSEGV),
+            fixed: Outcome::Answer("NullPointerException".to_string()),
+        }),
+        Quirk::NativeClassInitializesAlone => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[Platform::Jvm],
+            source: CLASS_INITIALIZATION_ORDER,
+            java: &[],
+            with_defect: Outcome::Answer("aDB".to_string()),
+            fixed: Outcome::Answer("BDa".to_string()),
+        }),
+        Quirk::WasmClassInitializesInItsConstructor => Some(Defect {
+            platforms: &[Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[Platform::Jvm],
+            source: CLASS_INITIALIZATION_ORDER,
+            java: &[],
+            with_defect: Outcome::Answer("aBD".to_string()),
+            fixed: Outcome::Answer("BDa".to_string()),
+        }),
+        Quirk::JavaRenamedBuiltinEntryOverridesJavaMember => Some(Defect {
+            platforms: &[Platform::Jvm],
+            fixed_on: &[],
+            source: RENAMED_BUILTIN_OVER_JAVA_MEMBER,
+            java: &[("Both.java", BOTH_GET_AND_CHAR_AT)],
+            with_defect: Outcome::Answer("ccc".to_string()),
+            fixed: Outcome::Answer("ggc".to_string()),
+        }),
+        Quirk::NotNullOperatorDropsIntersectionApproximation
+        | Quirk::TailrecDotlessCallReportedAtOperator
+        | Quirk::TailrecUnitObjectReturnFollowsCall
+        | Quirk::TailrecElvisLeftOperandIsTail
+        | Quirk::FragmentSessionIgnoresNonKlibDependency
+        | Quirk::FragmentSessionLacksJvmStandardLibrary => None,
     }
 }
 
 /// Every defect, with what the reference release gives for its program.
 fn defects() -> Vec<(Quirk, Defect, Outcome)> {
-    let release = Quirks::of_release(krusty::kotlin_version::target());
+    let release = ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
     Quirk::ALL
         .iter()
         .filter_map(|&quirk| {
@@ -166,9 +300,13 @@ fn defects() -> Vec<(Quirk, Defect, Outcome)> {
 }
 
 #[test]
-fn every_defect_and_only_a_defect_has_a_program() {
+fn every_fixable_quirk_and_only_one_has_a_program() {
     for &quirk in Quirk::ALL {
-        assert_eq!(defect(quirk).is_some(), quirk.is_defect(), "{quirk:?}");
+        assert_eq!(
+            defect(quirk).is_some(),
+            quirk.kind() != QuirkKind::Output,
+            "{quirk:?}"
+        );
     }
 }
 
@@ -178,12 +316,12 @@ fn every_defect_and_only_a_defect_has_a_program() {
 fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
     for (quirk, defect, reference) in defects() {
         for &platform in defect.platforms {
-            if let Some(outcome) = kotlinc_outcome(platform, defect.source) {
+            if let Some(outcome) = kotlinc_outcome(platform, &defect) {
                 assert_eq!(
                     outcome,
                     reference,
                     "{quirk:?} on {platform:?} kotlinc {}",
-                    krusty::kotlin_version::target()
+                    krusty::kotlin_version::environment_release()
                 );
             }
         }
@@ -194,34 +332,52 @@ fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
 fn krusty_reproduces_each_defect_by_default() {
     for (quirk, defect, reference) in defects() {
         for &platform in defect.platforms {
-            if let Some(outcome) = krusty_outcome(platform, defect.source, &[]) {
+            if let Some(outcome) = krusty_outcome(platform, &defect, &[]) {
                 assert_eq!(outcome, reference, "{quirk:?} on {platform:?}");
             }
         }
     }
 }
 
+/// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
-fn fixing_kotlinc_defects_fixes_each_defect() {
-    for (quirk, defect, _) in defects() {
+fn the_flag_of_each_quirks_kind_fixes_it() {
+    for (quirk, defect, reference) in defects() {
+        let flag = quirk
+            .kind()
+            .fix_argument()
+            .expect("a fixable quirk has a flag");
+        let other = [QuirkKind::Defect, QuirkKind::PlatformBehavior]
+            .into_iter()
+            .find(|&kind| kind != quirk.kind())
+            .and_then(QuirkKind::fix_argument)
+            .expect("the other fixable kind has a flag");
+        let named = format!("{flag}={}", quirk.name());
         for &platform in defect.platforms {
-            if let Some(outcome) =
-                krusty_outcome(platform, defect.source, &["-Xfix-kotlinc-defects"])
-            {
-                assert_eq!(outcome, defect.fixed, "{quirk:?} on {platform:?}");
+            for arguments in [flag, named.as_str()] {
+                if let Some(outcome) = krusty_outcome(platform, &defect, &[arguments]) {
+                    assert_eq!(
+                        outcome, defect.fixed,
+                        "{quirk:?} on {platform:?} {arguments}"
+                    );
+                }
+            }
+            if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
+                assert_eq!(outcome, reference, "{quirk:?} on {platform:?} {other}");
             }
         }
     }
 }
 
-/// On a platform without a library defect, kotlinc and krusty already give the fixed outcome.
+/// On a platform without the quirk, such as the JVM for a platform behavior, kotlinc and krusty
+/// already give the fixed outcome.
 #[test]
 fn the_fix_is_what_the_platforms_without_the_defect_give() {
     for (quirk, defect, _) in defects() {
         for &platform in defect.fixed_on {
             for outcome in [
-                kotlinc_outcome(platform, defect.source),
-                krusty_outcome(platform, defect.source, &[]),
+                kotlinc_outcome(platform, &defect),
+                krusty_outcome(platform, &defect, &[]),
             ]
             .into_iter()
             .flatten()
@@ -232,20 +388,59 @@ fn the_fix_is_what_the_platforms_without_the_defect_give() {
     }
 }
 
+#[test]
+fn a_null_unsigned_array_carrier_follows_the_platform_oracle() {
+    let defect = Defect {
+        platforms: &[Platform::Native],
+        fixed_on: &[Platform::Jvm],
+        source: include_str!("kotlinc_defects/nullUnsignedArrayCarrier.kt"),
+        java: &[],
+        with_defect: Outcome::Answer("null carrier".to_string()),
+        fixed: Outcome::Answer("NullPointerException".to_string()),
+    };
+    assert_eq!(
+        kotlinc_outcome(Platform::Jvm, &defect),
+        Some(defect.fixed.clone())
+    );
+    if let Some(reference) = kotlinc_outcome(Platform::Native, &defect) {
+        assert_eq!(reference, defect.with_defect);
+    }
+    if let Some(default) = krusty_outcome(Platform::Native, &defect, &[]) {
+        assert_eq!(default, defect.with_defect);
+        let key = "-Xjvm-platform-behavior=NullReceiverIsNotChecked";
+        assert_eq!(
+            krusty_outcome(Platform::Native, &defect, &[key]),
+            Some(defect.fixed)
+        );
+    }
+}
+
 /// kotlinc's outcome for `source` on `platform`; `None` where kotlinc-native is neither provisioned
 /// nor recorded, or the kotlinc distribution has no Kotlin/Wasm compiler.
-fn kotlinc_outcome(platform: Platform, source: &str) -> Option<Outcome> {
+fn kotlinc_outcome(platform: Platform, defect: &Defect) -> Option<Outcome> {
+    let source = defect.source;
     match platform {
         Platform::Jvm => {
-            let arguments = common::language_directives::kotlinc_args(source);
+            let java = java_classes(defect);
+            let mut arguments = common::language_directives::kotlinc_args(source);
+            if let Some(java) = &java {
+                arguments.extend(["-cp".to_string(), path_text(java)]);
+            }
             let (code, _) = common::reference_compiler_run(&[("Main.kt", source)], &arguments);
             Some(if code != 0 {
                 Outcome::Rejected
             } else {
-                Outcome::Answer(common::kotlinc_box_result(source))
+                Outcome::Answer(common::kotlinc_box_result_with_classpath(
+                    source,
+                    java.as_slice(),
+                ))
             })
         }
-        Platform::Native => common::kotlin_native_box(source).map(Outcome::Answer),
+        Platform::Native => common::kotlin_native_box_run_with(source, &language_arguments(source))
+            .map(|run| match run {
+                common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
+                common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
+            }),
         Platform::WasmJs => kotlinc_wasm_outcome(CompilationTarget::WasmJs, source),
         Platform::WasmWasi => kotlinc_wasm_outcome(CompilationTarget::WasmWasi, source),
     }
@@ -256,7 +451,17 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
     let path = work.join("box.kt");
     std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
         .expect("write the Kotlin/Wasm fixture");
-    let run = crate::reference_wasm_program::run_wasm_reference_program(target, &work, &[path]);
+    let arguments = language_arguments(source);
+    let run = if arguments.is_empty() {
+        crate::reference_wasm_program::run_wasm_reference_program(target, &work, &[path])
+    } else {
+        crate::reference_wasm_program::run_wasm_reference_program_with(
+            target,
+            &work,
+            &[path],
+            &arguments,
+        )
+    };
     let _ = std::fs::remove_dir_all(&work);
     Some(match run? {
         Ok(answer) => Outcome::Answer(answer.trim_end_matches('\n').to_string()),
@@ -266,23 +471,59 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
 }
 
 /// Compile `source` for `platform` with the krusty CLI under `arguments` and run its `box()`;
-/// `None` for Native where this host links no Native program, and for Kotlin/Wasm (the GAP in the
-/// module documentation).
-fn krusty_outcome(platform: Platform, source: &str, arguments: &[&str]) -> Option<Outcome> {
+/// `None` for Native where this host links no Native program, and for Kotlin/Wasm, which the Wasm
+/// lane checks (see the module documentation).
+fn krusty_outcome(platform: Platform, defect: &Defect, arguments: &[&str]) -> Option<Outcome> {
     match platform {
-        Platform::Jvm => Some(krusty_jvm_outcome(source, arguments)),
-        Platform::Native => krusty_native_outcome(source, arguments),
+        Platform::Jvm => Some(krusty_jvm_outcome(defect, arguments)),
+        Platform::Native => krusty_native_outcome(defect.source, arguments),
         Platform::WasmJs | Platform::WasmWasi => None,
     }
 }
 
-fn krusty_jvm_outcome(source: &str, arguments: &[&str]) -> Outcome {
+/// The directory javac compiles `defect`'s Java sources into, when it has any.
+fn java_classes(defect: &Defect) -> Option<std::path::PathBuf> {
+    if defect.java.is_empty() {
+        return None;
+    }
+    let sources = defect
+        .java
+        .iter()
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .collect::<Vec<_>>();
+    let (classes, _) = common::javac_compile(&sources, &[]).expect("javac compiles the Java");
+    Some(classes)
+}
+
+/// The `-XXLanguage` arguments of `source`'s `// LANGUAGE:` directives, which every compiler of
+/// the program is given.
+fn language_arguments(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("// LANGUAGE:"))
+        .flat_map(str::split_whitespace)
+        .map(|token| format!("-XXLanguage:{}", token.trim_end_matches(',')))
+        .collect()
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_str().expect("UTF-8 path").to_string()
+}
+
+fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
+    let source = defect.source;
+    let java = java_classes(defect);
     let work = common::scratch_dir().expect("allocate the CLI fixture");
     let path = work.join("Main.kt");
     let output = work.join("out");
     std::fs::write(&path, source).expect("write the CLI fixture");
     let result = std::process::Command::new(common::krusty_binary())
         .args(["-d", output.to_str().expect("UTF-8 output"), "-no-reflect"])
+        .args(
+            java.iter()
+                .flat_map(|java| ["-cp".to_string(), path_text(java)]),
+        )
+        .args(language_arguments(source))
         .args(arguments)
         .arg(&path)
         .output()
@@ -295,9 +536,30 @@ fn krusty_jvm_outcome(source: &str, arguments: &[&str]) -> Outcome {
     collect_classes(&output, &output, &mut classes);
     let _ = std::fs::remove_dir_all(work);
     let box_class = common::find_box_class(&classes).expect("a box() class");
-    Outcome::Answer(
-        common::run_box(&classes, &box_class, &[common::stdlib_jar()]).expect("box() answers"),
-    )
+    let mut classpath = vec![common::stdlib_jar()];
+    classpath.extend(java);
+    Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
+}
+
+#[test]
+fn native_signed_long_remainder_messages_follow_the_platform_and_jvm_oracles() {
+    let source = include_str!("kotlinc_defects/longRemainderByZeroMessage.kt");
+    let Some(native) = common::kotlin_native_box(source) else {
+        return;
+    };
+    let Some(product) = krusty_native_outcome(source, &[]) else {
+        return;
+    };
+    assert_eq!(product, Outcome::Answer(native));
+    let jvm = common::kotlinc_box_result(source);
+    let named = format!(
+        "-Xjvm-platform-behavior={}",
+        Quirk::NativeIntegerDivisionByZeroHasNoMessage.name()
+    );
+    assert_eq!(
+        krusty_native_outcome(source, &[&named]),
+        Some(Outcome::Answer(jvm))
+    );
 }
 
 fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
@@ -311,6 +573,7 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
         .expect("write the Native fixture");
     let result = std::process::Command::new(common::krusty_binary())
         .arg("kotlinc-native")
+        .args(language_arguments(source))
         .args(arguments)
         .arg(&path)
         .arg("-o")
@@ -325,6 +588,9 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
         .output()
         .expect("run the krusty Native program");
     let _ = std::fs::remove_dir_all(&work);
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
+        return Some(Outcome::Signal(signal));
+    }
     assert!(
         run.status.success(),
         "the krusty Native program exited with {}:\n{}",
@@ -353,5 +619,20 @@ fn collect_classes(root: &Path, dir: &Path, classes: &mut Vec<(String, Vec<u8>)>
                 .replace(std::path::MAIN_SEPARATOR, "/");
             classes.push((name, std::fs::read(&path).expect("read a class")));
         }
+    }
+}
+
+/// kotlinc-native runs [`PLATFORM_CLASS_OVER_LIBRARY_CLASS`] when the oracle compiles each unit's
+/// fragments together, as kotlinc's own Native box runner does: the KT-89466 crash belongs to
+/// separate KMP compilation, which that runner never uses.
+#[test]
+fn kotlinc_native_actualizes_a_platform_class_over_a_library_class_like_its_own_runner() {
+    if let Some(outcome) =
+        common::kotlin_native_multimodule_outcome(PLATFORM_CLASS_OVER_LIBRARY_CLASS)
+    {
+        assert_eq!(
+            outcome,
+            common::NativeModulesOutcome::Answer("OK".to_string())
+        );
     }
 }

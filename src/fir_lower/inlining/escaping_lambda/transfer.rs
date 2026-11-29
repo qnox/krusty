@@ -1788,6 +1788,7 @@ fn remap_provenance(
         | crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
         | crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
+        | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
         | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker => None,
     }
 }
@@ -1939,6 +1940,8 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         | IrCheckedOperation::ComparableRangeContains { .. }
         | IrCheckedOperation::IllegalProgressionStep { .. }
         | IrCheckedOperation::AtomicField { .. }
+        | IrCheckedOperation::FieldDesignation { .. }
+        | IrCheckedOperation::AtomicFieldThrough { .. }
         | IrCheckedOperation::AtomicArrayElement { .. }
         | IrCheckedOperation::RangeLoop { .. } => None,
     }

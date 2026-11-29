@@ -17,7 +17,7 @@ which is why `just fmt` and `just fmt-check` also pass `tests/*_e2e.rs` to rustf
 
 `krusty-plugin-api` records the workspace's existing `KRUSTY_BUILD_CHECKOUT` input in Rust dep-info.
 Its `shared_checkout` integration test builds two copies of the real API crate (with the
-`krusty-names` crate it depends on) against one Cargo target, proves each consumer sees its own API,
+`krusty-core` crate it depends on) against one Cargo target, proves each consumer sees its own API,
 and checks unchanged-checkout artifact reuse. The nested Cargo fixtures build offline and
 unoptimized; they do not inherit the
 parent compiler's coverage flags or wrappers. Keep the shared target intact when reproducing this
@@ -224,6 +224,24 @@ checkout at the same tag (`third-party/mockJDKs/mockJDK` from 2.4.20, `compiler/
 before) and extends an older cache that lacks it; a run without it fails instead of compiling
 against another JDK. A mock-JDK run cannot see divergences that only appear against a modern JDK
 surface, so those need their own repository tests.
+
+## JVM Byte-Identity Ratchet
+
+`tests/box_byte_non_identical/jvm/<version>.txt` lists, per exact Kotlin release, the box cases whose
+emitted `.class` files are not byte-for-byte kotlinc's (a release without a file reads its
+predecessor's). Compiler-plugin corpora run in their own harness (see "Plugin box corpora") and
+keep their own inventories, so this list covers the Kotlin box corpus and the owned regressions
+only. A full JVM conformance run, the one that writes the JVM byte report and
+reference-compiles every applicable case, judges it in both directions: a case that is not identical
+and not listed has regressed, and a listed case that is identical now must be removed. For every case
+the base already scored the list only shrinks (`scripts/check-outcome-lists.sh`): a case that
+diverges again is a failure, never a new row, whether it is an upstream case or an owned
+regression. Only a case new to the JVM lane may be listed in the change that adds it: an owned
+`tests/box_regressions` program that the change adds (a rename or move of one the base has is not
+new, and an upstream case sharing the `regressions/` prefix is never new), or a case the base's JVM
+not-applicable list excluded.
+Refresh it after fixing divergences with `KRUSTY_BLESS_BOX_BYTE_IDENTITY=1` on a full local run
+(refused under CI).
 
 ## Box Outcome Ratchet
 
@@ -455,6 +473,13 @@ bracket fails closed instead of compiling without the plugin.
 under `target/cache/plugin-corpus/<plugin>/<version>/` and prints that root. A new plugin registers
 by adding its descriptor to `DESCRIPTORS` in `src/conformance/plugin_corpus.rs`.
 
+A `check = classes` corpus passes a case only when its classes are byte-identical to the reference
+compiler's, so its `included` list is its byte-identity ratchet. A `check = box` corpus passes on
+`box()`, so it also keeps `byte_non_identical/jvm/<version>.txt` beside its descriptor: the included
+cases whose classes differ from the reference compiler's. The list is exact in both directions and
+only shrinks (`scripts/check-outcome-lists.sh`): a case joins `included` byte-identical, or not at
+all.
+
 A descriptor that names a `directive` and an `upstream` directory is run by
 `plugin_box_corpus::plugin_box_corpora_match_their_inventories` in the conformance binary, one path
 for every plugin: each upstream case compiles with the descriptor's directive and `support` sources
@@ -562,6 +587,30 @@ the test; `just diagnostics-conformance` first checks that the binary lists the 
 binary would select none and pass), then runs it under `KRUSTY_DIAGNOSTICS_TIMEOUT_SECONDS`. CI runs
 it in the newest supported version's JVM conformance row after the box conformance run, and saves the
 references even when the run fails.
+
+## Diagnostics Ledger Ratchet
+
+`tests/kotlin_diagnostics_ledger_jvm_conformance.rs` compiles the same diagnostics test data in the
+same worker pool and compares what krusty reports with each case's markers (`<!NAME!>` … `<!>`),
+which JetBrains' runner holds kotlinc's own report to: every error and warning, by factory name and
+source range, with the factory's severity. It needs no reference compile. A ledger leaves out what
+the case's `// DIAGNOSTICS:` directive disables (`-NAME`, or `-warnings`), names the release does
+not declare (the runner's `DEBUG_INFO_*`), and `INFO` factories, none of which the command line
+prints. krusty's diagnostics are located by position, never by searching for a file's text: the
+harness lays each compiled `// FILE:` section or `// MODULE:` unit over the prepared case line for
+line, and the prepared case records which case line each of its lines is, so two identical
+sections stay apart and the lines a directive's helpers add are left out. A diagnostic krusty
+reports without a name, with a severity other than its factory's, or on a line the JVM corpus
+placeholders rewrote never matches.
+
+`tests/diagnostics_ledger_mismatches/jvm/<version>.txt` lists the cases whose ledgers differ; any
+case joining or leaving it fails, and `scripts/check-outcome-lists.sh` guards it like the other
+lists. A case krusty gives no ledger on (a crash, a timeout, a topology its compile path cannot
+build) is a mismatch and must be listed; a case the harness cannot observe at all (its source or a
+helper unreadable) fails the run whatever the list says and refuses blessing. The run prints the diagnostic totals and the names krusty misses or adds most.
+`just diagnostics-conformance` runs it after the false-accept lane, and blessing rewrites it with
+the same `KRUSTY_BLESS_DIAGNOSTICS_EXPECTATIONS=1`.
+
 ## Bytecode Text Ratchet
 
 `kotlin_bytecode_text_conformance` (in the `conformance` binary) compiles Kotlin's bytecode-text
@@ -857,8 +906,15 @@ Performance-relevant harness state:
   (constant-pool ordering, `.kotlin_module` emission). `KRUSTY_LIB_BYTEDIFF_REPORT=1` (with
   `--nocapture`) prints a `LIBDIFF\t<identical|divergent|krusty-only|kotlinc-only>\t<entry>` line
   per lib entry — the convergence inventory for making byte equality the assertion.
-- Persistent JVM pools (kotlinc compiler servers, JavaRunner) scale with the host: `ncpu/2` clamped
-  to `[1, 6]`. `KRUSTY_SERVER_POOL=<n>` overrides in either direction (e.g. `1` on a swapping host).
+- Persistent JVM pools scale with the host: a kotlinc compiler-server pool holds one server per
+  CPU and the JavaRunner and ASM pools half as many, each clamped to `[1, 6]`.
+  `KRUSTY_SERVER_POOL=<n>` overrides in either direction (e.g. `1` on a swapping host).
+  The kotlinc and kotlinc-native servers also share one memory budget, the host's memory (or its
+  container's limit, when lower) less the
+  larger of 3.5 GiB and two fifths of it (about 4 GiB on a 7.6 GiB runner): a pool that would pass it
+  stops another pool's server that has been idle for five seconds, or waits. A cold run that reaches
+  every oracle at once otherwise holds six server JVMs beside the test process.
+  `KRUSTY_SERVER_MEMORY_MIB=<n>` sets the budget, `0` removes it.
 - Directory classpath entries are shipped into the box runner's per-request classloader, so lib
   static state is fresh per `box()` call and runner JVMs are shared across tests.
 

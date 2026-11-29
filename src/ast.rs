@@ -45,6 +45,7 @@ pub use declaration_prefixes::{
 pub use destructuring::{DestructureProperty, DestructuringSyntax};
 pub use external_modifier_targets::{ExternalModifierTarget, ExternalModifierUse};
 pub use import_path::ImportPath;
+use operators::{binop, unop};
 pub use operators::{BinOp, UnOp};
 pub(crate) use property_shape::setter_param_or_value;
 pub use property_shape::{
@@ -936,6 +937,9 @@ pub struct AstEnumEntry {
     pub name: String,
     /// Source span of the entry name.
     pub span: Span,
+    /// Whole entry as PSI ranges it: from the first comment bound before the first annotation or
+    /// name, through the entry's `,` or `;` and the comments that trail it on that line.
+    pub declaration_span: Span,
     /// 1-based source line of the entry, filled by the parser post-pass (0 = unknown). kotlinc gives
     /// each entry's construction in `<clinit>` its own `LineNumberTable` entry.
     pub decl_line: u32,
@@ -944,6 +948,8 @@ pub struct AstEnumEntry {
     pub annotations: Vec<AnnotationRef>,
     /// The argument expressions of each annotation in `annotations` (same order/length).
     pub annotation_args: Vec<Vec<ExprId>>,
+    /// Whether the entry wrote a constructor call (`RED()`), as opposed to `RED`.
+    pub explicit_call: bool,
     /// Constructor arguments (`RED(0xFF0000)` → the two arg expr ids); empty for `RED` with no args.
     pub args: Vec<ExprId>,
     /// Per-argument name for a NAMED argument (`RED(rgb = 0xFF0000)`), parallel to `args`; `None` for
@@ -1897,10 +1903,10 @@ pub struct File {
     /// argument expressions. Resolution binds the reference span to a semantic classifier identity;
     /// plugins may still use the retained spelling for source-oriented configuration.
     pub file_annotations: Vec<(AnnotationRef, Vec<ExprId>)>,
-    /// `ExprId`s of call arguments written with the spread operator (`*arr`). The marked id is the
-    /// inner expression (the `arr` of `*arr`), which is what appears in the call's `args`. Lets the
-    /// vararg lowering pass the array through (`Arrays.copyOf`) instead of packing it as one element.
-    pub spread_arg_ids: crate::fx_hash::HashSet<u32>,
+    /// Call arguments written with the spread operator (`*arr`), keyed by the inner expression (the
+    /// `arr` that appears in the call's `args`) and mapped to the span of the `*`. Lets the vararg
+    /// lowering pass the array through (`Arrays.copyOf`) instead of packing it as one element.
+    pub spread_arg_stars: crate::fx_hash::HashMap<u32, Span>,
     /// Annotations written on a TYPE (`@Composable () -> Unit`, `@UnsafeVariance T`), keyed by the
     /// type's start offset (`TypeRef.span.lo`). The parser consumes leading `@Foo` before a type and
     /// records the simple names here; a plugin recovers them via the type's span (e.g. to detect a
@@ -1938,11 +1944,10 @@ pub struct File {
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
-    /// `+AllowAccessToProtectedFieldFromSuperCompanion`: permit a subclass to read a protected
-    /// Kotlin property declared by a superclass companion. The upstream feature name describes
-    /// the JVM realization that motivated the rule; the frontend still resolves a property and
-    /// leaves its physical field/accessor realization to the backend.
-    pub allow_protected_super_companion_property_access: bool,
+    /// `+AllowAccessToProtectedFieldFromSuperCompanion`: a protected `const` or `@JvmField`
+    /// property of a superclass's companion is a static field of the superclass, which a subclass
+    /// may use. Without it only a `@JvmStatic` member is exposed.
+    pub protected_super_companion_fields_exposed: bool,
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,
@@ -1967,6 +1972,9 @@ pub struct File {
     pub data_copy_respects_ctor_visibility: bool,
     /// Configured property-parameter annotation defaulting, projected once from language features.
     pub property_annotation_default_target_mode: crate::types::PropertyAnnotationDefaultTargetMode,
+    /// What this file's compilation reproduces of kotlinc, projected from its language features so
+    /// every later phase reads it from the file instead of a process setting.
+    pub reference: crate::kotlin_version::ReferenceProfile,
     /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
     /// non-`Unit` may be converted to a function type returning `Unit`.
     pub unit_conversions_on_arbitrary_expressions: bool,
@@ -1980,9 +1988,9 @@ pub struct File {
     /// separately from the caller-facing function result. The checked FIR boundary records that
     /// semantic choice so a backend never needs its own language-version switch.
     pub lambda_implementation_uses_inferred_result: bool,
-    /// `+FullValueClasses`: a `value class` without `@JvmInline` is a boxed class with structural
-    /// `equals`/`hashCode`/`toString`. Without the feature that declaration is an error.
-    pub full_value_classes: bool,
+    /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
+    /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
+    pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
     /// another module is a stable smart-cast subject.
     pub smart_cast_value_class_components: bool,
@@ -1997,6 +2005,9 @@ pub struct File {
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
     /// equals` in an enum entry or anonymous object is an error rather than a deprecation warning.
     pub forbid_operator_equals_in_enum_entries_and_anonymous_objects: bool,
+    /// `CheckOptInOnPureEnumEntries`: an enum entry without a written constructor call reports the
+    /// opt-in requirement of the constructor it selects as an error rather than a warning.
+    pub check_opt_in_on_pure_enum_entries: bool,
     /// Exact per-compilation warning text for that transition. Releases before the diagnostic split
     /// leave this absent and report the construct as an ordinary error.
     pub inapplicable_operator_modifier_warning: Option<String>,
@@ -2136,7 +2147,7 @@ impl File {
         self.base_arg_names = Default::default();
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
-        self.spread_arg_ids = Default::default();
+        self.spread_arg_stars = Default::default();
     }
 
     pub fn expr_span(&self, id: ExprId) -> Option<Span> {
@@ -2167,7 +2178,12 @@ impl File {
 
     /// Whether call argument `id` (the inner expr of `*expr`) was written with the spread operator.
     pub fn is_spread_arg(&self, id: ExprId) -> bool {
-        self.spread_arg_ids.contains(&id.0)
+        self.spread_star_span(id).is_some()
+    }
+
+    /// The span of the `*` that makes call argument `id` a spread, when it is one.
+    pub fn spread_star_span(&self, id: ExprId) -> Option<Span> {
+        self.spread_arg_stars.get(&id.0).copied()
     }
 
     pub fn expr(&self, id: ExprId) -> &Expr {
@@ -2957,33 +2973,6 @@ impl File {
                 out.push_str(&format!("::{name}"));
             }
         }
-    }
-}
-
-fn binop(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Rem => "%",
-        BinOp::Eq => "==",
-        BinOp::Ne => "!=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::And => "&&",
-        BinOp::Or => "||",
-        BinOp::RefEq => "===",
-        BinOp::RefNe => "!==",
-    }
-}
-fn unop(op: UnOp) -> &'static str {
-    match op {
-        UnOp::Neg => "neg",
-        UnOp::Not => "not",
-        UnOp::Plus => "plus",
     }
 }
 

@@ -57,7 +57,7 @@ fn add_ulong_shift<'a>(
 ) -> (&'a str, &'a str) {
     let lhs = ir.add_expr(IrExpr::Const(IrConst::ULong(lhs)));
     let rhs = ir.add_expr(IrExpr::Const(IrConst::Int(rhs)));
-    let value = ir.add_expr(IrExpr::PrimitiveBinOp { op, lhs, rhs });
+    let value = ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs));
     ir.set_logical_type(value, Ty::ULong);
     add_ir_function(ir, name, value, Ty::ULong);
     (name, expected)
@@ -131,29 +131,17 @@ fn ulong_backend_ir_uses_one_node_carrier() {
     let present_zero = ir.add_expr(IrExpr::Const(IrConst::ULong(0)));
     ir.set_logical_type(present_zero, Ty::nullable(Ty::ULong));
     let null = ir.add_expr(IrExpr::Const(IrConst::Null));
-    let present_is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::Eq,
-        lhs: present_zero,
-        rhs: null,
-    });
+    let present_is_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, present_zero, null));
     add_ir_function(&mut ir, "presentIsNull", present_is_null, Ty::Boolean);
     let absent = ir.add_expr(IrExpr::Const(IrConst::Null));
     ir.set_logical_type(absent, Ty::nullable(Ty::ULong));
     let null = ir.add_expr(IrExpr::Const(IrConst::Null));
-    let absent_is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::Eq,
-        lhs: absent,
-        rhs: null,
-    });
+    let absent_is_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, absent, null));
     add_ir_function(&mut ir, "absentIsNull", absent_is_null, Ty::Boolean);
     let null = ir.add_expr(IrExpr::Const(IrConst::Null));
     let absent = ir.add_expr(IrExpr::Const(IrConst::Null));
     ir.set_logical_type(absent, Ty::nullable(Ty::ULong));
-    let null_is_absent = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::Eq,
-        lhs: null,
-        rhs: absent,
-    });
+    let null_is_absent = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, null, absent));
     add_ir_function(&mut ir, "nullIsAbsent", null_is_absent, Ty::Boolean);
 
     let size = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
@@ -216,31 +204,27 @@ fn ulong_backend_ir_uses_one_node_carrier() {
     );
 
     let max = ir.add_expr(IrExpr::Const(IrConst::ULong(u64::MAX)));
-    let as_int = ir.add_expr(IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-        arg: max,
-        type_operand: Ty::Int,
-    });
+    let as_int = ir.add_expr(IrExpr::type_op(
+        krusty::ir::IrTypeOp::ImplicitCoercion,
+        max,
+        Ty::Int,
+    ));
     add_ir_function(&mut ir, "ulongToInt", as_int, Ty::Int);
     let wrapped = ir.add_expr(IrExpr::Const(IrConst::ULong(0x1_0000_0001)));
-    let as_uint = ir.add_expr(IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-        arg: wrapped,
-        type_operand: Ty::UInt,
-    });
+    let as_uint = ir.add_expr(IrExpr::type_op(
+        krusty::ir::IrTypeOp::ImplicitCoercion,
+        wrapped,
+        Ty::UInt,
+    ));
     add_ir_function(&mut ir, "ulongToUInt", as_uint, Ty::UInt);
     let high = ir.add_expr(IrExpr::Const(IrConst::ULong(0x8000_0000_0000_0000)));
-    let as_long = ir.add_expr(IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-        arg: high,
-        type_operand: Ty::Long,
-    });
+    let as_long = ir.add_expr(IrExpr::type_op(
+        krusty::ir::IrTypeOp::ImplicitCoercion,
+        high,
+        Ty::Long,
+    ));
     let zero = ir.add_expr(IrExpr::Const(IrConst::Long(0)));
-    let long_is_negative = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::Lt,
-        lhs: as_long,
-        rhs: zero,
-    });
+    let long_is_negative = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, as_long, zero));
     add_ir_function(
         &mut ir,
         "ulongToLongIsNegative",
@@ -248,25 +232,25 @@ fn ulong_backend_ir_uses_one_node_carrier() {
         Ty::Boolean,
     );
     let code_point = ir.add_expr(IrExpr::Const(IrConst::ULong(65)));
-    let as_char = ir.add_expr(IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-        arg: code_point,
-        type_operand: Ty::Char,
-    });
+    let as_char = ir.add_expr(IrExpr::type_op(
+        krusty::ir::IrTypeOp::ImplicitCoercion,
+        code_point,
+        Ty::Char,
+    ));
     add_ir_function(&mut ir, "ulongToChar", as_char, Ty::Char);
     let not_exact_in_float = ir.add_expr(IrExpr::Const(IrConst::ULong(16_777_217)));
-    let as_float = ir.add_expr(IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-        arg: not_exact_in_float,
-        type_operand: Ty::Float,
-    });
+    let as_float = ir.add_expr(IrExpr::type_op(
+        krusty::ir::IrTypeOp::ImplicitCoercion,
+        not_exact_in_float,
+        Ty::Float,
+    ));
     add_ir_function(&mut ir, "ulongToFloat", as_float, Ty::Float);
     let five = ir.add_expr(IrExpr::Const(IrConst::Long(5)));
-    let as_ulong = ir.add_expr(IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-        arg: five,
-        type_operand: Ty::ULong,
-    });
+    let as_ulong = ir.add_expr(IrExpr::type_op(
+        krusty::ir::IrTypeOp::ImplicitCoercion,
+        five,
+        Ty::ULong,
+    ));
     add_ir_function(&mut ir, "longToULong", as_ulong, Ty::ULong);
 
     let mut js = krusty::js::emit_file(&ir);

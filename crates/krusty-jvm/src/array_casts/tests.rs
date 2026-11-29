@@ -53,6 +53,7 @@ fn parameter(name: &str, bounds: &[(Ty, bool)]) -> IrTypeParameter {
     IrTypeParameter {
         name: "T".into(),
         semantic_name: name.into(),
+        erased_upper_bound: krusty::ir::erased_upper_bound(bounds),
         bounds: bounds.to_vec(),
         variance: TypeVariance::Invariant,
         reified: false,

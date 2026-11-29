@@ -47,7 +47,7 @@ pub fn compile_in_process_files_metadata_version(
         jdk_modules,
         None,
         metadata_version,
-        &krusty::language_settings::LanguageSettings::default(),
+        &krusty::language_settings::LanguageSettings::from_environment(),
     )
 }
 
@@ -86,7 +86,7 @@ pub fn compile_in_process_files_common(
         jdk_modules,
         None,
         None,
-        &krusty::language_settings::LanguageSettings::default(),
+        &krusty::language_settings::LanguageSettings::from_environment(),
     )
 }
 
@@ -484,7 +484,7 @@ fn krusty_cli_diagnostics_in_process(
             friend_paths.to_vec(),
         ))
     };
-    let settings = LanguageSettings::default();
+    let settings = LanguageSettings::from_environment();
     let libraries = JvmLibraries::new(cp.clone())
         .map(|libraries| libraries.with_api_version(settings.api_version));
     let mut diags = DiagSink::new();
@@ -562,11 +562,61 @@ fn krusty_cli_diagnostics_in_process(
     )
 }
 
+/// Language settings at `language`, with `features` set, under the Kotlin release the harness runs
+/// this lane under: what a compilation of the lane gets. A test names only what it varies.
+pub fn lane_language_settings(
+    language: krusty::language_version::LanguageVersion,
+    features: &[krusty::features::FeatureSetting],
+) -> krusty::language_settings::LanguageSettings {
+    krusty::language_settings::LanguageSettings::for_release(
+        krusty::kotlin_version::environment_release(),
+        language,
+        None,
+        features,
+    )
+    .unwrap_or_else(|error| panic!("language {language} settings: {error:?}"))
+}
+
+/// The language features at `language` and `api` under the lane's Kotlin release.
+pub fn lane_features(
+    language: krusty::language_version::LanguageVersion,
+    api: krusty::language_version::LanguageVersion,
+) -> krusty::features::LangFeatures {
+    krusty::features::LangFeatures::for_release(
+        krusty::kotlin_version::environment_release(),
+        language,
+        api,
+    )
+}
+
+/// What the lane's compiler stamps on a KLIB compiled at `language`.
+pub fn lane_klib_stamp(
+    language: krusty::language_version::LanguageVersion,
+) -> krusty::klib::write::KlibStamp {
+    krusty::klib::write::KlibStamp::new(krusty::kotlin_version::environment_release(), language)
+}
+
+/// The file name of the lane release's standard library jar in a Maven repository.
+pub fn lane_stdlib_jar_name() -> String {
+    format!(
+        "kotlin-stdlib-{}.jar",
+        krusty::kotlin_version::environment_release()
+    )
+}
+
+/// The command-line flag that selects the lane's Kotlin release explicitly.
+pub fn lane_reference_version_flag() -> String {
+    format!(
+        "-Xkotlin-reference-version={}",
+        krusty::kotlin_version::environment_release()
+    )
+}
+
 /// The expectation the target reference version reads from `rows`, each recorded at the release
 /// where it changes ([`krusty::kotlin_version::ReleaseRecords`]): the newest row at or below the
 /// target.
 pub fn for_reference<T: Copy>(rows: &[(krusty::kotlin_version::KotlinVersion, T)]) -> T {
-    let target = krusty::kotlin_version::target();
+    let target = krusty::kotlin_version::environment_release();
     rows.iter()
         .rev()
         .find(|(release, _)| *release <= target)
@@ -598,12 +648,12 @@ pub fn assert_sources_accepted_like_kotlinc(sources: &[(&str, &str)], reference_
         krusty_error_ledger_with_args(sources, reference_args),
         expected,
         "krusty's ledger against kotlinc {}",
-        krusty::kotlin_version::target()
+        krusty::kotlin_version::environment_release()
     );
     assert!(
         expected.is_empty(),
         "kotlinc {} accepts the fixture",
-        krusty::kotlin_version::target()
+        krusty::kotlin_version::environment_release()
     );
 }
 
@@ -637,7 +687,7 @@ pub fn assert_errors_match_kotlinc(sources: &[(&str, &str)], reference_args: &[S
         krusty_error_ledger_with_args(sources, reference_args),
         expected,
         "krusty's ledger against kotlinc {}",
-        krusty::kotlin_version::target()
+        krusty::kotlin_version::environment_release()
     );
 }
 
@@ -668,7 +718,7 @@ pub fn krusty_error_blocks_with_args(
         .output()
         .expect("run krusty diagnostic fixture");
     let _ = std::fs::remove_dir_all(work);
-    error_blocks(&String::from_utf8_lossy(&output.stderr), false)
+    error_blocks(&String::from_utf8_lossy(&output.stderr), true)
 }
 
 /// Assert krusty's CLI reports exactly kotlinc's errors for `sources`, complete multi-line
@@ -680,7 +730,7 @@ pub fn assert_error_blocks_match_kotlinc(sources: &[(&str, &str)], reference_arg
         krusty_error_blocks_with_args(sources, reference_args),
         expected,
         "krusty's complete errors against kotlinc {}",
-        krusty::kotlin_version::target()
+        krusty::kotlin_version::environment_release()
     );
 }
 
@@ -714,7 +764,7 @@ pub fn assert_messages_match_kotlinc(source: &str) {
         front_end_diagnostics_with_stdlib(source),
         expected,
         "krusty's messages against kotlinc {}",
-        krusty::kotlin_version::target()
+        krusty::kotlin_version::environment_release()
     );
 }
 
@@ -758,7 +808,7 @@ pub fn front_end_diagnostics_inputs(
     let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
         inputs,
         common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -791,7 +841,7 @@ pub fn front_end_named_input_result(
     let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
         &[input],
         common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         |_, _| {},
         &mut diagnostics,
     );

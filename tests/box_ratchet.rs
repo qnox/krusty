@@ -316,6 +316,17 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     }
 }
 
+/// The subject a lane's expectation mismatches are reported under, in place of a corpus file.
+pub fn expectations_subject(platform: Platform) -> PathBuf {
+    PathBuf::from(format!("<{} box expectations>", platform.name()))
+}
+
+/// One failed subject as every box lane prints it. The merge queue's autoheal recipes read these
+/// lines, so each lane reports through this one format.
+pub fn failed_line(subject: &Path, reason: &str) -> String {
+    format!("FAILED {}: {reason}", subject.display())
+}
+
 pub fn corpus_key(box_dir: &Path, file: &Path) -> String {
     super::box_inventory::key(box_dir, file)
 }
@@ -414,18 +425,21 @@ mod tests {
 
     #[test]
     fn platform_and_version_are_both_part_of_the_paths() {
-        assert!(failure_path(Platform::Jvm, KotlinVersion::V2_4_20)
-            .ends_with("tests/box_expected_failures/jvm/2.4.20.txt"));
-        // 2.4.10 records no inventory of its own and reads 2.4.0's.
+        let version = KotlinVersion::newest();
+        assert!(failure_path(Platform::Jvm, version)
+            .ends_with(format!("tests/box_expected_failures/jvm/{version}.txt")));
         assert!(
-            not_applicable_path(Platform::Native, KotlinVersion::V2_4_10)
-                .ends_with("tests/box_expected_not_applicable/native-klib/2.4.0.txt")
+            not_applicable_path(Platform::Native, version).ends_with(format!(
+                "tests/box_expected_not_applicable/native-klib/{version}.txt"
+            ))
         );
-        assert!(failure_path(Platform::WasmJs, KotlinVersion::V2_4_20)
-            .ends_with("tests/box_expected_failures/wasm-js-klib/2.4.20.txt"));
+        assert!(failure_path(Platform::WasmJs, version).ends_with(format!(
+            "tests/box_expected_failures/wasm-js-klib/{version}.txt"
+        )));
         assert!(
-            not_applicable_path(Platform::WasmWasi, KotlinVersion::V2_4_0)
-                .ends_with("tests/box_expected_not_applicable/wasm-wasi-klib/2.4.0.txt")
+            not_applicable_path(Platform::WasmWasi, version).ends_with(format!(
+                "tests/box_expected_not_applicable/wasm-wasi-klib/{version}.txt"
+            ))
         );
     }
 
@@ -474,14 +488,14 @@ mod tests {
     #[test]
     fn rendered_inventory_is_sorted_and_round_trips() {
         let paths = set(&["b/two.kt", "a/one.kt"]);
-        let text = render_failures(Platform::Native, KotlinVersion::V2_4_10, &paths);
+        let text = render_failures(Platform::Native, KotlinVersion::newest(), &paths);
         assert_eq!(parse(&text), Ok(paths));
         assert!(text.find("a/one.kt").unwrap() < text.find("b/two.kt").unwrap());
     }
 
     #[test]
     fn malformed_and_stale_baselines_have_an_exact_report() {
-        let version = KotlinVersion::V2_4_10;
+        let version = KotlinVersion::newest();
         let expected = Baseline {
             failures: set(&["both.kt", "deleted.kt"]),
             not_applicable: set(&["both.kt"]),
@@ -496,6 +510,31 @@ mod tests {
                  KRUSTY_BLESS_BOX_EXPECTATIONS=1",
                 failure_path(Platform::Native, version).display(),
                 not_applicable_path(Platform::Native, version).display(),
+            )
+        );
+    }
+
+    #[test]
+    fn an_expectation_mismatch_is_reported_as_a_failed_line_of_its_lane() {
+        let version = KotlinVersion::newest();
+        let expected = Baseline {
+            failures: BTreeSet::new(),
+            not_applicable: set(&["na-to-pass.kt"]),
+        };
+        let outcomes = BTreeMap::from([("na-to-pass.kt".into(), Outcome::Pass)]);
+        let corpus = outcomes.keys().cloned().collect();
+        let mismatches = compare(&expected, &outcomes, &corpus);
+        assert_eq!(
+            failed_line(
+                &expectations_subject(Platform::Jvm),
+                &mismatches.report(Platform::Jvm, version)
+            ),
+            format!(
+                "FAILED <jvm box expectations>: 1 file(s) outcome changed:\n  na-to-pass.kt: expected \
+                 not-applicable, got pass\njvm box conformance disagrees with {} and {}; update them \
+                 from one full local run with KRUSTY_BLESS_BOX_EXPECTATIONS=1",
+                failure_path(Platform::Jvm, version).display(),
+                not_applicable_path(Platform::Jvm, version).display(),
             )
         );
     }

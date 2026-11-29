@@ -3,7 +3,9 @@
 //! A backend consumes checked frontend output and emits target artifacts.
 
 pub mod class_names;
+pub mod class_statics;
 pub mod class_tables;
+pub use class_tables::is_declared_in_executable_code;
 pub mod construction_entries;
 mod constructor_initializers;
 mod constructor_selection;
@@ -28,6 +30,7 @@ pub mod module_links;
 pub mod property_entries;
 pub mod property_reference_values;
 pub mod range_constructions;
+pub mod receiver_property_accessors;
 pub mod reference_names;
 mod source_class_members;
 pub use source_class_members::SourceMemberAnnotations;
@@ -218,6 +221,12 @@ pub trait Backend {
         false
     }
 
+    /// Whether a dependency-support body may call a bodyless `@WasmImport` declaration, which the
+    /// target imports from its host under the provider-authenticated names.
+    fn imports_wasm_functions(&self) -> bool {
+        false
+    }
+
     /// A positive target implementation of a provider-authenticated declaration. This does not
     /// authorize common folding or replace a retained dependency export.
     fn realizes_dependency_intrinsic(&self, _operation: BackendCompilerIntrinsic) -> bool {
@@ -238,6 +247,14 @@ pub trait Backend {
         false
     }
 
+    /// [`represents_dependency_classifier`](Self::represents_dependency_classifier) as a value
+    /// common lowering keeps for the file, which is how it decides what the target lays out.
+    fn dependency_classifier_representation(
+        &self,
+    ) -> std::rc::Rc<dyn Fn(DependencyClassifier) -> bool> {
+        std::rc::Rc::new(|_| false)
+    }
+
     /// The dependency classes this target lays out itself (each one it
     /// [represents](Self::represents_dependency_classifier)) whose values it dispatches a call of a
     /// supertype's member on, as it does a builtin class's: `CharSequence.length` on a
@@ -253,14 +270,6 @@ pub trait Backend {
     /// `CharSequence` members for the target to call
     /// ([`CheckedBackendCallables::char_sequence_protocol`]).
     fn appends_char_sequences_by_index(&self) -> bool {
-        false
-    }
-
-    /// Whether this target's own `ArrayList` reads another collection through its interface
-    /// members: walks it with `Iterable.iterator()` and asks it `Collection.contains`, as the
-    /// stdlib's `addAll`, `containsAll`, `removeAll` and `retainAll` do. The handoff then freezes
-    /// those members for the target to call ([`CheckedBackendCallables::collection_protocol`]).
-    fn reads_collections_through_interfaces(&self) -> bool {
         false
     }
 

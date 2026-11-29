@@ -135,6 +135,38 @@ struct CompactPublicationArgument {
 }
 
 impl CompactSelectedResultPublication {
+    /// The selected generic signature when the call left a result-only formal open: no explicit
+    /// type arguments and a formal only the result names.
+    pub(super) fn open_result_signature(&self) -> Option<&GenericSig> {
+        self.signature.as_ref().filter(|signature| {
+            self.explicit_type_arguments.is_empty()
+                && crate::symbol_resolver::has_result_only_formal(signature)
+        })
+    }
+
+    /// The expectation under which this call is checked again beside `sibling` when it left a
+    /// result-only formal open, read through the symbols of `scope`'s file.
+    pub(super) fn open_result_expectation(
+        &self,
+        table: &super::SymbolTable,
+        scope: crate::fir::SignatureScope,
+        sibling: crate::fir::ResolvedTy,
+    ) -> Option<crate::fir::ResolvedTy> {
+        let signature = self.open_result_signature()?;
+        let module = crate::module_symbols::ModuleSymbols::for_file(table, scope.source.raw());
+        let source = crate::symbol_source::CompositeSource::new(vec![
+            &module as &dyn crate::symbol_source::SymbolSource,
+            &*table.libraries as &dyn crate::symbol_source::SymbolSource,
+        ]);
+        let expectation = crate::symbol_resolver::generic_return_expectation_from_sibling(
+            &source,
+            signature,
+            sibling.get(),
+            |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+        )?;
+        crate::fir::ResolvedTy::new(expectation).ok()
+    }
+
     pub(super) fn with_selected(mut self, selected: Ty) -> Self {
         self.selected = selected;
         self
@@ -1045,6 +1077,40 @@ pub(super) fn constrain_parameters<F: Clone>(
             }
         }
         _ => {}
+    }
+}
+
+/// A selected member call's result and publication facts, which travel together from candidate
+/// selection to result publication.
+pub(super) struct SelectedMember {
+    pub(super) receiver: crate::fir::ResolvedTy,
+    pub(super) result: Ty,
+    pub(super) member: Option<crate::libraries::LibraryMember>,
+    pub(super) source_declaration: Option<crate::fir::DeclarationId>,
+    pub(super) argument_types: Vec<Ty>,
+    pub(super) publication: CompactSelectedResultPublication,
+}
+
+/// The selected candidate's result, member, source declaration, argument types and publication.
+pub(super) type SelectedCandidate = (
+    Ty,
+    Option<crate::libraries::LibraryMember>,
+    Option<crate::fir::DeclarationId>,
+    Vec<Ty>,
+    CompactSelectedResultPublication,
+);
+
+impl SelectedMember {
+    pub(super) fn new(receiver: crate::fir::ResolvedTy, selected: SelectedCandidate) -> Self {
+        let (result, member, source_declaration, argument_types, publication) = selected;
+        Self {
+            receiver,
+            result,
+            member,
+            source_declaration,
+            argument_types,
+            publication,
+        }
     }
 }
 

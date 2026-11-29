@@ -185,11 +185,6 @@ typedef struct KObjectHeader {
 #define KT_SLOT_EQUALS 0u    /* kt_boolean (*)(KRef self, KRef other) */
 #define KT_SLOT_HASH_CODE 1u /* kt_int (*)(KRef self) */
 #define KT_SLOT_TO_STRING 2u /* KRef (*)(KRef self) — a kotlin.String */
-/* A FUNCTION VALUE's own member, in the one slot it declares beyond kotlin.Any's three. The
-   generator puts a lambda's and a callable reference's `invoke` there; nothing else in this runtime
-   calls through it, and nothing but a function value is ever handed to something that does. */
-#define KT_SLOT_INVOKE 3u /* KRef (*)(KRef self, …) */
-
 /* ---- memory ---------------------------------------------------------------------------------- */
 
 /* Record where the program's stack begins, and attach the calling thread as the first one that
@@ -204,6 +199,8 @@ void *kt_gc_allocate(const KType *type, uint32_t size);
 
 /* Run a collection now. Automatic collections happen inside kt_gc_allocate. */
 void kt_gc_collect(void);
+/* The standard library's `GC.collect`, by the symbol its `@GCUnsafeCall` names. */
+void Kotlin_native_internal_GC_collect(void *receiver);
 
 /* Register a global slot that may hold a reference, so it is treated as a root. Static storage
    is not scanned — a freestanding program has no portable way to find its own data section. The
@@ -223,6 +220,15 @@ size_t kt_gc_global_roots(void);
 /* Every Kotlin reference is one of these. `NULL` is Kotlin's `null`. */
 typedef struct KObject KObject;
 typedef KObject *KRef;
+
+/* A FUNCTION VALUE's `invoke` is no vtable slot: a call through a function type goes to a stub per
+   physical operand count that the final link writes from the function every lambda, callable
+   reference and class implementing a function type records (`native::interface_calls`). The
+   runtime calls function values of up to two operands, and so names those three stubs; nothing but
+   a function value is ever handed to something that does. */
+KRef kt_itf__1_function_0(KRef self);
+KRef kt_itf__1_function_1(KRef self, KRef first);
+KRef kt_itf__1_function_2(KRef self, KRef first, KRef second);
 
 /* ---- classes ----------------------------------------------------------------------------------- */
 
@@ -315,7 +321,8 @@ KRef kt_array_new(const KType *type, kt_int length);
    Ordinary arrays are returned unchanged. */
 KRef kt_array_storage(KRef array);
 
-/* Wrap the selected unsigned array's exact signed carrier without copying or retagging it. */
+/* Wrap the selected unsigned array's exact signed carrier without copying or retagging it.
+   A NULL carrier is preserved as NULL. */
 KRef kt_unsigned_array_wrap(const KType *type, KRef storage);
 
 /* Copy `source`'s elements into `destination` at `at`, answering where the next element goes. What
@@ -497,6 +504,11 @@ kt_boolean kt_list_is_empty(KRef list);
 /* `Collection.size`: a list's, a set's or a map view's, decided by the descriptor. */
 kt_int kt_collection_size(KRef collection);
 kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback);
+/* Whether `value` is a collection this runtime made -- a list, a view of one, a list's iterator, a
+   map, a set or a view of a map -- rather than an object of a class of the program, whichever unit laid that
+   class out. A call through a collection interface asks this first: the runtime's entry point
+   answers for what the runtime made, and the interface's own dispatch for everything else. */
+kt_boolean kt_is_runtime_collection(KRef value);
 kt_boolean kt_collection_is_empty(KRef collection);
 kt_boolean kt_collection_contains_all(KRef self, KRef elements);
 /* `MutableCollection`'s members over a growable list or a set (or a map view, which removes and
@@ -914,6 +926,10 @@ kt_char kt_string_get(KRef self, kt_int index);
    on its side of the bound, stored as the three bytes its code unit encodes to, as on the JVM. */
 KRef kt_string_substring(KRef self, kt_int start, kt_int end);
 
+/* Kotlin/Native's `unsafeStringFromCharArray(chars, start, size)`: the string of `size` UTF-16
+   units of the `CharArray` from `start`, whose bounds the caller has proven. */
+KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
@@ -1310,6 +1326,11 @@ kt_int  kt_div_int(kt_int a, kt_int b);
 kt_int  kt_rem_int(kt_int a, kt_int b);
 kt_long kt_div_long(kt_long a, kt_long b);
 kt_long kt_rem_long(kt_long a, kt_long b);
+/* Generated-code variants require a nonzero divisor. */
+kt_int  kt_div_int_nonzero(kt_int a, kt_int b);
+kt_int  kt_rem_int_nonzero(kt_int a, kt_int b);
+kt_long kt_div_long_nonzero(kt_long a, kt_long b);
+kt_long kt_rem_long_nonzero(kt_long a, kt_long b);
 /* The unsigned pair. Only division by zero is undefined for unsigned operands — there is no
    `MIN_VALUE / -1` to wrap — so these are the signed helpers minus that case. */
 kt_int  kt_div_uint(kt_int a, kt_int b);
@@ -1336,6 +1357,20 @@ kt_long kt_abs_long(kt_long value);
 kt_float kt_abs_float(kt_float value);
 kt_double kt_abs_double(kt_double value);
 
+/* The `kotlin.math` functions Kotlin/Native answers from the platform's libm, which this runtime
+   does not link: `krusty_math_*.c` carries them under the entry names the standard library binds
+   them to with `@GCUnsafeCall`. Each takes and answers its own width. */
+kt_double Kotlin_math_exp(kt_double x);
+kt_float Kotlin_math_expf(kt_float x);
+kt_double Kotlin_math_Double_pow(kt_double x, kt_double y);
+kt_float Kotlin_math_Float_pow(kt_float x, kt_float y);
+kt_double Kotlin_math_atan(kt_double x);
+kt_double Kotlin_math_atan2(kt_double y, kt_double x);
+
+/* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
+kt_int kt_count_leading_zero_bits_int(kt_int value);
+kt_int kt_count_leading_zero_bits_long(kt_long value);
+
 /* `compareTo` on scalars. Separate functions rather than an emitted `a < b ? -1 : ...` so neither
    operand is evaluated twice, and so the floating-point cases can implement Kotlin's TOTAL order
    (NaN above everything, -0.0 below 0.0) rather than C's comparison operators. */
@@ -1354,6 +1389,12 @@ kt_double kt_rem_double(kt_double a, kt_double b);
    so is not the sign bit. */
 kt_float  kt_mod_float(kt_float a, kt_float b);
 kt_double kt_mod_double(kt_double a, kt_double b);
+/* `kotlin.math.nextUp` and `nextDown`: the adjacent representable value toward positive or negative
+   infinity. Defined in `krusty_fp.c`. */
+kt_float  kt_next_up_float(kt_float value);
+kt_float  kt_next_down_float(kt_float value);
+kt_double kt_next_up_double(kt_double value);
+kt_double kt_next_down_double(kt_double value);
 
 kt_int kt_compare_float(kt_float a, kt_float b);
 kt_int kt_compare_double(kt_double a, kt_double b);

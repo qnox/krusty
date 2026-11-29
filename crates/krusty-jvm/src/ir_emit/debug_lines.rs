@@ -9,6 +9,17 @@ use krusty::jvm::classfile::CodeBuilder;
 
 use super::Emitter;
 
+#[derive(Default)]
+pub(super) struct OperandLines {
+    /// The `&&`/`||` operand whose line is marked again before the jump that consumes it.
+    pub(super) short_circuit_operand_line: Option<ExprId>,
+    /// A plain local operand of an unsigned bitwise member is being loaded, so it records no line.
+    pub(super) suppress_unsigned_local_line: bool,
+    /// The variable being emitted binds an operand of a library inline expansion, before the
+    /// expansion's lambda frame opens.
+    pub(super) binds_external_operand: bool,
+}
+
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
     let mut expression = block;
     loop {
@@ -657,11 +668,11 @@ mod tests {
 
         ir.record_inline_copy_owner(frame, 1, None, krusty::fir::SourceFileId::from_raw(1));
         assert!(enters_nested_copied_lambda_frame(&ir, wrapper, wrapper));
-        let coerced = ir.add_expr(IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg: wrapper,
-            type_operand: krusty::types::Ty::Unit,
-        });
+        let coerced = ir.add_expr(IrExpr::type_op(
+            krusty::ir::IrTypeOp::ImplicitCoercion,
+            wrapper,
+            krusty::types::Ty::Unit,
+        ));
         assert!(enters_nested_copied_lambda_frame(&ir, wrapper, coerced));
 
         let effect = ir.add_expr(IrExpr::UnitInstance);

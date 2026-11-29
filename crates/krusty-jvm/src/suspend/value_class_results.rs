@@ -96,11 +96,11 @@ pub(super) fn resumed_carrier(
         "(){}",
         krusty::jvm::names::type_descriptor(physical.non_null())
     );
-    let boxed = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: resumed,
-        type_operand: Ty::nullable(Ty::obj_name(classifier)),
-    });
+    let boxed = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        resumed,
+        Ty::nullable(Ty::obj_name(classifier)),
+    ));
     let unboxed = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::realized_virtual(
             classifier,
@@ -117,11 +117,7 @@ pub(super) fn resumed_carrier(
     }
     let tested = ir.add_expr(ir.exprs[resumed as usize].clone());
     let null = ir.add_expr(IrExpr::Const(IrConst::Null));
-    let is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::Eq,
-        lhs: tested,
-        rhs: null,
-    });
+    let is_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, tested, null));
     let passed = ir.add_expr(IrExpr::Const(IrConst::Null));
     ir.add_when(
         vec![(Some(is_null), passed), (None, unboxed)],
@@ -143,11 +139,7 @@ pub(super) fn boxed_carrier(
         "({})L{owner};",
         krusty::jvm::names::type_descriptor(physical.non_null())
     );
-    let cast = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: value,
-        type_operand: carrier,
-    });
+    let cast = ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, value, carrier));
     let boxed = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Static {
             owner: classifier,
@@ -163,11 +155,7 @@ pub(super) fn boxed_carrier(
     }
     let tested = ir.add_expr(ir.exprs[value as usize].clone());
     let null = ir.add_expr(IrExpr::Const(IrConst::Null));
-    let is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::Eq,
-        lhs: tested,
-        rhs: null,
-    });
+    let is_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, tested, null));
     let passed = ir.add_expr(IrExpr::Const(IrConst::Null));
     ir.add_when(
         vec![(Some(is_null), passed), (None, boxed)],

@@ -2,6 +2,76 @@
 
 use super::{PrimitiveBinaryIntrinsic, PrimitiveUnaryIntrinsic};
 
+/// The exceptional outcome of a checked integral division or remainder with a zero divisor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZeroDivisorCheck(Option<&'static str>);
+
+impl ZeroDivisorCheck {
+    const JVM_MESSAGE: &'static str = "/ by zero";
+
+    pub(crate) fn for_primitive(
+        operation: PrimitiveBinaryIntrinsic,
+        result: crate::types::Ty,
+    ) -> Option<Self> {
+        match operation {
+            PrimitiveBinaryIntrinsic::Divide | PrimitiveBinaryIntrinsic::Remainder => {
+                Self::for_integral_result(result)
+            }
+            _ => None,
+        }
+    }
+
+    fn for_integral_result(result: crate::types::Ty) -> Option<Self> {
+        use crate::types::Ty;
+        matches!(
+            result,
+            Ty::Byte
+                | Ty::Short
+                | Ty::Int
+                | Ty::Long
+                | Ty::UByte
+                | Ty::UShort
+                | Ty::UInt
+                | Ty::ULong
+        )
+        .then_some(Self(Some(Self::JVM_MESSAGE)))
+    }
+
+    pub fn exception(self) -> crate::libraries::RuntimeExceptionKind {
+        crate::libraries::RuntimeExceptionKind::Arithmetic
+    }
+
+    pub fn message(self) -> Option<&'static str> {
+        self.0
+    }
+
+    pub(crate) fn message_for(
+        target: crate::compilation_target::CompilationTarget,
+        profile: crate::kotlin_version::ReferenceProfile,
+    ) -> Option<&'static str> {
+        use crate::compilation_target::CompilationTarget;
+        use crate::kotlin_version::Quirk;
+        match target {
+            CompilationTarget::Native
+                if profile.has(Quirk::NativeIntegerDivisionByZeroHasNoMessage) =>
+            {
+                None
+            }
+            CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                if profile.has(Quirk::WasmIntegerDivisionByZeroHasPlatformMessage) =>
+            {
+                Some("Division by zero")
+            }
+            _ => Some(Self::JVM_MESSAGE),
+        }
+    }
+
+    pub(crate) fn with_message(mut self, message: Option<&'static str>) -> Self {
+        self.0 = message;
+        self
+    }
+}
+
 /// The exact library helper used to construct or inspect a failed `Result`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultFailureIntrinsic {
@@ -17,6 +87,43 @@ pub enum ClassNameKind {
     Simple,
     /// `qualifiedName`.
     Qualified,
+}
+
+/// Which characters of a `CharArray` an authenticated conversion to a `String` reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharArrayRange {
+    /// The whole array: `concatToString()`.
+    Whole,
+    /// `concatToString(startIndex, endIndex)`, the characters from `startIndex` until `endIndex`.
+    StartEnd,
+}
+
+/// Which neighbour of a floating-point value an authenticated `nextUp`/`nextDown` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdjacentDirection {
+    /// `nextUp()`, the adjacent representable value toward positive infinity.
+    Up,
+    /// `nextDown()`, the adjacent representable value toward negative infinity.
+    Down,
+}
+
+/// Which half of a UTF-16 surrogate pair an authenticated `Char` predicate recognizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurrogateHalf {
+    /// `Char.isHighSurrogate()`, the leading half `\uD800..=\uDBFF`.
+    High,
+    /// `Char.isLowSurrogate()`, the trailing half `\uDC00..=\uDFFF`.
+    Low,
+}
+
+impl SurrogateHalf {
+    /// The inclusive UTF-16 code-unit range of this half.
+    pub fn code_units(self) -> std::ops::RangeInclusive<u16> {
+        match self {
+            Self::High => 0xD800..=0xDBFF,
+            Self::Low => 0xDC00..=0xDFFF,
+        }
+    }
 }
 
 /// Storage supplied by a target for an authenticated stdlib collection factory. The selected
@@ -78,6 +185,10 @@ pub enum CompilerIntrinsic {
     /// The authenticated platform-stdlib `KClass.simpleName` or `qualifiedName` getter. A
     /// target that builds its own class tokens answers it from the token's reflection names.
     ClassName(ClassNameKind),
+    /// The authenticated platform-stdlib `KClass.isInstance(value: Any?): Boolean`. A target that
+    /// builds its own class tokens answers it as the type test `value is X` makes against the
+    /// token's class.
+    ClassIsInstance,
     /// Reinterpret one scalar's bits as the equal-width floating or integral scalar selected by
     /// the authenticated declaration. Checked FIR/IR records both semantic endpoint types.
     ReinterpretBits,
@@ -85,6 +196,10 @@ pub enum CompilerIntrinsic {
     /// authenticated declaration fixes its operand and result types. Checked FIR and common IR
     /// keep its call an ordinary call; only the target emitter replaces it with the instruction.
     ScalarInstruction(super::ScalarInstruction),
+    /// One linear-memory instruction the target stdlib declares as the callable's implementation,
+    /// over the exact operand and result types the provider authenticated. As with
+    /// [`Self::ScalarInstruction`], only the target emitter replaces its call.
+    LinearMemory(super::LinearMemoryOperation),
     /// Native's exact `GCUnsafeCall` floating-point predicate declaration. The provider
     /// authenticates the runtime entry and complete extension-receiver shape while it still owns
     /// the platform KLIB; target lowering consumes only this operation and scalar type.
@@ -95,6 +210,20 @@ pub enum CompilerIntrinsic {
     FloatingIsInfinite {
         operand: crate::types::Ty,
     },
+    /// Native's exact `GCUnsafeCall` `nextUp`/`nextDown` declaration: the adjacent representable
+    /// value of the extension receiver, at the receiver's own width.
+    FloatingAdjacent {
+        operand: crate::types::Ty,
+        direction: AdjacentDirection,
+    },
+    /// Native's exact `GCUnsafeCall` `countLeadingZeroBits` declaration of `Int` or `Long`: the
+    /// zero bits above the highest set one, the whole width for zero.
+    CountLeadingZeroBits {
+        operand: crate::types::Ty,
+    },
+    /// Native's exact `GCUnsafeCall` `Char` surrogate predicate declaration. A target answers it
+    /// with a range test of the receiver's code unit.
+    CharIsSurrogate(SurrogateHalf),
     /// Exact Kotlin array-factory declaration whose implementation is supplied by the compiler.
     /// The kind distinguishes reference/primitive varargs and the other language array creators;
     /// selected call-site types remain ordinary semantic types and are recorded in checked FIR.
@@ -122,6 +251,12 @@ pub enum CompilerIntrinsic {
     /// units. A target that lays out strings itself orders them itself, as it reads their length
     /// and code units.
     StringCompare,
+    /// `String.subSequence(Int, Int): CharSequence`, the characters between two indices of a
+    /// string, which is itself a string. A target that lays out strings itself copies them.
+    StringSubSequence,
+    /// `CharArray.concatToString` of `kotlin.text`: the string of a range of a char array's units. A target that lays out strings itself checks the
+    /// range as the stdlib does and copies the units.
+    CharArrayToString(CharArrayRange),
     NullableAnyToString,
     /// Exact builtin numeric/character conversion declaration selected from Kotlin builtins.
     /// The source and target types remain call-site semantic facts on FIR; this marker only states
@@ -154,7 +289,7 @@ pub enum CompilerIntrinsic {
     /// `Double.rem`, and their mixed-operand overloads). Kotlin publishes these as semantic members,
     /// but the JVM has no corresponding virtual method; checked FIR turns the provider fact into its
     /// source-level binary operation after overload selection has fixed the declaration.
-    PrimitiveBinary(PrimitiveBinaryIntrinsic),
+    PrimitiveBinary(PrimitiveBinaryIntrinsic, Option<ZeroDivisorCheck>),
     /// Exact builtin scalar `compareTo` declaration. Its selected receiver and parameter determine
     /// the common comparison carrier; checked FIR publishes that carrier so backends implement the
     /// declaration without inventing a virtual wrapper method.
@@ -167,6 +302,10 @@ pub enum CompilerIntrinsic {
         platform_default: crate::types::AssertionCompilation,
     },
     AssertFailsWith,
+    /// The Native/Wasm stdlib's `isAssertionThrowingErrorEnabled()` and
+    /// `isAssertionArgumentEvaluationEnabled()`, which the compiler answers for the whole build.
+    /// Both answer the assertion switch of kotlinc's default build, which is off.
+    AssertionSwitch,
     Print,
     Println,
     StartCoroutine,
@@ -193,6 +332,10 @@ pub enum CompilerIntrinsic {
     /// `BuiltInsLowering` expands it to `if (cont is CoroutineImpl) cont.intercepted() else cont`
     /// over the stdlib's state-machine `kotlin.coroutines.CoroutineImpl`.
     InterceptedContinuation,
+    /// Kotlin/Wasm's `kotlin.js.js(code: String): Nothing`, an `@ExcludedFromCodegen` declaration
+    /// of the wasm-js stdlib. kotlinc's `JsCodeCallsLowering` turns a function whose whole body is
+    /// `js("…")` into a JavaScript function the host supplies; the call itself never runs.
+    JsCode,
     EnumValues,
     EnumValueOf,
     /// The zero-argument `kotlin.enums.enumEntries<T>()`. Its stdlib body only throws; the selected
@@ -307,4 +450,34 @@ pub enum IndicesReceiver {
     Array,
     Collection,
     CharSequence,
+}
+
+impl IndicesReceiver {
+    /// The property `IndicesHandler` bounds a loop over the indices of this receiver kind with.
+    pub fn bound_property(self) -> &'static str {
+        match self {
+            Self::Array | Self::Collection => crate::types::wk::SIZE,
+            Self::CharSequence => crate::types::wk::CHAR_SEQUENCE_LENGTH,
+        }
+    }
+
+    /// The one class declaring that property for every receiver of this kind. An array kind
+    /// spans many array classes, so none names it.
+    pub fn bound_class(self) -> Option<crate::types::TypeName> {
+        match self {
+            Self::Array => None,
+            Self::Collection => Some(crate::types::wk::collection()),
+            Self::CharSequence => Some(crate::types::wk::char_sequence()),
+        }
+    }
+}
+
+impl CompilerIntrinsic {
+    /// The zero-divisor outcome recorded when the provider authenticated this primitive operation.
+    pub fn zero_divisor_check(self) -> Option<ZeroDivisorCheck> {
+        match self {
+            Self::PrimitiveBinary(_, check) => check,
+            _ => None,
+        }
+    }
 }

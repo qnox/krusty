@@ -126,11 +126,9 @@ impl BodyLowering<'_> {
             .expect("the safe-call temporary was declared");
         let condition_read = self.ir.add_expr(IrExpr::GetValue(local.index));
         let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-        let condition = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::Eq,
-            lhs: condition_read,
-            rhs: null,
-        });
+        let condition =
+            self.ir
+                .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
         let proof = NullProvenRead::Value(symbol.clone());
         self.null_proven.insert(proof.clone());
@@ -184,11 +182,11 @@ impl BodyLowering<'_> {
             return Ok(None);
         }
         let read = self.ir.add_expr(IrExpr::GetValue(local_index));
-        Ok(Some(self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: read,
-            type_operand: target.canonical_semantic(),
-        })))
+        Ok(Some(self.ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            read,
+            target.canonical_semantic(),
+        ))))
     }
 
     /// The `null` proof the first of a compiler-generated `when`'s two branches gives its `else`:
@@ -227,11 +225,9 @@ impl BodyLowering<'_> {
         {
             return None;
         }
-        let cast = self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: lowered,
-            type_operand: proven,
-        });
+        let cast = self
+            .ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, lowered, proven));
         let cast = self.typed(cast, proven);
         if super::is_value_of(proven, expected) {
             return Some(cast);

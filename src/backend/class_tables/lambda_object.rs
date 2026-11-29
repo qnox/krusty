@@ -1,0 +1,196 @@
+//! The interface table of an object a lambda becomes when it is converted to a `fun interface`
+//! of the module, read from the checked conversion and the module's interface numbers alone.
+//!
+//! The checker freezes the conversion's plan on [`IrSamTarget`]: every declaration the lambda
+//! answers (the converted member's override family) and the inherited default each other member
+//! takes. A target only places that plan: each number the interface implements holds the lambda
+//! where the plan's converted member stands there, or the default the plan names. A number the
+//! plan does not name (a property accessor, or a private member nothing overrides) holds the body
+//! every implementor of the interface inherits, by the one rule interface tables use. Nothing reads
+//! the interface's class table, so the object is built the same way whichever file of the module
+//! declares the interface.
+
+use crate::fir::CallableId;
+use crate::fx_hash::HashSet;
+use crate::ir::{IrFile, IrSamMethod, IrSamTarget};
+use crate::types::TypeName;
+
+use super::module_interfaces::ModuleInterfaces;
+use super::module_slots::PlanKey;
+use super::planned_itable::{supplied, InterfaceEntry};
+use super::{Slot, Unsupported};
+
+/// What one number of the object holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LambdaEntry {
+    /// The converted member, which the lambda answers with the member's own carriers.
+    Lambda,
+    /// A default body of this file, or a bridge to one.
+    Body(Slot),
+    /// A default body another file of the module declares, which that file defines under the
+    /// member's module symbol.
+    ModuleFunction(CallableId),
+}
+
+/// An object a lambda becomes.
+#[derive(Clone, Debug)]
+pub struct LambdaObject {
+    /// Every number the interface implements, ascending, with what it holds.
+    pub entries: Vec<(u32, LambdaEntry)>,
+    /// The module interfaces the object implements: the interface, then those it extends.
+    pub interfaces: Vec<TypeName>,
+    /// The converted member, or `None` for the `invoke` of a function type the interface extends.
+    pub method: Option<CallableId>,
+    /// The fixed class slot of `kotlin.Any`'s member the converted member redeclares.
+    pub any_slot: Option<u32>,
+    /// The object is also a function type's instance, called through the invoke slot every
+    /// function value declares.
+    pub function_invoke: bool,
+}
+
+/// Place the checked plan of `target` in the module's interface numbers, as file `ir` names
+/// bodies.
+pub fn lambda_object(
+    ir: &IrFile,
+    numbers: &ModuleInterfaces,
+    target: &IrSamTarget,
+) -> Result<LambdaObject, Unsupported> {
+    let classifier = target.classifier;
+    let qualified = || classifier.render().replace('/', ".");
+    let interfaces = match numbers.interface(classifier) {
+        Some(Ok(numbered)) => numbered.closure().to_vec(),
+        Some(Err(reason)) => return Err(reason.to_owned()),
+        None => {
+            return Err(format!(
+                "a functional interface declared outside this module (`{}`)",
+                qualified()
+            ))
+        }
+    };
+    let method = match target.method_target {
+        IrSamMethod::Module(callable) => Some(callable),
+        IrSamMethod::FunctionTypeInvoke => None,
+        IrSamMethod::External(_) => {
+            return Err(format!(
+                "a functional interface method declared outside this module (`{}`)",
+                qualified()
+            ))
+        }
+    };
+    let module_callables = |frames: &[crate::ir::IrSamMethodFrame]| {
+        frames
+            .iter()
+            .filter_map(|frame| match frame.method {
+                Some(IrSamMethod::Module(callable)) => Some(callable),
+                _ => None,
+            })
+            .collect::<HashSet<_>>()
+    };
+    let answered = module_callables(&target.dispatch_methods);
+    let defaults = module_callables(&target.default_methods);
+    let function_invoke = method.is_none()
+        || target
+            .dispatch_methods
+            .iter()
+            .any(|frame| frame.method == Some(IrSamMethod::FunctionTypeInvoke));
+    let any_slot = method.and_then(|callable| numbers.fixed_slot(callable));
+    let closure = interfaces.iter().copied().collect::<HashSet<_>>();
+    let mut entries = Vec::new();
+    for number in numbers.numbers_of(&closure) {
+        // The plan's declarations standing at this number through the interfaces the object
+        // implements, each as it stands there.
+        let mut planned: Vec<(CallableId, Option<PlanKey>)> = Vec::new();
+        for declaration in &numbers.member(number).declarations {
+            let PlanKey::Callable(callable) = declaration.member else {
+                continue;
+            };
+            let place = (callable, declaration.bridged_from);
+            if closure.contains(&declaration.interface)
+                && (answered.contains(&callable) || defaults.contains(&callable))
+                && !planned.contains(&place)
+            {
+                planned.push(place);
+            }
+        }
+        // The converted member's family is one member: where the converted member itself stands
+        // as it is, the lambda answers. Otherwise the number holds the plan's default.
+        let lambda = method.is_some_and(|method| planned.contains(&(method, None)));
+        let outside_plan = planned.is_empty();
+        planned.retain(|(callable, _)| defaults.contains(callable));
+        let entry = match planned.as_slice() {
+            _ if lambda => LambdaEntry::Lambda,
+            // A member the conversion's contract does not name, a property accessor or a member
+            // no implementor overrides (a private one): the object inherits its body as every
+            // implementor of the interface does.
+            [] if outside_plan => match supplied(ir, numbers, &interfaces, number, false, true)? {
+                InterfaceEntry::Slot(Slot::Abstract) => {
+                    return Err(format!(
+                        "a functional interface member with no body the object can name \
+                         (number {number} of `{}`)",
+                        qualified()
+                    ))
+                }
+                InterfaceEntry::Slot(slot) => LambdaEntry::Body(slot),
+                InterfaceEntry::ModuleFunction(callable) => LambdaEntry::ModuleFunction(callable),
+                InterfaceEntry::Inherited => {
+                    unreachable!("an interface's own table inherits no class's")
+                }
+            },
+            [(callable, None)] => match ir.checked_callable_functions.get(callable) {
+                Some(&function) => LambdaEntry::Body(Slot::Function(function)),
+                None => LambdaEntry::ModuleFunction(*callable),
+            },
+            [(callable, Some(PlanKey::Callable(declared)))] => {
+                let (Some(&target), Some(&declared)) = (
+                    ir.checked_callable_functions.get(callable),
+                    ir.checked_callable_functions.get(declared),
+                ) else {
+                    return Err(format!(
+                        "a functional interface default reached through a bridge, declared in \
+                         another file (number {number} of `{}`)",
+                        qualified()
+                    ));
+                };
+                LambdaEntry::Body(Slot::Bridge {
+                    declared,
+                    target_slot: None,
+                    target,
+                })
+            }
+            [(_, Some(_))] => unreachable!("a function is bridged from a function"),
+            [] => {
+                return Err(format!(
+                    "a functional interface member the lambda answers only through a bridge \
+                     (number {number} of `{}`)",
+                    qualified()
+                ))
+            }
+            _ => {
+                return Err(format!(
+                    "a functional interface number the checked conversion fills twice (number \
+                     {number} of `{}`)",
+                    qualified()
+                ))
+            }
+        };
+        entries.push((number, entry));
+    }
+    if method.is_some()
+        && any_slot.is_none()
+        && !entries
+            .iter()
+            .any(|(_, entry)| *entry == LambdaEntry::Lambda)
+    {
+        return Err(format!(
+            "a functional interface method with no interface number (`{}`)",
+            qualified()
+        ));
+    }
+    Ok(LambdaObject {
+        entries,
+        interfaces,
+        method,
+        any_slot,
+        function_invoke,
+    })
+}

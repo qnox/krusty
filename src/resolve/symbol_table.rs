@@ -1,5 +1,8 @@
 use super::*;
 
+mod plugin_runtime;
+pub(crate) use plugin_runtime::PluginRuntimeInventory;
+
 /// A collected TOP-LEVEL extension property: its declared type, mutability, and the source
 /// declaration key (file index, decl id) — how the backend's facade-metadata builder matches a
 /// declaration to its record without guessing by name (same-name properties may differ by receiver).
@@ -177,6 +180,8 @@ pub(super) struct VisibilitySuppressions {
     pub(super) invisible_reference: bool,
     pub(super) invisible_member: bool,
     pub(super) optional_declaration_usage: bool,
+    /// `JAVA_MODULE_DOES_NOT_EXPORT_PACKAGE`: a classifier of a package its module does not export.
+    pub(super) module_export: bool,
 }
 
 impl VisibilitySuppressions {
@@ -185,7 +190,7 @@ impl VisibilitySuppressions {
     }
 
     pub(super) fn has_any(self) -> bool {
-        self.bypasses_visibility() || self.optional_declaration_usage
+        self.bypasses_visibility() || self.optional_declaration_usage || self.module_export
     }
 }
 
@@ -303,6 +308,8 @@ pub struct SymbolTable {
     pub libraries: Box<dyn SemanticPlatform>,
     /// The native compiler plugins this compilation runs (none unless the driver selects them).
     pub(super) native_plugins: crate::plugins::registry::NativePlugins,
+    /// What this compilation reproduces of kotlinc, for the phases that have no file in hand.
+    pub(crate) reference: crate::kotlin_version::ReferenceProfile,
     /// The annotation-configured conventions of the native plugins this compilation runs
     /// ([`crate::symbol_source::SymbolSource::annotation_conventions`]).
     pub(crate) annotation_conventions: crate::symbol_source::AnnotationConventions,
@@ -375,8 +382,11 @@ pub(crate) struct PassTwoSymbols {
     pub(super) compilation_id: u64,
     pub(super) libraries: std::rc::Rc<dyn SemanticPlatform>,
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
+    plugin_runtime: PluginRuntimeInventory,
     char_sequence_protocol: Option<crate::fir::CharSequenceProtocol>,
+    enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
     pub(super) native_plugins: crate::plugins::registry::NativePlugins,
+    reference: crate::kotlin_version::ReferenceProfile,
 }
 
 impl PassTwoSymbols {
@@ -387,6 +397,11 @@ impl PassTwoSymbols {
     /// A shared handle on the platform, for a consumer that outlives one borrow of these symbols.
     pub(crate) fn shared_semantic_platform(&self) -> std::rc::Rc<dyn SemanticPlatform> {
         std::rc::Rc::clone(&self.libraries)
+    }
+
+    /// The runtime functions the enabled plugins declared, frozen with their provider declarations.
+    pub(crate) fn plugin_runtime(&self) -> &PluginRuntimeInventory {
+        &self.plugin_runtime
     }
 
     /// The runtime declarations selected by resolution for suspend lowering.
@@ -400,21 +415,40 @@ impl PassTwoSymbols {
         self.char_sequence_protocol
     }
 
+    /// The `kotlin.enums.enumEntries(Array)` resolution selected for a target that builds an
+    /// enum's `entries` by it.
+    pub(crate) fn enum_entries_factory(&self) -> Option<crate::fir::EnumEntriesFactory> {
+        self.enum_entries_factory
+    }
+
     pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
         &self.native_plugins
+    }
+
+    /// What the compilation these symbols belong to reproduces of kotlinc.
+    pub(crate) fn reference(&self) -> crate::kotlin_version::ReferenceProfile {
+        self.reference
     }
 }
 
 impl SymbolTable {
     pub(crate) fn into_pass_two_symbols(self) -> PassTwoSymbols {
         let coroutine_runtime = coroutine_runtime::selected(&*self.libraries);
+        let plugin_runtime = PluginRuntimeInventory::freeze(
+            &*self.libraries,
+            &self.native_plugins.runtime_requirements(),
+        );
         let char_sequence_protocol = char_sequence_protocol::selected(&*self.libraries);
+        let enum_entries_factory = enum_entries_factory::selected(&*self.libraries);
         PassTwoSymbols {
             compilation_id: self.compilation_id,
             libraries: std::rc::Rc::from(self.libraries),
             coroutine_runtime,
+            plugin_runtime,
             char_sequence_protocol,
+            enum_entries_factory,
             native_plugins: self.native_plugins,
+            reference: self.reference,
         }
     }
 }
@@ -456,6 +490,7 @@ impl Default for SymbolTable {
             toplevel_jvm_names: HashMap::default(),
             libraries: Box::new(EmptySymbolSource),
             native_plugins: Default::default(),
+            reference: Default::default(),
             annotation_conventions: Default::default(),
             ext_funs: HashMap::default(),
             source_ext_funs: HashMap::default(),
@@ -671,6 +706,23 @@ impl SymbolTable {
             .get(&declaration)
             .copied()
             .is_some_and(VisibilitySuppressions::bypasses_visibility)
+    }
+
+    /// Whether a signature of `declaration` reports `denial`. A visibility denial was already
+    /// exempted by the resolver the declaration's suppression policy builds; a package its module
+    /// does not export is exempted by `@Suppress("JAVA_MODULE_DOES_NOT_EXPORT_PACKAGE")`.
+    pub(super) fn reports_classifier_denial(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        denial: &crate::symbol_resolver::ClassifierDenial,
+    ) -> bool {
+        !matches!(
+            denial,
+            crate::symbol_resolver::ClassifierDenial::PackageNotExported { .. }
+        ) || !self
+            .declaration_visibility_suppressions
+            .get(&declaration)
+            .is_some_and(|suppressions| suppressions.module_export)
     }
 
     pub(super) fn visibility_suppressed_declarations(

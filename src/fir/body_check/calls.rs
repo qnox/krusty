@@ -226,7 +226,12 @@ impl BodyFirChecker<'_> {
         &self,
         expression: ExprId,
         convention: &str,
-    ) -> Option<(FirBinaryOperation, Ty, Ty)> {
+    ) -> Option<(
+        FirBinaryOperation,
+        Ty,
+        Ty,
+        Option<crate::ir::ZeroDivisorCheck>,
+    )> {
         let ResolvedCall::Member(selected) =
             self.info.resolved_operator_call(expression, convention)?
         else {
@@ -236,11 +241,12 @@ impl BodyFirChecker<'_> {
         else {
             return None;
         };
-        super::compiler_intrinsics::binary_semantics(
+        let (operation, lhs, rhs) = super::compiler_intrinsics::binary_semantics(
             intrinsic,
             *selected.member.params.first()?,
             selected.member.ret,
-        )
+        )?;
+        Some((operation, lhs, rhs, intrinsic.zero_divisor_check()))
     }
 
     /// A primitive floating relational operator has IEEE-754 ordering semantics, distinct from an
@@ -1364,13 +1370,24 @@ impl BodyFirChecker<'_> {
         }
     }
 
+    /// The selected type arguments of the call published for `expression`. The range builder of
+    /// `x in a..b` shares its expression key with the `contains` call, so it reads none.
+    pub(super) fn materialized_call_type_arguments(
+        &self,
+        expression: ExprId,
+    ) -> impl Iterator<Item = (usize, Ty)> + '_ {
+        let published = self.range_builder_expression != Some(expression);
+        self.info
+            .materialized_call_type_arguments(expression)
+            .filter(move |_| published)
+    }
+
     pub(super) fn call_substitutions(
         &self,
         expression: ExprId,
         declaration: DeclarationId,
     ) -> Result<Box<[FirTypeSubstitution]>, BodyCheckFailure> {
-        self.info
-            .materialized_call_type_arguments(expression)
+        self.materialized_call_type_arguments(expression)
             .map(|(ordinal, argument)| {
                 let additional_bounds = self
                     .info
@@ -1532,7 +1549,6 @@ impl BodyFirChecker<'_> {
             .map(resolved)
             .collect::<Result<Vec<_>, _>>()?;
         let substitutions = self
-            .info
             .materialized_call_type_arguments(expression)
             .map(|(ordinal, argument)| {
                 let additional_bounds = self
@@ -1945,6 +1961,8 @@ impl BodyFirChecker<'_> {
                 operation,
                 lhs,
                 rhs,
+                zero_divisor: primitive_operation
+                    .and_then(crate::libraries::CompilerIntrinsic::zero_divisor_check),
             });
         }
         if primitive_operation == Some(crate::libraries::CompilerIntrinsic::PrimitiveCompare) {
@@ -2125,6 +2143,7 @@ impl BodyFirChecker<'_> {
         receiver: FirReceiver,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let cause = self.expression_origin(expression)?;
+        let receiver = self.unnarrowed_receiver(expression, receiver)?;
         let receiver = FirReceiver {
             value: receiver.value,
             conversion: self.receiver_conversion(
@@ -2159,6 +2178,48 @@ impl BodyFirChecker<'_> {
             )?,
             substitutions,
         }))
+    }
+
+    /// `receiver` without the smart cast that narrowed it, when the checker selected the call's
+    /// member on the type the receiver had before that cast (`resolve::unnarrowed_member_receiver`):
+    /// the call dispatches on the unnarrowed value, so no cast is emitted.
+    pub(super) fn unnarrowed_receiver(
+        &mut self,
+        expression: ExprId,
+        receiver: FirReceiver,
+    ) -> Result<FirReceiver, BodyCheckFailure> {
+        let Some(selected) = self
+            .info
+            .unnarrowed_dispatch_calls
+            .get(&expression)
+            .copied()
+        else {
+            return Ok(receiver);
+        };
+        let value = match self.body.expr(receiver.value).map(|value| &value.kind) {
+            // A narrowed read is its unnarrowed value under a smart cast.
+            Some(FirExprKind::ImplicitConversion {
+                value,
+                conversion:
+                    FirConversion {
+                        kind: FirConversionKind::SmartCast { .. },
+                        ..
+                    },
+            }) if receiver.conversion.is_none() => *value,
+            _ => receiver.value,
+        };
+        // A receiver or property read whose own node carries the narrowed type reads the same
+        // runtime value as its declared type.
+        let span = self.file.expr_span(expression);
+        let unnarrowed = ResolvedTy::new(selected)
+            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        if let Some(read) = self.body.expr_mut(value) {
+            read.ty = unnarrowed;
+        }
+        Ok(FirReceiver {
+            value,
+            conversion: None,
+        })
     }
 
     /// Statement-form property setter call. There is no source call expression to use for argument
@@ -2308,6 +2369,21 @@ impl BodyFirChecker<'_> {
         };
         *default_provider = selected.member.external_default_provider;
         Ok((target, substitutions))
+    }
+
+    /// The range operator call of `a..b` inside `x in a..b`. The expression IS the `contains` call,
+    /// which owns the expression's generic-call record, so the range builder carries none.
+    pub(super) fn source_range_operator_call(
+        &mut self,
+        expression: ExprId,
+        convention: &str,
+        receiver: ExprId,
+        operands: &[ExprId],
+    ) -> Result<FirExprKind, BodyCheckFailure> {
+        let outer = self.range_builder_expression.replace(expression);
+        let range = self.source_member_operator_call(expression, convention, receiver, operands);
+        self.range_builder_expression = outer;
+        range
     }
 
     pub(super) fn source_member_operator_call(

@@ -149,11 +149,11 @@ impl BodyLowering<'_> {
     ) -> ExprId {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
         if source != target {
-            self.ir.add_expr(IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::ImplicitCoercion,
-                arg: read,
-                type_operand: target,
-            })
+            self.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::ImplicitCoercion,
+                read,
+                target,
+            ))
         } else {
             read
         }
@@ -467,6 +467,7 @@ impl BodyLowering<'_> {
                     crate::fir::FirAdaptedReferenceArgument::Vararg {
                         values,
                         whole_array,
+                        ..
                     } => {
                         let array_type = signature_parameters[parameter as usize];
                         let element_type = if *whole_array {
@@ -581,15 +582,11 @@ impl BodyLowering<'_> {
         // The declaration's own parameter list: its extension receiver follows its context
         // parameters, as the declaration takes them. A companion-associated declaration's receiver
         // names the classifier whose static scope it joins; it is not a physical parameter.
-        let companion_associated = self
-            .index
-            .declaration_header(callable.declaration)
-            .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::COMPANION));
         let mut declaration_parameters = signature_parameters;
-        if let Some(receiver) = callable
-            .shape
-            .extension_receiver
-            .filter(|_| !companion_associated)
+        if let Some(receiver) = self
+            .index
+            .callable_receiver(callable)
+            .and_then(crate::fir::DeclaredReceiver::value)
         {
             let position =
                 (callable.shape.context_parameter_count as usize).min(declaration_parameters.len());
@@ -618,8 +615,7 @@ impl BodyLowering<'_> {
     pub(super) fn checked_property_reference(
         &mut self,
         reference: super::property_references::CheckedPropertyReference<'_>,
-        dispatch_receiver: Option<FirReceiver>,
-        extension_receiver: Option<FirReceiver>,
+        receivers: CheckedPropertyReceivers<'_>,
         reflective: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
         match reference.target {
@@ -644,13 +640,22 @@ impl BodyLowering<'_> {
                 }
             }
         }
-        let dispatch_receiver = self.receiver(dispatch_receiver)?;
-        let extension_receiver = self.receiver(extension_receiver)?;
+        let dispatch_receiver = self.receiver(receivers.dispatch_receiver)?;
+        let extension_receiver = self.receiver(receivers.extension_receiver)?;
+        let context_arguments = receivers
+            .context_arguments
+            .iter()
+            .map(|argument| self.receiver(Some(*argument)))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         if !reflective {
             if let Some(function) = self.materialize_property_function_reference(
                 &reference,
                 dispatch_receiver,
                 extension_receiver,
+                &context_arguments,
             )? {
                 return Ok(function);
             }
@@ -662,6 +667,7 @@ impl BodyLowering<'_> {
                 binding: reference.binding,
                 dispatch_receiver,
                 extension_receiver,
+                context_arguments,
                 mutable: reference.mutable,
                 substitutions: lower_substitutions(reference.substitutions),
                 adaptation: reference.adaptation.cloned().map(Box::new),
@@ -1436,7 +1442,7 @@ impl BodyLowering<'_> {
         })
     }
 
-    fn module_substitution_bindings(
+    pub(super) fn module_substitution_bindings(
         &self,
         substitutions: &[FirTypeSubstitution],
     ) -> crate::fx_hash::HashMap<String, crate::types::Ty> {
@@ -1572,5 +1578,10 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
         crate::fir::FirIntrinsic::EnumValues { classifier } => crate::ir::IrIntrinsic::EnumValues {
             classifier: classifier.get(),
         },
+        crate::fir::FirIntrinsic::EnumEntries { classifier } => {
+            crate::ir::IrIntrinsic::EnumEntries {
+                classifier: classifier.get(),
+            }
+        }
     }
 }

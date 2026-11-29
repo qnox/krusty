@@ -1,5 +1,5 @@
 use krusty::fir::ExternalCallableId;
-use krusty::ir::{Callee, IrCheckedOperation, IrExpr, IrFile};
+use krusty::ir::{Callee, ExprId, IrCheckedOperation, IrExpr, IrFile};
 use krusty::jvm::classpath::{Classpath, ExternalCallableKind};
 use krusty::types::{InlineParameterModifier, Ty};
 
@@ -107,6 +107,7 @@ fn realize_expressions(
     let dispatch_classifiers =
         crate::member_dispatch::CheckedDispatchClassifiers::new(ir, classifiers);
     let expression_count = ir.exprs.len();
+    let polymorphic_casts = super::signature_polymorphic_calls::cast_targets(ir);
     let mut realized_calls = Vec::new();
     for index in 0..expression_count {
         if !realized.includes(index, &ir.exprs[index], callables) {
@@ -201,6 +202,7 @@ fn realize_expressions(
                     )?
                 };
                 let IrExpr::New {
+                    internal,
                     args,
                     external_target,
                     ..
@@ -208,10 +210,60 @@ fn realize_expressions(
                 else {
                     unreachable!()
                 };
+                if !defaults.is_empty() {
+                    // A value class's `constructor-impl$default` owns its placeholders, masks
+                    // and marker as any defaulted construction does.
+                    default_call_operands.record(
+                        expression,
+                        constructor_default_plan(
+                            &realized_args,
+                            &suffix,
+                            &defaults,
+                            default_prefix_count,
+                        ),
+                    );
+                }
                 *args = realized_args;
                 args.extend(suffix);
                 let args = std::mem::take(args);
                 *external_target = None;
+                // The dependency value class's construction is realized as a call of its static
+                // `constructor-impl` (or `$default` entry); the construction identity is a recorded
+                // fact, not a spelling of the callee.
+                let constructed = *internal;
+                ir.record_erased_value_construction(
+                    index as u32,
+                    constructed,
+                    callable.physical_ret,
+                );
+                // The static construction takes its arguments as the checked constructor declares
+                // them. A static `constructor-impl` belongs to a value class, which has no
+                // enclosing instance or captures, so its default prefix is always empty and the
+                // default positions below index the physical parameters directly.
+                debug_assert_eq!(
+                    default_prefix_count, 0,
+                    "a static value-class construction has no default prefix"
+                );
+                let declared_parameters = ir.construction_declared_params(expression).map(
+                    |declared| -> Box<[krusty::types::Ty]> {
+                        if defaults.is_empty() {
+                            return Box::from(declared);
+                        }
+                        // Supplied operands adapt to their declared types; the placeholders, masks
+                        // and marker already have the stub's physical parameter types.
+                        real_params
+                            .iter()
+                            .enumerate()
+                            .take(args.len())
+                            .map(|(position, physical)| match declared.get(position) {
+                                Some(declared) if !defaults.contains(&(position as u32)) => {
+                                    *declared
+                                }
+                                _ => *physical,
+                            })
+                            .collect()
+                    },
+                );
                 ir.exprs[index] = IrExpr::Call {
                     callee: Box::new(Callee::Static {
                         owner,
@@ -222,6 +274,9 @@ fn realize_expressions(
                     dispatch_receiver: None,
                     args,
                 };
+                if let Some(parameters) = declared_parameters {
+                    ir.call_declared_params.insert(expression, parameters);
+                }
                 continue;
             }
             let default = if defaults.is_empty() {
@@ -277,27 +332,15 @@ fn realize_expressions(
             if default.is_some() {
                 // The placeholders, masks and marker belong to the construction, as a defaulted
                 // call's do: emission puts the construction's line back at each run of them.
-                let operand_plan = realized_arguments
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .map(|(position, argument)| {
-                        let parameter = (position as u32).checked_sub(default_prefix_count);
-                        match parameter.filter(|parameter| defaults.contains(parameter)) {
-                            Some(parameter) => {
-                                DefaultCallOperand::synthesized_default(argument, parameter)
-                            }
-                            None => DefaultCallOperand::supplied(argument),
-                        }
-                    })
-                    .chain(
-                        realization_operands
-                            .iter()
-                            .copied()
-                            .map(DefaultCallOperand::synthesized_abi),
-                    )
-                    .collect();
-                default_call_operands.record(expression, operand_plan);
+                default_call_operands.record(
+                    expression,
+                    constructor_default_plan(
+                        &realized_arguments,
+                        &realization_operands,
+                        &defaults,
+                        default_prefix_count,
+                    ),
+                );
             }
             let IrExpr::New {
                 args,
@@ -1006,6 +1049,56 @@ fn realize_expressions(
                 detail,
             })?;
         }
+        let mut declared_params = declared_params;
+        let mut descriptor = descriptor;
+        let mut semantic_ret = semantic_ret;
+        let mut polymorphic_result = None;
+        if callable.signature_polymorphic {
+            if kind != ExternalCallableKind::Member || !defaults.is_empty() {
+                return Err(target.into());
+            }
+            let operands = match &ir.exprs[index] {
+                IrExpr::Call { args, .. } => args.clone(),
+                _ => unreachable!(),
+            };
+            let polymorphic = super::signature_polymorphic_calls::realize(
+                ir,
+                &operands,
+                callable.physical_ret,
+                polymorphic_casts
+                    .get(&expression)
+                    .map(|(_, target)| *target),
+            )
+            .map_err(|detail| ExternalRealizationError::Arguments {
+                target: target.into(),
+                detail: format!(
+                    "call {expression} ({}.{}) {detail}",
+                    callable.physical_owner.render(),
+                    physical_name
+                ),
+            })?;
+            descriptor = polymorphic.descriptor;
+            declared_params = Some(polymorphic.parameters.into_boxed_slice());
+            inline_modifiers = Box::new([]);
+            if polymorphic.result != callable.physical_ret {
+                semantic_ret = polymorphic.result;
+                ir.set_logical_type(expression, polymorphic.result);
+                // The instruction returns the cast's type, so the cast is nothing more: kotlinc
+                // drops it, and its null check with it.
+                if let Some((cast, _)) = polymorphic_casts.get(&expression) {
+                    ir.exprs[*cast as usize] = IrExpr::type_op(
+                        krusty::ir::IrTypeOp::ImplicitCoercion,
+                        expression,
+                        polymorphic.result,
+                    );
+                }
+            }
+            polymorphic_result = Some(polymorphic.result);
+            let IrExpr::Call { args, .. } = &mut ir.exprs[index] else {
+                unreachable!()
+            };
+            *args = polymorphic.arguments;
+        }
         let mut extension_receiver_at = None;
         let annotation_receiver = match &ir.exprs[index] {
             IrExpr::Call {
@@ -1022,7 +1115,8 @@ fn realize_expressions(
         else {
             unreachable!()
         };
-        let mut physical_result = callable.physical_ret;
+        let mut physical_result = polymorphic_result.unwrap_or(callable.physical_ret);
+        let mut inline_member_dispatch = None;
         let selected_intrinsic = match callable.compiler_intrinsic {
             Some(krusty::libraries::CompilerIntrinsic::StringPlus) => {
                 unreachable!("a String.plus call is realized as a concatenation above")
@@ -1077,6 +1171,9 @@ fn realize_expressions(
             Some(krusty::libraries::CompilerIntrinsic::ScalarInstruction(_)) => {
                 unreachable!("a target KLIB scalar instruction cannot reach JVM call realization")
             }
+            Some(krusty::libraries::CompilerIntrinsic::LinearMemory(_)) => {
+                unreachable!("a Wasm linear-memory instruction cannot reach JVM call realization")
+            }
             Some(
                 krusty::libraries::CompilerIntrinsic::CurrentContinuation
                 | krusty::libraries::CompilerIntrinsic::ReturnIfSuspended,
@@ -1086,12 +1183,17 @@ fn realize_expressions(
             Some(krusty::libraries::CompilerIntrinsic::InterceptedContinuation) => {
                 unreachable!("a Wasm continuation intrinsic cannot reach JVM call realization")
             }
+            Some(krusty::libraries::CompilerIntrinsic::JsCode) => {
+                unreachable!("the wasm-js stdlib's `js` cannot reach JVM call realization")
+            }
             Some(
                 krusty::libraries::CompilerIntrinsic::UnsignedDivide { .. }
                 | krusty::libraries::CompilerIntrinsic::UnsignedRemainder { .. }
                 | krusty::libraries::CompilerIntrinsic::ResultFailure(_)
                 | krusty::libraries::CompilerIntrinsic::TextTrim
                 | krusty::libraries::CompilerIntrinsic::StringCompare
+                | krusty::libraries::CompilerIntrinsic::StringSubSequence
+                | krusty::libraries::CompilerIntrinsic::CharArrayToString(_)
                 | krusty::libraries::CompilerIntrinsic::CollectionSizeOrDefault
                 | krusty::libraries::CompilerIntrinsic::StartCoroutineUninterceptedOrReturn,
             ) => {
@@ -1103,13 +1205,20 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ThrowableCause,
             ) => unreachable!("target KLIB Throwable storage cannot reach JVM call realization"),
             // The JVM stdlib implements these as `KClass.getSimpleName` and
-            // `getQualifiedName`. A target that builds its own class tokens answers the same
-            // intrinsic from those tokens; that token is not a JVM callee.
-            Some(krusty::libraries::CompilerIntrinsic::ClassName(_)) => None,
+            // `getQualifiedName`, and `isInstance` as its own interface method. A target that
+            // builds its own class tokens answers the same intrinsic from those tokens; that
+            // token is not a JVM callee.
+            Some(
+                krusty::libraries::CompilerIntrinsic::ClassName(_)
+                | krusty::libraries::CompilerIntrinsic::ClassIsInstance,
+            ) => None,
             Some(
                 krusty::libraries::CompilerIntrinsic::ArraySize
                 | krusty::libraries::CompilerIntrinsic::FloatingIsNaN { .. }
                 | krusty::libraries::CompilerIntrinsic::FloatingIsInfinite { .. }
+                | krusty::libraries::CompilerIntrinsic::FloatingAdjacent { .. }
+                | krusty::libraries::CompilerIntrinsic::CountLeadingZeroBits { .. }
+                | krusty::libraries::CompilerIntrinsic::CharIsSurrogate(_)
                 | krusty::libraries::CompilerIntrinsic::RadixToString { .. }
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
@@ -1123,6 +1232,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::StringLength
                 | krusty::libraries::CompilerIntrinsic::Assert { .. }
                 | krusty::libraries::CompilerIntrinsic::AssertFailsWith
+                | krusty::libraries::CompilerIntrinsic::AssertionSwitch
                 | krusty::libraries::CompilerIntrinsic::Print
                 | krusty::libraries::CompilerIntrinsic::Println
                 | krusty::libraries::CompilerIntrinsic::StartCoroutine
@@ -1160,7 +1270,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::PrimitiveHashCode
                 | krusty::libraries::CompilerIntrinsic::PrimitiveEquals
                 | krusty::libraries::CompilerIntrinsic::PrimitiveBitNot
-                | krusty::libraries::CompilerIntrinsic::PrimitiveBinary(_),
+                | krusty::libraries::CompilerIntrinsic::PrimitiveBinary(..),
             )
             | None => None,
         };
@@ -1207,8 +1317,9 @@ fn realize_expressions(
                     // dispatch receiver, but route the selected physical handle through the JVM
                     // bytecode splicer. `Callee::Static` is the common IR's existing opaque inline
                     // handle; with a dispatch receiver the emitter prepends `this` to the splice-local
-                    // descriptor and emits no static invocation on success. Public inline members keep
-                    // ordinary virtual dispatch as their legal fallback.
+                    // descriptor and emits no static invocation on success. A public inline member is
+                    // inlined as well, as kotlinc does (a lambda that returns non-locally has no
+                    // function-object realization); it is realized below.
                     if let krusty::ir::IrPropertyDispatch::Super { owner, interface } =
                         property_dispatch
                     {
@@ -1299,14 +1410,28 @@ fn realize_expressions(
                                 classifier: missing.0,
                             }
                         })?;
-                        **callee = Callee::Virtual {
+                        let dispatch = Callee::Virtual {
                             owner,
                             name: physical_name.clone(),
-                            descriptor,
+                            descriptor: descriptor.clone(),
                             params: None,
                             interface,
                             module_target: None,
                             target: Some(selected),
+                        };
+                        // A public inline member is the inline handle the splicer reads its body
+                        // through; the call it is when the splicer declines that body is this
+                        // ordinary dispatch, emitted by the virtual call's own path.
+                        **callee = if callable.inline.can_inline() {
+                            inline_member_dispatch = Some(dispatch);
+                            Callee::Static {
+                                owner: callable.physical_owner,
+                                name: physical_name.clone(),
+                                descriptor,
+                                inline: callable.inline,
+                            }
+                        } else {
+                            dispatch
                         };
                     }
                 }
@@ -1518,6 +1643,18 @@ fn realize_expressions(
             inline_modifiers,
         )?;
         let realized_call = bridge_external_result(ir, index, physical_result, semantic_ret);
+        if polymorphic_result.is_some_and(|result| {
+            krusty::jvm::names::type_descriptor(result)
+                == krusty::jvm::names::type_descriptor(krusty::types::Ty::obj_name(
+                    krusty::types::wk::java_object(),
+                ))
+        }) {
+            default_call_operands.record_polymorphic_object_result(realized_call);
+        }
+        if let Some(dispatch) = inline_member_dispatch {
+            ir.jvm_inline_member_dispatch
+                .insert(realized_call, dispatch);
+        }
         record_protected_dependency_call(ir, realized_call, &callable);
         if let Some(role) = semantic_role {
             ir.semantic_call_roles.insert(realized_call, role);
@@ -1567,6 +1704,34 @@ fn realize_expressions(
         )?);
     }
     Ok(())
+}
+
+/// Which operands of a defaulted dependency construction its realization synthesized: the
+/// placeholders for the omitted parameters and the ABI `suffix` of masks and marker.
+fn constructor_default_plan(
+    arguments: &[ExprId],
+    suffix: &[ExprId],
+    defaults: &[u32],
+    default_prefix_count: u32,
+) -> Vec<DefaultCallOperand> {
+    arguments
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(position, argument)| {
+            let parameter = (position as u32).checked_sub(default_prefix_count);
+            match parameter.filter(|parameter| defaults.contains(parameter)) {
+                Some(parameter) => DefaultCallOperand::synthesized_default(argument, parameter),
+                None => DefaultCallOperand::supplied(argument),
+            }
+        })
+        .chain(
+            suffix
+                .iter()
+                .copied()
+                .map(DefaultCallOperand::synthesized_abi),
+        )
+        .collect()
 }
 
 /// The wrapper's static `hashCode` and its descriptor that hash a non-null scalar receiver
@@ -1811,11 +1976,7 @@ pub(super) fn bridge_external_result(
     // class result is already returned as its unboxed carrier.
     ir.set_logical_type(call, semantic);
     ir.set_physical_type(call, physical);
-    ir.exprs[index] = IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-        arg: call,
-        type_operand: semantic,
-    };
+    ir.exprs[index] = IrExpr::type_op(krusty::ir::IrTypeOp::ImplicitCoercion, call, semantic);
     ir.jvm_external_result_coercions
         .insert(index as krusty::ir::ExprId);
     call

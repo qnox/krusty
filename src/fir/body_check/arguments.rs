@@ -150,7 +150,7 @@ impl BodyFirChecker<'_> {
         })?;
         let mut substitutions = HashMap::default();
         let mut approximations = HashMap::default();
-        for (ordinal, value) in self.info.materialized_call_type_arguments(expression) {
+        for (ordinal, value) in self.materialized_call_type_arguments(expression) {
             let approximation = self
                 .info
                 .published_call_type_argument_approximation(expression, ordinal);
@@ -575,12 +575,12 @@ impl BodyFirChecker<'_> {
         if let Some(conversion) = self.selected_argument_conversion(expression, cause)? {
             return Ok(Some(conversion));
         }
-        if let Some((from, to)) = self
+        if let Some((from, to, keeps_null)) = self
             .info
             .selected_function_value_conversions
             .get(&expression)
             .copied()
-            .filter(|(_, selected_target)| *selected_target == target.get())
+            .filter(|(_, selected_target, _)| *selected_target == target.get())
         {
             let span = self.file.expr_span(expression);
             let info = self.info;
@@ -604,6 +604,7 @@ impl BodyFirChecker<'_> {
                         self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                     })?,
                     ordinal: name.ordinal,
+                    keeps_null,
                 },
             }));
         }
@@ -1542,7 +1543,9 @@ impl BodyFirChecker<'_> {
                 )
             })?;
             let value = self.expression(*argument)?;
-            if !crate::kotlin_version::Quirks::target()
+            if !self
+                .file
+                .reference
                 .has(crate::kotlin_version::Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver)
             {
                 self.body.record_receiver_ordered_context_argument(value);

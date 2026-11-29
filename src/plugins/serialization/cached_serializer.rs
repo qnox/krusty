@@ -8,7 +8,7 @@
 //! over its own class; a sealed class's is a `SealedClassSerializer` over its subclasses. None has
 //! a generated `$serializer` class.
 
-use super::class_ty;
+use super::{class_ty, declare_runtime_call};
 use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::libraries::InlineKind;
 use crate::types::{type_name, Ty, TypeName};
@@ -97,6 +97,14 @@ pub(super) fn add_cached_serializer_delegate(
         dispatch_receiver: None,
         args: vec![mode, block],
     });
+    declare_runtime_call(
+        ir,
+        lazy,
+        &[
+            class_ty("kotlin/LazyThreadSafetyMode"),
+            class_ty("kotlin/jvm/functions/Function0"),
+        ],
+    );
     ir.statics.push(crate::ir::IrStatic {
         name: CACHED_SERIALIZER_DELEGATE.to_string(),
         ty: lazy_ty,
@@ -112,6 +120,7 @@ pub(super) fn add_cached_serializer_delegate(
         accessor_lines: crate::ir::IrAccessorLines::default(),
         source_order: u32::MAX,
         property_delegate: false,
+        deferred: false,
     });
     anonymous
 }
@@ -180,11 +189,11 @@ pub(super) fn add_companion_cached_serializer(
         dispatch_receiver: Some(acc_call),
         args: vec![],
     });
-    let cast = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: get_value,
-        type_operand: Ty::obj("kotlinx/serialization/KSerializer"),
-    });
+    let cast = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        get_value,
+        Ty::obj("kotlinx/serialization/KSerializer"),
+    ));
     let sret = ir.add_expr(IrExpr::Return(Some(cast)));
     let cached_body = ir.add_expr(IrExpr::Block {
         stmts: vec![sret],
@@ -272,7 +281,7 @@ pub(super) fn kclass_literal(ir: &mut IrFile, classifier: TypeName) -> ExprId {
     let classlit = ir.add_expr(IrExpr::ClassConst {
         internal: Some(classifier),
     });
-    ir.add_expr(IrExpr::Call {
+    let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Static {
             owner: type_name("kotlin/jvm/internal/Reflection"),
             name: "getOrCreateKotlinClass".to_string(),
@@ -281,7 +290,9 @@ pub(super) fn kclass_literal(ir: &mut IrFile, classifier: TypeName) -> ExprId {
         }),
         dispatch_receiver: None,
         args: vec![classlit],
-    })
+    });
+    declare_runtime_call(ir, call, &[class_ty("java/lang/Class")]);
+    call
 }
 
 /// `new PolymorphicSerializer(<classifier>::class, <annotations>)`.
@@ -315,11 +326,11 @@ pub(super) fn add_polymorphic_serializer(
         polymorphic_serializer(ir, class_name, annotations)
     };
     // kotlinc narrows the initializer's value to the `KSerializer` it returns.
-    let serializer = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: serializer,
-        type_operand: class_ty(super::KSERIALIZER_FQ),
-    });
+    let serializer = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        serializer,
+        class_ty(super::KSERIALIZER_FQ),
+    ));
     // kotlinc generates the cached serializer after the deserialization constructor, beside the
     // child-serializer cache, so the JVM emits both of its class members with that cache.
     for function in add_companion_cached_serializer(ir, class_id, class_name, serializer) {
@@ -348,11 +359,11 @@ pub(super) fn add_generic_polymorphic_serializer_accessor(
     let serial_info_unsupported = super::annotations::class_has_serial_info(ctx, ir, class_id);
     let annotations = serial_info_annotations(ir, class_name, serial_info_unsupported);
     let serializer = polymorphic_serializer(ir, class_name, annotations);
-    let serializer = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: serializer,
-        type_operand: class_ty(super::KSERIALIZER_FQ),
-    });
+    let serializer = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        serializer,
+        class_ty(super::KSERIALIZER_FQ),
+    ));
     let ret = ir.add_expr(IrExpr::Return(Some(serializer)));
     let body = ir.add_expr(IrExpr::Block {
         stmts: vec![ret],
@@ -495,11 +506,11 @@ pub(super) fn add_object_serializer(
         dispatch_receiver: Some(read),
         args: vec![],
     });
-    let cast = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: get_value,
-        type_operand: Ty::obj("kotlinx/serialization/KSerializer"),
-    });
+    let cast = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        get_value,
+        Ty::obj("kotlinx/serialization/KSerializer"),
+    ));
     let cached_ret = ir.add_expr(IrExpr::Return(Some(cast)));
     let cached_body = ir.add_expr(IrExpr::Block {
         stmts: vec![cached_ret],
@@ -558,11 +569,11 @@ pub(super) fn add_object_serializer(
     let serial_info_unsupported = super::annotations::class_has_serial_info(ctx, ir, class_id);
     let serializer = object_serializer(ir, object, name, serial_info_unsupported);
     // kotlinc narrows the initializer's value to the `KSerializer` it returns.
-    let serializer = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: serializer,
-        type_operand: class_ty(super::KSERIALIZER_FQ),
-    });
+    let serializer = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        serializer,
+        class_ty(super::KSERIALIZER_FQ),
+    ));
     add_cached_serializer_delegate(ir, class_id, object, serializer);
     // An object's delegate is generated storage with no declaration of its own; kotlinc emits it
     // `ACC_SYNTHETIC` (an enum's is an ordinary private field).

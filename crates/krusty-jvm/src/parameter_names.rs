@@ -240,21 +240,13 @@ pub(super) fn property_annotation_marker_locals(
 }
 
 /// kotlinc names an anonymous context parameter by its generated label in the IR itself, so the
-/// label is also its local-variable name, unless the release leaves it unnamed there
-/// ([`krusty::kotlin_version::Quirk::AnonymousContextParameterIsNotLocal`]). A lambda literal's own context-function parameter
+/// label is also its local-variable name. A lambda literal's own context-function parameter
 /// stays unnamed in the method's `LocalVariableTable` at every version: the label is only the
 /// null-check message.
 fn anonymous_context_locals(ir: &IrFile, function: u32) -> bool {
-    anonymous_context_parameters_are_locals()
-        && ir
-            .lambda_origins
-            .get(&function)
-            .is_none_or(|origin| origin.form != IrLambdaForm::Literal)
-}
-
-fn anonymous_context_parameters_are_locals() -> bool {
-    !krusty::kotlin_version::Quirks::target()
-        .has(krusty::kotlin_version::Quirk::AnonymousContextParameterIsNotLocal)
+    ir.lambda_origins
+        .get(&function)
+        .is_none_or(|origin| origin.form != IrLambdaForm::Literal)
 }
 
 /// kotlinc's spelling of the extension receiver of a value class's interface entry. The entry is a
@@ -594,11 +586,7 @@ pub(super) fn constructor_local_variables(
 ) -> Vec<Option<String>> {
     let arguments = &class.ctor_args;
     let identities = constructor_identities(arguments);
-    let anonymous = if anonymous_context_parameters_are_locals() {
-        constructor_anonymous_labels(arguments, &identities)
-    } else {
-        vec![None; identities.len()]
-    };
+    let anonymous = constructor_anonymous_labels(arguments, &identities);
     identities
         .iter()
         .zip(anonymous)
@@ -866,11 +854,7 @@ pub(super) fn resolved_local_variables(
         semantic_types.len(),
         "one semantic type per provider-published parameter identity"
     );
-    let anonymous = if anonymous_context_parameters_are_locals() {
-        resolved_anonymous_context_labels(identities, semantic_types)
-    } else {
-        vec![None; identities.len()]
-    };
+    let anonymous = resolved_anonymous_context_labels(identities, semantic_types);
     identities
         .iter()
         .zip(anonymous)
@@ -1091,11 +1075,7 @@ mod tests {
             declared_function,
             FnParamInfo::identities(vec![IrParameterIdentity::anonymous_context_parameter(0)]),
         );
-        let declared_local = if anonymous_context_parameters_are_locals() {
-            Some("$context-Receiver".to_string())
-        } else {
-            None
-        };
+        let declared_local = Some("$context-Receiver".to_string());
         assert_eq!(
             function_locals(&declared, declared_function, &[receiver]),
             Some(vec![declared_local])
@@ -1314,9 +1294,7 @@ mod tests {
                 &[krusty::types::Ty::String, krusty::types::Ty::String],
             ),
             Some(vec![
-                anonymous_context_parameters_are_locals()
-                    .then(|| Some("$context-Wrapped".to_string()))
-                    .flatten(),
+                Some("$context-Wrapped".to_string()),
                 Some("value".to_string()),
             ])
         );

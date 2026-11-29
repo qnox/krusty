@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use krusty::kotlin_version::{KotlinVersion, KotlincDefects};
+use krusty::kotlin_version::{KotlinVersion, QuirkFixes};
 use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaMode};
@@ -169,24 +169,22 @@ pub(super) fn take_reference_version(arguments: Vec<String>, opts: &mut Options)
     rest
 }
 
-/// `-Xfix-kotlinc-defects` is krusty's own argument, which kotlinc does not have: the compilation
-/// fixes the reference release's defects ([`KotlincDefects::Fix`]) instead of reproducing them.
-pub(super) fn take_defect_fixes(arguments: Vec<String>, opts: &mut Options) -> Vec<String> {
+/// `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior` are krusty's own arguments, which kotlinc
+/// does not have: the compilation fixes those quirks of the reference release
+/// ([`QuirkFixes::from_argument`]) instead of reproducing them.
+pub(super) fn take_quirk_fixes(arguments: Vec<String>, opts: &mut Options) -> Vec<String> {
     let mut rest = Vec::with_capacity(arguments.len());
     let mut sources_only = false;
     for argument in arguments {
         sources_only |= argument == "--";
-        if !sources_only && argument == FIX_KOTLINC_DEFECTS {
-            opts.kotlinc_defects = KotlincDefects::Fix;
-        } else {
-            rest.push(argument);
+        match QuirkFixes::from_argument(&argument).filter(|_| !sources_only) {
+            Some(Ok(fixes)) => opts.quirk_fixes = opts.quirk_fixes.union(fixes),
+            Some(Err(error)) => opts.errors.push(error),
+            None => rest.push(argument),
         }
     }
     rest
 }
-
-/// The spelling of [`take_defect_fixes`]'s argument.
-pub const FIX_KOTLINC_DEFECTS: &str = "-Xfix-kotlinc-defects";
 
 /// The language and API settings read from the command line, applied once every argument is known
 /// so explicit `-XXLanguage` overrides stay ordered independently of where the versions appear.
@@ -246,6 +244,11 @@ pub(super) fn apply(
         parsed.manual_feature_values.extend(list.iter().cloned());
         return;
     }
+    // `-Xmulti-platform` enables a language feature, which is read with the others; separate
+    // compilation also needs to know it was written.
+    if name == "-Xmulti-platform" {
+        parsed.fragments.multi_platform = flag;
+    }
     if spec.changes_language_features() {
         return;
     }
@@ -268,6 +271,15 @@ pub(super) fn apply(
             .fragments
             .fragment_refines
             .extend(list.iter().cloned()),
+        "-Xfragment-dependency" => parsed
+            .fragments
+            .fragment_dependencies
+            .extend(list.iter().cloned()),
+        "-Xfragment-friend-dependency" => parsed
+            .fragments
+            .fragment_friend_dependencies
+            .extend(list.iter().cloned()),
+        "-Xseparate-kmp-compilation" => parsed.fragments.separate_compilation = flag,
         "-language-version" => parsed.language_version = Some(text.to_string()),
         "-api-version" => parsed.api_version = Some(text.to_string()),
         "-progressive" => parsed.progressive = flag,
@@ -300,6 +312,7 @@ pub(super) fn apply(
             }
         }
         "-jdk-home" => opts.jdk_home = Some(PathBuf::from(text)),
+        "-Xjvm-enable-preview" => opts.jvm_enable_preview = flag,
         "-Xno-param-assertions" => opts.no_param_assertions = flag,
         "-Xno-call-assertions" => opts.no_call_assertions = flag,
         "-Xno-receiver-assertions" => opts.no_receiver_assertions = flag,
@@ -313,8 +326,9 @@ pub(super) fn apply(
                 "indy" => LambdaMode::Indy,
                 "class" => LambdaMode::Class,
                 _ => {
+                    // kotlinc's words, including the stray dot that begins its second line.
                     opts.errors.push(format!(
-                        "{name}={text} selects an output shape krusty does not emit"
+                        "unknown `{name}` argument: {text}\n.Supported arguments: class, indy"
                     ));
                     return;
                 }
@@ -352,6 +366,17 @@ pub(super) fn apply(
                 ));
             }
         }
+        // `-XXexplicit-return-types=<mode>` is the return-type half of `-Xexplicit-api`.
+        "-XXexplicit-return-types" => {
+            if matches!(text, "strict" | "warning" | "disable") {
+                opts.explicit_return_types = Some(text.to_string());
+            } else {
+                opts.errors.push(format!(
+                    "unknown value for parameter -XXexplicit-return-types: '{text}'. Value should \
+                     be one of {{disable, strict, warning}}"
+                ));
+            }
+        }
         // `-Xassertions` selects how `assert(...)` is compiled. krusty emits the two unconditional
         // modes and `legacy`, kotlinc's default; `jvm` names a runtime-checked shape it does not
         // reproduce yet.
@@ -376,6 +401,18 @@ pub(super) fn apply(
             )),
             _ => opts.errors.push(format!(
                 "unknown `-Xstring-concat` mode: {text}\nSupported modes: inline, indy-with-constants, indy"
+            )),
+        },
+        // `-Xwhen-expressions` selects how a `when` over types and constants is compiled from JVM 21
+        // on. `inline` (instanceof and comparison chains) is kotlinc's default and krusty's only
+        // shape; `indy` (`invokedynamic` `typeSwitch`) is not modeled yet.
+        "-Xwhen-expressions" => match text {
+            "inline" => {}
+            "indy" => opts.refuse(format!(
+                "{name}={text} selects an output shape krusty does not emit"
+            )),
+            _ => opts.errors.push(format!(
+                "unknown `-Xwhen-expressions` mode: {text}\nSupported modes: inline, indy"
             )),
         },
         "-opt-in" => opts
@@ -444,7 +481,7 @@ pub(super) fn finish_jvm_target(opts: &mut Options, parsed: &ParsedSettings) {
                 }
                 _ => opts
                     .errors
-                    .push(format!("Unknown JDK release version: {release}")),
+                    .push(format!("unknown JDK release version: {release}")),
             }
             match release {
                 "6" | "1.6" | "7" | "1.7" => {
@@ -461,12 +498,11 @@ pub(super) fn finish_jvm_target(opts: &mut Options, parsed: &ParsedSettings) {
             }
         }
     };
-    // Honor the target: it sets the emitted class-file version. An unrecognized value is reported
-    // like any other ignored option rather than silently defaulting.
+    // Honor the target: it sets the emitted class-file version, and a value kotlinc refuses is its error.
     if let Some(target) = target {
         match jvm_target_to_major(target) {
-            Some(major) => opts.jvm_target_major = Some(major),
-            None => opts.ignored.push(format!("-jvm-target {target}")),
+            Ok(major) => opts.jvm_target_major = Some(major),
+            Err(error) => opts.errors.push(error),
         }
     }
 }
@@ -480,6 +516,21 @@ fn jvm_target_matches_release(target: &str, release: &str) -> bool {
     target == release
 }
 
+/// kotlinc's configuration error for `-Xexplicit-api` and `-XXexplicit-return-types` naming two
+/// different enabled modes; `disable` on either side never conflicts.
+fn explicit_mode_conflict(opts: &Options) -> Option<String> {
+    let api = opts.explicit_api.as_deref().unwrap_or("disable");
+    let return_types = opts.explicit_return_types.as_deref().unwrap_or("disable");
+    if api == "disable" || return_types == "disable" || api == return_types {
+        return None;
+    }
+    Some(format!(
+        "'-Xexplicit-api' and '-XXexplicit-return-types' flags cannot have different values at \
+         the same time.\nConsider use only one of those flags\nPassed:\n  '-Xexplicit-api={api}'\n  \
+         '-XXexplicit-return-types={return_types}'"
+    ))
+}
+
 pub(super) fn finish_language_settings(
     opts: &mut Options,
     mut parsed: ParsedSettings,
@@ -487,6 +538,9 @@ pub(super) fn finish_language_settings(
     explicit: &[(&ArgumentSpec, Recorded)],
     lifecycle: Vec<CliWarning>,
 ) {
+    if let Some(conflict) = explicit_mode_conflict(opts) {
+        opts.configuration_errors.push(conflict);
+    }
     let reference_version = catalog.version;
     let table = FeatureTable::for_version(reference_version)
         .expect("every supported reference release has a language feature table");
@@ -501,32 +555,51 @@ pub(super) fn finish_language_settings(
         // kotlinc reports the notice before the problems found while reading the settings.
         opts.language_feature_problems.insert(0, notice);
     }
-    let language_version = match parsed.language_version.take() {
-        Some(text) => match LanguageVersion::parse_supported_for(&text, reference_version) {
-            Some(version) => version,
-            None => {
-                opts.errors.push(format!(
-                    "unknown language version: {text}\nSupported language versions: {}",
-                    LanguageVersion::supported_text_for(reference_version)
-                ));
-                LanguageVersion::default_for(reference_version)
-            }
-        },
-        None => LanguageVersion::default_for(reference_version),
-    };
-    let api_version = match parsed.api_version.take() {
+    // A level kotlinc declares but no longer accepts is a different refusal from one it never
+    // heard of; it is reported only when every given level parses, and the language level first.
+    // An unrelated argument error reported before the levels does not drop the refusal.
+    let errors_before_levels = opts.errors.len();
+    let mut retired = None;
+    let mut level = |text: Option<String>, what: &str, language: bool| match text {
         Some(text) => match LanguageVersion::parse_supported_for(&text, reference_version) {
             Some(version) => Some(version),
             None => {
-                opts.errors.push(format!(
-                    "unknown API version: {text}\nSupported API versions: {}",
-                    LanguageVersion::supported_text_for(reference_version)
-                ));
+                let declared = LanguageVersion::from_major_minor_text(&text)
+                    .and_then(|version| {
+                        let status = if language {
+                            versions.language(version)
+                        } else {
+                            versions.api(version)
+                        };
+                        status.filter(|status| status.unsupported)
+                    })
+                    .is_some();
+                match versions.supported().first() {
+                    Some(first) if declared => {
+                        retired.get_or_insert_with(|| {
+                            format!(
+                                "{} version {text} is no longer supported; use version {first} or greater instead.",
+                                if language { "language" } else { "API" }
+                            )
+                        });
+                    }
+                    _ => opts.errors.push(format!(
+                        "unknown {what} version: {text}\nSupported {what} versions: {}",
+                        LanguageVersion::supported_text_for(reference_version)
+                    )),
+                }
                 None
             }
         },
         None => None,
     };
+    let language_level = level(parsed.language_version.take(), "language", true);
+    let api_version = level(parsed.api_version.take(), "API", false);
+    if let Some(retired) = retired.filter(|_| opts.errors.len() == errors_before_levels) {
+        opts.errors.push(retired);
+    }
+    let language_version =
+        language_level.unwrap_or_else(|| LanguageVersion::default_for(reference_version));
     let feature_arguments = language_features::feature_arguments(explicit);
     let common = language_features::common_settings(&feature_arguments);
     let progressive = if parsed.progressive {

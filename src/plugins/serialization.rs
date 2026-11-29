@@ -57,7 +57,6 @@ use crate::plugins::{
 };
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
-pub use super::PluginRelease;
 use crate::fx_hash::HashMap;
 use constructed_standard_serializers::constructed_standard_serializer;
 use declared_serializer::build_field_serializer_instance;
@@ -166,9 +165,6 @@ const DECODE_FROM_STRING_DESC: &str =
 pub struct SerializationPlugin {
     pub abi: SerializationAbi,
     pub module: String,
-    /// The compiler plugin jar's release, or `None` when no jar named one (an editor enabling every
-    /// native extension, `-P` without `-Xplugin`): the checkers then use the newest wording.
-    compiler_plugin: Option<PluginRelease>,
     /// What each serialized class's `$childSerializers` cache is, published by the pass that builds
     /// it and consumed by every reader. Keyed by the SERIALIZED class, not the `$serializer`.
     child_serializer_caches: Mutex<HashMap<TypeName, ChildSerializerCachePlan>>,
@@ -179,23 +175,8 @@ impl SerializationPlugin {
         Self {
             abi,
             module: module.into(),
-            compiler_plugin: None,
             child_serializer_caches: Mutex::new(HashMap::default()),
         }
-    }
-
-    /// Reproduce the compiler plugin of `release` (see [`PluginRelease`]).
-    pub fn with_compiler_plugin_release(mut self, release: Option<PluginRelease>) -> Self {
-        self.compiler_plugin = release;
-        self
-    }
-
-    /// Whether a generated `$serializer`'s type parameters carry the serialized class's bounds in
-    /// the backend, as the plugin of 2.4.21 and later copies them in IR. The frontend declaration,
-    /// and so the metadata, keeps them unbounded on every release.
-    fn serializer_type_parameters_are_bounded(&self) -> bool {
-        self.compiler_plugin
-            .is_none_or(|release| release >= PluginRelease::V2_4_21)
     }
 
     /// Fill `class_id`'s `write$Self`, and `serialize`, its `$serializer`'s delegation to it, when
@@ -466,7 +447,8 @@ fn call_generated_serializer(
     // The declaration owns dispatch identity. A generic use owns its already-solved parameter and
     // result types; substituting those is not another overload/owner selection.
     let (params, ret) = instantiated_signature.unwrap_or((declared_params, declared_ret));
-    match receiver {
+    let declared = params.clone();
+    let call = match receiver {
         GeneratedSerializerReceiver::Static => ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::CrossFile {
                 facade: classifier,
@@ -515,7 +497,9 @@ fn call_generated_serializer(
                 args,
             })
         }
-    }
+    };
+    declare_runtime_call(ir, call, &declared);
+    call
 }
 
 /// Emit the accessor the plugin actually generated. A referenced classifier that has not been
@@ -572,7 +556,8 @@ fn call_external_companion_serializer(
     });
     let params = vec![kserializer_of(class_ty("kotlin/Any")); args.len()];
     let ret = kserializer_of(Ty::obj_name(classifier));
-    Some(ir.add_expr(IrExpr::Call {
+    let declared = params.clone();
+    let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::realized_virtual(
             owner,
             "serializer".to_string(),
@@ -582,7 +567,9 @@ fn call_external_companion_serializer(
         )),
         dispatch_receiver: Some(receiver),
         args,
-    }))
+    });
+    declare_runtime_call(ir, call, &declared);
+    Some(call)
 }
 
 /// The serialized type a reified round-trip call names, flattened into the placeholder's name
@@ -719,6 +706,9 @@ fn specialize_expression_placeholders(ir: &mut IrFile, ctx: &PluginContext) {
             let position = ir.position(mid as ExprId);
             ir.settle_positions(first_built..ir.exprs.len(), position);
             ir.exprs[mid] = ir.exprs[realized as usize].clone();
+            if let Some(declared) = ir.call_declared_params.get(&realized).cloned() {
+                ir.call_declared_params.insert(mid as u32, declared);
+            }
             continue;
         }
         // Operand/name layout is fixed by the plugin planner; a malformed node is left untouched
@@ -752,14 +742,28 @@ fn specialize_expression_placeholders(ir: &mut IrFile, ctx: &PluginContext) {
             args: vec![ser, arg],
         };
         match kind {
-            "encodeToString" => ir.exprs[mid] = call(ENCODE_TO_STRING_DESC),
+            "encodeToString" => {
+                ir.exprs[mid] = call(ENCODE_TO_STRING_DESC);
+                declare_runtime_call(
+                    ir,
+                    mid as ExprId,
+                    &[
+                        class_ty("kotlinx/serialization/SerializationStrategy"),
+                        Ty::nullable(class_ty("kotlin/Any")),
+                    ],
+                );
+            }
             "decodeFromString" => {
                 let decoded = ir.add_expr(call(DECODE_FROM_STRING_DESC));
-                ir.exprs[mid] = IrExpr::TypeOp {
-                    op: IrTypeOp::Cast,
-                    arg: decoded,
-                    type_operand: serialized,
-                };
+                declare_runtime_call(
+                    ir,
+                    decoded,
+                    &[
+                        class_ty("kotlinx/serialization/DeserializationStrategy"),
+                        Ty::String,
+                    ],
+                );
+                ir.exprs[mid] = IrExpr::type_op(IrTypeOp::Cast, decoded, serialized);
             }
             _ => {}
         }
@@ -812,6 +816,13 @@ fn decode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
     } else {
         return None; // reference/richer types: decodeSerializableElement (future work)
     })
+}
+
+/// Publish the runtime declaration's parameters on a call the plugin generates. The serialization
+/// runtime and the JVM runtime support it targets declare no value-class parameter, so each is the
+/// parameter's own type.
+fn declare_runtime_call(ir: &mut IrFile, call: ExprId, parameters: &[Ty]) {
+    ir.call_declared_params.insert(call, parameters.into());
 }
 
 /// An `invokeinterface` callee on a runtime interface (`Encoder`/`CompositeEncoder`/…).
@@ -881,7 +892,7 @@ fn is_nullable(ty: &Ty) -> bool {
 /// builds the element serializer for a NULLABLE property carrying an explicit serializer — the nullable
 /// descriptor's `serialName` gains the trailing `?`.
 fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId) -> ExprId {
-    ir.add_expr(IrExpr::Call {
+    let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Static {
             owner: type_name("kotlinx/serialization/builtins/BuiltinSerializersKt"),
             name: "getNullable".to_string(),
@@ -891,7 +902,9 @@ fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId) -> ExprId {
         }),
         dispatch_receiver: None,
         args: vec![base],
-    })
+    });
+    declare_runtime_call(ir, call, &[class_ty(KSERIALIZER_FQ)]);
+    call
 }
 
 /// The element serializer for property `name` of type `ty` IF it is contextual (`name` ∈ `contextual`):
@@ -942,26 +955,7 @@ fn contextual_kclass(ir: &mut IrFile, classifier: TypeName) -> ExprId {
     let classlit = ir.add_expr(IrExpr::ClassConst {
         internal: Some(classifier),
     });
-    ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlin/jvm/internal/Reflection"),
-            name: "getOrCreateKotlinClass".to_string(),
-            descriptor: "(Ljava/lang/Class;)Lkotlin/reflect/KClass;".to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![classlit],
-    })
-}
-
-/// `new PolymorphicSerializer(<base>::class)` — the element serializer for a star-projection / erased
-/// `Any` type argument (`Box<*>` with `Box<T : E>` → `PolymorphicSerializer(E::class)`); its descriptor
-/// `serialName` is `kotlinx.serialization.Polymorphic<E>`.
-fn build_polymorphic_serializer(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let classlit = ir.add_expr(IrExpr::ClassConst {
-        internal: Some(classifier),
-    });
-    let kclass = ir.add_expr(IrExpr::Call {
+    let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Static {
             owner: type_name("kotlin/jvm/internal/Reflection"),
             name: "getOrCreateKotlinClass".to_string(),
@@ -971,11 +965,8 @@ fn build_polymorphic_serializer(ir: &mut IrFile, classifier: TypeName) -> ExprId
         dispatch_receiver: None,
         args: vec![classlit],
     });
-    ir.new_external(
-        "kotlinx/serialization/PolymorphicSerializer",
-        "(Lkotlin/reflect/KClass;)V",
-        vec![kclass],
-    )
+    declare_runtime_call(ir, call, &[class_ty("java/lang/Class")]);
+    call
 }
 
 /// The frontend-selected construction of `class_fq`'s `@Serializable(with = custom)` serializer
@@ -1062,11 +1053,11 @@ impl SerializationPlugin {
             if let Some(target) = target {
                 ir.construction_targets.insert(new, target);
             }
-            ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::Cast,
-                arg: new,
-                type_operand: kserializer_of(Ty::obj_name(class_name)),
-            })
+            ir.add_expr(IrExpr::type_op(
+                IrTypeOp::Cast,
+                new,
+                kserializer_of(Ty::obj_name(class_name)),
+            ))
         } else if let Some(oid) = ir
             .classes
             .iter()
@@ -1095,6 +1086,7 @@ impl SerializationPlugin {
                 dispatch_receiver: None,
                 args: vec![classlit],
             });
+            declare_runtime_call(ir, kclass, &[class_ty("java/lang/Class")]);
             ir.new_external_name(custom, "(Lkotlin/reflect/KClass;)V", vec![kclass])
         };
         let ret = ir.add_expr(IrExpr::Return(Some(inst)));
@@ -1161,10 +1153,7 @@ impl IrPlugin for SerializationPlugin {
         ctx: &crate::plugins::FrontendClassCheckContext<'_>,
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) {
-        diagnostics.extend(transient_initializer::missing_initializers(
-            ctx,
-            self.compiler_plugin,
-        ));
+        diagnostics.extend(transient_initializer::missing_initializers(ctx));
     }
 
     fn declared_serializable_elements(
@@ -1179,7 +1168,7 @@ impl IrPlugin for SerializationPlugin {
         ctx: &crate::plugins::FrontendNamedClassContext<'_>,
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) -> Option<crate::plugins::FrontendNamedClassConstruction> {
-        custom_serializer_class::select_constructor(ctx, self.compiler_plugin, diagnostics)
+        custom_serializer_class::select_constructor(ctx, diagnostics)
     }
 
     fn plan_frontend_expressions(
@@ -1564,7 +1553,6 @@ impl IrPlugin for SerializationPlugin {
                             serialized_class: foo_id,
                             fields: &wire,
                             type_parameter_serializers,
-                            bounded_type_parameters: self.serializer_type_parameters_are_bounded(),
                             cache: self
                                 .child_serializer_cache(ir.classes[foo_id as usize].fq_name_id()),
                         }
@@ -2289,6 +2277,7 @@ mod tests {
             op,
             arg,
             type_operand,
+            ..
         } = ir.expr(v).clone()
         else {
             panic!("expected a narrowing cast, got {:?}", ir.expr(v));
@@ -2325,6 +2314,7 @@ mod tests {
                 type_params: vec![crate::ir::IrTypeParameter {
                     name: "T".to_string(),
                     semantic_name: "T".to_string(),
+                    erased_upper_bound: crate::ir::erased_upper_bound(&[]),
                     bounds: Vec::new(),
                     variance: crate::types::TypeVariance::Invariant,
                     reified: false,
@@ -2603,6 +2593,7 @@ mod tests {
                 op: IrTypeOp::Cast,
                 arg: inner,
                 type_operand,
+                ..
             } => {
                 assert_eq!(*type_operand, Ty::obj("demo/Foo"));
                 *inner

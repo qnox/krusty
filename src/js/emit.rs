@@ -437,6 +437,7 @@ fn emit_return(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) 
             op,
             arg,
             type_operand,
+            ..
         } if !matches!(op, IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf)
             && !(*op == IrTypeOp::ImplicitCoercion
                 && (js_uses_ulong_carrier(type_operand)
@@ -655,7 +656,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                 a.join(", ")
             )
         }
-        IrExpr::PrimitiveBinOp { op, lhs, rhs } => {
+        IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => {
             let left = emit_expr(ir, *lhs, inst);
             let right = emit_expr(ir, *rhs, inst);
             let left_ty = ir.checked_type(*lhs);
@@ -988,6 +989,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
             op,
             arg,
             type_operand,
+            ..
         } => {
             let a = emit_expr(ir, *arg, inst);
             let source_type = ir.checked_type(*arg);
@@ -1375,6 +1377,7 @@ mod tests {
             is_object: false,
             is_companion: false,
             companion_class: None,
+            activation: Default::default(),
             published_nested_classifiers: Vec::new(),
             secondary_ctors: Vec::new(),
             has_primary_ctor: true,

@@ -7,7 +7,7 @@ use krusty::ir::{
 use krusty::jvm::inline::PropertyAccess;
 use krusty::types::TypeName;
 
-use super::file_facades::FileClasses;
+use super::file_facades::{FacadeClass, FileClasses};
 
 use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands};
 
@@ -27,7 +27,10 @@ pub(super) enum ModuleRealizationTarget {
     Static(u32),
 }
 
-fn jvm_field_access(property: &IrModuleProperty, facades: &[String]) -> Option<PropertyAccess> {
+fn jvm_field_access(
+    property: &IrModuleProperty,
+    facades: &[FacadeClass],
+) -> Option<PropertyAccess> {
     let (owner, is_static) = jvm_field_storage(property, facades)?;
     Some(PropertyAccess::Field {
         owner,
@@ -43,18 +46,28 @@ fn jvm_field_access(property: &IrModuleProperty, facades: &[String]) -> Option<P
 /// makes its storage the declaration's JVM surface.
 pub(super) fn jvm_field_storage(
     property: &IrModuleProperty,
-    facades: &[String],
+    facades: &[FacadeClass],
 ) -> Option<(TypeName, bool)> {
+    // A `companion { … }` block member is a static of the classifier that declared the block,
+    // whatever kind of classifier encloses it: an interface's block field is a public static
+    // field of the interface. Its checked receiver is that declaring class, not an extension
+    // receiver.
+    let block_class = match property.placement {
+        IrStaticPlacement::CompanionBlock { declaring_class } => Some(declaring_class),
+        IrStaticPlacement::Package => None,
+    };
     if !crate::property_realizations::jvm_field_eligible(
         &property.annotations,
         property.visibility,
         property.flags,
-        property.extension_receiver.is_some(),
+        block_class.is_none() && property.extension_receiver.is_some(),
         !property.context_parameters.is_empty(),
     ) {
         return None;
     }
-    let (owner, is_static) = if let Some(outer) = property.companion_owner {
+    let (owner, is_static) = if let Some(declaring_class) = block_class {
+        (declaring_class, true)
+    } else if let Some(outer) = property.companion_owner {
         (outer, true)
     } else if let Some(owner) = property.owner {
         if owner_is_jvm_interface(property) && !owner_is_singleton(property) {
@@ -622,6 +635,11 @@ pub(super) fn realize_super_calls(
         else {
             continue;
         };
+        // The selected declaration's checked parameters are the call's declared vector unless
+        // lowering already published one for it.
+        ir.call_declared_params
+            .entry(raw as ExprId)
+            .or_insert_with(|| params.clone().into_boxed_slice());
         // The current-module declaration a realized call keeps as its source. A dependency
         // declaration whose ordinary descriptor is not a legal nonvirtual entry (a legacy
         // interface body) names its holder: realize the selected declaration there, as a
@@ -780,6 +798,9 @@ pub(super) fn realize_super_calls(
                         ));
                     }
                 };
+                // The bridge forwards its own parameters, which are the declaration's.
+                ir.call_declared_params
+                    .insert(invocation, params.clone().into_boxed_slice());
                 let body = if ret == krusty::types::Ty::Unit {
                     let returned = ir.add_expr(IrExpr::Return(None));
                     ir.add_expr(IrExpr::Block {
@@ -1461,7 +1482,7 @@ fn private_accessor_call(
 }
 
 /// Resolve each foreign inline template's declaring source unit to its JVM file facade.
-pub(super) fn resolve_foreign_template_facades(ir: &mut IrFile, facades: &[String]) {
+pub(super) fn resolve_foreign_template_facades(ir: &mut IrFile, facades: &[FacadeClass]) {
     let templates = ir
         .foreign_template_sources()
         .filter_map(|(function, source)| Some((function, facade_for(source, facades)?)))
@@ -1474,7 +1495,7 @@ pub(super) fn resolve_foreign_template_facades(ir: &mut IrFile, facades: &[Strin
 pub(super) fn static_owner(
     placement: IrStaticPlacement,
     source: IrModuleSource,
-    facades: &[String],
+    facades: &[FacadeClass],
 ) -> Option<krusty::types::TypeName> {
     match placement {
         IrStaticPlacement::Package => facade_for(source, facades),
@@ -1489,24 +1510,21 @@ pub(super) fn call_owner(
     source: IrModuleSource,
     file_classes: &FileClasses,
 ) -> Option<krusty::types::TypeName> {
-    match (
-        placement,
-        file_classes
-            .multifile_facades
-            .get(source.source.raw() as usize)?,
-    ) {
-        (IrStaticPlacement::Package, Some(facade)) => {
-            Some(krusty::types::type_name_child(source.package, facade))
-        }
+    let class = file_classes.containers.get(source.source.raw() as usize)?;
+    match (placement, class.multifile_type_name(source.package)) {
+        (IrStaticPlacement::Package, Some(facade)) => Some(facade),
         _ => static_owner(placement, source, &file_classes.containers),
     }
 }
 
-/// The facade class of `source`, from each source's facade class simple name.
+/// The facade class of `source`, from each source's facade class.
 pub(super) fn facade_for(
     source: IrModuleSource,
-    facades: &[String],
+    facades: &[FacadeClass],
 ) -> Option<krusty::types::TypeName> {
-    let segment = facades.get(source.source.raw() as usize)?;
-    Some(krusty::types::type_name_child(source.package, segment))
+    Some(
+        facades
+            .get(source.source.raw() as usize)?
+            .type_name(source.package),
+    )
 }

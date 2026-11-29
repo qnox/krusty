@@ -28,22 +28,24 @@ use crate::plugins::runtime_declarations::PluginRuntime;
 use crate::plugins::{IrPlugin, PluginContext, PluginRejection, PluginSourceView};
 
 pub struct AtomicfuPlugin {
-    release: Option<crate::plugins::PluginRelease>,
     target: Option<CompilationTarget>,
 }
 
 impl AtomicfuPlugin {
-    pub fn new(
-        release: Option<crate::plugins::PluginRelease>,
-        target: Option<CompilationTarget>,
-    ) -> Self {
-        Self { release, target }
+    pub fn new(target: Option<CompilationTarget>) -> Self {
+        Self { target }
     }
 }
 
 impl IrPlugin for AtomicfuPlugin {
     fn name(&self) -> &str {
         "atomicfu"
+    }
+
+    fn runtime_requirements(
+        &self,
+    ) -> Vec<crate::plugins::runtime_declarations::RuntimeRequirement> {
+        source_facts::requirements()
     }
 
     fn record_source_facts(
@@ -53,7 +55,7 @@ impl IrPlugin for AtomicfuPlugin {
         runtime: &mut dyn PluginRuntime,
         rejections: &mut Vec<PluginRejection>,
     ) {
-        source_facts::record(ir, source, runtime, rejections, self.release, self.target);
+        source_facts::record(ir, source, runtime, rejections, self.target);
     }
 
     fn transform_bodies(&self, ir: &mut IrFile, _ctx: &PluginContext) {

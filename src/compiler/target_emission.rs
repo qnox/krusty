@@ -126,6 +126,16 @@ pub(super) fn emit_program<B: Backend>(
             checked.push((retained.raw_source, state, file));
         }
     }
+    if backend
+        .common_ir_preparation()
+        .is_some_and(|preparation| preparation.enums.builds_entries_by_factory())
+    {
+        let mut programs = checked
+            .iter_mut()
+            .map(|(_, _, file)| (&mut file.ir, &mut file.dependency_exports))
+            .collect::<Vec<_>>();
+        crate::backend::enums::withdraw_unread_entries(&mut programs);
+    }
     let uses = checked
         .iter()
         .map(|(_, state, file)| dependency_body_emission::DependencyUse {
@@ -156,7 +166,7 @@ pub(super) fn emit_program<B: Backend>(
                 return;
             }
         };
-        let outputs = backend.lower_ir_file(file, target.state, diags);
+        let outputs = lower_checked_file(backend, file, target.state, diags);
         if !diags.has_errors() {
             for declaration in &initializer_requests {
                 if backend.emitted_constructor_initializer(target.state, declaration) {
@@ -179,9 +189,36 @@ pub(super) fn emit_file<B: Backend>(
     artifacts: &mut dyn FnMut(ArtifactOrigin, Artifact),
 ) {
     debug_assert!(!target.backend.emits_dependency_support());
-    target
-        .backend
-        .lower_ir_file(file, target.state, diags)
+    lower_checked_file(target.backend, file, target.state, diags)
         .into_iter()
         .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
+}
+
+/// Fix the source-level divisor exception message for this compilation at the checked-file
+/// handoff, after shared transformations have finished cloning its operations and call facts.
+pub(super) fn lower_checked_file<B: Backend>(
+    backend: &B,
+    mut file: CheckedIrFile<'_>,
+    state: &mut B::State,
+    diags: &mut DiagSink,
+) -> Vec<Artifact> {
+    use crate::compilation_target::CompilationTarget;
+    let target = backend.compilation_target();
+    if matches!(
+        target,
+        CompilationTarget::Native | CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+    ) {
+        let message = crate::ir::ZeroDivisorCheck::message_for(target, file.ir.reference);
+        for expression in &mut file.ir.exprs {
+            if let crate::ir::IrExpr::PrimitiveBinOp {
+                zero_divisor: Some(check),
+                ..
+            } = expression
+            {
+                *check = check.with_message(message);
+            }
+        }
+        file.callables.apply_zero_divisor_message(message);
+    }
+    backend.lower_ir_file(file, state, diags)
 }

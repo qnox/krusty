@@ -4,9 +4,23 @@ use crate::fir::{FirBinaryOperation, FirIntrinsic};
 use crate::libraries::CompilerIntrinsic;
 use crate::types::{AssertionCompilation, Ty};
 
+pub(super) fn primitive_arithmetic(
+    operation: FirBinaryOperation,
+) -> Option<crate::libraries::PrimitiveBinaryIntrinsic> {
+    use crate::libraries::PrimitiveBinaryIntrinsic::*;
+    Some(match operation {
+        FirBinaryOperation::Add => Add,
+        FirBinaryOperation::Subtract => Subtract,
+        FirBinaryOperation::Multiply => Multiply,
+        FirBinaryOperation::Divide => Divide,
+        FirBinaryOperation::Remainder => Remainder,
+        _ => return None,
+    })
+}
+
 pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinaryOperation> {
     Some(match intrinsic {
-        CompilerIntrinsic::PrimitiveBinary(operation) => match operation {
+        CompilerIntrinsic::PrimitiveBinary(operation, _) => match operation {
             crate::libraries::PrimitiveBinaryIntrinsic::Add => FirBinaryOperation::Add,
             crate::libraries::PrimitiveBinaryIntrinsic::Subtract => FirBinaryOperation::Subtract,
             crate::libraries::PrimitiveBinaryIntrinsic::Multiply => FirBinaryOperation::Multiply,
@@ -25,10 +39,15 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::ThrowableMessage
         | CompilerIntrinsic::ThrowableCause
         | CompilerIntrinsic::ClassName(_)
+        | CompilerIntrinsic::ClassIsInstance
         | CompilerIntrinsic::ReinterpretBits
         | CompilerIntrinsic::ScalarInstruction(_)
+        | CompilerIntrinsic::LinearMemory(_)
         | CompilerIntrinsic::FloatingIsNaN { .. }
         | CompilerIntrinsic::FloatingIsInfinite { .. }
+        | CompilerIntrinsic::FloatingAdjacent { .. }
+        | CompilerIntrinsic::CountLeadingZeroBits { .. }
+        | CompilerIntrinsic::CharIsSurrogate(_)
         | CompilerIntrinsic::RadixToString { .. }
         | CompilerIntrinsic::StringRangeEquals
         | CompilerIntrinsic::StringIndexOf { .. }
@@ -42,6 +61,8 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::StringGet
         | CompilerIntrinsic::StringPlus
         | CompilerIntrinsic::StringCompare
+        | CompilerIntrinsic::StringSubSequence
+        | CompilerIntrinsic::CharArrayToString(_)
         | CompilerIntrinsic::NullableAnyToString
         | CompilerIntrinsic::NumericConversion
         | CompilerIntrinsic::PrimitiveUnary(_)
@@ -52,6 +73,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::PrimitiveBitNot
         | CompilerIntrinsic::Assert { .. }
         | CompilerIntrinsic::AssertFailsWith
+        | CompilerIntrinsic::AssertionSwitch
         | CompilerIntrinsic::Print
         | CompilerIntrinsic::Println
         | CompilerIntrinsic::StartCoroutine
@@ -88,7 +110,8 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::PrimitiveIteratorNext
         | CompilerIntrinsic::CurrentContinuation
         | CompilerIntrinsic::ReturnIfSuspended
-        | CompilerIntrinsic::InterceptedContinuation => return None,
+        | CompilerIntrinsic::InterceptedContinuation
+        | CompilerIntrinsic::JsCode => return None,
     })
 }
 

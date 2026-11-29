@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use krusty::jvm::classpath::Classpath;
-use krusty::jvm::compilation_inputs::{JdkApi, JvmCompilationInputInventory};
+use krusty::jvm::compilation_inputs::{JdkApi, JdkReleaseError, JvmCompilationInputInventory};
 use krusty::kotlin_version::KotlinVersion;
 use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
@@ -20,16 +20,18 @@ use krusty_jvm::JvmBackend;
 use crate::kotlinc_arguments::{self, Catalog, Disposition, Lifecycle, Origin, ValueKind};
 
 mod arguments;
+mod fragment_libraries;
 mod fragments;
 mod language_features;
 mod source_roots;
 mod warning_policy;
 
+pub use arguments::CLASSPATH_SEPARATOR;
 use arguments::{
-    apply, finish_jvm_target, finish_language_settings, finish_warning_policy, take_defect_fixes,
+    apply, finish_jvm_target, finish_language_settings, finish_warning_policy, take_quirk_fixes,
     take_reference_version, unsupported, ParsedSettings,
 };
-pub use arguments::{CLASSPATH_SEPARATOR, FIX_KOTLINC_DEFECTS};
+pub use source_roots::diagnostic_path;
 use source_roots::{duplicate_source_root, SourceRoots};
 pub use warning_policy::{WarningDisposition, WarningLevel, WarningPolicy};
 
@@ -113,6 +115,9 @@ pub struct Options {
     /// kotlinc's configuration errors (a feature that cannot be disabled), in its words. They are
     /// reported before the configuration warnings and fail the invocation.
     pub configuration_errors: Vec<String>,
+    /// kotlinc's `info:` lines about the libraries a common fragment is compiled against, in its
+    /// words.
+    pub fragment_library_notes: Vec<String>,
     /// Named CLI warnings and their configured severity. These are evaluated before compilation;
     /// an `error` level fails the invocation and `disabled` removes the diagnostic entirely.
     pub warning_policy: WarningPolicy,
@@ -159,6 +164,10 @@ pub struct Options {
     /// `-jvm-target <v>`: the emitted class-file major version (kotlinc maps `1.8`→52, `9`→53, …,
     /// `25`→69). `None` keeps krusty's default (Java 8 / major 52), which runs on the test JDK.
     pub jvm_target_major: Option<u16>,
+    /// `-Xjvm-enable-preview`: every class file is marked as compiled with preview features (minor
+    /// version 65535), which no release JVM loads, and from JVM target 28 carries the identity flag
+    /// on its non-interface `InnerClasses` entries.
+    pub jvm_enable_preview: bool,
     /// `-Xjdk-release=<v>`: the JDK release whose API the sources compile against. kotlinc also
     /// derives the JVM target from it. A release other than the selected JDK's own is read from
     /// that release's signatures in the JDK's `lib/ct.sym` (see [`Options::compilation_inputs`]).
@@ -170,9 +179,8 @@ pub struct Options {
     /// (diagnostic wording, class-file details) this compilation reproduces. `None` leaves the
     /// choice to `KRUSTY_LANGUAGE_VERSION`, then the newest supported release.
     pub kotlin_reference_version: Option<KotlinVersion>,
-    /// `-Xfix-kotlinc-defects`: fix the reference release's defects instead of reproducing them,
-    /// so the compilation no longer matches kotlinc where one applies.
-    pub kotlinc_defects: krusty::kotlin_version::KotlincDefects,
+    /// Quirks selected by `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior`.
+    pub quirk_fixes: krusty::kotlin_version::QuirkFixes,
     /// `-Xmetadata-version <major.minor>`: the artifact stamp written as every `@kotlin.Metadata`
     /// `mv` and as the `.kotlin_module` header version (`[X, Y, 0]`). This does not select language
     /// semantics. `None` keeps the default stamp, the implemented language version.
@@ -180,6 +188,9 @@ pub struct Options {
     /// `-Xexplicit-api=strict|warning|disable`: kotlinc's explicit API mode, applied to the
     /// language settings once they are built.
     pub explicit_api: Option<String>,
+    /// `-XXexplicit-return-types=strict|warning|disable`: only the return-type checks of explicit
+    /// API mode.
+    pub explicit_return_types: Option<String>,
     /// `-Xassertions=always-enable|always-disable|legacy`: the `assert(...)` mode, applied to the
     /// language settings once they are built.
     pub assertions: Option<String>,
@@ -213,8 +224,7 @@ impl Default for Options {
             common_sources: Vec::new(),
             source_fragments: std::collections::HashMap::new(),
             module_name: "main".to_string(),
-            // Parsing replaces this once it knows the selected release. Building it must not fix the
-            // process-wide reference version, which `-Xkotlin-reference-version` may still choose.
+            // Parsing replaces this once it knows the selected release.
             language_settings: LanguageSettings::for_release(
                 KotlinVersion::newest(),
                 krusty::language_version::LanguageVersion::default(),
@@ -228,6 +238,7 @@ impl Default for Options {
             unknown_extra_flags: Vec::new(),
             language_feature_problems: Vec::new(),
             configuration_errors: Vec::new(),
+            fragment_library_notes: Vec::new(),
             warning_policy: WarningPolicy::default(),
             diagnostic_names: krusty::diag::DiagnosticNames::Hidden,
             warnings: Vec::new(),
@@ -240,9 +251,10 @@ impl Default for Options {
             no_reflect: false,
             no_jdk: false,
             jvm_target_major: None,
+            jvm_enable_preview: false,
             jdk_release: None,
             kotlin_reference_version: None,
-            kotlinc_defects: krusty::kotlin_version::KotlincDefects::Reproduce,
+            quirk_fixes: krusty::kotlin_version::QuirkFixes::NONE,
             metadata_version: None,
             jvm_default: JvmDefaultMode::default(),
             java_parameters: false,
@@ -252,6 +264,7 @@ impl Default for Options {
             no_receiver_assertions: false,
             plugins: PluginConfig::default(),
             explicit_api: None,
+            explicit_return_types: None,
             assertions: None,
             inline_string_concat: false,
             inline_scopes_numbers: false,
@@ -263,18 +276,31 @@ impl Default for Options {
     }
 }
 
-/// Map a kotlinc `-jvm-target` value to the class-file major version it produces. `1.6`/`1.8` are the
-/// legacy dotted spellings; `9`+ are bare. Unknown values yield `None` (krusty keeps its default).
-pub fn jvm_target_to_major(v: &str) -> Option<u16> {
+/// The newest `-jvm-target` kotlinc accepts; every release this build supports agrees on it.
+const NEWEST_JVM_TARGET: u16 = 26;
+
+/// Map a kotlinc `-jvm-target` value to the class-file major version it produces, or to kotlinc's
+/// own error for a value it refuses: `1.6` is named as no longer supported, and anything else
+/// outside `1.8` and `9..=26` (including the bare `6`, `7` and `8`) is an unknown target.
+pub fn jvm_target_to_major(v: &str) -> Result<u16, String> {
     match v {
-        "1.6" | "6" => Some(50),
-        "1.7" | "7" => Some(51),
-        "1.8" | "8" => Some(52),
+        "1.8" => Ok(52),
+        "1.6" => Err(
+            "JVM target 1.6 is no longer supported. Please migrate to JVM target 1.8 or above"
+                .to_string(),
+        ),
         _ => v
             .parse::<u16>()
             .ok()
-            .filter(|&n| (9..=99).contains(&n))
-            .map(|n| n + 44),
+            .filter(|&n| (9..=NEWEST_JVM_TARGET).contains(&n) && n.to_string() == v)
+            .map(|n| n + 44)
+            .ok_or_else(|| {
+                let supported = (9..=NEWEST_JVM_TARGET)
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("unknown JVM target version: {v}\nSupported versions: 1.8, {supported}")
+            }),
     }
 }
 
@@ -322,16 +348,22 @@ pub enum LanguageArgument {
     WithValue,
 }
 
+/// The reference release a krusty command reproduces when its arguments name none: the one
+/// [`krusty::kotlin_version::REFERENCE_VERSION_VARIABLE`] selects, or the newest supported one. Every
+/// command-line driver (the compiler, `kotlinc-native`, `cinterop`, the language server) chooses
+/// its release through this once, and an invalid environment is an error, never another release.
+pub fn configured_reference() -> Result<KotlinVersion, String> {
+    krusty::kotlin_version::configured_target()
+}
+
 /// Whether `argument` selects language settings in the reference release's argument table: the
 /// language or API version, `-progressive`, `-XXLanguage`, or an `@Enables`/`@Disables`
 /// argument. A caller that mixes its own options with kotlinc's uses this to hand exactly these to
 /// [`language_settings`].
-pub fn language_argument(argument: &str) -> Option<LanguageArgument> {
+pub fn language_argument(reference: KotlinVersion, argument: &str) -> Option<LanguageArgument> {
     if argument.starts_with("-XXLanguage:") {
         return Some(LanguageArgument::Alone);
     }
-    let reference =
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest());
     let catalog = Catalog::for_version(reference)
         .expect("every supported reference release has an argument table");
     let key = argument.split_once('=').map_or(argument, |(key, _)| key);
@@ -349,9 +381,7 @@ pub fn language_argument(argument: &str) -> Option<LanguageArgument> {
 /// How `argument`, any argument of the reference release's table, occupies a command line: as
 /// kotlinc's tokenizer reads it, an argument with a value that is not joined by `=` takes the
 /// next one, and a boolean stands alone. `None` for an argument the table does not list.
-pub fn argument_occupancy(argument: &str) -> Option<LanguageArgument> {
-    let reference =
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest());
+pub fn argument_occupancy(reference: KotlinVersion, argument: &str) -> Option<LanguageArgument> {
     let catalog = Catalog::for_version(reference)
         .expect("every supported reference release has an argument table");
     let key = argument.split_once('=').map_or(argument, |(key, _)| key);
@@ -378,10 +408,12 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     let mut argfile_problems = Vec::new();
     let expanded = kotlinc_arguments::argfile::expand(argv, &mut argfile_problems);
     let arguments = take_reference_version(expanded, &mut opts);
-    let arguments = take_defect_fixes(arguments, &mut opts);
-    let reference_version = opts.kotlin_reference_version.unwrap_or_else(|| {
-        krusty::kotlin_version::configured_target().unwrap_or_else(|_| KotlinVersion::newest())
-    });
+    let arguments = take_quirk_fixes(arguments, &mut opts);
+    // An invalid environment is reported once, as a configuration error, by the driver that
+    // chooses the compilation's release (`main`); the arguments are still read in a release's table.
+    let reference_version = opts
+        .kotlin_reference_version
+        .unwrap_or_else(|| configured_reference().unwrap_or_else(|_| KotlinVersion::newest()));
     let catalog = Catalog::for_version(reference_version)
         .expect("every supported reference release has an argument table");
     let tokenized = kotlinc_arguments::tokenize(catalog, arguments, argfile_problems);
@@ -445,6 +477,23 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     }
     opts.configuration_errors
         .extend(fragments.configuration_errors);
+    let libraries = fragment_libraries::load(
+        &fragments.libraries,
+        &fragments.common_sessions,
+        reference_version,
+    );
+    for library in libraries.classpath {
+        if !opts.classpath.contains(&library) {
+            opts.classpath.push(library.clone());
+        }
+        if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
+            opts.friend_paths.push(library);
+        }
+    }
+    opts.fragment_library_notes = libraries.notes;
+    for refusal in libraries.refusals {
+        opts.refuse(refusal);
+    }
     opts.plugins.finish();
     opts.errors.append(&mut opts.plugins.errors);
     let lifecycle = kotlinc_arguments::lifecycle_warnings(&tokenized, reference_version)
@@ -500,11 +549,18 @@ impl Options {
             .iter()
             .map(|entry| entry.display().to_string())
             .collect::<Vec<_>>();
+        let supported = KotlinVersion::supported()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
         let resolved = PluginRegistry::with_builtins().resolve(&Activation {
             config: &self.plugins,
             classpath: &classpath,
             module_name: &self.module_name,
             codegen_host: false,
+            module_ir_host: false,
+            reproduced_releases: &reproduced_releases,
         });
         let (errors, notes) = resolved
             .diagnostics
@@ -543,7 +599,7 @@ fn plugin_jar_problems(plugins: &PluginConfig) -> Vec<String> {
 impl Options {
     /// The errors kotlinc reports for an `-Xjdk-release` whose API the selected JDK cannot provide
     /// (see [`JdkApi::for_release`]). Kept out of `parse` so parsing stays env-independent.
-    pub fn check_jdk_release(&self) -> Result<(), Vec<String>> {
+    pub fn check_jdk_release(&self) -> Result<(), Vec<JdkReleaseError>> {
         if self.no_jdk {
             return Ok(());
         }
@@ -591,8 +647,14 @@ impl Options {
         if self.no_jdk {
             return Ok(JvmCompilationInputInventory::from_effective_classpath(&cp));
         }
-        let api = JdkApi::for_release(self.jdk_home.as_deref(), self.jdk_release)
-            .map_err(|errors| errors.join("\n"))?;
+        let api =
+            JdkApi::for_release(self.jdk_home.as_deref(), self.jdk_release).map_err(|errors| {
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })?;
         Ok(JvmCompilationInputInventory::from_explicit_classpath_and_jdk_api(&cp, api))
     }
 
@@ -608,6 +670,7 @@ impl Options {
             .unwrap_or_else(|| self.language_settings.language_version.metadata_version());
         JvmBackend::new(classpath)
             .with_class_major(self.jvm_target_major)
+            .with_enable_preview(self.jvm_enable_preview)
             .with_jvm_default(self.jvm_default)
             .with_java_parameters(self.java_parameters)
             .with_lambda_modes(self.lambda_modes)
@@ -632,7 +695,12 @@ impl Options {
         api_version: Option<LanguageVersion>,
         feature_settings: &[krusty::features::FeatureSetting],
     ) -> Result<(), String> {
-        let settings = LanguageSettings::new(language_version, api_version, feature_settings)?;
+        let settings = LanguageSettings::for_release(
+            self.language_settings.features.release(),
+            language_version,
+            api_version,
+            feature_settings,
+        )?;
         self.install_language_settings(settings);
         Ok(())
     }
@@ -644,12 +712,16 @@ impl Options {
         if let Some(mode) = &self.explicit_api {
             settings.features.apply_explicit_api_mode(mode);
         }
+        if let Some(mode) = &self.explicit_return_types {
+            settings.features.apply_explicit_return_types_mode(mode);
+        }
         if let Some(mode) = &self.assertions {
             settings.features.apply_assertions_mode(mode);
         }
         for marker in &self.opt_in {
             settings.features.opt_in(marker);
         }
+        settings.features = settings.features.with_fixes(self.quirk_fixes);
         self.language_settings = settings;
     }
 }
@@ -789,15 +861,21 @@ Common options (kotlinc-compatible):
                         pass an option to a plugin
   -Xkotlin-reference-version=<v>
                         reproduce this supported kotlinc release (default: the newest)
-  -Xfix-kotlinc-defects fix the reference release's defects (programs it rejects or compiles
-                        wrongly) instead of reproducing them; output then differs from kotlinc
+  -Xfix-kotlinc-defects[=<quirk>,...]
+                        fix the reference release's defects (programs it rejects or compiles
+                        wrongly), or only the ones named, instead of reproducing them; output then
+                        differs from kotlinc
+  -Xjvm-platform-behavior[=<quirk>,...]
+                        behave as kotlinc on the JVM where this platform's kotlinc differs from it
+                        (an initialization order, a library function's answer), or only in the
+                        quirks named; output then differs from this platform's kotlinc
   -help                 print this help and exit
 
 Sources may be .kt, .kts or .java files, or directories (scanned recursively).
 Arguments are parsed by kotlinc's rules for the selected release. A kotlinc argument krusty does not
 implement is an error, as are invalid values; an unknown option is kotlinc's own error or warning.
 krusty never compiles a command line into anything other than what kotlinc would produce, except
-where -Xfix-kotlinc-defects asks it to.";
+where -Xfix-kotlinc-defects or -Xjvm-platform-behavior asks it to.";
 
 #[cfg(test)]
 mod tests {
@@ -808,6 +886,41 @@ mod tests {
 
     fn parse_args(args: &[&str]) -> Options {
         parse(args.iter().map(|s| s.to_string()))
+    }
+
+    /// A caller's options are read in the argument table of the release its driver chose, for
+    /// every supported release: language arguments are recognized with their occupancy, and an
+    /// argument of the compilation alone is not a language argument.
+    #[test]
+    fn language_arguments_are_read_in_the_chosen_release_table() {
+        for release in KotlinVersion::supported() {
+            assert_eq!(
+                language_argument(release, "-language-version"),
+                Some(LanguageArgument::WithValue),
+                "{release}"
+            );
+            assert_eq!(
+                language_argument(release, "-language-version=2.4"),
+                Some(LanguageArgument::Alone),
+                "{release}"
+            );
+            assert_eq!(
+                language_argument(release, "-XXLanguage:+ContextParameters"),
+                Some(LanguageArgument::Alone),
+                "{release}"
+            );
+            assert_eq!(language_argument(release, "-d"), None, "{release}");
+            assert_eq!(
+                argument_occupancy(release, "-d"),
+                Some(LanguageArgument::WithValue),
+                "{release}"
+            );
+            assert_eq!(
+                argument_occupancy(release, "-no-such-argument"),
+                None,
+                "{release}"
+            );
+        }
     }
 
     /// `-progressive` accepts a release whose progressive features are all modeled, and turns
@@ -829,7 +942,7 @@ mod tests {
                 "kotlinc {release}"
             );
         }
-        let o = parse_args(&["-Xkotlin-reference-version=2.4.20", "-progressive", "f.kt"]);
+        let o = parse_args(&["-Xkotlin-reference-version=2.4.21", "-progressive", "f.kt"]);
         for feature in [
             "ReportReificationProblemsInDnnAndFlexible",
             "ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier",
@@ -842,36 +955,50 @@ mod tests {
     /// silently reproducing a different kotlinc than the one asked for.
     #[test]
     fn the_reference_version_flag_accepts_only_supported_releases() {
-        let parsed = parse_args(&["-Xkotlin-reference-version=2.4.10", "x.kt"]);
+        let parsed = parse_args(&["-Xkotlin-reference-version=2.4.21", "x.kt"]);
         assert_eq!(
             parsed.kotlin_reference_version,
-            Some(KotlinVersion::V2_4_10)
+            Some(KotlinVersion::V2_4_21)
         );
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-        for bad in ["2.3.0", "2.4", "latest", ""] {
+        for bad in ["2.3.0", "2.4", "2.4.20", "latest", ""] {
             let parsed = parse_args(&[&format!("-Xkotlin-reference-version={bad}"), "x.kt"]);
             assert_eq!(parsed.kotlin_reference_version, None, "{bad:?}");
             assert_eq!(parsed.errors.len(), 1, "{bad:?}: {:?}", parsed.errors);
         }
     }
 
-    /// `-Xfix-kotlinc-defects` is krusty's own switch: it is read before kotlinc's table, so it is
-    /// neither an unknown argument nor a source, and the default reproduces kotlinc's defects.
+    /// `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior` are krusty's own switches: they are
+    /// read before kotlinc's table, so they are neither unknown arguments nor sources, and the
+    /// default reproduces every quirk.
     #[test]
-    fn the_defect_fixes_flag_is_krustys_own_switch() {
-        use krusty::kotlin_version::KotlincDefects;
+    fn the_quirk_fix_flags_are_krustys_own_switches() {
+        use krusty::kotlin_version::{Quirk, QuirkFixes, QuirkKind};
+        let defects = QuirkFixes::all(QuirkKind::Defect);
+        let platform = QuirkFixes::all(QuirkKind::PlatformBehavior);
         let parsed = parse_args(&["-Xfix-kotlinc-defects", "x.kt"]);
-        assert_eq!(parsed.kotlinc_defects, KotlincDefects::Fix);
+        assert_eq!(parsed.quirk_fixes, defects);
         assert_eq!(parsed.sources, vec!["x.kt".to_string()]);
         assert_eq!(parsed.errors, Vec::<String>::new());
         assert_eq!(parsed.unknown_extra_flags, Vec::<String>::new());
         assert_eq!(parsed.ignored, Vec::<String>::new());
-        assert_eq!(
-            parse_args(&["x.kt"]).kotlinc_defects,
-            KotlincDefects::Reproduce
-        );
+        let both = parse_args(&["-Xjvm-platform-behavior", "-Xfix-kotlinc-defects", "x.kt"]);
+        assert_eq!(both.quirk_fixes, defects.union(platform));
+        let named = parse_args(&[
+            "-Xjvm-platform-behavior=ArrayListAddAllGrowsBeforeReadingItsArgument",
+            "x.kt",
+        ]);
+        assert!(named
+            .quirk_fixes
+            .fixes(Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument));
+        let unknown = parse_args(&["-Xfix-kotlinc-defects=Nothing", "x.kt"]);
+        let refusal = QuirkFixes::from_argument("-Xfix-kotlinc-defects=Nothing")
+            .expect("a fix argument")
+            .expect_err("no quirk is named Nothing");
+        assert_eq!(unknown.errors, [refusal]);
+        assert_eq!(parse_args(&["x.kt"]).quirk_fixes, QuirkFixes::NONE);
         let after_separator = parse_args(&["--", "-Xfix-kotlinc-defects"]);
-        assert_eq!(after_separator.kotlinc_defects, KotlincDefects::Reproduce);
+        assert_eq!(after_separator.quirk_fixes, QuirkFixes::NONE);
     }
 
     #[test]
@@ -1195,6 +1322,22 @@ mod tests {
     }
 
     #[test]
+    fn when_expressions_selects_inline_only() {
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=inline", "x.kt"]).errors,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=indy", "x.kt"]).errors,
+            vec!["-Xwhen-expressions=indy selects an output shape krusty does not emit"]
+        );
+        assert_eq!(
+            parse_args(&["-Xwhen-expressions=sideways", "x.kt"]).errors,
+            vec!["unknown `-Xwhen-expressions` mode: sideways\nSupported modes: inline, indy"]
+        );
+    }
+
+    #[test]
     fn kotlinc_style_flags() {
         let o = parse_args(&[
             "-d",
@@ -1361,6 +1504,60 @@ mod tests {
         );
     }
 
+    /// Recorded from kotlinc: a level the release declares but no longer accepts is refused in
+    /// its own words, naming the first level still accepted; the language level alone when both
+    /// are retired, and only when every given level is a declared one.
+    #[test]
+    fn a_retired_language_or_api_version_names_the_first_accepted_one() {
+        let compiler = krusty::kotlin_version::environment_release();
+        let policy = krusty::features::LanguageVersionPolicy::for_release(compiler).unwrap();
+        let first = policy.supported()[0];
+        let retired = LanguageVersion::new(1, 9);
+        assert!(policy.language(retired).unwrap().unsupported);
+        let language = parse_args(&["-language-version", "1.9", "f.kt"]);
+        assert_eq!(
+            language.errors,
+            [format!(
+                "language version 1.9 is no longer supported; use version {first} or greater instead."
+            )]
+        );
+        let api = parse_args(&["-api-version", "1.9", "f.kt"]);
+        assert_eq!(
+            api.errors,
+            [format!(
+                "API version 1.9 is no longer supported; use version {first} or greater instead."
+            )]
+        );
+        let both = parse_args(&["-language-version", "1.9", "-api-version", "1.9", "f.kt"]);
+        assert_eq!(both.errors, language.errors);
+    }
+
+    /// An argument error reported before the levels leaves the retired-level refusal in place.
+    #[test]
+    fn a_retired_language_version_is_refused_beside_an_unrelated_argument_error() {
+        let compiler = krusty::kotlin_version::environment_release();
+        let policy = krusty::features::LanguageVersionPolicy::for_release(compiler).unwrap();
+        let first = policy.supported()[0];
+        let parsed = parse_args(&[
+            "-Xmetadata-version=bogus",
+            "-language-version",
+            "1.9",
+            "f.kt",
+        ]);
+        assert_eq!(
+            parsed.errors,
+            [
+                format!(
+                    "unknown metadata version: bogus\nSupported metadata versions: {}",
+                    LanguageVersion::supported_metadata_stamps_text()
+                ),
+                format!(
+                    "language version 1.9 is no longer supported; use version {first} or greater instead."
+                ),
+            ]
+        );
+    }
+
     /// Public `-language-version` selects source semantics. `-Xmetadata-version` remains an
     /// independent internal emission override on the same bounded 2.0–2.4 version domain.
     #[test]
@@ -1477,17 +1674,15 @@ mod tests {
     #[test]
     fn xxlanguage_uses_the_selected_releases_feature_table() {
         let modeled = parse_args(&[
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "-XXLanguage:+FullValueClasses",
             "f.kt",
         ]);
         assert!(modeled.errors.is_empty(), "{:?}", modeled.errors);
         assert!(modeled.language_settings.features.has("FullValueClasses"));
 
-        for (release, feature) in [
-            ("2.4.20", "ShapeKrustyDoesNotModel"),
-            ("2.4.0", "FullValueClasses"),
-        ] {
+        let (release, feature) = ("2.4.21", "ShapeKrustyDoesNotModel");
+        {
             let unknown = parse_args(&[
                 &format!("-Xkotlin-reference-version={release}"),
                 &format!("-XXLanguage:+{feature}"),
@@ -1513,7 +1708,7 @@ mod tests {
     #[test]
     fn xxlanguage_applies_a_release_known_feature_without_a_second_capability_list() {
         let enabled = parse_args(&[
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "-XXLanguage:+ErrorAboutDataClassCopyVisibilityChange",
             "f.kt",
         ]);
@@ -1524,7 +1719,7 @@ mod tests {
             .features
             .has("ErrorAboutDataClassCopyVisibilityChange"));
         let disabled = parse_args(&[
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "-XXLanguage:-ErrorAboutDataClassCopyVisibilityChange",
             "f.kt",
         ]);
@@ -1548,7 +1743,7 @@ mod tests {
 
     #[test]
     fn accepted_levels_and_no_option_default_follow_the_selected_kotlinc_release() {
-        let no_option = parse_args(&["-Xkotlin-reference-version=2.4.10", "f.kt"]);
+        let no_option = parse_args(&["-Xkotlin-reference-version=2.4.21", "f.kt"]);
         assert!(no_option.errors.is_empty(), "{:?}", no_option.errors);
         assert_eq!(
             no_option.language_settings.language_version,
@@ -1559,19 +1754,19 @@ mod tests {
             LanguageVersion::V2_4
         );
 
-        let older_release = parse_args(&[
-            "-Xkotlin-reference-version=2.4.10",
+        let unknown = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
-            "2.6",
+            "2.7",
             "f.kt",
         ]);
         assert_eq!(
-            older_release.errors,
-            ["unknown language version: 2.6\nSupported language versions: 2.0 (deprecated), 2.1 (deprecated), 2.2, 2.3, 2.4, 2.5 (experimental)".to_owned()]
+            unknown.errors,
+            ["unknown language version: 2.7\nSupported language versions: 2.0 (deprecated), 2.1 (deprecated), 2.2, 2.3, 2.4, 2.5 (experimental), 2.6 (experimental)".to_owned()]
         );
 
         let current_release = parse_args(&[
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
             "2.6",
             "f.kt",
@@ -1639,7 +1834,7 @@ mod tests {
             "-language-version",
             "2.6",
             "-Xsuppress-version-warnings",
-            "-Xkotlin-reference-version=2.4.20",
+            "-Xkotlin-reference-version=2.4.21",
             "f.kt",
         ]);
         assert!(
@@ -1830,7 +2025,7 @@ mod tests {
     }
 
     #[test]
-    fn warning_level_rejects_names_absent_from_the_selected_release() {
+    fn warning_level_accepts_the_selected_releases_migration_warnings() {
         const NAMES: &[(&str, krusty::diag::DiagnosticName)] = &[
             (
                 "DEPRECATION_ERROR_MIGRATION_PERIOD_WARNING",
@@ -1849,21 +2044,6 @@ mod tests {
                 krusty::diag::names::TYPE_ARGUMENTS_NOT_ALLOWED_IN_PACKAGE_QUALIFIER_WARNING,
             ),
         ];
-        for &(name, _) in NAMES {
-            for release in ["2.4.0", "2.4.10"] {
-                let parsed = parse_args(&[
-                    &format!("-Xkotlin-reference-version={release}"),
-                    &format!("-Xwarning-level={name}:warning"),
-                    "f.kt",
-                ]);
-                assert_eq!(
-                    parsed.errors,
-                    [format!("warning with name \"{name}\" does not exist")],
-                    "{release}: {name}"
-                );
-            }
-        }
-
         for &(name, identity) in NAMES {
             for (level, expected) in [
                 ("disabled", WarningLevel::Disabled),
@@ -1871,7 +2051,7 @@ mod tests {
                 ("error", WarningLevel::Error),
             ] {
                 let parsed = parse_args(&[
-                    "-Xkotlin-reference-version=2.4.20",
+                    "-Xkotlin-reference-version=2.4.21",
                     &format!("-Xwarning-level={name}:{level}"),
                     "f.kt",
                 ]);
@@ -2034,22 +2214,15 @@ mod tests {
 
     #[test]
     fn jvm_target_sets_class_major_version() {
-        assert_eq!(jvm_target_to_major("1.8"), Some(52));
-        assert_eq!(jvm_target_to_major("8"), Some(52));
-        assert_eq!(jvm_target_to_major("9"), Some(53));
-        assert_eq!(jvm_target_to_major("21"), Some(65));
-        assert_eq!(jvm_target_to_major("25"), Some(69));
-        assert_eq!(jvm_target_to_major("banana"), None);
+        assert_eq!(jvm_target_to_major("1.8"), Ok(52));
+        assert_eq!(jvm_target_to_major("9"), Ok(53));
+        assert_eq!(jvm_target_to_major("21"), Ok(65));
+        assert_eq!(jvm_target_to_major("26"), Ok(70));
 
-        // The parsed option carries the mapped major; an unknown value is reported, not applied.
+        // The parsed option carries the mapped major.
         let o = parse_args(&["-jvm-target", "25", "f.kt"]);
         assert_eq!(o.jvm_target_major, Some(69));
         assert_eq!(o.sources, vec!["f.kt".to_string()]);
-
-        let bad = parse_args(&["-jvm-target", "banana", "f.kt"]);
-        assert_eq!(bad.jvm_target_major, None);
-        assert!(bad.ignored.contains(&"-jvm-target banana".to_string()));
-        assert_eq!(bad.sources, vec!["f.kt".to_string()]);
     }
 
     #[test]

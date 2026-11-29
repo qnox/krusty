@@ -21,7 +21,7 @@ fn compile_sources(sources: &[(&str, &str)], class_major: Option<u16>) -> Vec<(S
     let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &krusty::features::LangFeatures::default(),
+        &krusty::features::LangFeatures::from_environment(),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diags,
     );
@@ -58,7 +58,10 @@ fn sealed_metadata_includes_sibling_file_subclasses() {
         .windows("PermittedSubclasses".len())
         .any(|window| window == b"PermittedSubclasses"));
     let class = krusty::jvm::classreader::parse_class(bytes).expect("parse Root class");
-    let mut subclasses = krusty::jvm::metadata::class_sealed_subclasses(&class);
+    let mut subclasses = krusty::jvm::metadata::class_sealed_subclasses(&class)
+        .iter()
+        .map(krusty::types::TypeName::render)
+        .collect::<Vec<_>>();
     subclasses.sort();
     assert_eq!(subclasses, ["p/A", "p/B"]);
 

@@ -852,6 +852,7 @@ impl<'a> ModuleSymbols<'a> {
             );
             getter.source_receiver = Some(declaration.receiver_ty());
             getter.context_count = declaration.context_params().len();
+            getter.is_abstract = declaration.is_abstract();
             let mut setter = declaration.is_var().then(|| {
                 let mut params = getter_params;
                 params.push(stored_value_ty(declaration.ret()));
@@ -864,6 +865,7 @@ impl<'a> ModuleSymbols<'a> {
                 );
                 setter.source_receiver = Some(declaration.receiver_ty());
                 setter.context_count = declaration.context_params().len();
+                setter.is_abstract = declaration.is_abstract();
                 setter
             });
             let getter_generic = declaration.generic_signature().or_else(|| {
@@ -1024,6 +1026,7 @@ fn fn_info(
     let callable = LibraryCallable {
         deprecation: None,
         annotations: sig.annotations.clone(),
+        signature_polymorphic: false,
         external_identity: None,
         external_default_provider: None,
         external_property_identity: None,
@@ -1114,6 +1117,7 @@ fn fn_info(
             is_final: sig.is_final(),
             deprecated_hidden: false,
             inherited_by_delegation: false,
+            signature_polymorphic: false,
             return_value_status: None,
         },
         visibility: sig.visibility,
@@ -1162,6 +1166,7 @@ fn source_callable(
         deprecation: None,
         external_identity: None,
         annotations: Vec::new(),
+        signature_polymorphic: false,
         external_default_provider: None,
         external_property_identity: None,
         declaration_owner: None,
@@ -1289,7 +1294,11 @@ fn source_property(
         producer: crate::libraries::PropertyProducer::KotlinAccessor,
         read_stability: crate::libraries::PropertyReadStability::from_declaration(
             property.setter_name.is_some(),
-            property.has_custom_getter,
+            if property.has_custom_getter {
+                crate::libraries::PropertyGetterKind::Unavailable
+            } else {
+                crate::libraries::PropertyGetterKind::Default
+            },
             !is_final,
             !property.context_params.is_empty(),
         ),

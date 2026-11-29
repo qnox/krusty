@@ -130,6 +130,30 @@ pub(super) fn start_inline_body_source_map(
     })
 }
 
+/// Write a generated continuation's enclosing method and, for an inline body, identity source map.
+pub(super) fn write_continuation_enclosure(
+    ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
+    class: &krusty::ir::IrClass,
+    facade: &str,
+    writer: &mut krusty::jvm::classfile::ClassWriter,
+    metadata: Option<&crate::suspend::ContinuationMetadata>,
+) {
+    let Some(metadata) = metadata else { return };
+    writer.set_enclosing_method(
+        &metadata.enclosing_class,
+        &metadata.enclosing_method,
+        &metadata.enclosing_descriptor,
+    );
+    // Inlining copies a continuation of an inline function and maps its lines through this class.
+    if metadata
+        .enclosing_function
+        .is_some_and(|function| ir.inline_fns.contains(&function))
+    {
+        start_inline_class_source_map(ir, override_results, class, None, facade, writer);
+    }
+}
+
 /// Whether `class` is declared in an `inline` function's scope, however deeply (kotlinc's
 /// `inInlineFunctionScope`, which makes such a local class public). Inlining copies the class's
 /// construction into each call site, which may live in another package; the class itself stays in

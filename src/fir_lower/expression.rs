@@ -138,6 +138,7 @@ impl BodyLowering<'_> {
             FirExprKind::ArrayLiteral {
                 array_type,
                 elements,
+                ..
             } => self.array_literal(*array_type, elements)?,
             FirExprKind::ArrayConstruction {
                 array_type,
@@ -390,11 +391,11 @@ impl BodyLowering<'_> {
                     }
                 }
                 let zero = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-                self.ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: lower_binary_operation(*operation),
-                    lhs: call,
-                    rhs: zero,
-                })
+                self.ir.add_expr(IrExpr::primitive_bin_op(
+                    lower_binary_operation(*operation),
+                    call,
+                    zero,
+                ))
             }
             FirExprKind::ContainmentCall { call, negated } => {
                 let call = self
@@ -522,6 +523,7 @@ impl BodyLowering<'_> {
                 binding,
                 dispatch_receiver,
                 extension_receiver,
+                context_arguments,
                 mutable,
                 substitutions,
                 adaptation,
@@ -534,8 +536,11 @@ impl BodyLowering<'_> {
                     adaptation: adaptation.as_deref(),
                     reference_ty: function_type.get(),
                 },
-                *dispatch_receiver,
-                *extension_receiver,
+                super::checked::CheckedPropertyReceivers {
+                    dispatch_receiver: *dispatch_receiver,
+                    extension_receiver: *extension_receiver,
+                    context_arguments,
+                },
                 *reflective,
             )?,
             FirExprKind::TypeOperation {
@@ -551,12 +556,13 @@ impl BodyLowering<'_> {
                     .ty
                     .get();
                 let operand = self.expression(operand_id)?;
-                let operand =
-                    if operand_ty == Ty::Unit && !matches!(operation, FirTypeOperation::SafeCast) {
-                        self.unit_value_after_effect(operand)
-                    } else {
-                        operand
-                    };
+                let operand = if operand_ty == Ty::Unit
+                    && !matches!(operation, FirTypeOperation::SafeCast(_))
+                {
+                    self.unit_value_after_effect(operand)
+                } else {
+                    operand
+                };
                 match operation {
                     FirTypeOperation::NotNullAssertion => {
                         let asserted = self.ir.add_expr(IrExpr::NotNullAssert {
@@ -565,17 +571,17 @@ impl BodyLowering<'_> {
                         });
                         if operand_ty != target.get() {
                             self.ir.set_logical_type(asserted, operand_ty.non_null());
-                            self.ir.add_expr(IrExpr::TypeOp {
-                                op: IrTypeOp::ImplicitCoercion,
-                                arg: asserted,
-                                type_operand: target.get(),
-                            })
+                            self.ir.add_expr(IrExpr::type_op(
+                                IrTypeOp::ImplicitCoercion,
+                                asserted,
+                                target.get(),
+                            ))
                         } else {
                             asserted
                         }
                     }
-                    FirTypeOperation::SafeCast => {
-                        self.safe_cast_expression(operand_id, target.get())?
+                    FirTypeOperation::SafeCast(plan) => {
+                        self.safe_cast_expression(operand_id, target.get(), plan.erased)?
                     }
                     FirTypeOperation::Is(plan) => self.type_test(
                         false,
@@ -591,12 +597,15 @@ impl BodyLowering<'_> {
                         target.get(),
                         plan.same_erased_upper_bound,
                     ),
-                    FirTypeOperation::Cast => {
-                        let cast = self.ir.add_expr(IrExpr::TypeOp {
-                            op: lower_type_operation(*operation, target.get()),
-                            arg: operand,
-                            type_operand: target.get(),
-                        });
+                    FirTypeOperation::Cast(plan) => {
+                        let cast = self.ir.add_expr(
+                            IrExpr::type_op(
+                                lower_type_operation(*operation, target.get()),
+                                operand,
+                                target.get(),
+                            )
+                            .with_erased(plan.erased),
+                        );
                         self.ir.written_casts.insert(cast);
                         cast
                     }
@@ -651,11 +660,11 @@ impl BodyLowering<'_> {
                             _ => Ty::Int,
                         };
                         let updated = self.ir.add_arithmetic(IrBinOp::Add, operand, delta, sum);
-                        self.ir.add_expr(IrExpr::TypeOp {
-                            op: IrTypeOp::ImplicitCoercion,
-                            arg: updated,
-                            type_operand: result,
-                        })
+                        self.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            updated,
+                            result,
+                        ))
                     }
                     FirUnaryOperation::BitwiseNot => {
                         // `inv` xors with every bit set in the carrier. `ULong` is that `long`
@@ -700,6 +709,7 @@ impl BodyLowering<'_> {
                 operation,
                 lhs,
                 rhs,
+                zero_divisor,
             } => {
                 let lhs = self.expression(*lhs)?;
                 match operation {
@@ -733,11 +743,15 @@ impl BodyLowering<'_> {
                         let rhs = self.expression(*rhs)?;
                         let op = lower_binary_operation(*operation);
                         if op.yields_boolean() {
-                            self.ir.add_expr(IrExpr::PrimitiveBinOp { op, lhs, rhs })
+                            self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
                         } else {
-                            // The checked type of the operator call is the selected operator's
-                            // declared result: `Int.plus(Long): Long`, `Char.minus(Char): Int`.
-                            self.ir.add_arithmetic(op, lhs, rhs, expression.ty.get())
+                            self.ir.add_checked_arithmetic(
+                                op,
+                                lhs,
+                                rhs,
+                                expression.ty.get(),
+                                *zero_divisor,
+                            )
                         }
                     }
                 }
@@ -796,11 +810,11 @@ impl BodyLowering<'_> {
                         Some(promoted) if source == *nullable => {
                             self.safe_numeric_conversion(source, value, operand, promoted)?
                         }
-                        Some(promoted) => self.ir.add_expr(IrExpr::TypeOp {
-                            op: IrTypeOp::ImplicitCoercion,
-                            arg: value,
-                            type_operand: promoted,
-                        }),
+                        Some(promoted) => self.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            value,
+                            promoted,
+                        )),
                     });
                 }
                 self.ir.add_expr(IrExpr::Equality {
@@ -849,36 +863,34 @@ impl BodyLowering<'_> {
                 let null_test = |lowering: &mut Self, temporary| {
                     let value = lowering.ir.add_expr(IrExpr::GetValue(temporary));
                     let null = lowering.ir.add_expr(IrExpr::Const(IrConst::Null));
-                    lowering.ir.add_expr(IrExpr::PrimitiveBinOp {
-                        op: IrBinOp::RefEq,
-                        lhs: value,
-                        rhs: null,
-                    })
+                    lowering
+                        .ir
+                        .add_expr(IrExpr::primitive_bin_op(IrBinOp::RefEq, value, null))
                 };
                 let converted = |lowering: &mut Self, temporary, primitive: ResolvedTy| {
                     let value = lowering.ir.add_expr(IrExpr::GetValue(temporary));
-                    let unboxed = lowering.ir.add_expr(IrExpr::TypeOp {
-                        op: IrTypeOp::ImplicitCoercion,
-                        arg: value,
-                        type_operand: primitive.get(),
-                    });
+                    let unboxed = lowering.ir.add_expr(IrExpr::type_op(
+                        IrTypeOp::ImplicitCoercion,
+                        value,
+                        primitive.get(),
+                    ));
                     if primitive == *comparison {
                         unboxed
                     } else {
-                        lowering.ir.add_expr(IrExpr::TypeOp {
-                            op: IrTypeOp::ImplicitCoercion,
-                            arg: unboxed,
-                            type_operand: comparison.get(),
-                        })
+                        lowering.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            unboxed,
+                            comparison.get(),
+                        ))
                     }
                 };
                 let lhs_present = converted(self, lhs_temporary, *lhs_primitive);
                 let rhs_present = converted(self, rhs_temporary, *rhs_primitive);
-                let present_comparison = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: lower_binary_operation(*operation),
-                    lhs: lhs_present,
-                    rhs: rhs_present,
-                });
+                let present_comparison = self.ir.add_expr(IrExpr::primitive_bin_op(
+                    lower_binary_operation(*operation),
+                    lhs_present,
+                    rhs_present,
+                ));
                 let rhs_is_null = null_test(self, rhs_temporary);
                 let rhs_null_result = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(
                     *operation == FirBinaryOperation::NotEqual,
@@ -916,21 +928,30 @@ impl BodyLowering<'_> {
                 end,
                 end_type,
                 declaration,
-                ..
+                ends_inlined_call,
             } => {
                 let start = self.expression(*start)?;
                 let end = self.expression(*end)?;
-                self.ir.add_expr(IrExpr::Checked(Box::new(
-                    crate::ir::IrCheckedOperation::RangeConstruction {
-                        operation: *operation,
-                        start,
-                        start_type: start_type.get(),
-                        end,
-                        end_type: end_type.get(),
-                        result: expression.ty.get(),
-                        declaration: *declaration,
-                    },
-                )))
+                if let Some(expanded) = self.library_range_expansion(
+                    (*ends_inlined_call, *declaration),
+                    [start, end],
+                    [start_type.get(), end_type.get()],
+                    expression.ty.get(),
+                )? {
+                    expanded
+                } else {
+                    self.ir.add_expr(IrExpr::Checked(Box::new(
+                        crate::ir::IrCheckedOperation::RangeConstruction {
+                            operation: *operation,
+                            start,
+                            start_type: start_type.get(),
+                            end,
+                            end_type: end_type.get(),
+                            result: expression.ty.get(),
+                            declaration: *declaration,
+                        },
+                    )))
+                }
             }
             FirExprKind::InRange {
                 operation,
@@ -1077,11 +1098,9 @@ impl BodyLowering<'_> {
                 }
                 let condition_lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
                 let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-                let condition = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: IrBinOp::Eq,
-                    lhs: condition_lhs,
-                    rhs: null,
-                });
+                let condition =
+                    self.ir
+                        .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_lhs, null));
                 let next_link = match self.body.expr(*rhs).map(|rhs| &rhs.kind) {
                     Some(FirExprKind::Elvis { lhs: next, .. }) => Some(*next),
                     _ => None,
@@ -1500,13 +1519,14 @@ impl BodyLowering<'_> {
         let debug = self.expression_position(expression_id, &expression.kind);
         // The array instructions take the first element's line. The factory call's own line stays
         // on the vararg: the JVM lambda-offset pass still moves a lambda argument onto that call,
-        // which ran while the factory was a call. An empty factory keeps its own position.
+        // which ran while the factory was a call. An empty factory (`arrayOf()`) keeps its own
+        // position too, and the line says its array is a factory's vararg, which `emptyArray()`'s
+        // is not.
         let factory_line = match &expression.kind {
-            FirExprKind::ArrayLiteral { elements, .. }
-                if !elements.is_empty() && call_line != 0 =>
-            {
-                Some(call_line)
-            }
+            FirExprKind::ArrayLiteral {
+                vararg_factory: true,
+                ..
+            } if call_line != 0 => Some(call_line),
             _ => None,
         };
         // The builtin call this node realizes, when lowering made a node of its own for it.
@@ -1548,14 +1568,14 @@ impl BodyLowering<'_> {
                 .callable_reference_provenance
                 .contains_key(&(raw as u32));
             unnamed
-                && matches!(
+                && (matches!(
                     self.ir.exprs[raw],
                     crate::ir::IrExpr::CallableReference(_)
                 ) || matches!(
                     &self.ir.exprs[raw],
                     crate::ir::IrExpr::Checked(checked_op)
                         if matches!(&**checked_op, crate::ir::IrCheckedOperation::PropertyReference { .. })
-                )
+                ))
         });
         let (Some(reference), None) = (references.next(), references.next()) else {
             return;
@@ -1588,7 +1608,32 @@ impl BodyLowering<'_> {
         &self,
         expression_id: crate::fir::FirExprId,
     ) -> Option<crate::ir::IrLocalClassNameProvenance> {
-        let provenance = self.body.generated_class_provenance(expression_id)?;
+        self.ir_class_name_provenance(self.body.generated_class_provenance(expression_id)?)
+    }
+
+    /// Name local or anonymous class `declaration`, realized as `class`, from the provenance this
+    /// body settled for it, which replaces the one published with its declaration.
+    pub(super) fn settle_class_name(
+        &mut self,
+        declaration: crate::fir::DeclarationId,
+        class: crate::ir::ClassId,
+    ) {
+        let Some(provenance) = self
+            .body
+            .settled_class_name(declaration)
+            .and_then(|provenance| self.ir_class_name_provenance(provenance))
+        else {
+            return;
+        };
+        self.ir
+            .local_class_name_provenance
+            .insert(class, provenance);
+    }
+
+    fn ir_class_name_provenance(
+        &self,
+        provenance: &crate::fir::FirGeneratedClassProvenance,
+    ) -> Option<crate::ir::IrLocalClassNameProvenance> {
         let lexical_owner = match provenance.lexical_owner {
             Some(owner) => match self.ir.checked_classifier_classes.get(&owner) {
                 Some(&class) => Some(crate::ir::IrLocalClassOwner::Class(class)),
@@ -1640,11 +1685,9 @@ impl BodyLowering<'_> {
                 self.ir.set_source_line_if_absent(selected, source_line);
             }
         }
-        let coercion = self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: call,
-            type_operand: result,
-        });
+        let coercion = self
+            .ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result));
         self.ir.declaration_result_coercions.insert(coercion);
         coercion
     }
@@ -1704,18 +1747,18 @@ impl BodyLowering<'_> {
         }
         let expression = self.expression(value)?;
         let first_conversion = self.ir.exprs.len();
-        let converted = self.lowered_with_conversion(expression, source_type, conversion)?;
+        let (converted, generated_class) =
+            self.converted_operand(expression, source_type, conversion)?;
         // fir2ir builds an implicit conversion at the offsets of the value it converts.
         self.ir
             .settle_positions_of(first_conversion..self.ir.exprs.len(), expression);
-        if conversion.is_some_and(|conversion| {
-            matches!(conversion.kind, FirConversionKind::FunctionValue { .. })
-        }) {
+        if let Some(class) = generated_class {
             // The checker named the class a function-value conversion compiles to on its value.
             if let Some(line) = self.ir.source_line(expression) {
                 self.ir.set_source_line(converted, line);
+                self.ir.set_source_line(class, line);
             }
-            self.record_generated_class_provenance(value, converted as usize);
+            self.record_generated_class_provenance(value, class as usize);
         }
         Ok(converted)
     }
@@ -1727,36 +1770,62 @@ impl BodyLowering<'_> {
         source_type: crate::types::Ty,
         conversion: Option<FirConversion>,
     ) -> Result<ExprId, FirLoweringFailure> {
+        self.converted_operand(expression, source_type, conversion)
+            .map(|(converted, _)| converted)
+    }
+
+    /// [`Self::lowered_with_conversion`], with the node of the class a function-value conversion
+    /// compiles to, which the checker named on the converted value.
+    fn converted_operand(
+        &mut self,
+        expression: ExprId,
+        source_type: crate::types::Ty,
+        conversion: Option<FirConversion>,
+    ) -> Result<(ExprId, Option<ExprId>), FirLoweringFailure> {
         let Some(conversion) = conversion else {
-            return Ok(expression);
+            return Ok((expression, None));
         };
         let conversion_origin = conversion.origin;
-        Ok(match conversion.kind {
+        if let FirConversionKind::FunctionValue {
+            from,
+            to,
+            ordinal,
+            keeps_null,
+        } = conversion.kind
+        {
+            let converted = self
+                .function_value_conversion(from, to, ordinal, keeps_null, expression)
+                .ok_or(FirLoweringFailure::UnsupportedConversion {
+                    origin: conversion_origin,
+                })?;
+            return Ok((converted.value, Some(converted.reference)));
+        }
+        let converted = match conversion.kind {
             FirConversionKind::NumericWidening { to }
-            | FirConversionKind::NumericConversion { to } => self.ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg: expression,
-                type_operand: to.get(),
-            }),
+            | FirConversionKind::NumericConversion { to } => self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::ImplicitCoercion,
+                expression,
+                to.get(),
+            )),
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit =>
             {
                 self.unit_value_after_effect(expression)
             }
-            FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg: expression,
-                type_operand: to.get(),
-            }),
-            FirConversionKind::SmartCast { to } => self.ir.add_expr(IrExpr::TypeOp {
-                op: if to.get().is_reference() {
+            FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::ImplicitCoercion,
+                expression,
+                to.get(),
+            )),
+            FirConversionKind::SmartCast { to } => self.ir.add_expr(IrExpr::type_op(
+                if to.get().is_reference() {
                     IrTypeOp::Cast
                 } else {
                     IrTypeOp::ImplicitCoercion
                 },
-                arg: expression,
-                type_operand: to.get(),
-            }),
+                expression,
+                to.get(),
+            )),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self
                     .body
@@ -1766,7 +1835,10 @@ impl BodyLowering<'_> {
                     })
                     .map(platform_null_check)?;
                 if let crate::ir::NullCheck::Unnamed { site } = check {
-                    return Ok(self.unnamed_null_check(expression, source_type, to.get(), site));
+                    return Ok((
+                        self.unnamed_null_check(expression, source_type, to.get(), site),
+                        None,
+                    ));
                 }
                 // A generic external call can already carry its checked result cast. Kotlin checks
                 // the value produced by the call and then casts that checked value; keep the
@@ -1792,11 +1864,11 @@ impl BodyLowering<'_> {
                     });
                     if source_type != to.get() {
                         self.ir.set_logical_type(asserted, source_type.non_null());
-                        self.ir.add_expr(IrExpr::TypeOp {
-                            op: IrTypeOp::ImplicitCoercion,
-                            arg: asserted,
-                            type_operand: to.get(),
-                        })
+                        self.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            asserted,
+                            to.get(),
+                        ))
                     } else {
                         asserted
                     }
@@ -1898,13 +1970,10 @@ impl BodyLowering<'_> {
                         })?
                 }
             }
-            FirConversionKind::FunctionValue { from, to, ordinal } => self
-                .function_value_conversion(from, to, ordinal, expression)
-                .ok_or(FirLoweringFailure::UnsupportedConversion {
-                    origin: conversion_origin,
-                })?,
+            FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
             FirConversionKind::CoerceToUnit => self.unit_value_after_effect(expression),
-        })
+        };
+        Ok((converted, None))
     }
 
     /// kotlinc's implicit not-null cast over a value it cannot name keeps the value in a temporary,
@@ -1942,11 +2011,9 @@ impl BodyLowering<'_> {
         });
         let mut result = self.checked_value_read(temporary, reused.is_some());
         if source_type != target {
-            result = self.ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg: result,
-                type_operand: target,
-            });
+            result = self
+                .ir
+                .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, result, target));
         }
         self.ir.add_expr(IrExpr::Block {
             stmts: stored.into_iter().chain([check]).collect(),
@@ -1956,7 +2023,7 @@ impl BodyLowering<'_> {
 
     /// A fresh read of `slot`: a stable binding the checked value already read (`stable`), or the
     /// temporary holding that value.
-    fn checked_value_read(&mut self, slot: u32, stable: bool) -> ExprId {
+    pub(super) fn checked_value_read(&mut self, slot: u32, stable: bool) -> ExprId {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
         if stable {
             self.ir
@@ -2030,11 +2097,11 @@ impl BodyLowering<'_> {
                 value: Some(unit),
             });
         }
-        self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: expression,
-            type_operand: target,
-        })
+        self.ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            expression,
+            target,
+        ))
     }
 
     /// kotlinc's safe conversion of a nullable numeric operand to its comparison type:
@@ -2061,22 +2128,18 @@ impl BodyLowering<'_> {
         });
         let condition_read = self.ir.add_expr(IrExpr::GetValue(temporary));
         let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-        let condition = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::Eq,
-            lhs: condition_read,
-            rhs: null,
-        });
+        let condition =
+            self.ir
+                .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         let read = self.ir.add_expr(IrExpr::GetValue(temporary));
-        let present = self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: read,
-            type_operand: operand,
-        });
-        let converted = self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: present,
-            type_operand: promoted,
-        });
+        let present = self
+            .ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, read, operand));
+        let converted = self.ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            present,
+            promoted,
+        ));
         let result_type = Ty::nullable(promoted);
         let selector = self.coerce_result(converted, result_type);
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
@@ -2123,22 +2186,20 @@ impl BodyLowering<'_> {
                 .set_start_line_if_absent(selector_read, receiver_line);
             self.ir.set_source_line(selector_read, receiver_line);
         }
-        let selector_read = self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: selector_read,
-            type_operand: receiver_type.non_null().canonical_semantic(),
-        });
+        let selector_read = self.ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            selector_read,
+            receiver_type.non_null().canonical_semantic(),
+        ));
         self.set_expression_state(receiver.value, LoweringState::Lowered(selector_read));
         // The selector reads the temporary, not the receiver expression: a constant receiver does
         // not make the selected operation intrinsic-const.
         self.constants.bind_temporary(receiver.value);
         let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
         let condition_read = self.ir.add_expr(IrExpr::GetValue(temporary));
-        let condition = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::Eq,
-            lhs: condition_read,
-            rhs: null,
-        });
+        let condition =
+            self.ir
+                .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         if safe_call_line != 0 {
             for read in [condition_read, condition] {
                 self.ir.set_source_line(read, safe_call_line);
@@ -2590,8 +2651,8 @@ fn lower_type_operation(operation: FirTypeOperation, target: crate::types::Ty) -
     match operation {
         FirTypeOperation::Is(_) => IrTypeOp::InstanceOf,
         FirTypeOperation::NotIs(_) => IrTypeOp::NotInstanceOf,
-        FirTypeOperation::Cast => IrTypeOp::cast_to(target),
-        FirTypeOperation::SafeCast => {
+        FirTypeOperation::Cast(_) => IrTypeOp::cast_to(target),
+        FirTypeOperation::SafeCast(_) => {
             unreachable!("safe casts expand to checked control flow before common IR")
         }
         FirTypeOperation::NotNullAssertion => unreachable!("lowered as NotNullAssert"),

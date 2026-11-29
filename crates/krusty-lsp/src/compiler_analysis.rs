@@ -593,7 +593,7 @@ mod tests {
             (start as u32) + column as u32 - 1
         };
         let mismatch =
-            "condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.";
+            "Condition type mismatch: inferred type is 'Int' but 'Boolean' was expected.";
 
         // kotlinc's diagnostics, in the order the checker reaches them: a script's last statement
         // first, since it is typed as the script's result before the statements run.
@@ -606,7 +606,7 @@ mod tests {
                     "too many arguments for 'fun hostAction(): Unit'."
                 ),
                 (at(3, 23), mismatch),
-                (at(3, 1), "unresolved reference 'hostNamed'."),
+                (at(3, 1), "Unresolved reference 'hostNamed'."),
                 (
                     at(4, 13),
                     "too many arguments for 'fun localAction(): Unit'."
@@ -933,7 +933,7 @@ mod tests {
         let diagnostic = analysis.files[0]
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.msg == "no value passed for parameter 'right'.")
+            .find(|diagnostic| diagnostic.msg == "No value passed for parameter 'right'.")
             .expect("missing-argument diagnostic");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
@@ -991,17 +991,12 @@ mod tests {
             krusty::diag::Span::new(positional, positional + 1),
         );
         let missing = (
-            "no value passed for parameter 'a'.",
+            "No value passed for parameter 'a'.",
             krusty::diag::Span::new(callee, callee + 4),
         );
         // The LSP boundary consumes the compiler's alternate editor span, but preserves the
-        // reference compiler's diagnostic order for the selected Kotlin version.
-        let expected =
-            if krusty::kotlin_version::at_least(krusty::kotlin_version::KotlinVersion::V2_4_20) {
-                vec![missing, mixing]
-            } else {
-                vec![mixing, missing]
-            };
+        // reference compiler's diagnostic order.
+        let expected = vec![missing, mixing];
         assert_eq!(
             diagnostics
                 .iter()
@@ -1027,7 +1022,7 @@ mod tests {
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(
             diagnostics[0].msg,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
         );
         assert_eq!(
             &source[diagnostics[0].span.lo as usize..diagnostics[0].span.hi as usize],

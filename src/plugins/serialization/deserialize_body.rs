@@ -2,8 +2,8 @@
 
 use super::element_serializer::unsupported_element_serializer;
 use super::{
-    build_field_serializer_instance, class_ty, contextual_serializer_for, decode_element_method,
-    is_nullable, value_class_underlying, virtual_iface,
+    build_field_serializer_instance, class_ty, contextual_serializer_for, declare_runtime_call,
+    decode_element_method, is_nullable, value_class_underlying, virtual_iface,
 };
 use crate::ir::{ClassId, ExprId, IrConst, IrExpr, IrFile, IrTypeOp};
 use crate::kt_string::KtString;
@@ -16,7 +16,6 @@ struct ElementDecode<'a> {
     /// Every element of the wire shape, each with the class its property is declared on.
     fields: &'a [super::WireElement],
     type_parameter_serializers: super::type_parameter_serializers::TypeParameterSerializers<'a>,
-    bounded_type_parameters: bool,
     descriptor_local: u32,
     field_locals: &'a [u32],
     seen_locals: &'a [u32],
@@ -33,12 +32,9 @@ struct ElementDecode<'a> {
 /// The type of the local an element is decoded into. A value-class element (an unsigned one
 /// included) is held as its nullable type, as kotlinc holds it: the local starts `null`, and a
 /// decoded box is unboxed null-safely. A type-parameter element is held as the `$serializer`'s
-/// own type parameter: unbounded (`Any?`) unless the plugin copies the class's bounds onto it
-/// (`bounded_type_parameters`). An unbounded local is narrowed only where the constructor takes it.
-fn decode_local_ty(ir: &IrFile, ty: Ty, bounded_type_parameters: bool) -> Ty {
-    if !bounded_type_parameters && ty.non_null().ty_param_name().is_some() {
-        Ty::nullable(class_ty("kotlin/Any"))
-    } else if value_class_underlying(ir, &ty).is_some() || ty.is_unsigned() {
+/// own type parameter, which carries the serialized class's bounds.
+fn decode_local_ty(ir: &IrFile, ty: Ty) -> Ty {
+    if value_class_underlying(ir, &ty).is_some() || ty.is_unsigned() {
         Ty::nullable(ty.non_null())
     } else {
         ty
@@ -52,11 +48,11 @@ fn decode_local_ty(ir: &IrFile, ty: Ty, bounded_type_parameters: bool) -> Ty {
 /// without a cast and krusty emitted none. kotlinc narrows unconditionally, and the difference is
 /// three bytes plus its pool entries at EVERY element of every generated serializer.
 pub(super) fn narrowed(ir: &mut IrFile, serializer: ExprId, interface: &str) -> ExprId {
-    ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: serializer,
-        type_operand: class_ty(interface),
-    })
+    ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        serializer,
+        class_ty(interface),
+    ))
 }
 
 impl ElementDecode<'_> {
@@ -125,11 +121,11 @@ impl ElementDecode<'_> {
                 Ty::nullable(class_ty("kotlin/Any")),
             ]),
         );
-        ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: raw,
-            type_operand: decode_local_ty(ir, ty, self.bounded_type_parameters),
-        })
+        ir.add_expr(IrExpr::type_op(
+            IrTypeOp::Cast,
+            raw,
+            decode_local_ty(ir, ty),
+        ))
     }
 
     fn block(&self, ir: &mut IrFile, ctx: &PluginContext, k: usize) -> ExprId {
@@ -179,7 +175,7 @@ impl ElementDecode<'_> {
             self.decode_serializable(ir, k, [dk, idxc, cdk], inst)
         } else {
             let (mname, mdesc) = decode_element_method(&ty).unwrap();
-            ir.add_expr(IrExpr::Call {
+            let call = ir.add_expr(IrExpr::Call {
                 callee: Box::new(virtual_iface(
                     "kotlinx/serialization/encoding/CompositeDecoder",
                     mname,
@@ -187,7 +183,16 @@ impl ElementDecode<'_> {
                 )),
                 dispatch_receiver: Some(cdk),
                 args: vec![dk, idxc],
-            })
+            });
+            declare_runtime_call(
+                ir,
+                call,
+                &[
+                    class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
+                    Ty::Int,
+                ],
+            );
+            call
         };
         let setk = ir.add_expr(IrExpr::SetValue {
             var: self.field_locals[k],
@@ -224,8 +229,6 @@ pub(super) struct DeserializeBody<'a> {
     /// The serializers of the class's type parameters, on the generic `$serializer`.
     pub(super) type_parameter_serializers:
         super::type_parameter_serializers::TypeParameterSerializers<'a>,
-    /// Whether the `$serializer`'s type parameters carry the serialized class's bounds.
-    pub(super) bounded_type_parameters: bool,
     /// The serialized class's `$childSerializers` plan, or `None` when it has no cache. Passed in
     /// rather than rediscovered: the builder's answer about which properties have a slot is the
     /// only one, so a reader cannot believe in a slot that was never written.
@@ -240,7 +243,6 @@ impl DeserializeBody<'_> {
             serialized_class: foo_id,
             fields,
             type_parameter_serializers,
-            bounded_type_parameters,
             cache: cache_plan,
         } = self;
         let ser_idx = serializer_class as usize;
@@ -360,7 +362,6 @@ impl DeserializeBody<'_> {
         let elements = ElementDecode {
             fields,
             type_parameter_serializers,
-            bounded_type_parameters,
             descriptor_local: serial_desc_local,
             field_locals: &field_locals,
             seen_locals: &seen_locals,
@@ -407,7 +408,7 @@ impl DeserializeBody<'_> {
             // Field locals start at their JVM zero. Optional defaults belong solely to
             // the synthetic constructor and must not be evaluated before decoding.
             for (k, ty) in fields.iter().map(|element| &element.ty).enumerate() {
-                let ty = decode_local_ty(ir, *ty, bounded_type_parameters);
+                let ty = decode_local_ty(ir, *ty);
                 let dc = IrConst::zero_for_value_type(ty);
                 let init = ir.add_expr(IrExpr::Const(dc));
                 stmts.push(ir.add_expr(IrExpr::Variable {
@@ -428,6 +429,13 @@ impl DeserializeBody<'_> {
                 dispatch_receiver: Some(dec),
                 args: vec![d0],
             });
+            declare_runtime_call(
+                ir,
+                begin,
+                &[class_ty(
+                    "kotlinx/serialization/descriptors/SerialDescriptor",
+                )],
+            );
             stmts.push(ir.add_expr(IrExpr::Variable {
                 index: composite_local,
                 ty: class_ty("kotlinx/serialization/encoding/CompositeDecoder"),
@@ -467,6 +475,13 @@ impl DeserializeBody<'_> {
                 dispatch_receiver: Some(cdi),
                 args: vec![didx],
             });
+            declare_runtime_call(
+                ir,
+                dei,
+                &[class_ty(
+                    "kotlinx/serialization/descriptors/SerialDescriptor",
+                )],
+            );
             let set_i = ir.add_expr(IrExpr::SetValue {
                 var: index_local,
                 value: dei,
@@ -478,11 +493,7 @@ impl DeserializeBody<'_> {
             // `UnknownFieldException`, which krusty previously ignored in silence.
             let iref = ir.add_expr(IrExpr::GetValue(index_local));
             let neg1 = ir.add_expr(IrExpr::Const(IrConst::Int(-1)));
-            let is_done = ir.add_expr(IrExpr::PrimitiveBinOp {
-                op: crate::ir::IrBinOp::Eq,
-                lhs: iref,
-                rhs: neg1,
-            });
+            let is_done = ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Eq, iref, neg1));
             let stop = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
             let clear_flag = ir.add_expr(IrExpr::SetValue {
                 var: flag_local,
@@ -496,11 +507,7 @@ impl DeserializeBody<'_> {
             for (k, _) in fields.iter().enumerate() {
                 let iref = ir.add_expr(IrExpr::GetValue(index_local));
                 let kc = ir.add_expr(IrExpr::Const(IrConst::Int(k as i32)));
-                let is_k = ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: crate::ir::IrBinOp::Eq,
-                    lhs: iref,
-                    rhs: kc,
-                });
+                let is_k = ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Eq, iref, kc));
                 let setk_blk = elements.block(ir, ctx, k);
                 branches.push((Some(is_k), setk_blk));
             }
@@ -559,7 +566,7 @@ impl DeserializeBody<'_> {
             // endStructure
             let dend = this_desc(ir);
             let cend = composite(ir);
-            stmts.push(ir.add_expr(IrExpr::Call {
+            let end = ir.add_expr(IrExpr::Call {
                 callee: Box::new(virtual_iface(
                     "kotlinx/serialization/encoding/CompositeDecoder",
                     "endStructure",
@@ -567,7 +574,15 @@ impl DeserializeBody<'_> {
                 )),
                 dispatch_receiver: Some(cend),
                 args: vec![dend],
-            }));
+            });
+            declare_runtime_call(
+                ir,
+                end,
+                &[class_ty(
+                    "kotlinx/serialization/descriptors/SerialDescriptor",
+                )],
+            );
+            stmts.push(end);
             // return Foo(seen..., f0, f1, …, null...) through the exact synthetic
             // deserialization
             // constructor — it is what turns an absent required element into

@@ -129,7 +129,13 @@ fn type_parameter(index: &ResolvedModuleIndex, parameter: TypeParameterId) -> Ir
     let header = index
         .type_parameter_header(parameter)
         .expect("a published type-parameter identity must own compact semantic facts");
+    let bounds: Vec<(Ty, bool)> = header
+        .bounds
+        .iter()
+        .map(|bound| (bound.ty.get(), bound.is_interface))
+        .collect();
     IrTypeParameter {
+        erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
         name: index
             .type_parameter_name(parameter)
             .expect("a type parameter must retain its declared metadata name")
@@ -138,11 +144,7 @@ fn type_parameter(index: &ResolvedModuleIndex, parameter: TypeParameterId) -> Ir
             .type_parameter_semantic_name(parameter)
             .expect("a type parameter must retain its resolved semantic name")
             .to_owned(),
-        bounds: header
-            .bounds
-            .iter()
-            .map(|bound| (bound.ty.get(), bound.is_interface))
-            .collect(),
+        bounds,
         variance: header.flags.variance(),
         reified: header.flags.is_reified(),
         captured_from_enclosing: false,
@@ -203,6 +205,37 @@ fn classifier_type_parameter_layout(
     (layout, own_count)
 }
 
+/// A classifier applied to its own and its enclosing classifiers' type parameters
+/// (`Outer<A>.Inner<B>`): the type its members' dispatch receiver has.
+fn applied_self_type(classifier: crate::types::TypeName, parameters: &[IrTypeParameter]) -> Ty {
+    Ty::obj_args_name(
+        classifier,
+        &parameters
+            .iter()
+            .map(IrTypeParameter::ty)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Record the self type of a classifier another source declares, whose member this file lowers
+/// as an inline template: its members' bodies receive it.
+pub(super) fn record_foreign_classifier_self_type(
+    index: &ResolvedModuleIndex,
+    header: &ResolvedClassifierHeader,
+    ir: &mut IrFile,
+) {
+    let (layout, _) = classifier_type_parameter_layout(index, header.declaration);
+    let parameters = layout
+        .iter()
+        .copied()
+        .map(|parameter| type_parameter(index, parameter))
+        .collect::<Vec<_>>();
+    ir.record_declared_class_self_type(
+        header.classifier,
+        applied_self_type(header.classifier, &parameters),
+    );
+}
+
 pub(super) fn attach_classifier_generic_facts(
     index: &ResolvedModuleIndex,
     declaration: DeclarationId,
@@ -219,13 +252,7 @@ pub(super) fn attach_classifier_generic_facts(
     let (own_parameters, captured_parameters) = parameters.split_at(own_count);
     ir.record_declared_class_self_type(
         header.classifier,
-        Ty::obj_args_name(
-            header.classifier,
-            &parameters
-                .iter()
-                .map(IrTypeParameter::ty)
-                .collect::<Vec<_>>(),
-        ),
+        applied_self_type(header.classifier, &parameters),
     );
     class.type_params = own_parameters
         .iter()
@@ -290,7 +317,9 @@ pub(super) fn attach_callable_generic_facts(
         }
     }
     let callable = index.callable_for_declaration(declaration);
-    let extension_receiver = callable.and_then(|callable| callable.shape.extension_receiver);
+    let extension_receiver = callable
+        .and_then(|callable| index.callable_receiver(callable))
+        .and_then(crate::fir::DeclaredReceiver::value);
     if !parameters.is_empty()
         || extension_receiver
             .is_some_and(|receiver| crate::types::ty_mentions_any_param(receiver.get()))

@@ -12,9 +12,12 @@ pub(crate) mod kotlinc_server;
 pub mod language_directives;
 pub(crate) mod reference_diagnostics;
 pub use reference_diagnostics::*;
+pub mod jdk_homes;
 mod metadata_diff;
 pub mod native_backend;
+pub use jdk_homes::java_home;
 pub(crate) mod producing_jdk;
+pub mod runtime_jdk;
 pub(crate) mod server_pool;
 pub use kotlinc_lib::kotlinc_lib_out;
 pub use kotlinc_server::{kotlin_compiler_jar, kotlinc_compile};
@@ -330,7 +333,7 @@ pub(super) fn parse_source_set_named(
     let files = sources
         .iter()
         .map(|(_, source)| {
-            let features = krusty::features::LangFeatures::from_source(source);
+            let features = krusty::features::LangFeatures::from_source_in_environment(source);
             let tokens = krusty::lexer::lex(source, diags);
             let mut file = krusty::parser::parse_with_features(source, &tokens, diags, &features);
             krusty::frontend::record_local_class_name_provenance(&mut file);
@@ -416,7 +419,7 @@ pub(crate) fn emit_in_process<B: krusty::compiler::Backend>(
     let mut diags = DiagSink::new();
     let inputs = [SourceInput::kotlin(src).with_file_stem(stem)];
     let stems = [stem.to_string()];
-    let features = krusty::features::LangFeatures::from_source(src);
+    let features = krusty::features::LangFeatures::from_source_in_environment(src);
     // The backend names the target; the analysis it consumes is checked under the same rules.
     let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
         &inputs,
@@ -550,7 +553,7 @@ pub fn compile_in_process_metadata_cp_module_target(
     );
     let inputs = [SourceInput::kotlin(src).with_file_stem(stem)];
     let stems = [stem.to_string()];
-    let features = krusty::features::LangFeatures::from_source(src);
+    let features = krusty::features::LangFeatures::from_source_in_environment(src);
     let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
         &inputs,
         with_native_plugins(CompilationTarget::Jvm, platform),
@@ -767,7 +770,7 @@ where
     let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
         &inputs,
         with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         prepare,
         &mut diags,
     );
@@ -1123,25 +1126,6 @@ class TestClassLoader extends ClassLoader {
     }
 }
 "#;
-
-/// The JDK home the runner JVMs, javac, and the reference kotlinc server run on:
-/// `KRUSTY_REF_JAVA_HOME`, else `JAVA_HOME`. `None` when neither names a home.
-pub fn selected_java_home() -> Option<String> {
-    std::env::var("KRUSTY_REF_JAVA_HOME")
-        .or_else(|_| std::env::var("JAVA_HOME"))
-        .ok()
-        .filter(|v| !v.is_empty())
-}
-
-/// [`selected_java_home`], which every JVM-backed test requires.
-pub fn java_home() -> String {
-    selected_java_home().unwrap_or_else(|| {
-        panic!(
-            "JAVA_HOME is not set, so no JVM-backed test in this suite can run.\n\
-             There is no fallback to /usr/libexec/java_home — set it explicitly to a JDK 21+ home."
-        )
-    })
-}
 
 /// Parse a millisecond deadline from the environment variable `name`, read as `raw`.
 ///
@@ -2008,7 +1992,7 @@ fn krusty_lib_out(sources: &[(&str, &str)]) -> Result<Option<PathBuf>, String> {
     let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
         &inputs,
         with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::default(),
+        &krusty::features::LangFeatures::from_environment(),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diags,
     );
@@ -2461,7 +2445,7 @@ pub fn inspect_checker_with_classpath<T>(
     use krusty::diag::DiagSink;
     use krusty::frontend::{analyze_source_set_with_features, SourceInput};
     let mut diags = DiagSink::new();
-    let features = krusty::features::LangFeatures::from_source(main);
+    let features = krusty::features::LangFeatures::from_source_in_environment(main);
     let cp = std::rc::Rc::new(Classpath::new(classpath));
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
@@ -2591,7 +2575,7 @@ public class JavaRunner {
                 }
                 ByteArrayOutputStream jerr = new ByteArrayOutputStream();
                 JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
-                // `driver` is one or more `.java` paths joined by the platform path separator.
+                // `driver` is any javac options, then `.java` paths, joined by the path separator.
                 String[] srcs = driver.split(File.pathSeparator);
                 ArrayList<String> jargs = new ArrayList<>();
                 jargs.add("-cp"); jargs.add(cp);
@@ -2872,18 +2856,18 @@ pub fn java_interop_box(tag: &str, java_sources: &[(&str, &str)], use_src: &str)
 /// — for the conformance harness that is a SKIP, not a failure.
 #[allow(dead_code)]
 pub fn javac_compile(sources: &[(String, String)], cp_jars: &[PathBuf]) -> Option<JavacOutput> {
-    javac_compile_proc(sources, cp_jars, &[])
+    javac_compile_proc(sources, cp_jars, &[], &[])
 }
 
-/// [`javac_compile`] with annotation processors: `proc_path` entries (dirs or jars, each carrying
-/// `META-INF/services/javax.annotation.processing.Processor`) go on javac's `-processorpath`, and
-/// javac runs its own multi-round APT loop in-process — generated sources are compiled in the same
-/// invocation and their classes come back with the rest.
+/// [`javac_compile`] with annotation processors and javac `options`: `proc_path` entries (each
+/// carrying `META-INF/services/javax.annotation.processing.Processor`) go on `-processorpath`, and
+/// javac runs its multi-round APT loop in-process, compiling generated sources in the same call.
 #[allow(dead_code)]
 pub fn javac_compile_proc(
     sources: &[(String, String)],
     cp_jars: &[PathBuf],
     proc_path: &[PathBuf],
+    options: &[&str],
 ) -> Option<JavacOutput> {
     if sources.is_empty() {
         return None;
@@ -2893,7 +2877,7 @@ pub fn javac_compile_proc(
     let outdir = root.join("classes");
     std::fs::create_dir_all(&srcdir).ok()?;
     std::fs::create_dir_all(&outdir).ok()?;
-    let mut paths: Vec<String> = Vec::new();
+    let mut paths: Vec<String> = options.iter().map(|option| option.to_string()).collect();
     for (name, text) in sources {
         // Leaf name only — javac requires the file name to match the public class it declares.
         let leaf = name.rsplit('/').next().unwrap_or(name);
@@ -3018,16 +3002,14 @@ pub fn byte_diff_against_kotlinc_cp_target(
     )?
     .pop()?;
 
-    // kotlinc's `-jvm-target` → class-file major (the CLI's table; the CLI crate is a binary, so
-    // the mapping is restated here).
+    // kotlinc's `-jvm-target` → class-file major (the CLI's table, which is kotlinc's: `1.8` and `9..=26`; the CLI
+    // crate is a binary, so the mapping is restated here).
     let class_major = jvm_target.map(|target| match target {
-        "1.6" | "6" => 50,
-        "1.7" | "7" => 51,
-        "1.8" | "8" => 52,
+        "1.8" => 52,
         other => other
             .parse::<u16>()
             .ok()
-            .filter(|n| (9..=99).contains(n))
+            .filter(|n| (9..=26).contains(n))
             .map(|n| n + 44)
             .unwrap_or_else(|| panic!("{name}: unknown -jvm-target {other}")),
     });

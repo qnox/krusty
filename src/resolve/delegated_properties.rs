@@ -24,7 +24,12 @@ enum OrdinaryDelegateSelection {
     None(Vec<crate::libraries::FunctionInfo>),
     /// `FunctionInfo` alone is ~1.2 KiB and is what makes this variant large; the two `Ty`s are
     /// `Copy` and a couple of words each, so only the callable is boxed.
-    Selected(Box<crate::libraries::FunctionInfo>, Ty, Ty),
+    Selected(
+        Box<crate::libraries::FunctionInfo>,
+        Ty,
+        Ty,
+        Box<crate::symbol_resolver::GSigBinds>,
+    ),
     Ambiguous(Vec<crate::libraries::FunctionInfo>),
 }
 
@@ -481,6 +486,11 @@ pub enum DelegateGetValueTarget {
         /// Not the callable's `source_receiver`: that is the declaration's own receiver, whose
         /// formals say nothing about the delegate expression's type arguments.
         applied_receiver: Ty,
+        /// The bindings selection fixed for the declaration's own type parameters, by formal
+        /// identity. Not re-derived from the applied shapes: a delegate that is a subtype of the
+        /// declared receiver (`KMutableProperty1<A, B>` for `KProperty1<T, V>`) binds them
+        /// through its supertype, which structural unification of the two shapes cannot see.
+        bindings: crate::symbol_resolver::GSigBinds,
     },
     MemberExtension {
         stable_declaration: Option<crate::fir::DeclarationId>,
@@ -759,11 +769,7 @@ impl DelegateConventionFamilies {
         self.members.is_empty() && self.member_extensions.is_empty() && self.extensions.is_empty()
     }
 
-    /// The candidates a total failure names: every rung's candidates, members first, unless the
-    /// release names only the earliest rung that contributed any
-    /// ([`Quirk::DelegateFailureNamesFirstRungOnly`]).
-    ///
-    /// [`Quirk::DelegateFailureNamesFirstRungOnly`]: crate::kotlin_version::Quirk::DelegateFailureNamesFirstRungOnly
+    /// The candidates a total failure names: every rung's candidates, members first.
     pub(crate) fn diagnostic_candidates(
         &self,
         name: &str,
@@ -771,40 +777,27 @@ impl DelegateConventionFamilies {
             DelegateConventionCandidate<'_>,
         ) -> Result<Ty, crate::fir::DiagnosticId>,
     ) -> Result<Vec<DelegateConventionDiagnosticCandidate>, crate::fir::DiagnosticId> {
-        let every_rung = !crate::kotlin_version::Quirks::target()
-            .has(crate::kotlin_version::Quirk::DelegateFailureNamesFirstRungOnly);
-        let members = every_rung || !self.members.is_empty();
-        let member_extensions = every_rung || !members && !self.member_extensions.is_empty();
-        let extensions = every_rung || !members && !member_extensions;
-        let mut candidates = Vec::new();
-        if members {
-            candidates.extend(delegate_convention_candidates_from_functions(
-                &self.members,
+        let mut candidates =
+            delegate_convention_candidates_from_functions(&self.members, name, &mut |candidate| {
+                result(DelegateConventionCandidate::Function(candidate))
+            })?;
+        for candidate in &self.member_extensions {
+            let context_count = candidate.context_count.min(candidate.params.len());
+            let (context, value) = candidate.params.split_at(context_count);
+            candidates.push(delegate_convention_diagnostic_candidate(
                 name,
-                &mut |candidate| result(DelegateConventionCandidate::Function(candidate)),
-            )?);
+                Some(candidate.extension_receiver),
+                context,
+                value,
+                &candidate.parameter_names,
+                result(DelegateConventionCandidate::MemberExtension(candidate))?,
+            ));
         }
-        if member_extensions {
-            for candidate in &self.member_extensions {
-                let context_count = candidate.context_count.min(candidate.params.len());
-                let (context, value) = candidate.params.split_at(context_count);
-                candidates.push(delegate_convention_diagnostic_candidate(
-                    name,
-                    Some(candidate.extension_receiver),
-                    context,
-                    value,
-                    &candidate.parameter_names,
-                    result(DelegateConventionCandidate::MemberExtension(candidate))?,
-                ));
-            }
-        }
-        if extensions {
-            candidates.extend(delegate_convention_candidates_from_functions(
-                &self.extensions,
-                name,
-                &mut |candidate| result(DelegateConventionCandidate::Function(candidate)),
-            )?);
-        }
+        candidates.extend(delegate_convention_candidates_from_functions(
+            &self.extensions,
+            name,
+            &mut |candidate| result(DelegateConventionCandidate::Function(candidate)),
+        )?);
         Ok(candidates)
     }
 }
@@ -1702,6 +1695,7 @@ impl Checker<'_> {
                         selected.function,
                         selected.ret,
                         selected.applied_receiver,
+                        Box::new(selected.bindings),
                     )
                 }
                 crate::symbol_resolver::ReceiverFunctionSelection::None => {
@@ -1713,8 +1707,8 @@ impl Checker<'_> {
             }
         };
         let selected = match select_kind(crate::libraries::FnKind::Member) {
-            OrdinaryDelegateSelection::Selected(selected, ret, applied_receiver) => {
-                (selected, ret, applied_receiver)
+            OrdinaryDelegateSelection::Selected(selected, ret, applied_receiver, bindings) => {
+                (selected, ret, applied_receiver, bindings)
             }
             OrdinaryDelegateSelection::Ambiguous(candidates) => {
                 return if optional {
@@ -1860,9 +1854,12 @@ impl Checker<'_> {
                     ));
                 }
                 match select_kind(crate::libraries::FnKind::Extension) {
-                    OrdinaryDelegateSelection::Selected(selected, ret, applied_receiver) => {
-                        (selected, ret, applied_receiver)
-                    }
+                    OrdinaryDelegateSelection::Selected(
+                        selected,
+                        ret,
+                        applied_receiver,
+                        bindings,
+                    ) => (selected, ret, applied_receiver, bindings),
                     OrdinaryDelegateSelection::None(extensions) => {
                         let families = DelegateConventionFamilies {
                             members,
@@ -1889,7 +1886,7 @@ impl Checker<'_> {
                 }
             }
         };
-        let (selected, ret, applied_receiver) = selected;
+        let (selected, ret, applied_receiver, bindings) = selected;
         // Same scratch-pass rule as the member-extension arm above: no resolved index means
         // the candidate's own signature, not a lookup that cannot succeed.
         let (declared_receiver, declared_params, declared_ret) = match selected.stable_declaration {
@@ -1917,6 +1914,7 @@ impl Checker<'_> {
                     callable,
                     stable_declaration,
                     applied_receiver,
+                    bindings: *bindings,
                 }) {
                 Some(target) => DelegateOperatorSelection::Selected(Box::new(target)),
                 None => DelegateOperatorSelection::None,

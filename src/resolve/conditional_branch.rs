@@ -388,20 +388,7 @@ impl Checker<'_> {
             return None;
         }
         let signature = self.selected_generic_call_signature(expression)?;
-        signature
-            .formals
-            .iter()
-            .any(|formal| {
-                let formal = std::slice::from_ref(formal);
-                crate::types::ty_mentions_param(signature.ret, formal)
-                    && signature
-                        .receiver
-                        .is_none_or(|receiver| !crate::types::ty_mentions_param(receiver, formal))
-                    && signature
-                        .params
-                        .iter()
-                        .all(|parameter| !crate::types::ty_mentions_param(*parameter, formal))
-            })
+        crate::symbol_resolver::has_result_only_formal(signature)
             .then_some(std::borrow::Cow::Borrowed(signature))
     }
 
@@ -604,11 +591,10 @@ impl Checker<'_> {
         else {
             return;
         };
-        self.diags.error(
+        self.diags.report_error(
             self.call_callee_name_span(branch),
-            format!(
-                "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                crate::types::type_parameter_source_name(formal)
+            crate::diagnostic_wording::cannot_infer_parameter_type(
+                crate::types::type_parameter_source_name(formal),
             ),
         );
     }

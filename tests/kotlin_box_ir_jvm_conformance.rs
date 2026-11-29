@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
+use super::box_byte_ratchet;
 use super::box_byte_score;
 use super::box_jvm_compile::{
     compile_blocks, compile_module_test, compile_multifile, find_box_class, unit_options,
@@ -939,6 +940,11 @@ fn compose_captured_lambdas_in_plain_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_lambdas_in_member_functions_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("lambdasInMemberFunctions");
+}
+
+#[test]
 fn compose_layout_calls_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("layoutCalls");
 }
@@ -986,7 +992,22 @@ pub(super) fn krusty_classes_matching_reference(
     stem: &str,
     classpath: &[PathBuf],
     reference: &box_reference_classes::ReferenceClasses,
-) -> Result<Vec<(String, Vec<u8>)>, String> {
+) -> Result<KrustyClasses, String> {
+    krusty_classes_against_reference(source, stem, classpath, reference)?
+}
+
+/// Every class file krusty wrote for a case, by its path.
+pub(super) type KrustyClasses = Vec<(String, Vec<u8>)>;
+
+/// [`krusty_classes_matching_reference`], keeping apart a case krusty cannot compile (the outer
+/// `Err`) from classes that differ from the reference compiler's (the inner `Err`, which names the
+/// first difference).
+pub(super) fn krusty_classes_against_reference(
+    source: &str,
+    stem: &str,
+    classpath: &[PathBuf],
+    reference: &box_reference_classes::ReferenceClasses,
+) -> Result<Result<KrustyClasses, String>, String> {
     let jdk = common::jdk_modules();
     // Every module is krusty's own: a library module is compiled before the modules using it.
     let compiled = if source.contains("// MODULE:") {
@@ -1003,13 +1024,21 @@ pub(super) fn krusty_classes_matching_reference(
             .filter(class_file)
             .cloned()
             .collect();
-        let expected = reference
-            .module(module)
-            .ok_or_else(|| format!("the reference compiler emits no module {module}"))?;
-        compare_class_sets(&classes, expected)
-            .map_err(|difference| format!("module {module}: {difference}"))?;
+        let Some(expected) = reference.module(module) else {
+            return Ok(Err(format!(
+                "the reference compiler emits no module {module}"
+            )));
+        };
+        if let Err(difference) = compare_class_sets(&classes, expected) {
+            return Ok(Err(format!("module {module}: {difference}")));
+        }
     }
-    Ok(compiled.flat.iter().filter(class_file).cloned().collect())
+    Ok(Ok(compiled
+        .flat
+        .iter()
+        .filter(class_file)
+        .cloned()
+        .collect()))
 }
 
 /// `(module, internal name)` of every class in one inventory.
@@ -1906,6 +1935,12 @@ fn kotlin_codegen_box_conformance() {
         eprintln!("box expectations: skipped (KRUSTY_NO_RUN compiles without running box())");
     } else {
         check_jvm_outcomes(&box_dir, &results, &corpus, full_run);
+        // Byte identity is judged where the run reference-compiled and scored its cases, which a
+        // run asks for with the JVM byte report. A narrowed run (the smoke check's sample) can only
+        // catch a case that newly diverges; staleness needs the whole corpus.
+        if score_on && env("KRUSTY_JVM_BYTE_REPORT").is_some() {
+            enforce_byte_identity(&box_dir, &results, full_run);
+        }
     }
     // A full run with zero passes means box() never ran (broken corpus discovery or JVM runner).
     // A deliberate `KRUSTY_BOX_ONLY` selection may legitimately pick only known-failing cases (the
@@ -1931,7 +1966,7 @@ fn check_jvm_outcomes(
     corpus: &BTreeSet<String>,
     full_run: bool,
 ) {
-    let version = krusty::kotlin_version::target();
+    let version = krusty::kotlin_version::environment_release();
     let failures: Vec<String> = results
         .iter()
         .filter_map(|(file, result, _)| match result {
@@ -2000,12 +2035,49 @@ fn check_jvm_outcomes(
     assert!(
         mismatches.is_empty(),
         "{}",
-        mismatches.report(Platform::Jvm, version)
+        box_ratchet::failed_line(
+            &box_ratchet::expectations_subject(Platform::Jvm),
+            &mismatches.report(Platform::Jvm, version)
+        )
     );
     eprintln!(
         "JVM box applicability matches {} ({} expected not-applicable)",
         box_ratchet::not_applicable_path(Platform::Jvm, version).display(),
         expected.not_applicable.len(),
+    );
+}
+
+/// The per-case byte-identity ratchet: every scored case whose classes are not byte-for-byte
+/// kotlinc's must be in the committed inventory, and no identical case may be.
+fn enforce_byte_identity(
+    box_dir: &Path,
+    results: &[(PathBuf, TestResult, box_byte_score::CaseScore)],
+    full_run: bool,
+) {
+    let non_identical: BTreeSet<String> = results
+        .iter()
+        .filter_map(|(file, _, score)| match score {
+            box_byte_score::CaseScore::Scored(score) if !box_byte_ratchet::is_identical(*score) => {
+                Some(box_ratchet::corpus_key(box_dir, file))
+            }
+            _ => None,
+        })
+        .collect();
+    let bless = env("KRUSTY_BLESS_BOX_BYTE_IDENTITY").is_some_and(|value| value == "1");
+    assert!(
+        !bless || env("CI").is_none(),
+        "KRUSTY_BLESS_BOX_BYTE_IDENTITY is refused under CI: the inventory is blessed locally and reviewed"
+    );
+    assert!(
+        !bless || full_run,
+        "KRUSTY_BLESS_BOX_BYTE_IDENTITY needs a full run: unset KRUSTY_BOX_ONLY and KRUSTY_BOX_LIMIT"
+    );
+    box_byte_ratchet::enforce(
+        "jvm",
+        krusty::kotlin_version::environment_release(),
+        &non_identical,
+        bless,
+        full_run,
     );
 }
 
@@ -2334,5 +2406,29 @@ fn language_directive_args_parse() {
             "-XXLanguage:+ContextParameters",
             "-XXLanguage:-SomethingElse"
         ]
+    );
+}
+
+// PLATFORM-SPECIFIC: the JVM's order of class initialization (`class_initialization_order`).
+#[test]
+fn jvm_class_initialization_follows_the_jvm_order() {
+    let stem = "classInitializationOrder";
+    let source = super::class_initialization_order::program(super::class_initialization_order::JVM);
+    box_reference_classes::checked_box(&source, stem)
+        .expect("kotlinc's JVM program must produce the JVM trace");
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    let classpath = common::classpath_jars_for(&source);
+    let classes = compile_module_test(&source, &classpath, Some(jdk.as_path()), &|_| {})
+        .expect("krusty compiles the program");
+    let box_class = classes.box_class().expect("the main module emits box()");
+    let classes: Vec<_> = classes
+        .flat
+        .into_iter()
+        .filter(|(_, bytes)| bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]))
+        .collect();
+    assert_eq!(
+        common::run_box(&classes, &box_class, std::slice::from_ref(&stdlib)),
+        Some("OK".to_string())
     );
 }

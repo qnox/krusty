@@ -132,11 +132,11 @@ pub(super) fn realize(
         } else {
             let construction = ir.add_expr(construction);
             ir.set_logical_type(construction, Ty::obj_name(wrapper));
-            ir.exprs[node as usize] = IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::Cast,
-                arg: construction,
-                type_operand: Ty::obj_name(target.classifier),
-            };
+            ir.exprs[node as usize] = IrExpr::type_op(
+                krusty::ir::IrTypeOp::Cast,
+                construction,
+                Ty::obj_name(target.classifier),
+            );
             ir.set_logical_type(node, Ty::obj_name(target.classifier));
             construction
         };
@@ -423,7 +423,7 @@ fn declare_wrapper(
         provenance: krusty::ir::IrCtorParameterProvenance::Value,
         capture_identity: None,
     });
-    let class_id = ir.add_class(class);
+    let class_id = ir.add_generated_class(class);
     let method = forwarding_method(ir, class_id, name, target, function_arity, suspend_adapted);
     let class = &mut ir.classes[class_id as usize];
     class.methods.push(method);

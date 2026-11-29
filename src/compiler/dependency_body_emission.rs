@@ -201,8 +201,15 @@ pub(super) fn emit_dependencies<B: Backend>(
             &program_facts
         }
     };
+    // The checker froze the selected `enumEntries` as the edge of every synthetic `entries` body;
+    // a unit emits that call only for a target whose enums build `entries` by it.
+    let entries_factory = backend
+        .common_ir_preparation()
+        .filter(|preparation| preparation.enums.builds_entries_by_factory())
+        .and_then(|_| checked_facts.enum_entries_factory().cloned());
     let callees = KlibCalleeFacts::new(selected.iter().copied())
         .with_checked_dependency_facts(checked_facts)
+        .with_enum_entries_factory(entries_factory.clone())
         .with_target_classifiers(&target_represents_classifier);
     let mut roots: Vec<crate::libraries::KlibBodyCallable<'_>> = Vec::new();
     for callable in selected.iter().copied().filter(|callable| {
@@ -221,8 +228,21 @@ pub(super) fn emit_dependencies<B: Backend>(
         }
     }
     let target_realizes_intrinsic = |operation| backend.realizes_dependency_intrinsic(operation);
+    let getter_classifiers = CheckedBackendClassifiers::new(module_facts, platform);
     let target_realizes_getter = |signature: crate::backend::DependencyGetterSignature<'_>| {
-        backend.realizes_dependency_getter(signature)
+        // The provider's declaration of the owner says which property stores a value class.
+        let owner = crate::backend::BackendClassifierSource::classifier(
+            &getter_classifiers,
+            signature.owner,
+        );
+        let value_declaration = owner
+            .as_ref()
+            .and_then(|fact| fact.value_declaration.as_ref())
+            .filter(|declaration| &*declaration.property == signature.name);
+        backend.realizes_dependency_getter(crate::backend::DependencyGetterSignature {
+            value_declaration,
+            ..signature
+        })
     };
     let capabilities = emitted_roots::OrdinaryRootCapabilities {
         realizes_intrinsic: &target_realizes_intrinsic,
@@ -284,6 +304,30 @@ pub(super) fn emit_dependencies<B: Backend>(
     // Category ownership is a declaration capability, not an emission-success test. An intrinsic
     // wrapper whose unsupported body transaction declines must not be retried as an ordinary body.
     let intrinsic_roots: HashSet<_> = roots.iter().map(|root| root.identity()).collect();
+    // A function, constructor or accessor a source module of this program declares and exports is
+    // called, never lowered a second time from the body its own KLIB also records.
+    let source_exports: HashSet<&KlibDependencyCallable> = uses
+        .iter()
+        .flat_map(|use_| {
+            let exports = &use_.file.dependency_exports;
+            exports
+                .callables()
+                .map(|(_, identity)| identity)
+                .chain(exports.constructors().iter().map(|(_, identity)| identity))
+                .chain(
+                    exports
+                        .constructor_declarations()
+                        .iter()
+                        .map(|(_, identity)| identity),
+                )
+                .chain(
+                    exports
+                        .property_accessors()
+                        .iter()
+                        .map(|(_, identity)| identity),
+                )
+        })
+        .collect();
     ordinary.retain(|root| {
         let intrinsic_owned = intrinsic_roots.contains(root.identity());
         if intrinsic_owned {
@@ -294,6 +338,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             );
         }
         !intrinsic_owned
+            && !source_exports.contains(root.identity())
             && !support_state.emitted.contains_key(root.identity())
             && !support_state.in_progress.contains_key(root.identity())
     });
@@ -325,14 +370,29 @@ pub(super) fn emit_dependencies<B: Backend>(
     let root_objects = root_objects
         .into_iter()
         .filter(|object| {
-            !support_state
-                .materialized_classes
-                .contains_key(&object.classifier)
+            // An object a source module of this program declares is that module's one instance,
+            // read through its exports rather than materialized again from its own KLIB.
+            !uses
+                .iter()
+                .any(|use_| use_.file.ir.class_id_by_name(object.classifier).is_some())
+                && !support_state
+                    .materialized_classes
+                    .contains_key(&object.classifier)
                 && !support_state
                     .materializing_classes
                     .contains_key(&object.classifier)
         })
         .collect::<Vec<_>>();
+    let mut dispatched_calls = HashSet::default();
+    for use_ in uses {
+        match emitted_roots::dispatched_source_calls(use_.file) {
+            Ok(calls) => dispatched_calls.extend(calls),
+            Err(error) => {
+                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                return Vec::new();
+            }
+        }
+    }
     let mut artifacts = Vec::new();
     for (requires_intrinsic_link, mut roots) in [(true, roots), (false, ordinary)] {
         // Intrinsic support may have emitted an ordinary root transitively in the preceding unit.
@@ -365,6 +425,7 @@ pub(super) fn emit_dependencies<B: Backend>(
                 .keys()
                 .chain(support_state.materializing_classes.keys())
                 .copied(),
+            symbols.reference(),
         )
         .presetting_constant_statics(backend.presets_constant_top_level_initializers())
         .adding_members_to_realized_classes(backend.adds_members_to_realized_classes());
@@ -372,6 +433,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             unit: &unit,
             callees: &callees,
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
+            target_imports_wasm_functions: backend.imports_wasm_functions(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
@@ -383,6 +445,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             emitted_roots::ClosureRoots {
                 callables: &roots,
                 objects: root_objects,
+                dispatched_calls: &dispatched_calls,
             },
             &externals,
             &capabilities,
@@ -400,8 +463,11 @@ pub(super) fn emit_dependencies<B: Backend>(
         let emitted_roots::FrozenClosure {
             declarations,
             authorized_member_edges,
-            read_objects,
+            indices_bounds,
+            read_classes,
             dispatched,
+            private_member_classes,
+            object_defaults,
         } = closure;
         let callees = KlibCalleeFacts::with_reference_declarations(
             selected.iter().copied(),
@@ -413,12 +479,18 @@ pub(super) fn emit_dependencies<B: Backend>(
         )
         .with_checked_dependency_facts(checked_facts)
         .with_authorized_member_edges(authorized_member_edges)
-        .with_read_objects(read_objects)
-        .with_target_classifiers(&target_represents_classifier);
+        .with_indices_bounds(indices_bounds)
+        .with_read_classes(read_classes)
+        .with_private_member_classes(private_member_classes)
+        .with_object_defaults(object_defaults)
+        .with_enum_entries_factory(entries_factory.clone())
+        .with_target_classifiers(&target_represents_classifier)
+        .with_expansion_copies(facts.inline_bodies());
         let capabilities = DependencyLeafCapabilities {
             unit: &unit,
             callees: &callees,
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
+            target_imports_wasm_functions: backend.imports_wasm_functions(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
@@ -458,7 +530,7 @@ pub(super) fn emit_dependencies<B: Backend>(
         }
         for object in root_objects {
             let class = callees
-                .read_object(object.classifier)
+                .read_class(object.classifier)
                 .expect("the closure froze the objects the source reads");
             if let Err(decline) =
                 unit.lower_object(class, bodies, &callees, intrinsics, &externals, platform)
@@ -779,21 +851,11 @@ pub(super) fn emit_dependencies<B: Backend>(
                 return Vec::new();
             }
         }
-        if backend.reads_collections_through_interfaces() {
-            if let Err(error) =
-                super::backend_handoff::freeze_collection_protocol(&mut callables, platform)
-            {
-                diags.error(
-                    Span::new(0, 0),
-                    format!("internal error: cannot freeze the collection members: {error:?}"),
-                );
-                return Vec::new();
-            }
-        }
         if let Err(error) = super::backend_handoff::record_checked_klib_dependency_facts(
             &mut callables,
             platform,
             &dispatched_classes,
+            &[],
         ) {
             diags.error(Span::new(0, 0), format!("internal error: {error}"));
             return Vec::new();
@@ -878,6 +940,7 @@ pub(super) fn emit_dependencies<B: Backend>(
                 platform,
                 preparation,
                 symbols.coroutine_runtime(),
+                symbols.enum_entries_factory(),
                 &dispatched_classes,
             ) {
                 release_unit_reservations(support_state, &published, &materialized, &statics);
@@ -913,7 +976,7 @@ pub(super) fn emit_dependencies<B: Backend>(
                 return Vec::new();
             }
         };
-        let outputs = backend.lower_ir_file(support, state, diags);
+        let outputs = super::target_emission::lower_checked_file(backend, support, state, diags);
         if diags.has_errors() {
             release_unit_reservations(support_state, &published, &materialized, &statics);
             return Vec::new();
@@ -1040,6 +1103,8 @@ struct DependencyLeafCapabilities<'a> {
     unit: &'a DependencyBodyUnit,
     callees: &'a KlibCalleeFacts<'a>,
     target_realizes_bodyless: bool,
+    /// The target imports an `@WasmImport` declaration from its host.
+    target_imports_wasm_functions: bool,
     target_realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
     target_realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
     target_represents_classifier: &'a dyn Fn(crate::types::TypeName) -> bool,
@@ -1063,6 +1128,14 @@ fn prepare_bodyless_externals(
     diags: &mut DiagSink,
 ) -> bool {
     let mut pending = walked_from.into_iter().collect::<VecDeque<_>>();
+    // An object a body reads is materialized with the members its initialization reaches.
+    match emitted_roots::read_class_initializations(platform, bodies, capabilities.callees) {
+        Ok(edges) => pending.extend(edges),
+        Err(error) => {
+            diags.error(Span::new(0, 0), format!("internal error: {error}"));
+            return false;
+        }
+    }
     let mut visited = HashSet::default();
     while let Some(identity) = pending.pop_front() {
         if !visited.insert(identity.clone()) {
@@ -1356,6 +1429,15 @@ fn prepare_bodyless_externals(
                     return false;
                 };
                 externals.insert(callee, external);
+                continue;
+            }
+            // An `@WasmImport` declaration is the host's: the unit declares it without a body
+            // and the target imports it.
+            if capabilities.target_imports_wasm_functions
+                && bodies.function(&callee).is_some_and(|(arena, function)| {
+                    crate::klib_libraries::wasm_import(arena, function).is_some()
+                })
+            {
                 continue;
             }
             if !capabilities.target_realizes_bodyless {

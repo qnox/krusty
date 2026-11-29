@@ -64,15 +64,36 @@ impl BodyLowering<'_> {
             // Checked FIR lowering first gives a `Unit` operand a value of its own.
             return unsupported("a type operator on a `Unit` value");
         }
-        let lowered = self.ir.add_expr(IrExpr::TypeOp {
-            op,
-            arg,
-            type_operand: target,
-        });
+        let lowered = self
+            .ir
+            .add_expr(IrExpr::type_op(op, arg, target).with_erased(
+                if op != IrTypeOp::InstanceOf && op != IrTypeOp::NotInstanceOf {
+                    self.cast_erasure(target, false)?
+                } else {
+                    None
+                },
+            ));
         if operator == KlibIrTypeOperator::Cast {
             self.ir.written_casts.insert(lowered);
         }
         Ok(self.typed(lowered, ty))
+    }
+
+    /// What a cast to `target` checks when `target` is a type parameter, from the bounds this
+    /// header declares for it ([`crate::ir::cast_erasure`]).
+    fn cast_erasure(&self, target: Ty, safe_cast: bool) -> Lowered<Option<Ty>> {
+        let parameters = self.header.type_parameters();
+        crate::ir::cast_erasure(
+            target,
+            safe_cast,
+            |ty| self.header.is_reified(ty),
+            |name, _| {
+                parameters
+                    .declared_bounds(name.as_str())
+                    .map(<[Ty]>::to_vec)
+            },
+            |owner| self.linker.is_interface(owner),
+        )
     }
 
     /// Install the non-public interface `operand` names, if it names one, so the test or cast of
@@ -127,10 +148,11 @@ impl BodyLowering<'_> {
         }
         let arg = self.expression(argument)?;
         let actual = self.lowered_type(arg);
+        let erased = self.cast_erasure(target, true)?;
         let locals = &mut self.locals;
         let cast = self
             .ir
-            .safe_cast(arg, actual, target, || locals.anonymous_slot());
+            .safe_cast(arg, actual, target, erased, || locals.anonymous_slot());
         Ok(self.typed(cast, ty))
     }
 
@@ -142,7 +164,9 @@ impl BodyLowering<'_> {
     /// smart cast the declaring compilation proved, which checked FIR lowering lowers as a cast
     /// to a non-null reference type and as a coercion to a nullable or primitive one: a counted
     /// loop's inlined `Any?` element read back as `Int` is such a coercion. One of a primitive
-    /// value from its nullable type is a coercion. Any other implicit cast declines.
+    /// value from its nullable type is a coercion. One of a value to another application of a
+    /// supertype classifier of it is the upcast to the classifier. Any other implicit cast
+    /// declines.
     fn implicit_cast(&mut self, target: Ty, argument: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
         if target != ty {
             return Err(mismatch("an implicit cast is typed apart from its target"));
@@ -180,13 +204,11 @@ impl BodyLowering<'_> {
                 IrTypeOp::ImplicitCoercion
             }
         } else {
-            return Err(KlibBodyDeclineReason::ImplicitConversion);
+            return self
+                .retyped_supertype_arguments(arg, actual, target)
+                .ok_or(KlibBodyDeclineReason::ImplicitConversion);
         };
-        let cast = self.ir.add_expr(IrExpr::TypeOp {
-            op,
-            arg,
-            type_operand: target,
-        });
+        let cast = self.ir.add_expr(IrExpr::type_op(op, arg, target));
         Ok(self.typed(cast, ty))
     }
 }
@@ -228,6 +250,33 @@ impl BodyLowering<'_> {
                     .iter()
                     .any(|supertype| self.narrows(*supertype, target))
             })
+    }
+
+    /// `arg`, of the type `actual`, as a value of `target`, a type of one of its supertype
+    /// classifiers that applies other type arguments than `actual`'s hierarchy does: the cast
+    /// the declaring compilation proved (`Int` as `Comparable<Any?>`, a use of the contravariant
+    /// `Comparable` through a wider argument). Type arguments are erased, so it is as the upcast
+    /// to the classifier is: the value itself, or the coercion that boxes or unboxes it.
+    fn retyped_supertype_arguments(
+        &mut self,
+        arg: ExprId,
+        actual: Ty,
+        target: Ty,
+    ) -> Option<ExprId> {
+        let supertype = Self::star_projected(target);
+        if !self.is_supertype_of(supertype, actual) {
+            return None;
+        }
+        Some(
+            if actual.is_nullable() == target.is_nullable()
+                && actual.is_reference() == target.is_reference()
+            {
+                arg
+            } else {
+                let coerced = self.coercion(arg, target);
+                self.typed(coerced, target)
+            },
+        )
     }
 
     /// `ty`'s classifier with every type argument a star projection.

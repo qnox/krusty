@@ -9,18 +9,11 @@ use super::Under;
 use krusty::fx_hash::HashSet;
 use krusty::types::{Ty, TyKind, TypeName};
 
-/// kotlinc's `erasedUpperBound`: the classifier a type stands for once erased. A type parameter
-/// stands for whatever its bound erases to, whatever the nullability along the way.
+/// kotlinc's `erasedUpperBound`: the classifier a type stands for once erased
+/// ([`krusty::ir::erased_occurrence`]), whatever the nullability along the way.
 fn erased_upper_bound(t: &Ty) -> Option<TypeName> {
-    let mut current = t.non_null();
-    let mut seen = HashSet::default();
-    loop {
-        match current.kind() {
-            TyKind::Obj(fq_name, _) => return Some(fq_name),
-            TyKind::TyParam(name, bound) if seen.insert(name) => current = bound.non_null(),
-            _ => return None,
-        }
-    }
+    let (classifier, _) = krusty::ir::erased_occurrence(*t)?.non_null().obj_parts()?;
+    Some(classifier)
 }
 
 /// A type-parameter occurrence whose erased upper bound is a value class, as the value-class type
@@ -319,6 +312,33 @@ pub(crate) fn member_signature_is_mangled<'a>(
 /// (`val z: T` with `T : Z?`) mangles its accessors exactly as the bound itself would.
 pub(super) fn accessor_type_is_value_class(t: &Ty, under: &Under) -> bool {
     mangling_info(t, under).is_value
+}
+
+/// The JVM name of the `@JvmOverloads` overload of `function` that keeps its parameters `kept`.
+/// kotlinc mangles each overload over its own signature, so an overload that keeps no value-class
+/// parameter takes the plain name. `file_class`: the overload is a member of a file facade.
+pub(crate) fn overload_name(
+    ir: &krusty::ir::IrFile,
+    function: krusty::ir::FunId,
+    kept: &[usize],
+    file_class: bool,
+) -> String {
+    if !ir.value_class_renamed_functions.contains(&function) {
+        return ir.functions[function as usize].name.clone();
+    }
+    let (source_name, parameters, result) = &ir.vc_declared_sigs[&function];
+    let kept_parameters = kept
+        .iter()
+        .map(|&index| parameters[index])
+        .collect::<Vec<_>>();
+    vc_mangle(
+        source_name,
+        &kept_parameters,
+        result,
+        ir,
+        file_class,
+        ir.suspend_funs.contains(&function),
+    )
 }
 
 #[cfg(test)]

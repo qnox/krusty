@@ -23,8 +23,6 @@ mod convention;
 pub mod deps;
 pub mod parcelize;
 pub mod plugin_order;
-mod plugin_release;
-pub use plugin_release::PluginRelease;
 pub mod registry;
 pub mod runtime_declarations;
 pub mod serialization;
@@ -862,6 +860,13 @@ pub trait IrPlugin {
     /// Add interfaces or superclasses to existing classes.
     fn generate_supertypes(&self, _ir: &mut IrFile, _ctx: &PluginContext) {}
 
+    /// The runtime functions the plugin's generated code may call, by declaration and name. It
+    /// lists every one it can request in [`Self::record_source_facts`]: resolution reads their
+    /// declarations once, and a request for any other function is an error.
+    fn runtime_requirements(&self) -> Vec<runtime_declarations::RuntimeRequirement> {
+        Vec::new()
+    }
+
     /// Declare the Kotlin-visible classes and members the plugin generates. This runs at the
     /// frontend/backend handoff, before any target sees the file, so every target's declaration
     /// record includes them. A generated function's body is a placeholder until
@@ -1015,6 +1020,13 @@ pub struct DependencyCallableShape {
     pub synthetic_parameters: Box<[Ty]>,
     /// Per logical parameter, whether its declared type is a `@Composable` function type.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// Per value parameter, context parameters included and the extension receiver excluded, the
+    /// `noinline`/`crossinline` modifier the declaration wrote. An inline function's call splices
+    /// the lambda of a parameter that is not `noinline`.
+    pub inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
+    /// The declared types of the source parameters, before the call's substitution: contexts,
+    /// extension receiver, then values. `None` when the provider published none.
+    pub declared_parameters: Option<Box<[Ty]>>,
 }
 
 /// A construct a native plugin does not implement, reported as an error at `span`.
@@ -1369,7 +1381,15 @@ fn external_serializers(
                         None => return None,
                     }
                 }
-                (None, None) => return None,
+                // An interface that names no serializer is serialized polymorphically, whoever
+                // declares it; any other classifier without one has no serializer to reach.
+                (None, None) => {
+                    let declaration = classifiers.classifier_declaration(classifier)?;
+                    if declaration.kind != crate::types::ClassifierDeclarationKind::Interface {
+                        return None;
+                    }
+                    serialization::ExternalSerializer::Polymorphic
+                }
             };
             if let serialization::ExternalSerializer::Object {
                 serial_info_unsupported,
@@ -1472,6 +1492,14 @@ pub struct PluginHost {
 impl PluginHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The runtime functions every registered plugin may call.
+    pub fn runtime_requirements(&self) -> Vec<runtime_declarations::RuntimeRequirement> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.runtime_requirements())
+            .collect()
     }
 
     pub fn register(&mut self, plugin: Box<dyn IrPlugin>) {

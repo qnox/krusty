@@ -49,12 +49,12 @@ use krusty::kotlin_version::KotlinVersion;
 use super::box_inventory;
 use super::box_jvm_compile::{compile_box_case, CompileFailure, COROUTINE_HELPERS};
 use super::box_ratchet;
-use super::box_reference_classes::{self, strip_diagnostic_markers, ReferenceFailure};
+use super::box_reference_classes::{self, refusals, strip_diagnostic_markers, ReferenceFailure};
 use super::common;
 use super::krusty_case_workers::{serve, Reply, Workers};
 
 /// The diagnostics directories, relative to the JetBrains checkout.
-const CORPORA: [&str; 2] = [
+pub(super) const CORPORA: [&str; 2] = [
     "compiler/testData/diagnostics/tests",
     "compiler/testData/diagnostics/testsWithStdLib",
 ];
@@ -80,6 +80,8 @@ enum Verdict {
     Accepted,
     /// Rejected, with the errors the compiler reported.
     Rejected(Vec<String>),
+    /// Refused the command line the case selects before reading a source, with these messages.
+    Refused(Vec<String>),
     /// Neither: the compilation could not be built or did not finish.
     Failed(String),
 }
@@ -94,13 +96,91 @@ enum Outcome {
     FalseReject(String),
     /// krusty neither accepted nor rejected.
     KrustyFailed(String),
+    /// One compiler refused the command line the case selects and the other did not refuse it
+    /// in the same words: what each did.
+    CommandLineMismatch(String),
     /// Not scored, for this reason.
     NotScored(String),
 }
 
+/// A case's source as both compilers receive it ([`prepare`]), and where each of its lines came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PreparedCase {
+    pub(super) text: String,
+    /// One entry per line of `text`, in order.
+    pub(super) origins: Vec<LineOrigin>,
+}
+
+/// Where a line of a [`PreparedCase`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LineOrigin {
+    /// Line `n` (0-based) of the case's marker-free text, unchanged.
+    Case(usize),
+    /// Line `n` of the case's marker-free text, rewritten by the JVM corpus placeholders.
+    Rewritten(usize),
+    /// A line the preparation added: a directory default, a helper file or its `// FILE:` header.
+    Added,
+}
+
+/// Text assembled from the lines of a case and the text a preparation adds around them. Each
+/// chunk is one source line with its terminator (the last may have none) and its case line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Assembled {
+    chunks: Vec<(String, Option<usize>)>,
+}
+
+impl Assembled {
+    fn of_case(text: &str) -> Assembled {
+        Assembled {
+            chunks: text
+                .split_inclusive('\n')
+                .enumerate()
+                .map(|(line, chunk)| (chunk.to_string(), Some(line)))
+                .collect(),
+        }
+    }
+
+    fn added(text: &str) -> impl Iterator<Item = (String, Option<usize>)> + '_ {
+        text.split_inclusive('\n')
+            .map(|chunk| (chunk.to_string(), None))
+    }
+
+    fn text(&self) -> String {
+        self.chunks
+            .iter()
+            .map(|(chunk, _)| chunk.as_str())
+            .collect()
+    }
+
+    /// The case line of each line of [`Assembled::text`]. A line joined from several chunks (added
+    /// text without a final newline running into the next chunk) is added text.
+    fn line_origins(&self) -> Vec<Option<usize>> {
+        let mut origins = Vec::new();
+        let mut parts = 0;
+        let mut origin = None;
+        for (chunk, line) in &self.chunks {
+            parts += 1;
+            origin = *line;
+            if chunk.ends_with('\n') {
+                origins.push(origin.filter(|_| parts == 1));
+                parts = 0;
+            }
+        }
+        if parts > 0 {
+            origins.push(origin.filter(|_| parts == 1));
+        }
+        origins
+    }
+}
+
 /// The case's source as both compilers receive it: markers stripped, the directive-selected helper
 /// sources added to each module, and the JVM corpus placeholders applied.
-fn prepare(root: &Path, file: &Path, source: &str, stem: &str) -> Result<String, String> {
+pub(super) fn prepare(
+    root: &Path,
+    file: &Path,
+    source: &str,
+    stem: &str,
+) -> Result<PreparedCase, String> {
     let mut helpers = Vec::new();
     for (directive, path) in HELPERS {
         if krusty::conformance::directive(source, directive) {
@@ -115,17 +195,35 @@ fn prepare(root: &Path, file: &Path, source: &str, stem: &str) -> Result<String,
     }
     let source = with_directory_defaults(
         &box_inventory::key(root, file),
-        &strip_diagnostic_markers(source),
+        Assembled::of_case(&strip_diagnostic_markers(source)),
     );
     let source = if helpers.is_empty() {
         source
     } else {
-        with_helper_files(&source, stem, &helpers.concat())
+        with_helper_files(source, stem, &helpers.concat())
     };
-    Ok(krusty::conformance::prepare_test_source(
-        &source,
-        TestTarget::Jvm,
-    ))
+    Ok(with_placeholders(&source))
+}
+
+/// `source` with the JVM corpus placeholders applied. They rewrite within a line and append whole
+/// lines, so every line keeps its index.
+fn with_placeholders(source: &Assembled) -> PreparedCase {
+    let assembled = source.text();
+    let text = krusty::conformance::prepare_test_source(&assembled, TestTarget::Jvm);
+    let before: Vec<&str> = assembled.lines().collect();
+    let line_origins = source.line_origins();
+    let origins = text
+        .lines()
+        .enumerate()
+        .map(
+            |(index, line)| match line_origins.get(index).copied().flatten() {
+                Some(case) if before.get(index) == Some(&line) => LineOrigin::Case(case),
+                Some(case) => LineOrigin::Rewritten(case),
+                None => LineOrigin::Added,
+            },
+        )
+        .collect();
+    PreparedCase { text, origins }
 }
 
 /// The return-value checker mode JetBrains' runner configures for a whole directory of cases
@@ -143,44 +241,53 @@ const DIRECTORY_CHECKER_MODES: [(&str, &str); 3] = [
 /// `source` with the directory-wide defaults of the case at `key` spelled as the directives the
 /// box lane's argument selection already reads, so the reference compile, its cache identity and
 /// krusty's compile all see the one effective configuration.
-fn with_directory_defaults(key: &str, source: &str) -> String {
+fn with_directory_defaults(key: &str, mut source: Assembled) -> Assembled {
     let Some((_, mode)) = DIRECTORY_CHECKER_MODES
         .iter()
         .find(|(directory, _)| key.starts_with(directory))
     else {
-        return source.to_string();
+        return source;
     };
-    if source.lines().any(|line| {
+    if source.chunks.iter().any(|(line, _)| {
         line.trim_start()
             .starts_with("// RETURN_VALUE_CHECKER_MODE:")
     }) {
-        return source.to_string();
+        return source;
     }
-    format!("// RETURN_VALUE_CHECKER_MODE: {mode}\n{source}")
+    source
+        .chunks
+        .insert(0, (format!("// RETURN_VALUE_CHECKER_MODE: {mode}\n"), None));
+    source
 }
 
 /// `source` with `helpers` (`// FILE:` blocks) closing each of its modules. A case without
 /// `// FILE:` markers becomes the single file its runner names after the case.
-fn with_helper_files(source: &str, stem: &str, helpers: &str) -> String {
-    let mut out = String::new();
-    if !source.contains("// FILE:") && !source.contains("// MODULE:") {
-        out.push_str(&format!("// FILE: {stem}.kt\n"));
+fn with_helper_files(source: Assembled, stem: &str, helpers: &str) -> Assembled {
+    let mut out = Vec::new();
+    if !source
+        .chunks
+        .iter()
+        .any(|(line, _)| line.contains("// FILE:") || line.contains("// MODULE:"))
+    {
+        out.extend(Assembled::added(&format!("// FILE: {stem}.kt\n")));
     }
     let mut in_module = false;
-    for line in source.split_inclusive('\n') {
+    for (line, origin) in source.chunks {
         if line.starts_with("// MODULE:") {
             if in_module {
-                out.push_str(helpers);
+                out.extend(Assembled::added(helpers));
             }
             in_module = true;
         }
-        out.push_str(line);
+        out.push((line, origin));
     }
-    if !out.ends_with('\n') {
-        out.push('\n');
+    match out.last_mut() {
+        Some((line, _)) if !line.ends_with('\n') => line.push('\n'),
+        Some(_) => {}
+        None => out.push(("\n".to_string(), None)),
     }
-    out.push_str(helpers);
-    out
+    out.extend(Assembled::added(helpers));
+    Assembled { chunks: out }
 }
 
 /// kotlinc's verdict: the box oracle's reference compile of the same topology and arguments.
@@ -204,6 +311,9 @@ fn kotlinc_verdict(compiled: Result<(), ReferenceFailure>) -> Result<Verdict, St
         Err(failure @ ReferenceFailure::Rejected { .. }) => {
             Ok(Verdict::Rejected(vec![failure.to_string()]))
         }
+        Err(ReferenceFailure::CommandLineRefused { diagnostics, .. }) => {
+            Ok(Verdict::Refused(refusals(&diagnostics)))
+        }
         Err(
             failure @ (ReferenceFailure::KotlincNoVerdict { .. } | ReferenceFailure::NoVerdict(_)),
         ) => Ok(Verdict::Failed(failure.to_string())),
@@ -226,6 +336,7 @@ fn krusty(
     match compiled {
         Ok(Ok(_)) => Verdict::Accepted,
         Ok(Err(CompileFailure::Rejected { errors, .. })) => Verdict::Rejected(errors),
+        Ok(Err(CompileFailure::CommandLineRefused(messages))) => Verdict::Refused(messages),
         Ok(Err(CompileFailure::Harness(reason))) => Verdict::Failed(reason),
         Err(panic) => Verdict::Failed(format!("panicked: {}", panic_message(&panic))),
     }
@@ -235,7 +346,7 @@ fn krusty(
 const WORKER_ROLE: &str = "KRUSTY_DIAGNOSTICS_KRUSTY_WORKER";
 
 /// How long a worker may take on one case before it is killed and the case fails.
-fn case_deadline() -> Duration {
+pub(super) fn case_deadline() -> Duration {
     let seconds = std::env::var("KRUSTY_DIAGNOSTICS_CASE_TIMEOUT_SECONDS")
         .ok()
         .map(|value| {
@@ -258,13 +369,22 @@ fn worker_verdict(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
         Ok(prepared) => prepared,
         Err(reason) => return format!("F\t{reason}"),
     };
+    let prepared = prepared.text;
     let classpath = common::classpath_jars_for(&prepared);
-    match krusty(&prepared, stem, &classpath, jdks.select(&prepared)) {
+    let jdk = match jdks.for_jdk_kind(&prepared) {
+        Ok(jdk) => jdk,
+        Err(reason) => return format!("F\t{reason}"),
+    };
+    match krusty(&prepared, stem, &classpath, jdk) {
         Verdict::Accepted => "A".to_string(),
         Verdict::Rejected(errors) => format!("R\t{}", errors.first().cloned().unwrap_or_default()),
+        Verdict::Refused(messages) => format!("C\t{}", messages.join(REFUSAL_SEPARATOR)),
         Verdict::Failed(reason) => format!("F\t{reason}"),
     }
 }
+
+/// Separates the messages of a refused command line on a worker's reply line.
+const REFUSAL_SEPARATOR: &str = "\u{1f}";
 
 /// krusty's verdict on the case at `file`, from this thread's worker.
 fn krusty_in_worker(workers: &Workers, file: &Path) -> Verdict {
@@ -272,6 +392,12 @@ fn krusty_in_worker(workers: &Workers, file: &Path) -> Verdict {
         Reply::Line(line) => match line.split_once('\t') {
             None if line == "A" => Verdict::Accepted,
             Some(("R", error)) => Verdict::Rejected(vec![error.to_string()]),
+            Some(("C", messages)) => Verdict::Refused(
+                messages
+                    .split(REFUSAL_SEPARATOR)
+                    .map(str::to_string)
+                    .collect(),
+            ),
             Some(("F", reason)) => Verdict::Failed(reason.to_string()),
             _ => panic!("a worker replied {line:?}"),
         },
@@ -283,22 +409,29 @@ fn krusty_in_worker(workers: &Workers, file: &Path) -> Verdict {
     }
 }
 
-fn case_stem(file: &Path) -> &str {
+pub(super) fn case_stem(file: &Path) -> &str {
     file.file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("case")
 }
 
-/// The JDKs a case compiles against: the box corpus's mock runtime, or the full JDK on request.
-fn box_jdks(root: &Path) -> BoxJdkRoots {
+/// The JDKs a case compiles against: the box corpus's mock runtime by default, and what its
+/// `JDK_KIND` names otherwise (the running JDK, or the installed JDK of that feature release).
+pub(super) fn box_jdks(root: &Path) -> BoxJdkRoots {
     let box_dir = root.join("compiler/testData/codegen/box");
     BoxJdkRoots::new(
         krusty::toolchain::box_mock_jdk_rt_jar(&box_dir).unwrap_or_else(|error| panic!("{error}")),
         Some(common::jdk_modules()),
     )
+    // The releases the corpus names in `JDK_KIND: FULL_JDK_<N>`.
+    .with_jdk_homes(
+        super::jdk_homes::available_jdks(&[8, 11, 17, 21, 25])
+            .into_iter()
+            .map(|(release, home)| (release as u16, home)),
+    )
 }
 
-fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+pub(super) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
     panic
         .downcast_ref::<String>()
         .cloned()
@@ -306,7 +439,7 @@ fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_else(|| "a non-text payload".to_string())
 }
 
-fn first_line(output: &str) -> &str {
+pub(super) fn first_line(output: &str) -> &str {
     output
         .lines()
         .find(|line| !line.trim().is_empty())
@@ -354,10 +487,11 @@ fn run_case(
     let source = std::fs::read_to_string(file)
         .map_err(|error| fatal(format!("read {}: {error}", file.display())))?;
     let stem = case_stem(file);
-    let prepared =
-        prepare(root, file, &source, stem).map_err(|reason| fatal(format!("prepare: {reason}")))?;
+    let prepared = prepare(root, file, &source, stem)
+        .map_err(|reason| fatal(format!("prepare: {reason}")))?
+        .text;
     let classpath = common::classpath_jars_for(&prepared);
-    let jdk = jdks.select(&prepared);
+    let jdk = jdks.for_jdk_kind(&prepared).map_err(fatal)?;
     let reference = reference(&prepared, stem, &classpath, jdk).map_err(fatal)?;
     let kotlinc_rejects = matches!(reference, Verdict::Rejected(_));
     let upstream_disagrees = matches!(
@@ -369,6 +503,12 @@ fn run_case(
             Outcome::NotScored(format!("kotlinc failed: {}", first_line(reason)))
         }
         (_, Verdict::Failed(reason)) => Outcome::KrustyFailed(reason),
+        (Verdict::Refused(expected), Verdict::Refused(actual)) if *expected == actual => {
+            Outcome::Agree
+        }
+        (expected @ Verdict::Refused(_), actual) | (expected, actual @ Verdict::Refused(_)) => {
+            Outcome::CommandLineMismatch(format!("kotlinc: {expected:?}; krusty: {actual:?}"))
+        }
         (Verdict::Rejected(errors), Verdict::Accepted) => {
             Outcome::FalseAccept(errors.first().cloned().unwrap_or_default())
         }
@@ -386,7 +526,7 @@ fn run_case(
 }
 
 /// Every case of the diagnostics corpora: `<name>.kt` files whose name has no other dot.
-fn cases(root: &Path) -> Vec<PathBuf> {
+pub(super) fn cases(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for corpus in CORPORA {
         let directory = root.join(corpus);
@@ -439,7 +579,7 @@ fn read_list(directory: &str, version: KotlinVersion) -> BTreeSet<String> {
     }
 }
 
-fn percent(part: usize, whole: usize) -> String {
+pub(super) fn percent(part: usize, whole: usize) -> String {
     if whole == 0 {
         return "n/a".to_string();
     }
@@ -477,7 +617,7 @@ fn diagnostics_krusty_worker() {
 #[ignore = "compiles ten thousand cases with krusty and kotlinc; long on a cold kotlinc cache"]
 fn krusty_rejects_what_kotlinc_rejects_in_its_diagnostics_test_data() {
     let root = box_inventory::kotlin_checkout(CORPORA[0]);
-    let version = krusty::kotlin_version::target();
+    let version = krusty::kotlin_version::environment_release();
     let jdks = box_jdks(&root);
     let workers = Workers {
         test: "kotlin_diagnostics_jvm_conformance::diagnostics_krusty_worker",
@@ -511,6 +651,7 @@ fn krusty_rejects_what_kotlinc_rejects_in_its_diagnostics_test_data() {
             Outcome::Agree => {}
             Outcome::FalseAccept(_) => false_accepts += 1,
             Outcome::FalseReject(_) => false_rejects += 1,
+            Outcome::CommandLineMismatch(_) => {}
             Outcome::KrustyFailed(reason) => {
                 *krusty_failed
                     .entry(first_line(reason).to_string())
@@ -595,11 +736,19 @@ fn judge(
     bless: bool,
     record: &mut dyn FnMut(&'static str, &BTreeSet<String>),
 ) -> Vec<String> {
-    let version = krusty::kotlin_version::target();
+    let version = krusty::kotlin_version::environment_release();
     let mut problems: Vec<String> = fatal
         .iter()
         .map(|Fatal { key, reason }| format!("{key}: the harness could not observe it ({reason})"))
         .collect();
+    // A command line one compiler refuses must be refused by the other in the same words.
+    problems.extend(cases.iter().filter_map(|case| match &case.outcome {
+        Outcome::CommandLineMismatch(what) => Some(format!(
+            "{}: command line refusals differ ({what})",
+            case.key
+        )),
+        _ => None,
+    }));
     // A key a fatal observation kept from scoring is reported as that observation only.
     let unobserved: BTreeSet<&String> = fatal.iter().map(|fatal| &fatal.key).collect();
     let found: BTreeMap<&String, &String> = cases
@@ -723,7 +872,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                with_directory_defaults(key, case),
+                with_directory_defaults(key, Assembled::of_case(case)).text(),
                 format!("// RETURN_VALUE_CHECKER_MODE: {mode}\n{case}"),
                 "{key}"
             );
@@ -732,12 +881,54 @@ mod tests {
             "compiler/testData/diagnostics/tests/crvDifferent/a.kt",
             "compiler/testData/diagnostics/tests/other/a.kt",
         ] {
-            assert_eq!(with_directory_defaults(key, case), case, "{key}");
+            assert_eq!(
+                with_directory_defaults(key, Assembled::of_case(case)).text(),
+                case,
+                "{key}"
+            );
         }
         let explicit = "// RETURN_VALUE_CHECKER_MODE: FULL\nfun f() {}\n";
         assert_eq!(
-            with_directory_defaults("compiler/testData/diagnostics/tests/crv/a.kt", explicit),
+            with_directory_defaults(
+                "compiler/testData/diagnostics/tests/crv/a.kt",
+                Assembled::of_case(explicit)
+            )
+            .text(),
             explicit
+        );
+    }
+
+    #[test]
+    fn a_prepared_case_knows_the_case_line_of_each_of_its_lines() {
+        let case = "// MODULE: a\nOPTIONAL_JVM_INLINE_ANNOTATION value class A(val a: Int)\n// MODULE: b(a)\nclass B";
+        let assembled = with_helper_files(
+            with_directory_defaults(
+                "compiler/testData/diagnostics/tests/crv/a.kt",
+                Assembled::of_case(case),
+            ),
+            "case",
+            "// FILE: h.kt\nfun h() = 1\n",
+        );
+        let prepared = with_placeholders(&assembled);
+        assert_eq!(
+            prepared,
+            PreparedCase {
+                text: "// RETURN_VALUE_CHECKER_MODE: CHECKER\n// MODULE: a\n\
+                       @JvmInline value class A(val a: Int)\n// FILE: h.kt\nfun h() = 1\n\
+                       // MODULE: b(a)\nclass B\n// FILE: h.kt\nfun h() = 1\n"
+                    .to_string(),
+                origins: vec![
+                    LineOrigin::Added,
+                    LineOrigin::Case(0),
+                    LineOrigin::Rewritten(1),
+                    LineOrigin::Added,
+                    LineOrigin::Added,
+                    LineOrigin::Case(2),
+                    LineOrigin::Case(3),
+                    LineOrigin::Added,
+                    LineOrigin::Added,
+                ],
+            }
         );
     }
 
