@@ -1176,7 +1176,8 @@ impl BodyLowering<'_> {
     /// invocation and the lambda frame read the caller's local directly. A local a later operand
     /// writes keeps its copy, which holds the value the argument read. So does a local whose
     /// scalar representation differs from the declared parameter's (`shouldPutGeneralValue`): an
-    /// `Int` local passed as a type parameter `B` is copied, a `String` one is reused.
+    /// `Int` or `Int`-backed value-class local passed as a type parameter `B` is copied, a
+    /// `String` one is reused.
     fn reuse_plain_local_arguments(
         &mut self,
         statements: &mut Vec<ExprId>,
@@ -1217,7 +1218,7 @@ impl BodyLowering<'_> {
                 })
                 .count();
             let general = declared_parameters.get(argument).is_some_and(|declared| {
-                declared.get().scalar_value_repr().is_some() != local.scalar_value_repr().is_some()
+                self.scalar_represented(declared.get()) != self.scalar_represented(local)
             });
             let rewritten = statements[position + 1..]
                 .iter()
@@ -1241,6 +1242,54 @@ impl BodyLowering<'_> {
                 statements[position] = copy;
             }
         }
+    }
+
+    /// Whether a value of `ty` is a scalar rather than a reference: a built-in scalar, or a
+    /// non-null value class whose terminal underlying type is one (`IC(val x: Int)`).
+    fn scalar_represented(&self, ty: Ty) -> bool {
+        let mut ty = ty;
+        let mut seen = crate::fx_hash::HashSet::default();
+        loop {
+            if ty.scalar_value_repr().is_some() {
+                return true;
+            }
+            if ty.non_null() != ty {
+                return false;
+            }
+            let Some(class) = ty.obj_internal().filter(|class| seen.insert(*class)) else {
+                return false;
+            };
+            let Some(underlying) = self.value_class_underlying(class) else {
+                return false;
+            };
+            ty = underlying;
+        }
+    }
+
+    /// The declared underlying type of value class `class`: its constructor property, which a
+    /// same-file class has as a checked property before its body is lowered.
+    fn value_class_underlying(&self, class: crate::types::TypeName) -> Option<Ty> {
+        if let Some(underlying) = self.ir.value_class_underlying_name(class) {
+            return Some(underlying);
+        }
+        let declaration = self.index.classifier_declaration(class)?;
+        let header = self.index.declaration_header(declaration)?;
+        if !header.flags.has(crate::fir::DeclarationFlags::VALUE)
+            && !header.flags.has(crate::fir::DeclarationFlags::FULL_VALUE)
+        {
+            return None;
+        }
+        let owner = *self.ir.checked_classifier_classes.get(&declaration)?;
+        self.ir
+            .checked_properties
+            .values()
+            .find(|property| {
+                property.class == Some(owner)
+                    && property
+                        .flags
+                        .has(crate::fir::DeclarationFlags::PROPERTY_PARAMETER)
+            })
+            .map(|property| property.ty)
     }
 
     /// An erased `FunctionN.invoke`, including a `Unit` specialization.
