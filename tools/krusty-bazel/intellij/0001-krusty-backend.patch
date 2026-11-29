@@ -84,7 +84,7 @@ index 317fedc28..90774d920 100644
          "_trace": attr.label(default = "//:trace"),
      },
 diff --git a/build/jvm-rules/rules/impl/compile.bzl b/build/jvm-rules/rules/impl/compile.bzl
-index e68fed938..f50147acd 100644
+index e68fed938..7a2f1436c 100644
 --- a/build/jvm-rules/rules/impl/compile.bzl
 +++ b/build/jvm-rules/rules/impl/compile.bzl
 @@ -24,6 +24,7 @@ load(
@@ -95,7 +95,7 @@ index e68fed938..f50147acd 100644
  load("//:rules/impl/builder-args.bzl", "init_builder_args")
  load("//:rules/impl/compiler-plugins.bzl", "collect_compiler_plugins_for_export", "compiler_plugins_from", "exported_compiler_plugins_from")
  load("//:rules/resource.bzl", "ResourceGroupInfo")
-@@ -234,30 +235,76 @@ def _run_jvm_builder(
+@@ -234,30 +235,78 @@ def _run_jvm_builder(
  
      java_runtime = ctx.attr._tool_java_runtime[java_common.JavaRuntimeInfo]
  
@@ -157,12 +157,14 @@ index e68fed938..f50147acd 100644
 +                "JAVA_HOME": java_runtime.java_home,
 +                "MALLOC_ARENA_MAX": "2",
 +            },
-+            inputs = depset(
-+                srcs.all_srcs + all_resources,
-+                transitive = transitiveInputs + [java_runtime.files],
-+            ),
++            inputs = depset(srcs.all_srcs + all_resources, transitive = transitiveInputs),
 +            outputs = outputs,
-+            tools = [ctx.file._jvm_builder_launcher, ctx.file._jvm_builder],
++            # The runtime is a tool, as it is for JvmCompile: a work request lists only the
++            # target's own inputs, and the JPS builder refuses any other it is handed.
++            tools = depset(
++                [ctx.file._jvm_builder_launcher, ctx.file._jvm_builder],
++                transitive = [java_runtime.files],
++            ),
 +            executable = ctx.file._krusty,
 +            execution_requirements = {
 +                "supports-workers": "1",

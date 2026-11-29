@@ -482,12 +482,16 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
                 index += 2;
             }
             "--warn" => {
+                // The JPS builder's `buildKotlinOptions`/`buildJavaOptions`: `off` is `-nowarn`,
+                // `report` is both compilers' default, and anything else is refused here.
                 let value = value_of(index, flag)?;
-                if value == "off" {
-                    unit.kotlinc_args.push("-nowarn".to_string());
-                    warn_off = true;
-                } else {
-                    return Err(Refusal::Unsupported(format!("{flag} {value}")));
+                match value.as_str() {
+                    "off" => {
+                        unit.kotlinc_args.push("-nowarn".to_string());
+                        warn_off = true;
+                    }
+                    "report" => {}
+                    _ => return Err(Refusal::Unsupported(format!("{flag} {value}"))),
                 }
                 index += 2;
             }
@@ -1265,6 +1269,27 @@ mod tests {
                 "B.java"
             ])
         );
+        assert!(unit.inert.is_empty(), "{:?}", unit.inert);
+    }
+
+    /// `--warn report` is the JPS builder's spelling of the compilers' default: it adds no kotlinc
+    /// argument and keeps javac's warnings.
+    #[test]
+    fn warn_report_keeps_the_default_warnings() {
+        let unit = translate(&args(&[
+            "--warn",
+            "report",
+            "--srcs",
+            "B.java",
+            "A.kt",
+            "--out",
+            "o.jar",
+            "--java-count",
+            "1",
+        ]))
+        .expect("must translate");
+        assert!(unit.kotlinc_args.is_empty(), "{:?}", unit.kotlinc_args);
+        assert!(!unit.java.no_warn);
         assert!(unit.inert.is_empty(), "{:?}", unit.inert);
     }
 

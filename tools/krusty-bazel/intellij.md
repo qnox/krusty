@@ -46,7 +46,7 @@ can link against. `tests/jvm_default_mode_e2e.rs` carries the differential for e
 A value krusty cannot emit fails the action rather than producing a different artifact than the
 target asked for. Today that includes `x_lambdas` / `x_sam_conversions = "class"`, an
 `api_version`/`language_version` other than 2.4, a `-XXLanguage` feature outside the modelled set,
-`--warn` other than `off`, `--x_explicit_api` other than `disable`, `--src-jars`, and any unknown
+`--warn` other than `off` or `report` (the compilers' default), `--x_explicit_api` other than `disable`, `--src-jars`, and any unknown
 worker option.
 
 ## Wiring
@@ -240,7 +240,9 @@ is applied to an intellij-community checkout and leaves `jvm_library` in place. 
 if any, are compiled by javac inside the same action), no source jars, and no build-supplied
 compiler plugin in either the stubs or compile phase. Anything else stays on the JPS builder.
 
-The action sets `JAVA_HOME` from the build's tool Java runtime and starts the worker with
+The action sets `JAVA_HOME` from the build's tool Java runtime, which it declares as a tool (as
+`JvmCompile` does), so a work request lists only the target's own inputs: the JPS builder refuses
+a request with any other. It starts the worker with
 `--kotlinc-arg -no-stdlib`. The module classpath already contains `kotlin-stdlib`; the copied
 binary cannot walk up to a Kotlin distribution of its own. It also passes
 `-Xkotlin-reference-version` with the build's own Kotlin release (`_KOTLIN_VERSION` in
