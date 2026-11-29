@@ -217,6 +217,7 @@ impl Emitter<'_> {
     ) -> Option<u32> {
         if self.ir.callable_scopes.contains(&expression)
             || self.ir.dispatch_line(expression).is_some()
+            || crate::line_numbers::is_offsetless_empty_factory_array(self.ir, expression)
         {
             return None;
         }
@@ -278,6 +279,14 @@ impl Emitter<'_> {
         if inlined {
             code.note_inlined_bytecode();
         }
+    }
+
+    /// The call line of the outermost same-module expansion `expression` was copied under.
+    pub(super) fn outermost_inline_call_line(&self, expression: ExprId) -> Option<u16> {
+        self.ir
+            .inline_copy_provenance(expression)
+            .and_then(|provenance| provenance.iter().rev().find_map(|frame| frame.call_line))
+            .and_then(|line| u16::try_from(line).ok())
     }
 
     fn mapped_expression_line(&mut self, expression: ExprId, line: u32) -> u32 {

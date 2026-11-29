@@ -121,6 +121,24 @@ fn reference_identity(
     file: &FileLowering<'_>,
     reference: &krusty::ir::IrCallableReference,
 ) -> Result<ReferenceIdentity, Unsupported> {
+    let identity = declaration_reference_identity(file, reference)?;
+    // An adapted reference is not equal to a plain one to the same declaration, nor to one
+    // adapted another way: kotlinc compares the arity and the flags of an adapted reference.
+    let Some(shape) = reference.adaptation_identity() else {
+        return Ok(identity);
+    };
+    Ok(match identity {
+        ReferenceIdentity::Local(marker) => ReferenceIdentity::Local(format!("{marker}_{shape}")),
+        ReferenceIdentity::Program(marker) => {
+            ReferenceIdentity::Program(format!("{marker}_{shape}"))
+        }
+    })
+}
+
+fn declaration_reference_identity(
+    file: &FileLowering<'_>,
+    reference: &krusty::ir::IrCallableReference,
+) -> Result<ReferenceIdentity, Unsupported> {
     use krusty::ir::{
         IrCallableReferenceTarget as Target, IrConstructorReferenceDeclaration as Constructor,
     };

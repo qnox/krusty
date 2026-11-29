@@ -199,6 +199,16 @@ impl MethodBodies for ModuleClassBodies<'_> {
         self.dependencies.method_is_static(owner, name, descriptor)
     }
 
+    fn companion_static_proxy(
+        &self,
+        owner: TypeName,
+        name: &str,
+        descriptor: &str,
+    ) -> Option<TypeName> {
+        self.dependencies
+            .companion_static_proxy(owner, name, descriptor)
+    }
+
     fn property_read_access(&self, owner: TypeName, property: &str) -> Option<PropertyAccess> {
         self.dependencies.property_read_access(owner, property)
     }

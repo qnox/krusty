@@ -128,6 +128,7 @@ pub mod referenced_classifiers;
 mod references;
 mod reified_markers;
 mod reified_templates;
+mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
@@ -209,7 +210,7 @@ pub use overrides::{IrFunctionOverride, IrPropertyOverride};
 pub use package_declarations::{
     IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
 };
-pub use progression::{IrProgressionSource, IrRuntimeFunction};
+pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
     IrAccessorLines, IrCheckedProperty, IrInlinePropertySplice, IrInlineTypeSubstitution,
     IrMemberKind, IrModuleProperty, IrProperty, IrPropertyDeclarationSource, IrPropertyModality,
@@ -2909,8 +2910,8 @@ pub mod clone;
 pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
-    clone_class_method, clone_expression_with_own_lambdas, clone_function_implementation,
-    clone_with_operands, relocate_with_operands,
+    clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
+    clone_function_implementation, clone_with_operands, relocate_with_operands,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

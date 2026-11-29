@@ -102,6 +102,49 @@ impl crate::jvm::inline::MethodBodies for Classpath {
             })
             .unwrap_or(false)
     }
+    fn companion_static_proxy(
+        &self,
+        owner: TypeName,
+        name: &str,
+        descriptor: &str,
+    ) -> Option<TypeName> {
+        const JVM_STATIC: &str = "kotlin/jvm/JvmStatic";
+        let companion = self.find_name(owner)?;
+        let method = companion.method(name, descriptor)?;
+        if !method.is_protected() || method.is_static() {
+            return None;
+        }
+        let annotated = |method: &crate::jvm::classreader::MethodSig| {
+            method
+                .annotations
+                .iter()
+                .any(|annotation| annotation.matches(JVM_STATIC))
+        };
+        // `@JvmStatic` on a property is stored on its metadata-recorded annotation method; on an
+        // accessor or a function, on that method itself.
+        let declares = annotated(method)
+            || self
+                .class_members(&companion)
+                .class_properties
+                .iter()
+                .filter(|property| {
+                    [property.getter.as_ref(), property.setter.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|accessor| accessor.name == name && accessor.desc == descriptor)
+                })
+                .filter_map(|property| property.annotation_method.as_ref())
+                .filter_map(|signature| companion.method(&signature.name, &signature.desc))
+                .any(annotated);
+        if !declares {
+            return None;
+        }
+        let outer = owner.nested_owner()?;
+        let outer_class = self.find_name(outer)?;
+        let companion_name = crate::jvm::metadata::class_companion_name(&outer_class)?;
+        (crate::types::existing_type_name_nested_child(outer, &companion_name) == Some(owner))
+            .then_some(outer)
+    }
     fn method_is_static(&self, owner: &str, name: &str, descriptor: &str) -> bool {
         self.find(owner).is_some_and(|ci| {
             ci.methods

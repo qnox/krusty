@@ -904,15 +904,30 @@ fn delegation_members(
             let mut parameter_enhancements =
                 vec![crate::libraries::TypeEnhancement::NONE; call.parameters.len()];
             for declaration in &overridden {
-                for ((parameter, enhancement), declared) in call
+                for (index, ((parameter, enhancement), declared)) in call
                     .parameters
                     .iter_mut()
                     .zip(&mut parameter_enhancements)
                     .zip(declaration.applied_parameters.iter())
+                    .enumerate()
                 {
+                    // A parameter the receiver's member family already enhanced was a flexible
+                    // Java one that an overridden declaration fixed not-null: it is read as that
+                    // flexible parameter again, so the forwarder marks it as kotlinc does.
+                    let java = if function
+                        .call_sig
+                        .enhanced_params
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        Ty::platform_nullable(parameter.get())
+                    } else {
+                        parameter.get()
+                    };
                     let (enhanced, marks) =
                         krusty_core::enhanced_nullability::enhance_from_overridden(
-                            parameter.get(),
+                            java,
                             declared.get(),
                         );
                     if marks.is_none() {

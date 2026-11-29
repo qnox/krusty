@@ -301,12 +301,6 @@ impl ReparseSource {
         self.kind == SourceKind::Java
     }
 
-    pub(crate) fn recursive_type_of(&self, module_features: &LangFeatures) -> bool {
-        module_features
-            .for_source(&self.text)
-            .has("JvmSupportRecursiveTypeOf")
-    }
-
     pub(crate) fn source_line_count(&self) -> u32 {
         crate::diag::line_breaks::line_count(&self.text)
     }
