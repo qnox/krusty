@@ -20,7 +20,6 @@ use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::{
     write_entries_archive, write_entries_directory, KlibPlatform, KlibStamp,
 };
-use krusty::klib::KlibArchive;
 use krusty::klib_libraries::{KlibLibraryInput, KlibSignatureLink, KlibStdlibSemantics};
 use krusty::source::{SourceFragment, SourceInput};
 
@@ -189,19 +188,28 @@ pub fn compile_native(
         stdlib,
         KlibStdlibSemantics::Native,
     ));
-    let dependencies = options
-        .libraries
-        .iter()
-        .map(|library| library_name(library))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(failed)?;
-    let (libraries, imports) = NativeKlibInputs::open(
+    let opened = NativeKlibInputs::open(
         &inputs,
         options.target,
         signature_link(options.features.reference()),
     )
-    .map_err(|error| failed(error.to_string()))?
-    .into_parts();
+    .map_err(|error| failed(error.to_string()))?;
+    let dependencies = options
+        .libraries
+        .iter()
+        .map(|library| {
+            opened
+                .module_name(library)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    failed(format!(
+                        "library {} has no manifest unique_name",
+                        library.display()
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (libraries, imports) = opened.into_parts();
 
     let mut texts = Vec::new();
     let mut stems = Vec::new();
@@ -260,7 +268,8 @@ pub fn compile_native(
             )
             .with_native_target(options.target)
             .map_err(|error| failed(error.to_string()))?
-            .with_dependencies(dependencies);
+            .with_dependencies(dependencies)
+            .requiring_executable_ir();
             krusty::compiler::emit_analyzed(analysis, &stems, &backend, &module_name, &mut diags)
         }
     };
@@ -310,32 +319,29 @@ pub fn compile_native(
     })
 }
 
-/// The `unique_name` of the library at `path`, which a dependent records in its `depends`.
-fn library_name(path: &Path) -> Result<String, String> {
-    let archive = KlibArchive::open(path)
-        .map_err(|error| format!("cannot read library {}: {error}", path.display()))?;
-    let manifest = archive
-        .manifest()
-        .map_err(|error| format!("cannot read library {}: {error}", path.display()))?;
-    manifest
-        .unique_name()
-        .map(str::to_owned)
-        .ok_or_else(|| format!("library {} has no manifest unique_name", path.display()))
-}
-
-/// Write a library's entries to `output`: the `.klib` archive, or the unpacked directory.
+/// Write a library's entries to `output`: the `.klib` archive, or the unpacked directory. A
+/// library already at `output` is replaced whole, so no fragment or IR component of the previous
+/// one survives into the new one; anything else there is not ours to delete.
 fn write_library(
     output: &Path,
     packed: bool,
     entries: &[(String, Vec<u8>)],
 ) -> std::io::Result<()> {
-    if packed {
-        if let Some(parent) = output
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent)?;
+    if output.is_dir() {
+        if !output.join("default/manifest").is_file() {
+            return Err(std::io::Error::other(
+                "a directory that is not a library is already there",
+            ));
         }
+        std::fs::remove_dir_all(output)?;
+    }
+    if let Some(parent) = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    if packed {
         write_entries_archive(&[], entries, output)
     } else {
         write_entries_directory(&[], entries, output)

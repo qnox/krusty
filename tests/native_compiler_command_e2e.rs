@@ -4,6 +4,7 @@
 //! The program's answer is first established on the JVM lane from the same declarations; the
 //! Native program checks it and fails with an uncaught exception when it differs.
 
+use std::path::Path;
 use std::process::{Command, Output};
 
 use super::common;
@@ -549,6 +550,10 @@ fn a_library_is_produced_packed_or_unpacked_and_a_program_runs_against_it() {
     if !native_compiler_available() {
         return;
     }
+    assert_eq!(
+        common::kotlinc_box_result(&format!("{LIBRARY}\n{LIBRARY_USER}")),
+        "OK"
+    );
     let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
     let library = scratch.join("lib.kt");
     let user = scratch.join("main.kt");
@@ -665,5 +670,85 @@ fn a_library_records_the_libraries_it_compiled_against() {
         .manifest()
         .expect("the produced library has a manifest");
     assert_eq!(manifest.depends(), vec!["stdlib", "base"]);
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A library the KLIB writer cannot serialize completely is refused: published as metadata alone,
+/// its functions would have no bodies for a program to link.
+#[test]
+fn a_library_without_complete_executable_ir_is_refused() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let first = scratch.join("first.kt");
+    let second = scratch.join("second.kt");
+    std::fs::write(&first, "fun one(): Int = 1\n").expect("write first.kt");
+    std::fs::write(&second, "fun two(): Int = 2\n").expect("write second.kt");
+    let produced = Command::new(common::krusty_binary())
+        .args(["kotlinc-native", "-p", "library", "-o"])
+        .arg(scratch.join("two"))
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .expect("run krusty kotlinc-native -p library");
+    assert_eq!(
+        completed(produced),
+        (
+            Some(1),
+            String::new(),
+            format!(
+                "{}:1:1: error: krusty: the KLIB writer does not support a library whose complete \
+                 executable IR it cannot serialize: one source file of top-level functions and \
+                 classes\nfun two(): Int = 2\n^\n",
+                second.display()
+            )
+        )
+    );
+    assert!(!scratch.join("two.klib").exists());
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A library rebuilt at the same unpacked output replaces the previous one whole; a directory that
+/// is not a library is left alone.
+#[test]
+fn an_unpacked_library_replaces_the_previous_one_whole() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let source = scratch.join("lib.kt");
+    std::fs::write(&source, "fun one(): Int = 1\n").expect("write lib.kt");
+    let produce = |output: &Path| {
+        let produced = Command::new(common::krusty_binary())
+            .args(["kotlinc-native", "-p", "library", "-nopack", "-o"])
+            .arg(output)
+            .arg(&source)
+            .output()
+            .expect("run krusty kotlinc-native -p library");
+        completed(produced)
+    };
+    let library = scratch.join("lib");
+    assert_eq!(produce(&library), (Some(0), String::new(), String::new()));
+    let stale = library.join("default/stale-fragment");
+    std::fs::write(&stale, b"left by an earlier build").expect("write a stale entry");
+    assert_eq!(produce(&library), (Some(0), String::new(), String::new()));
+    assert!(!stale.exists(), "the previous library is replaced whole");
+
+    let unrelated = scratch.join("unrelated");
+    std::fs::create_dir(&unrelated).expect("create a directory");
+    std::fs::write(unrelated.join("keep"), b"not a library").expect("write a file");
+    assert_eq!(
+        produce(&unrelated),
+        (
+            Some(1),
+            String::new(),
+            format!(
+                "error: cannot write {}: a directory that is not a library is already there\n",
+                unrelated.display()
+            )
+        )
+    );
+    assert!(unrelated.join("keep").is_file());
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }

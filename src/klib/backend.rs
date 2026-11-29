@@ -39,6 +39,9 @@ pub struct KlibBackend {
     /// The `unique_name` of each library the module was compiled against, which its manifest
     /// records as `depends`.
     dependencies: Vec<String>,
+    /// A library a program links must carry the module's complete executable IR; metadata alone
+    /// leaves its functions without bodies.
+    requires_executable_ir: bool,
 }
 
 /// One validated pairing of krusty's target model with Kotlin/Native's serialized identity.
@@ -87,7 +90,15 @@ impl KlibBackend {
             native_target: None,
             annotations_in_metadata: true,
             dependencies: Vec::new(),
+            requires_executable_ir: false,
         }
+    }
+
+    /// Decline a module whose executable IR the writer cannot serialize completely, instead of
+    /// writing metadata a consumer cannot link: the library is for a program to link.
+    pub fn requiring_executable_ir(mut self) -> Self {
+        self.requires_executable_ir = true;
+        self
     }
 
     /// Record the libraries (by manifest `unique_name`) the module was compiled against, as the
@@ -380,6 +391,16 @@ impl KlibBackend {
             }),
             _ => None,
         };
+        if self.requires_executable_ir && state.main.is_none() {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                format!(
+                    "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
+                     one source file of top-level functions and classes"
+                ),
+            );
+            return DependencyExportSignatures::default();
+        }
         state.inline_functions.extend(inline_functions);
         state.fragments.push((package, fragment));
         package_exports.executables
