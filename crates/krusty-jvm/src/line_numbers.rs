@@ -103,6 +103,15 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
     }
 }
 
+/// Whether `expression` is the array of an empty array factory call (`arrayOf()`,
+/// `intArrayOf()`). kotlinc builds that array without offsets, so nothing marks it: a declaration
+/// storing it takes only its own line, at the store. `emptyArray()` is a call of its own and has
+/// offsets.
+pub(crate) fn is_offsetless_empty_factory_array(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(ir.expr(expression), IrExpr::Vararg { elements, .. } if elements.is_empty())
+        && ir.factory_line(expression).is_some()
+}
+
 /// Whether `expression` states its own line where its code starts even where it is a statement or
 /// an operand whose own kind marks nothing there:
 ///
