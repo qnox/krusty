@@ -721,7 +721,7 @@ impl<'a> FileLowering<'a> {
         }
         // A declaration the converted member overrides at other carriers (a generic parent's
         // erased member) gets an entry of its own over the same lambda body, at its carriers.
-        let mut bridges: Vec<(krusty::fir::CallableId, FuncId)> = Vec::new();
+        let mut bridges: Vec<(_, FuncId)> = Vec::new();
         for (number, declared) in bridged_numbers {
             let bridge = match bridges.iter().find(|(known, _)| *known == declared) {
                 Some(&(_, bridge)) => bridge,
