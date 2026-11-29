@@ -1109,6 +1109,7 @@ impl<'a> SymbolResolver<'a> {
     /// inference, without selecting an overload. A postponed lambda may be needed to distinguish
     /// otherwise applicable overloads; the caller may use only facts common to every returned
     /// shape to type that lambda, then invoke ordinary overload selection again with its final type.
+    /// A candidate that an already-typed argument contradicts contributes no shape.
     pub(crate) fn receiver_function_parameter_shapes(
         &self,
         receiver: Ty,
@@ -1129,7 +1130,13 @@ impl<'a> SymbolResolver<'a> {
                     .unwrap_or(receiver);
                 let parameters =
                     logical_call_params(&self.src, candidate, binding_receiver, args, type_args);
-                (parameters.len() == args.len()).then_some(parameters)
+                // A candidate the typed arguments already contradict is no shape for the lambda:
+                // the call is decided among the ones they leave applicable.
+                (parameters.len() == args.len()
+                    && parameters.iter().zip(args).all(|(parameter, argument)| {
+                        argument.fits_parameter(self.lib, &self.src, *parameter)
+                    }))
+                .then_some(parameters)
             })
             .collect()
     }

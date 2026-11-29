@@ -1980,10 +1980,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Ok(vec![crate::fir::ResolvedTy::new(shape).ok()].into_boxed_slice());
             }
         }
-        // The implicit receivers' member levels precede the top-level family on the tower, so a
-        // bare call shapes its postponed arguments from a receiver's applicable member before
-        // any same-named top-level function (`error<T> { ... }` inside a class declaring
-        // `error`, against `kotlin.error(Any)`).
+        // An implicit receiver's member level precedes the top-level family on the tower.
         if !spelling.contains('.') {
             if let Ok(expectations) = self.bare_member_call_expectations(
                 scope,
@@ -2208,26 +2205,21 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         demand,
                     );
                 }
-                {
-                    // The final call-selection tower next considers callables contributed by the
-                    // lexically enclosing classifier. In particular, an enum's implicit
-                    // `values`/`valueOf` functions are visible inside its companion even though
-                    // neither is a companion member. Ask the same classifier candidate operation
-                    // for postponed-argument shapes here; otherwise expectation materialization
-                    // rejects the call before final selection can reach that rung.
-                    for classifier in self.lexical_classifier_callable_owners(scope) {
-                        if let Ok(expectations) = self.classifier_call_argument_expectations(
-                            ClassifierCallee(scope, classifier, spelling),
-                            arguments,
-                            type_arguments,
-                            trailing_lambda,
-                            refresh_typed_postponed,
-                        ) {
-                            return Ok(expectations);
-                        }
+                // Final selection next considers callables of the lexically enclosing classifier
+                // (an enum's implicit `values`/`valueOf` inside its companion); shape the
+                // postponed arguments from the same candidates, or materialization rejects the call.
+                for classifier in self.lexical_classifier_callable_owners(scope) {
+                    if let Ok(expectations) = self.classifier_call_argument_expectations(
+                        ClassifierCallee(scope, classifier, spelling),
+                        arguments,
+                        type_arguments,
+                        trailing_lambda,
+                        refresh_typed_postponed,
+                    ) {
+                        return Ok(expectations);
                     }
-                    return Err(Self::failure());
                 }
+                return Err(Self::failure());
             }
         };
         if call_sig.param_names.is_empty()
