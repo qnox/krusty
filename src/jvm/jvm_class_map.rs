@@ -15,7 +15,7 @@
 
 mod class_names;
 
-use crate::fx_hash::HashMap as FxHashMap;
+use crate::fx_hash::{HashMap as FxHashMap, HashSet as FxHashSet};
 use crate::types::{CollectionKind, MappedCollection, TypeName};
 pub(crate) use class_names::{java_class, kotlin_class};
 
@@ -421,6 +421,10 @@ fn names_reflective_function(internal: &str) -> bool {
 enum BuiltinScopeProvenance {
     JoinedWithJvm,
     KotlinDeclaration,
+    /// The Kotlin spelling's scope is its Kotlin declaration, while the JVM class named explicitly
+    /// stays an ordinary Java class with every member it declares (`kotlin.Any` has no `getClass`,
+    /// `(x as java.lang.Object).getClass()` does).
+    KotlinDeclarationOnKotlinSpelling,
 }
 
 /// One Kotlin-to-JVM erasure identity group.
@@ -503,7 +507,7 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
     ErasureGroup::mapped(
         &["kotlin/Any"],
         "java/lang/Object",
-        BuiltinScopeProvenance::JoinedWithJvm,
+        BuiltinScopeProvenance::KotlinDeclarationOnKotlinSpelling,
     ),
     ErasureGroup::mapped(
         &["kotlin/String"],
@@ -676,6 +680,8 @@ struct BuiltinIds {
     collection_groups: u32,
     /// Groups whose Kotlin metadata declaration replaces, rather than joins, the JVM source scope.
     authoritative_scope_groups: u32,
+    /// Kotlin spellings whose declaration is authoritative although the group's JVM class is not.
+    authoritative_kotlin_spellings: FxHashSet<TypeName>,
     /// Erasure groups whose JVM realization implements `java.io.Serializable`.
     java_serializable_groups: u32,
     one_way_groups: u32,
@@ -705,6 +711,7 @@ fn builtin_ids() -> &'static BuiltinIds {
         let mut one_way_to_kotlin = FxHashMap::default();
         let mut collection_groups = 0u32;
         let mut authoritative_scope_groups = 0u32;
+        let mut authoritative_kotlin_spellings = FxHashSet::default();
         let mut java_serializable_groups = 0u32;
         let mut one_way_groups = 0u32;
         let mut coll_to_kotlin = FxHashMap::default();
@@ -766,6 +773,9 @@ fn builtin_ids() -> &'static BuiltinIds {
             }
             if *scope == BuiltinScopeProvenance::KotlinDeclaration {
                 authoritative_scope_groups |= 1 << group;
+            }
+            if *scope == BuiltinScopeProvenance::KotlinDeclarationOnKotlinSpelling {
+                authoritative_kotlin_spellings.extend(kotlin_names.iter().map(|name| tn(name)));
             }
             if *java_serializable {
                 java_serializable_groups |= 1 << group;
@@ -829,6 +839,7 @@ fn builtin_ids() -> &'static BuiltinIds {
             one_way_to_kotlin,
             collection_groups,
             authoritative_scope_groups,
+            authoritative_kotlin_spellings,
             java_serializable_groups,
             one_way_groups,
             coll_to_kotlin,
@@ -868,8 +879,9 @@ pub fn type_name_maps_to_jvm_internal(internal: TypeName, jvm_internal: &str) ->
 /// verify that the declaration was actually decoded before replacing classfile data.
 pub fn mapped_builtin_has_authoritative_kotlin_scope(internal: TypeName) -> bool {
     let ids = builtin_ids();
-    jvm_erasure_group(internal)
-        .is_some_and(|group| ids.authoritative_scope_groups & (1 << group) != 0)
+    ids.authoritative_kotlin_spellings.contains(&internal)
+        || jvm_erasure_group(internal)
+            .is_some_and(|group| ids.authoritative_scope_groups & (1 << group) != 0)
 }
 
 /// Whether a mapped builtin's JVM class is only its realization, never a face of it: a Kotlin

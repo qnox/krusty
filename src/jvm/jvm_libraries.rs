@@ -3926,6 +3926,13 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         // here loses members such as inherited `CharSequence.length` and creates a second class model.
         // Only a group Java source maps to Kotlin has that identity: `java.lang.Void` is the realization
         // `Nothing` erases to, yet a Java or Kotlin reference to it names the ordinary Java class.
+        //
+        // `java.lang.Object` is the exception on the Kotlin side of that mapping as well: written
+        // explicitly it is a Java class with every member it declares (`getClass`, `wait`), whose
+        // supertype is `kotlin.Any`, whose scope is only the Kotlin declaration.
+        if internal == crate::types::wk::java_object() {
+            return internal;
+        }
         super::jvm_class_map::to_kotlin_type_name(internal)
     }
 

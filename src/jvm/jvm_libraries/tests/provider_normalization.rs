@@ -690,7 +690,7 @@ fn erased_top_clone_realizes_object_through_semantic_any() {
             .any(|supertype| crate::types::same(supertype, object_owner)),
         "Object must not publish itself as a semantic supertype"
     );
-    for classifier in [any, object_owner, type_name("kotlin/Cloneable")] {
+    for classifier in [object_owner, type_name("kotlin/Cloneable")] {
         assert_eq!(
             zero_arg_clone_owners(&libraries, classifier),
             vec![object_owner],
@@ -698,6 +698,13 @@ fn erased_top_clone_realizes_object_through_semantic_any() {
             classifier.render()
         );
     }
+    // kotlin.Any's scope is its Kotlin declaration: kotlinc exposes none of java.lang.Object's
+    // other members (`clone`, `getClass`, `wait`) on it.
+    assert_eq!(
+        zero_arg_clone_owners(&libraries, any),
+        Vec::<crate::types::TypeName>::new(),
+        "kotlin/Any declares no clone"
+    );
 }
 
 #[test]
