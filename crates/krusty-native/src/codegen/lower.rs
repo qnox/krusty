@@ -1304,41 +1304,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// freshly allocated native field. The expression identity comes from common lowering; the
     /// all-zero carrier decision belongs to this backend's representation.
     fn is_elided_initializer_store(&self, id: u32) -> bool {
-        fn is_null(ir: &IrFile, expression: u32) -> bool {
-            match ir.expr(expression) {
-                IrExpr::Const(IrConst::Null) => true,
-                IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } => is_null(ir, *arg),
-                _ => false,
-            }
-        }
-
-        fn is_scalar_zero(ir: &IrFile, expression: u32) -> bool {
-            match ir.expr(expression) {
-                IrExpr::Const(IrConst::Boolean(false))
-                | IrExpr::Const(IrConst::Byte(0))
-                | IrExpr::Const(IrConst::Short(0))
-                | IrExpr::Const(IrConst::Int(0))
-                | IrExpr::Const(IrConst::Long(0))
-                | IrExpr::Const(IrConst::Char(0))
-                | IrExpr::Const(IrConst::UByte(0))
-                | IrExpr::Const(IrConst::UShort(0))
-                | IrExpr::Const(IrConst::UInt(0))
-                | IrExpr::Const(IrConst::ULong(0)) => true,
-                IrExpr::Const(IrConst::Float(value)) => value.to_bits() == 0,
-                IrExpr::Const(IrConst::Double(value)) => value.to_bits() == 0,
-                IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } => is_scalar_zero(ir, *arg),
-                _ => false,
-            }
-        }
-
         if !self.file.ir.property_initializer_stores.contains(&id) {
             return false;
         }
@@ -1353,8 +1318,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         let slot = self.file.ir.classes[*class as usize].fields[*index as usize].ty;
         match self.carrier(slot) {
-            Carrier::Scalar(_, _) => is_scalar_zero(self.file.ir, *value),
-            Carrier::Ref => is_null(self.file.ir, *value),
+            Carrier::Scalar(_, _) => self.file.ir.holds_fresh_value(true, *value),
+            Carrier::Ref => self.file.ir.holds_fresh_value(false, *value),
             Carrier::Void => false,
         }
     }
