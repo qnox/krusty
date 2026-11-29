@@ -222,11 +222,8 @@ impl Lowering<'_> {
         if !self.operation.value.is_reference() {
             return value;
         }
-        self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: value,
-            type_operand: ty,
-        })
+        self.ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, ty))
     }
 
     fn capture(&mut self, value: u32, ty: Ty) -> u32 {

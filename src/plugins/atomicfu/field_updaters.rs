@@ -236,11 +236,11 @@ fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &Update
         ir.call_declared_ret.insert(updated, operation.function.ret);
         let value = updater.value.ty();
         if value.is_jvm_scalar() {
-            updated = ir.add_expr(IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::ImplicitCoercion,
-                arg: updated,
-                type_operand: value,
-            });
+            updated = ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::ImplicitCoercion,
+                updated,
+                value,
+            ));
             ir.declaration_result_coercions.insert(updated);
         }
     }

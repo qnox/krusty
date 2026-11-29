@@ -163,11 +163,11 @@ impl AtomicValue {
         if !self.is_reference() {
             return value;
         }
-        ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::ImplicitCoercion,
-            arg: value,
-            type_operand: self.storage(),
-        })
+        ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            value,
+            self.storage(),
+        ))
     }
 
     /// Whether the value is a number the arithmetic operations apply to.
