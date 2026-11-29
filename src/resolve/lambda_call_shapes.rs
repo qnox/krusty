@@ -11,7 +11,7 @@ use crate::types::TyKind;
 /// The function shape a lambda takes from a projected function classifier (`Function1<*, *>`):
 /// each parameter is what the projection admits as input and the result is what it reads back,
 /// so a star parameter is `Nothing` and a star result is its upper bound, as kotlinc types them.
-fn projected_function_shape(function: Ty) -> Ty {
+pub(super) fn projected_function_shape(function: Ty) -> Ty {
     let TyKind::Fun(signature) = function.kind() else {
         return function;
     };

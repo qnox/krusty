@@ -199,9 +199,11 @@ pub fn ty_subst<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {
 /// Apply a typealias template to its use-site arguments.
 ///
 /// A projection belongs to the alias argument. When that formal occurs directly as a structural
-/// function parameter/result, the function component consumes the projection and keeps its
-/// underlying semantic type (`typealias F<T> = () -> T; F<*>` returns the star's `Any?` bound).
-/// Projections below a classifier remain written generic arguments and must survive.
+/// function parameter/result, the function component consumes a variance projection and keeps its
+/// underlying semantic type. A star stays, exactly as a written `Function0<*>` keeps it
+/// (`typealias F<T> = () -> T; F<*>` is `Function0<*>`, whose result reads as the star's `Any?`
+/// bound and whose generic signature writes `*`). Projections below a classifier remain written
+/// generic arguments and must survive.
 pub fn ty_subst_alias_expansion<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {
     fn normalize(ty: Ty) -> Ty {
         match ty.kind() {
@@ -246,9 +248,10 @@ pub fn ty_subst_alias_expansion<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>
 
     fn function_component(ty: Ty) -> Ty {
         match ty.kind() {
+            // A star stays as written, as it does in a declared `Function1<*, *>`: the function
+            // shape reads it as `Nothing` for an input and its bound for a result.
             TyKind::InProjection(inner)
             | TyKind::OutProjection(inner)
-            | TyKind::StarProjection(inner)
             | TyKind::RawProjection(inner) => function_component(inner),
             TyKind::Nullable(inner) => Ty::nullable(function_component(inner)),
             TyKind::PlatformNullable(inner) => Ty::platform_nullable(function_component(inner)),
@@ -756,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn alias_substitution_consumes_projections_at_function_boundaries_only() {
+    fn alias_substitution_keeps_a_star_at_function_boundaries() {
         let formal = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
         let template = Ty::fun(vec![formal, Ty::obj_args("sample/Box", &[formal])], formal);
         let bindings = HashMap::from_iter([(
@@ -764,18 +767,10 @@ mod tests {
             Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
         )]);
 
+        let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
         assert_eq!(
             ty_subst_alias_expansion(template, &bindings),
-            Ty::fun(
-                vec![
-                    Ty::nullable(Ty::obj("kotlin/Any")),
-                    Ty::obj_args(
-                        "sample/Box",
-                        &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
-                    ),
-                ],
-                Ty::nullable(Ty::obj("kotlin/Any")),
-            )
+            Ty::fun(vec![star, Ty::obj_args("sample/Box", &[star])], star)
         );
     }
 
