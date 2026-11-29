@@ -5298,20 +5298,7 @@ impl<'a> Checker<'a> {
             }
             TopLevelPropertySelection::None => return None,
         };
-        // A static scope also holds the outer-class storage of a superclass companion's `const` or
-        // `@JvmField` property, which is accessed as that companion's member.
-        if let Some(companion) = property.property.associated_access_owner {
-            let span = self.member_name_span(expression, name);
-            self.report_companion_protected_subclass_use(
-                property.property.visibility,
-                companion,
-                property.property.stable_declaration,
-                property.property.getter.external_identity,
-                property.property.is_const || property.property.metadata_constant_read,
-                span,
-            );
-        }
-        self.record_associated_property_read(expression, &property.property);
+        self.record_static_scope_property_read(expression, name, &property.property);
         if let Some(ty) = self.record_top_level_source_constant(expression, &property.property) {
             return Some(ty);
         }
