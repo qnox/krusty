@@ -254,9 +254,15 @@ fn declaration_reference_identity(
                 krusty::ir::IrClassifierCallable::SamConstructor => "sam_constructor",
                 krusty::ir::IrClassifierCallable::ArrayConstructor => "array_constructor",
             },
-            // The array classifier has one constructor per arity, so its identity carries the
-            // declaration's parameter count.
-            reference.declaration_parameters.len()
+            // An array classifier's constructors are told apart by their signature, which is
+            // what kotlinc's reference equality compares.
+            super::super::super::symbols::c_identifier(&format!(
+                "{:?}",
+                (
+                    &reference.declaration_parameters,
+                    &reference.declaration_result
+                )
+            ))
         ),
     };
     Ok(ReferenceIdentity::Local(format!(
