@@ -748,3 +748,19 @@ fun withDefault(
         &["DefaultLambdaOrderKt"],
     );
 }
+
+/// A function value a parameter-default lambda adapts to a Java SAM is lifted with that default,
+/// in the postfix order of the defaults' lambdas.
+#[test]
+fn a_sam_adapter_in_a_parameter_default_follows_the_default_order() {
+    assert_identical_with_stdlib(
+        "DefaultSamAdapter",
+        r#"fun withDefaults(
+    f: (Int) -> Unit,
+    a: () -> Unit = {},
+    b: () -> Unit = { listOf(1).stream().forEach(f) },
+): String = "x"
+"#,
+        &["DefaultSamAdapterKt"],
+    );
+}

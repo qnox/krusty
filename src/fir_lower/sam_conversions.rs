@@ -207,7 +207,9 @@ impl BodyLowering<'_> {
     /// frontier is the value the adapter wraps; later source callables keep their positions and
     /// take the next number.
     fn place_sam_adapter_in_lifting_sequence(&mut self, function: crate::ir::FunId) {
-        let Some((sequence, parent_path, declaration)) = self.sam_adapter_lifting_parent() else {
+        let Some((sequence, parent_path, declaration, in_parameter_default)) =
+            self.sam_adapter_lifting_parent()
+        else {
             return;
         };
         let lowered = self
@@ -273,7 +275,7 @@ impl BodyLowering<'_> {
                     container: sequence.container.clone(),
                     path: path.into(),
                     lifted: true,
-                    in_parameter_default: false,
+                    in_parameter_default,
                 },
             ),
         );
@@ -292,6 +294,7 @@ impl BodyLowering<'_> {
         crate::ir::IrLiftingSequence,
         Vec<crate::fir::FirLiftingStep>,
         crate::fir::DeclarationId,
+        bool,
     )> {
         let declaration = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
         let source = self.index.declaration_anchor(declaration)?.source;
@@ -304,6 +307,8 @@ impl BodyLowering<'_> {
                 },
                 site.path.to_vec(),
                 declaration,
+                // An adapter inside a default's lambda is lifted with that default.
+                site.in_parameter_default,
             ));
         }
         let mut nested = Vec::new();
@@ -317,6 +322,7 @@ impl BodyLowering<'_> {
                 },
                 Vec::new(),
                 declaration,
+                false,
             ));
         }
         Some((
@@ -327,6 +333,7 @@ impl BodyLowering<'_> {
             },
             Vec::new(),
             declaration,
+            false,
         ))
     }
 
