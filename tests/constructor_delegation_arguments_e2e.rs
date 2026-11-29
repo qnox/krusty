@@ -56,3 +56,19 @@ class Child : Base {
 ",
     );
 }
+
+#[test]
+fn a_repeated_or_unknown_named_super_argument_matches_kotlinc() {
+    matches_kotlinc(
+        "Named.kt",
+        "\
+open class Base(val x: Int)
+class Child : Base {
+    constructor() : super(x = 1, x = 2)
+}
+class Other : Base {
+    constructor() : super(y = 1)
+}
+",
+    );
+}

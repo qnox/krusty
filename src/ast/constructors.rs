@@ -38,6 +38,9 @@ pub struct SecondaryCtor {
     /// The written `this` or `super` keyword. Empty when the constructor delegates implicitly.
     /// Delegation diagnostics point here; the line above is only the debug-info anchor.
     pub delegation_keyword: Span,
+    /// Each delegation argument's `name =` label, parallel to the arguments; empty when none is
+    /// named. Delegation diagnostics about a named argument point here.
+    pub delegation_argument_name_spans: Vec<Option<Span>>,
     /// 1-based source line this constructor's declaration ENDS on — its delegation's closing `)`
     /// or its block's `}`. Filled by the same post-pass.
     pub decl_end_line: u32,

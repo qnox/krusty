@@ -25148,6 +25148,8 @@ struct CtorDelegationSite<'a> {
     span: Span,
     /// The written `this`/`super` keyword, or empty when the delegation is implicit.
     keyword: Span,
+    /// Each argument's `name =` label, parallel to the arguments; empty when none is named.
+    argument_names: &'a [Option<Span>],
     /// The delegating class's name, which a `this(...)` delegation's target constructors belong to.
     class_name: &'a str,
     /// Every constructor `this(...)` can name, including the delegating one, when a failure is
@@ -30789,6 +30791,7 @@ impl<'a> Checker<'a> {
             secondary,
             span,
             keyword,
+            argument_names,
             class_name,
             reporting_candidates,
             label,
@@ -30811,6 +30814,7 @@ impl<'a> Checker<'a> {
                     },
                     class_name,
                     arguments,
+                    argument_names,
                     if reporting_candidates.is_empty() {
                         &candidates
                     } else {
@@ -35167,6 +35171,7 @@ impl<'a> Checker<'a> {
                                 secondary: sc_index,
                                 span: sc.span,
                                 keyword: sc.delegation_keyword,
+                                argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
                                 label: "this",
                                 reporting_candidates,
@@ -35185,6 +35190,7 @@ impl<'a> Checker<'a> {
                                 secondary: sc_index,
                                 span: sc.span,
                                 keyword: sc.delegation_keyword,
+                                argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
                                 reporting_candidates: Vec::new(),
                                 label: "super",
@@ -35211,6 +35217,7 @@ impl<'a> Checker<'a> {
                                 secondary: sc_index,
                                 span: sc.span,
                                 keyword: sc.delegation_keyword,
+                                argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
                                 reporting_candidates: Vec::new(),
                                 label: "super",

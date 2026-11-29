@@ -2308,13 +2308,17 @@ impl<'a> Parser<'a> {
         (args, names, name_spans)
     }
 
-    fn parse_call_arguments_with_names(&mut self) -> (Vec<ExprId>, Vec<Option<String>>) {
+    /// A constructor delegation's parenthesized arguments, with each argument's name and the span
+    /// of its `name =` label.
+    fn parse_delegation_arguments(
+        &mut self,
+    ) -> (Vec<ExprId>, Vec<Option<String>>, Vec<Option<Span>>) {
         if !self.eat(TokenKind::LParen) {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         }
-        let (args, names, _) = self.parse_call_argument_list();
+        let arguments = self.parse_call_argument_list();
         self.expect(TokenKind::RParen, "')'");
-        (args, names)
+        arguments
     }
 
     /// v0 class: `class Name(val/var p: Type, ...)` with an optional empty body `{}`.

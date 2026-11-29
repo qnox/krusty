@@ -12,6 +12,7 @@ impl Checker<'_> {
         keyword: Span,
         class_name: &str,
         arguments: &CtorDelegationCall,
+        argument_names: &[Option<Span>],
         candidates: &[CtorDelegationCandidate],
     ) -> bool {
         let site = ArgumentMappingSite {
@@ -20,7 +21,7 @@ impl Checker<'_> {
                 .args
                 .first()
                 .map_or(keyword, |argument| self.span(*argument)),
-            argument_names: Vec::new(),
+            argument_names: argument_names.to_vec(),
         };
         let target_name = match candidates.first().map(|candidate| &candidate.target) {
             Some(ResolvedCtorDelegationTarget::Super { owner, .. }) => {
