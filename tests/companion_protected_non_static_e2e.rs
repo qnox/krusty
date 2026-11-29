@@ -269,11 +269,8 @@ fun box(): String = Sub().read()
             accepted: true,
             errors: Vec::new(),
         };
-        let reference = common::reference_outcome(target, &sources, &[]);
-        let Some(reference) = reference else {
-            assert_eq!(target, CompilationTarget::Native);
-            continue;
-        };
+        let reference = common::reference_outcome(target, &sources, &[])
+            .unwrap_or_else(|| panic!("{target:?} reference is required"));
         assert_eq!(reference, accepted, "{target:?} reference");
         let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
             .unwrap_or_else(|| panic!("{target:?} stdlib is required"));
