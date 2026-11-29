@@ -831,7 +831,8 @@ impl Body<'_> {
     /// one more argument, so `suspend () -> R` and `(Continuation<R>) -> Any?` share a shape. As
     /// kotlinc-wasm casts ([`Quirk::SuspendFunctionCastChecksSuspendInterface`]), a cast to it also
     /// asks for the `SuspendFunctionN` interface, as `is` does; the JVM erases it to `FunctionN+1`.
-    /// A value that is not one throws `ClassCastException`; `null` passes a nullable target.
+    /// A value that is not one throws `ClassCastException`; `null` passes a nullable target and
+    /// fails a non-null one as any other cast to a non-null type does.
     pub(super) fn function_cast(
         &mut self,
         arg: u32,
@@ -854,6 +855,9 @@ impl Body<'_> {
             interfaces.function_test(self.module, arity)
         };
         self.value(arg, Ty::obj_name(krusty::types::wk::any()))?;
+        if non_null {
+            self.require_cast_nonnull_reference(REFERENCE)?;
+        }
         let value = self.local(REFERENCE);
         self.code.local_tee(value);
         if !non_null {
