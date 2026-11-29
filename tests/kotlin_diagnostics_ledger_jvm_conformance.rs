@@ -281,7 +281,8 @@ fn worker_ledger(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
     let classpath = common::classpath_jars_for(&prepared.text);
     let jdk = match jdks.for_jdk_kind(&prepared.text) {
         Ok(jdk) => jdk,
-        Err(reason) => return format!("F\t{reason}"),
+        // An uninstalled JDK is the harness's, never the case's: the run fails and refuses blessing.
+        Err(reason) => return format!("H\t{reason}"),
     };
     let (compiled, files) = recording_diagnostics(|| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
