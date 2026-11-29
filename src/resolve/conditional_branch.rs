@@ -667,7 +667,7 @@ impl Checker<'_> {
     ) -> Ty {
         if fixing_expectation.is_some_and(|expected| self.receiver_is_assignable(sibling, expected))
             || current == Ty::Error
-            || matches!(sibling, Ty::Error | Ty::Nothing)
+            || matches!(sibling, Ty::Error | Ty::Nothing | Ty::Null)
             || sibling.mentions_pending()
         {
             return current;
