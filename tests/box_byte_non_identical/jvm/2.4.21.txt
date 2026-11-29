@@ -2089,7 +2089,6 @@ regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyInterfaceAppliedAbi.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
-regressions/multimodule/inlineLambdaSuspendCompletion.kt
 regressions/multimodule/inlineNarrowElementInRange.kt
 regressions/multimodule/inlineSuspendValueDirectInvoke.kt
 regressions/multimodule/inlineTodoDefaultMessage.kt
