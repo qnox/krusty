@@ -579,17 +579,18 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
     }
 }
 
-/// The source order of the declared member whose body writes `function`, a lifted lambda.
+/// The source order of the declared member whose body writes `function`, a lifted lambda: its
+/// declaring function's, or else the earliest member of its sequence (a property initializer's
+/// lambda has no function of its own).
 fn declaring_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
     let (sequence, site) = &ir.lifted_functions[function];
-    let entry = ir
-        .lifting_sequences
-        .get(sequence)?
-        .get(&own_position(&site.path)?)?;
-    match entry.container? {
-        krusty::ir::IrEnclosure::Function(member) => ir.fn_source_order.get(&member).copied(),
-        _ => None,
-    }
+    let function_order = own_position(&site.path)
+        .and_then(|position| ir.lifting_sequences.get(sequence)?.get(&position))
+        .and_then(|entry| match entry.container? {
+            krusty::ir::IrEnclosure::Function(member) => ir.fn_source_order.get(&member).copied(),
+            _ => None,
+        });
+    function_order.or_else(|| ir.lifting_sequence_source_order.get(sequence).copied())
 }
 
 fn own_position(path: &[krusty::fir::FirLiftingStep]) -> Option<u32> {
