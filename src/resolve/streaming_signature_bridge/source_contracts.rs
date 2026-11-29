@@ -75,7 +75,6 @@ pub(crate) fn extract_source_contract_candidates(
                 return None;
             }
             let description = Description::read(file, expression)?;
-            let value_params = &function.params[function.context_count..];
             let declaration = stubs
                 .iter()
                 .find(|stub| {
@@ -89,8 +88,8 @@ pub(crate) fn extract_source_contract_candidates(
                 source,
                 callee,
                 name: function.name.clone(),
-                params: value_params.iter().map(|p| p.name.clone()).collect(),
-                param_types: value_params.iter().map(|p| p.ty.clone()).collect(),
+                params: function.contract_params().map(|p| p.name.clone()).collect(),
+                param_types: function.contract_params().map(|p| p.ty.clone()).collect(),
                 receiver: function.receiver.clone(),
                 description,
             })

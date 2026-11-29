@@ -1,5 +1,5 @@
-//! A contract refers to value parameters by index among the value parameters, which leave out the
-//! declaration's context parameters.
+//! A contract numbers its parameters with the value parameters first and the context parameters
+//! after them.
 //!
 //! `context(any: Any) inline fun compute(block: ...)` records `block` as value parameter 1 in the
 //! `Function.contract` of its metadata (0 is the receiver); krusty counted the context parameter

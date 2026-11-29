@@ -27,6 +27,13 @@ inline fun twice(first: () -> Unit, second: () -> Unit) {
     first()
 }
 
+context(first: String?, second: String?)
+fun both(third: String?, fourth: String?) {
+    contract {
+        returns() implies (second != null && third != null)
+    }
+}
+
 fun box(): String {
     Holder()
     return "OK"
