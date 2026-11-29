@@ -16,7 +16,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("ReferencesToSyntheticJavaProperties");
     file.context_sensitive_resolution_using_expected_type =
         features.has("ContextSensitiveResolutionUsingExpectedType");
-    file.allow_protected_super_companion_property_access =
+    file.protected_super_companion_fields_exposed =
         features.has("AllowAccessToProtectedFieldFromSuperCompanion");
     file.bare_array_class_literal = features.has("BareArrayClassLiteral");
     file.forbid_array_of_nothing_in_lhs_of_class_literal =
