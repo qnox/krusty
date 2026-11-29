@@ -124,7 +124,6 @@ compiler/testData/diagnostics/tests/callableReference/kt52503.kt
 compiler/testData/diagnostics/tests/callableReference/nullableMarkAndStatics/companionBlockMembers.kt
 compiler/testData/diagnostics/tests/callableReference/nullableMarkAndStatics/companionExtensions.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/chooseCallableReferenceDependingOnInferredReceiver.kt
-compiler/testData/diagnostics/tests/callableReference/unsupported/syntheticProperties.kt
 compiler/testData/diagnostics/tests/cast/IsErasedAllowForTypeWithIrrelevantMixin.kt
 compiler/testData/diagnostics/tests/cast/bare/UnrelatedIs.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheck.kt
