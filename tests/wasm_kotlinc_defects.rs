@@ -134,9 +134,15 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
     let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let reference_source = work.join(format!("{stem}.kt"));
+    // A Kotlin/Wasm JS host may implement print with console.log. Frame the value inside one
+    // print so a host line ending is outside the answer, including when the value ends in one.
+    let frame = krusty::backend::BOX_RESULT_FRAME;
+    let kotlin_frame = frame.replace('\0', "\\u0000");
     std::fs::write(
         &reference_source,
-        format!("{source}\nfun main() {{ print(box()) }}\n"),
+        format!(
+            "{source}\nfun main() {{ print(\"{kotlin_frame}\" + box() + \"{kotlin_frame}\") }}\n"
+        ),
     )
     .unwrap();
     let observed = source.replacen("fun box()", "fun observed()", 1);
@@ -150,13 +156,24 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
             "{stem} requires its {} lane",
             target.name()
         );
-        let expected = crate::reference_wasm_program::run_wasm_reference_program(
+        let stdout = crate::reference_wasm_program::run_wasm_reference_program(
             target_kind,
             &work,
             std::slice::from_ref(&reference_source),
         )
         .expect("the exact Kotlin/Wasm compiler is provisioned")
         .unwrap_or_else(|error| panic!("{} reference: {error}", target.name()));
+        let framed = stdout
+            .strip_prefix(frame)
+            .unwrap_or_else(|| panic!("{} unframed reference output: {stdout:?}", target.name()));
+        let (expected, transport) = framed
+            .rsplit_once(frame)
+            .unwrap_or_else(|| panic!("{} incomplete reference frame: {stdout:?}", target.name()));
+        assert!(
+            matches!(transport, "" | "\n" | "\r\n") && !expected.contains(frame),
+            "{} unexpected reference output: {stdout:?}",
+            target.name()
+        );
         let program = format!(
             "{observed}\nfun box(): String {{ val seen = observed(); \
              return if (seen == {expected:?}) \"OK\" else \"message: \" + seen }}\n"
