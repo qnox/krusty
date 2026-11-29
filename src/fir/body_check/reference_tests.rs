@@ -282,7 +282,6 @@ fn top_level_lateinit_initialization_test_keeps_the_selected_property_identity()
     let FirExprKind::Binary {
         operation: FirBinaryOperation::ReferentialNotEqual,
         lhs,
-        rhs: _,
         ..
     } = body
         .expr(root_expression(&body))
@@ -318,7 +317,6 @@ fn inherited_lateinit_initialization_test_uses_the_current_subclass_receiver() {
     let FirExprKind::Binary {
         operation: FirBinaryOperation::ReferentialNotEqual,
         lhs,
-        rhs: _,
         ..
     } = body
         .expr(root_expression(&body))
