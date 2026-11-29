@@ -699,10 +699,7 @@ impl Emitter<'_> {
                 .flatten()
                 .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
                 .map(|line| self.mapped_expression_line(arg, line));
-            if restored_line.is_some() {
-                self.inline_coercions.note_call_line_restored();
-            }
-            implicit_reference_coercion::emit(
+            let restored = implicit_reference_coercion::emit(
                 self.ir.expr(arg),
                 physical_arg,
                 target,
@@ -710,6 +707,9 @@ impl Emitter<'_> {
                 self.cw,
                 code,
             );
+            if restored {
+                self.inline_coercions.note_call_line_restored();
+            }
             let regenerated =
                 super::local_variable_representation::initializer_constructs_regenerated_anonymous(
                     self.ir, arg,

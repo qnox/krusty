@@ -1002,7 +1002,7 @@ fn implementation_result(ir: &IrFile, fid: FunId, signature: &krusty::types::FnS
 /// call-site copy of that lambda. kotlinc regenerates the copy from the template class, so the
 /// method keeps the template's erased result while the generic `Signature` names the substituted
 /// one.
-fn template_result(ir: &IrFile, fid: FunId) -> Option<Ty> {
+pub(crate) fn template_result(ir: &IrFile, fid: FunId) -> Option<Ty> {
     let source = specialization_source(ir, fid);
     if source == fid {
         return None;
