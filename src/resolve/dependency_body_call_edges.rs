@@ -184,6 +184,12 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                 entries_factory.as_ref(),
                 (&identity, selected),
             ));
+            pending.extend(emitted_dispatched_members(
+                source,
+                bodies,
+                entries_factory.as_ref(),
+                (&identity, selected),
+            ));
         }
         // A boxed value class's instances dispatch to its overrides, which emission walks with
         // a construction or a member of the class.
@@ -282,6 +288,28 @@ fn emitted_initialization_callees(
     .constructor_initialization_callees(identity, bodies)
     .ok()
     .flatten()
+    .unwrap_or_default()
+}
+
+/// The members dispatch reaches of the class the constructor `identity` initializes, which
+/// emission walks with the construction: an instance made by a library body is called through
+/// its interfaces, and no source call selects the members.
+fn emitted_dispatched_members(
+    source: &dyn SymbolSource,
+    bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    entries_factory: Option<&crate::libraries::KlibDependencyCallable>,
+    (identity, selected): (
+        &crate::libraries::KlibDependencyCallable,
+        crate::libraries::KlibBodyCallable<'_>,
+    ),
+) -> Vec<crate::libraries::KlibDependencyCallable> {
+    let chain = superclass_realizations(source, bodies, identity);
+    with_chain(
+        crate::klib_lowering::KlibCalleeFacts::new([selected])
+            .with_enum_entries_factory(entries_factory.cloned()),
+        &chain,
+    )
+    .constructor_dispatched_members(identity, bodies)
     .unwrap_or_default()
 }
 
