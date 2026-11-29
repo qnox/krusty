@@ -2,7 +2,7 @@
 
 use crate::ast::{Expr, ExprId, File, Stmt};
 use crate::fx_hash::HashMap;
-use crate::types::SemanticCallRole;
+use crate::types::{type_name, Ty};
 
 use super::super::{
     CallableReferenceBinding, CallableReferenceTarget, ConstructorReferenceOuter, ExprLowering,
@@ -109,24 +109,19 @@ pub(in crate::resolve) fn reference_name_reads(
     file: &File,
     fragment: super::super::SourceFragmentMode,
     expr_lowers: &HashMap<ExprId, ExprLowering>,
-    resolved_calls: &HashMap<ExprId, super::super::ResolvedCall>,
 ) -> crate::frontend::ReferenceNameReads {
+    // `kotlin.reflect.KCallable.name: String`, the member property every callable reference's
+    // `name` selects, whatever reference type it is read through.
+    let callable_name = type_name("kotlin/reflect/KCallable");
     let selects_name = |expression: &ExprId| {
-        let role = match expr_lowers.get(expression) {
-            Some(ExprLowering::MemberPropertyRead {
-                accessor: Some(accessor),
-                ..
-            }) => accessor.semantic_role,
-            _ => match resolved_calls.get(expression) {
-                Some(super::super::ResolvedCall::Member(member)) => member.member.semantic_role,
-                _ => None,
-            },
-        };
-        role == Some(SemanticCallRole::KotlinCallableReferenceName)
+        matches!(
+            expr_lowers.get(expression),
+            Some(ExprLowering::MemberPropertyRead { name, owner, declaration_ty, .. })
+                if *owner == callable_name && name == "name" && *declaration_ty == Ty::String
+        )
     };
     let reads = expr_lowers
         .keys()
-        .chain(resolved_calls.keys())
         .copied()
         .filter(selects_name)
         .filter_map(|read| {

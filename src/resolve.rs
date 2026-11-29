@@ -24751,7 +24751,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let naming = crate::frontend::ResolvedNamingFacts {
         converted: HashSet::from_iter(selected_function_value_conversions.keys().copied()),
         contract_descriptions,
-        name_reads: reference_name_reads(file, fragment, &expr_lowers, &resolved_calls),
+        name_reads: reference_name_reads(file, fragment, &expr_lowers),
     };
     let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
     TypeInfo {
