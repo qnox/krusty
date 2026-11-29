@@ -209,7 +209,7 @@ pub use overrides::{IrFunctionOverride, IrPropertyOverride};
 pub use package_declarations::{
     IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
 };
-pub use progression::{IrProgressionSource, IrRuntimeFunction};
+pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
     IrAccessorLines, IrCheckedProperty, IrInlinePropertySplice, IrInlineTypeSubstitution,
     IrMemberKind, IrModuleProperty, IrProperty, IrPropertyDeclarationSource, IrPropertyModality,

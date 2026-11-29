@@ -2419,11 +2419,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             {
                 self.range_construction(*operation, *start, *start_type, *end, *end_type, *result)
             }
-            IrExpr::Checked(ref checked_op)
-                if let IrCheckedOperation::IllegalProgressionStep { step } = &**checked_op =>
-            {
-                self.illegal_progression_step(*step)
-            }
             IrExpr::LateinitCheck { operand, name } => self.lateinit_check(operand, &name),
             IrExpr::Throw { operand } => self.throw(operand),
             IrExpr::Try {

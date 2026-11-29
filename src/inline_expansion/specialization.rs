@@ -610,8 +610,7 @@ fn specialize_checked_operation(
         }
         IrCheckedOperation::RangeContains { counter, .. }
         | IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
-        IrCheckedOperation::IllegalProgressionStep { .. }
-        | IrCheckedOperation::AtomicField { .. }
+        IrCheckedOperation::AtomicField { .. }
         // A designated field's storage type is its class's, which no inline binding names.
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }

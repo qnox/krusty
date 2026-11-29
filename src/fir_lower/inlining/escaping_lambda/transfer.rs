@@ -1938,7 +1938,6 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         | IrCheckedOperation::RangeConstruction { .. }
         | IrCheckedOperation::RangeContains { .. }
         | IrCheckedOperation::ComparableRangeContains { .. }
-        | IrCheckedOperation::IllegalProgressionStep { .. }
         | IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
