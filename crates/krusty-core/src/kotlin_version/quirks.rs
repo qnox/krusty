@@ -139,6 +139,18 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// Kotlin/Native throws its integer divide-by-zero exception without a message.
+    NativeIntegerDivisionByZeroHasNoMessage {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
+    WasmIntegerDivisionByZeroHasPlatformMessage {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
     /// A `null` function value suspend-converted to a nullable suspend function type converts to an
     /// adapter whose `invoke` yields `null`, instead of staying `null` (KT-89451).
     NullFunctionValueConvertsToAdapter {

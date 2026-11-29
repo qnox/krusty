@@ -382,7 +382,7 @@ impl<'a> Evaluator<'a> {
         };
         match selected_intrinsic {
             None => true,
-            Some(Some(CompilerIntrinsic::PrimitiveBinary(operation))) => operation == expected,
+            Some(Some(CompilerIntrinsic::PrimitiveBinary(operation, _))) => operation == expected,
             Some(Some(_)) | Some(None) => false,
         }
         .then_some(())?;

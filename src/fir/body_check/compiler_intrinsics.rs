@@ -4,9 +4,23 @@ use crate::fir::{FirBinaryOperation, FirIntrinsic};
 use crate::libraries::CompilerIntrinsic;
 use crate::types::{AssertionCompilation, Ty};
 
+pub(super) fn primitive_arithmetic(
+    operation: FirBinaryOperation,
+) -> Option<crate::libraries::PrimitiveBinaryIntrinsic> {
+    use crate::libraries::PrimitiveBinaryIntrinsic::*;
+    Some(match operation {
+        FirBinaryOperation::Add => Add,
+        FirBinaryOperation::Subtract => Subtract,
+        FirBinaryOperation::Multiply => Multiply,
+        FirBinaryOperation::Divide => Divide,
+        FirBinaryOperation::Remainder => Remainder,
+        _ => return None,
+    })
+}
+
 pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinaryOperation> {
     Some(match intrinsic {
-        CompilerIntrinsic::PrimitiveBinary(operation) => match operation {
+        CompilerIntrinsic::PrimitiveBinary(operation, _) => match operation {
             crate::libraries::PrimitiveBinaryIntrinsic::Add => FirBinaryOperation::Add,
             crate::libraries::PrimitiveBinaryIntrinsic::Subtract => FirBinaryOperation::Subtract,
             crate::libraries::PrimitiveBinaryIntrinsic::Multiply => FirBinaryOperation::Multiply,

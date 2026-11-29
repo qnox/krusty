@@ -1311,7 +1311,9 @@ impl<'a> Body<'a> {
                 let target = self.find_loop(label.as_deref())?.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => self.binary(id, op, lhs, rhs)?,
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+                self.binary(id, op, lhs, rhs, zero_divisor)?
+            },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
             IrExpr::RefGet { holder, elem } => self.shared_cell_read(holder, elem)?,
             IrExpr::RefSet {
@@ -2393,7 +2395,14 @@ impl<'a> Body<'a> {
         Ok(())
     }
 
-    fn binary(&mut self, id: u32, op: IrBinOp, lhs: u32, rhs: u32) -> Result<(), Unsupported> {
+    fn binary(
+        &mut self,
+        id: u32,
+        op: IrBinOp,
+        lhs: u32,
+        rhs: u32,
+        zero_divisor: Option<krusty::ir::ZeroDivisorCheck>,
+    ) -> Result<(), Unsupported> {
         let (Some(left), Some(right)) = (self.type_of(lhs)?, self.type_of(rhs)?) else {
             // An operand that does not complete: emit up to it and stop.
             self.expression(lhs)?;
@@ -2495,6 +2504,9 @@ impl<'a> Body<'a> {
         // not encode it. Shifts take an ordinary Int count, so the value (left operand) decides.
         let opcode = opcode(op, operand, unsigned)
             .ok_or_else(|| format!("the operator {op:?} on `{}`", describe(left)))?;
+        if let Some(check) = zero_divisor {
+            self.emit_zero_divisor_check(operand, check)?;
+        }
         match opcode {
             Opcode::Plain(opcode) => {
                 self.code.op(opcode);

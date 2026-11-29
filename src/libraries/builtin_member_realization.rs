@@ -178,14 +178,16 @@ fn primitive_binary(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntr
     if facts.ret != expected {
         return None;
     }
-    Some(CompilerIntrinsic::PrimitiveBinary(match facts.name {
+    let operation = match facts.name {
         "plus" => PrimitiveBinaryIntrinsic::Add,
         "minus" => PrimitiveBinaryIntrinsic::Subtract,
         "times" => PrimitiveBinaryIntrinsic::Multiply,
         "div" => PrimitiveBinaryIntrinsic::Divide,
         "rem" => PrimitiveBinaryIntrinsic::Remainder,
         _ => return None,
-    }))
+    };
+    let zero_divisor = super::ZeroDivisorCheck::for_primitive(operation, facts.ret);
+    Some(CompilerIntrinsic::PrimitiveBinary(operation, zero_divisor))
 }
 
 fn primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsic> {
@@ -481,7 +483,7 @@ pub fn primitive_binary_operands(
         | CompilerIntrinsic::PrimitiveUnsignedShiftRight => {
             Some((result, parameter.canonical_semantic().non_null()))
         }
-        CompilerIntrinsic::PrimitiveBinary(_)
+        CompilerIntrinsic::PrimitiveBinary(..)
         | CompilerIntrinsic::PrimitiveBitAnd
         | CompilerIntrinsic::PrimitiveBitOr
         | CompilerIntrinsic::PrimitiveBitXor => Some((result, result)),
@@ -779,7 +781,8 @@ mod tests {
         assert_eq!(
             realization(facts("kotlin/Int", "plus", &[Ty::Long], Ty::Long)),
             MemberRealization::Intrinsic(CompilerIntrinsic::PrimitiveBinary(
-                PrimitiveBinaryIntrinsic::Add
+                PrimitiveBinaryIntrinsic::Add,
+                None
             ))
         );
         assert_eq!(

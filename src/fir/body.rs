@@ -1288,6 +1288,7 @@ pub enum FirExprKind {
         operation: FirBinaryOperation,
         lhs: FirExprId,
         rhs: FirExprId,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` with the equality mode the checker selected from the static operand types.
     Equality {

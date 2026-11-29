@@ -269,7 +269,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     if ret != Ty::Boolean {
                         return Some(Err("a scalar equality with a non-Boolean result".into()));
                     }
-                    self.binary(site, IrBinOp::Eq, *left, *right)
+                    self.binary(site, IrBinOp::Eq, *left, *right, None)
                 }
                 // The iteration protocol's own member: the member path realizes it through the
                 // receiver's runtime descriptor, exactly as it realizes a source call of it.
@@ -339,7 +339,9 @@ impl<'a> BodyLowering<'a, '_, '_> {
             let (Some(lhs), [rhs]) = (receiver, args) else {
                 return Some(Err("a primitive operator with malformed operands".into()));
             };
-            return Some(self.binary(site, op, lhs, *rhs));
+            let check =
+                intrinsic.and_then(krusty::libraries::CompilerIntrinsic::zero_divisor_check);
+            return Some(self.binary(site, op, lhs, *rhs, check));
         }
         // `a.inv()`, `a.unaryMinus()` and `a.unaryPlus()` — the operators with no operand but
         // the receiver, at the result's carrier as the source operator forms are.

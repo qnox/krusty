@@ -2005,7 +2005,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     )
                 }
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => self.binary(id, op, lhs, rhs),
+            operation @ IrExpr::PrimitiveBinOp { .. } => self.primitive_binary(id, operation),
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs),
             IrExpr::PrimitiveNeg { operand, ty } => self.negate(operand, ty),
             IrExpr::StringConcat(parts) => self.concat(&parts),

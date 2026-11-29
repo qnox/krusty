@@ -395,6 +395,7 @@ fn nullable_primitive_and_scalar_identity_keep_semantic_operand_types() {
         operation,
         lhs,
         rhs,
+        ..
     } = root.kind
     else {
         panic!("mixed nullable/scalar identity must remain checked binary FIR")
