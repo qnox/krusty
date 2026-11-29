@@ -20,8 +20,9 @@
 //! signatures, fields, constructors, and methods.
 
 use super::classfile::{
-    ClassWriter, CodeBuilder, InnerClassSpec, ACC_ABSTRACT, ACC_ANNOTATION, ACC_ENUM, ACC_FINAL,
-    ACC_INTERFACE, ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ACC_SUPER,
+    ClassWriter, CodeBuilder, InnerClassSpec, TypeAnnotation, TypeAnnotationStep,
+    TypeAnnotationTarget, ACC_ABSTRACT, ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE,
+    ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ACC_SUPER,
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::java_source::{
@@ -376,6 +377,58 @@ impl Resolver<'_> {
                 self.resolved_nullability_annotation(spelling)
                     .map(|(_, descriptor)| descriptor)
             })
+    }
+
+    /// The nullability qualifiers on the types written inside `ty`'s type arguments, as the type
+    /// annotations a classfile states them with: `Holder<@Nullable String, ? extends @NonNull T>`
+    /// qualifies `[Argument(0)]` and `[Argument(1), WildcardBound]`. A classifier a qualifying type
+    /// encloses (`Outer<A>.Inner<B>`) and an array element are addressed by path steps the stub does
+    /// not write, so their arguments stay unqualified.
+    fn argument_type_annotations(
+        &self,
+        ty: &SrcType,
+        target: TypeAnnotationTarget,
+    ) -> Vec<TypeAnnotation> {
+        let mut annotations = Vec::new();
+        self.collect_argument_type_annotations(ty, target, &mut Vec::new(), &mut annotations);
+        annotations
+    }
+
+    fn collect_argument_type_annotations(
+        &self,
+        ty: &SrcType,
+        target: TypeAnnotationTarget,
+        path: &mut Vec<TypeAnnotationStep>,
+        out: &mut Vec<TypeAnnotation>,
+    ) {
+        let ([segment], 0) = (ty.segments.as_slice(), ty.array) else {
+            return;
+        };
+        for (index, argument) in segment.args.iter().enumerate() {
+            let Ok(index) = u8::try_from(index) else {
+                return;
+            };
+            let depth = path.len();
+            path.push(TypeAnnotationStep::Argument(index));
+            if argument.wildcard.is_some() {
+                path.push(TypeAnnotationStep::WildcardBound);
+            }
+            let nested_depth = self
+                .internal_of_with_depth(&argument.name)
+                .map_or(0, |resolved| resolved.nested_depth);
+            if let Some((_, descriptor)) = argument
+                .outer_type_annotations(nested_depth)
+                .find_map(|spelling| self.resolved_nullability_annotation(spelling))
+            {
+                out.push(TypeAnnotation {
+                    target,
+                    path: path.clone(),
+                    annotation: descriptor,
+                });
+            }
+            self.collect_argument_type_annotations(argument, target, path, out);
+            path.truncate(depth);
+        }
     }
 
     fn resolved_nullability_annotation(
@@ -874,6 +927,11 @@ impl Resolver<'_> {
                 constant,
                 nullability.as_deref(),
             );
+            w.set_member_type_annotations(
+                name,
+                &desc,
+                &self.argument_type_annotations(ty, TypeAnnotationTarget::Field),
+            );
         }
 
         if is_record {
@@ -1082,6 +1140,20 @@ impl Resolver<'_> {
         if result.is_some() || parameters.iter().any(Option::is_some) {
             let parameters = parameters.iter().map(Option::as_deref).collect::<Vec<_>>();
             w.set_method_nullability(&m.name, &desc, result.as_deref(), &parameters);
+        }
+        if !enum_constructor {
+            let annotations = m
+                .ret
+                .iter()
+                .flat_map(|ty| self.argument_type_annotations(ty, TypeAnnotationTarget::Return))
+                .chain(m.params.iter().enumerate().flat_map(|(index, ty)| {
+                    let target = u8::try_from(index).map(TypeAnnotationTarget::Parameter);
+                    target
+                        .into_iter()
+                        .flat_map(|target| self.argument_type_annotations(ty, target))
+                }))
+                .collect::<Vec<_>>();
+            w.set_member_type_annotations(&m.name, &desc, &annotations);
         }
         Some(())
     }

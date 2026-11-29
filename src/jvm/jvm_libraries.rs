@@ -67,6 +67,7 @@ use static_properties::StaticAccessor;
 use synthetic_properties::{accessor_property_name, setter_name_for_getter, AccessorInventory};
 
 use super::mapped_builtin_declarations::MappedBuiltinMember;
+use crate::jvm::classreader::TypeArgumentQualifiers;
 use crate::language_version::LanguageVersion;
 use builtin_classifier_shapes::{mapped_builtin_property, mapped_builtin_signature};
 use builtins_customizer::JvmBuiltInsCustomizer;
@@ -76,7 +77,8 @@ use generic_signatures::{
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
 use java_nullability::{
-    java_field_type, java_result_enhancement, java_type_nullability, supertype_template_nullability,
+    java_field_type, java_qualified_type, java_result_enhancement, java_type_nullability,
+    supertype_template_nullability,
 };
 use mapped_builtin_member_status::{
     mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
@@ -1577,6 +1579,15 @@ impl JvmLibraries {
                             .get(constructor_enclosing_prefix..)
                             .unwrap_or_default(),
                         m.return_nullability,
+                        &TypeArgumentQualifiers {
+                            result: m.type_argument_nullability.result.clone(),
+                            parameters: m
+                                .type_argument_nullability
+                                .parameters
+                                .get(constructor_enclosing_prefix..)
+                                .unwrap_or_default()
+                                .to_vec(),
+                        },
                         (uses_java_type_semantics && m.name == "<init>").then_some((
                             ci.signature.as_deref(),
                             internal_name,
@@ -3041,6 +3052,7 @@ impl JvmLibraries {
                         field_ty,
                         field.access,
                         field.nullability,
+                        &field.type_argument_nullability,
                     ))
                 };
                 let visibility = super::classreader::visibility_of_access(field.access);

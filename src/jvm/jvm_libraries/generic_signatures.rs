@@ -484,6 +484,7 @@ impl JvmLibraries {
         class_bounds: &crate::fx_hash::HashMap<String, Ty>,
         parameter_nullability: &[Option<JavaNullability>],
         return_nullability: Option<JavaNullability>,
+        argument_qualifiers: &TypeArgumentQualifiers,
         constructor: Option<(Option<&str>, TypeName, &str)>,
     ) -> Option<GenericSig> {
         let mut generic =
@@ -494,14 +495,19 @@ impl JvmLibraries {
         // first would unbox its argument/result slots and lose the evidence needed to publish
         // `Int!` rather than rigid `Int`.
         for (index, parameter) in generic.params.iter_mut().enumerate() {
-            *parameter = java_type_nullability(
+            *parameter = java_qualified_type(
                 java_collection_return_lower_bound(*parameter),
                 parameter_nullability.get(index).copied().flatten(),
+                argument_qualifiers
+                    .parameters
+                    .get(index)
+                    .map_or(&[][..], Vec::as_slice),
             );
         }
-        generic.ret = java_type_nullability(
+        generic.ret = java_qualified_type(
             java_collection_return_lower_bound(generic.ret),
             return_nullability,
+            &argument_qualifiers.result,
         );
         generic = self.semanticize_jvm_generic_sig(generic);
         if let Some((class_signature, owner, descriptor)) = constructor {
