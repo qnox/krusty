@@ -148,8 +148,7 @@ fn a_dependency_plain_enum_with_a_serial_info_annotation_declines() {
             fixture.krusty_rejects("main", &sources, &classpath, &switches),
             "<fixture>/main/src/Main.kt:1:1: error: krusty: this construct is not yet supported by the IR backend\n\
              import kotlinx.serialization.Serializable\n\
-             ^\n\
-             krusty: 1 error(s)\n",
+             ^\n",
             "{name}"
         );
     }
