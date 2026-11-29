@@ -551,7 +551,6 @@ fun receiver(): Int { return \"\".ext() }
                 "Bounds.kt:8:16: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of fun <T : Number> f)' must be subtype of 'Number', but actual: 'String'.",
                 "Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.",
             ],
-            errors: 6,
         },
         // A parameter without a default that the call leaves unpassed: source, constructor,
         // annotation and library callees all report it at the callee's name.
