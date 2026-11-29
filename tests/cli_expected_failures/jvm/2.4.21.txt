@@ -201,7 +201,6 @@ warningLevels_correct.args
 warningLevels_duplicated.args
 warningLevels_incorrect.args
 werror.args
-werrorWithExplicitError.args
 werrorWithNoWarn.args
 werrorWithStrongWarning.args
 wrongAbiVersion.args
