@@ -3352,6 +3352,22 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Ok(result);
             }
         }
+        // A singleton's value also names its classifier's associated properties: `Charsets.UTF_8`
+        // reads the `@JvmField` an object declares, which the provider publishes in the
+        // classifier's namespace rather than as an instance member. The body checker applies the
+        // same rule to a singleton receiver, after member and extension properties.
+        if let Some(classifier) = receiver
+            .get()
+            .non_null()
+            .obj_internal()
+            .filter(|classifier| self.classifier_is_singleton(*classifier))
+        {
+            if let Some(selected) =
+                self.select_qualified_associated_property(scope, classifier, spelling, demand)?
+            {
+                return Ok(selected.result);
+            }
+        }
         // A library COMPANION CONSTANT (`Int.MAX_VALUE`, `Double.NaN`, `Char.MIN_VALUE`). These are
         // compile-time constants carried on the companion classifier's `constants` map, not member
         // properties, so no member lookup can reach them. The checker consults the same channel via
