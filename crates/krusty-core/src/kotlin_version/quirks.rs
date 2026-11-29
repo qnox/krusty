@@ -328,6 +328,14 @@ quirks! {
         fixed_in: None,
         kind: Defect,
     }
+    /// kotlinc-native's atomicfu plugin lowers `addAndGet(delta)` as `getAndAdd(delta) + delta`
+    /// with a copy of the argument, so the delta expression is evaluated a second time after the
+    /// atomic update. The JVM and Wasm plugins evaluate it once.
+    NativeAtomicAddAndGetEvaluatesDeltaTwice {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+    }
 }
 
 const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);

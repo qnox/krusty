@@ -10,6 +10,15 @@ pub struct IrRuntimeFunction {
     pub result: Ty,
 }
 
+/// A stdlib constructor a counted loop calls on its own, as resolution selected it. A backend
+/// realizes it as an ordinary construction of the selected dependency constructor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IrRuntimeConstruction {
+    pub classifier: crate::types::TypeName,
+    pub constructor: crate::fir::ExternalCallableId,
+    pub parameters: Vec<Ty>,
+}
+
 /// The progression a checked counted loop iterates, as the checker matched it (kotlinc's
 /// `HeaderInfoBuilder`). Operands are lowered expressions; each backend builds its loop header and
 /// control flow from this tree at its own boundary.
@@ -39,6 +48,8 @@ pub enum IrProgressionSource {
         nested: Box<IrProgressionSource>,
         step: ExprId,
         last_element: IrRuntimeFunction,
+        /// The constructor of the `IllegalArgumentException` a step that is not positive throws.
+        failure: IrRuntimeConstruction,
     },
     /// `nested.reversed()`.
     Reversed(Box<IrProgressionSource>),

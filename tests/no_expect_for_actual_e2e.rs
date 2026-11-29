@@ -2051,3 +2051,36 @@ actual typealias Required = JavaRequired
     );
     assert_eq!(krusty, reference);
 }
+
+/// kotlinc lets a Java annotation whose elements all have defaults implement an `expect`
+/// annotation constructor that declares no parameters, as it does a source annotation's (the
+/// `expect annotation class Test()` that `kotlin-test` aliases to JUnit's `@Test`). Any other count
+/// still has to agree: one parameter against two defaulted elements is owed.
+#[test]
+fn an_actual_typealias_to_a_java_annotation_with_defaulted_elements_answers_no_parameters() {
+    let common_source = "\
+expect annotation class Defaults()
+expect annotation class Partial(val value: Int)
+";
+    let platform = "\
+actual typealias Defaults = JavaDefaults
+actual typealias Partial = JavaDefaults
+";
+    let (reference, krusty) = both_split(
+        "alias_java_annotation_defaults",
+        &[("Common.kt", common_source)],
+        &[
+            (
+                "JavaDefaults.java",
+                "public @interface JavaDefaults { int value() default 0; String label() default \"\"; }\n",
+            ),
+            ("Platform.kt", platform),
+        ],
+    );
+    assert_eq!(
+        reference.len(),
+        1,
+        "the reference compiler names only the alias whose count differs: {reference:#?}"
+    );
+    assert_eq!(krusty, reference);
+}
