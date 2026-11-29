@@ -36466,8 +36466,7 @@ impl<'a> Checker<'a> {
         if let Some(property) = self.checked_body_local_property(receiver, name) {
             return Some((
                 property.owner,
-                self.applied_checked_local_property_type(receiver, property)
-                    .unwrap_or(property.ty),
+                self.checked_local_property_read_type(receiver, property),
                 property.mutable,
                 property.mutable.then_some(property.visibility),
                 property.stable_declaration,

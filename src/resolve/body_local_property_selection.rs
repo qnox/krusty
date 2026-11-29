@@ -530,10 +530,21 @@ impl Checker<'_> {
         }
     }
 
+    /// The type a read of a checked body-local property produces: its declared type applied to
+    /// the receiver's type arguments where it is declared on the receiver's own classifier.
+    pub(super) fn checked_local_property_read_type(
+        &self,
+        receiver: Ty,
+        checked: &CheckedLocalProperty,
+    ) -> Ty {
+        self.applied_checked_local_property_type(receiver, checked)
+            .unwrap_or(checked.ty)
+    }
+
     /// The declared type of a checked body-local property applied to the receiver's type
     /// arguments, as a member function of the classifier is. An inherited property would need the
     /// supertype's application; it keeps the unresolved projection (`None`).
-    pub(super) fn applied_checked_local_property_type(
+    fn applied_checked_local_property_type(
         &self,
         receiver: Ty,
         checked: &CheckedLocalProperty,

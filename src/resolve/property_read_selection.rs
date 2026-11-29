@@ -138,9 +138,7 @@ impl Checker<'_> {
                 return Ok(Some(PropertyReadSelection::Member(Box::new(
                     PropertyReadMemberSelection {
                         name: name.to_string(),
-                        ty: self
-                            .applied_checked_local_property_type(receiver, &local)
-                            .unwrap_or(local.ty),
+                        ty: self.checked_local_property_read_type(receiver, &local),
                         owner: local.owner,
                         interface: local.interface,
                         publication: None,
