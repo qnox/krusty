@@ -62,7 +62,9 @@ pub(super) fn specialization_template(ir: &IrFile, function: FunId) -> Option<Fu
     ir.checked_callable_functions.get(&callee).copied()
 }
 
-use krusty::ir::{ClassId, ExprId, FunId, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole};
+use krusty::ir::{
+    ClassId, ExprId, FunId, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole, IrTypeOp,
+};
 use krusty::types::{Ty, TyKind, TypeName};
 
 /// Exact implementation identities retained across closure-class realization. Reification may
@@ -269,9 +271,16 @@ pub(super) struct Site {
 
 /// The one expression that builds `fid`'s lambda value, when the lambda can compile to a class of
 /// its own: a plain Kotlin function value the source's naming walk named, not one an inline call's
-/// splice consumes, nor a SAM conversion.
+/// splice consumes, nor a SAM conversion. A lambda written in this file's inline function is also
+/// built by each same-file caller that inlines the function; the declaration's node is the site and
+/// every copy builds the same class.
 pub(super) fn site(ir: &IrFile, fid: FunId) -> Option<Site> {
-    site_in_roots(ir, fid, true, None, None).filter(|site| {
+    let inline_declaration = (reachable_lambdas(ir, fid, true).len() > 1)
+        .then(|| inline_scope::InlineScopes::new(ir).inline_scope(ir, fid))
+        .flatten()
+        .filter(|scope| !scope.foreign)
+        .map(|scope| scope.node);
+    site_in_roots(ir, fid, true, inline_declaration, None).filter(|site| {
         matches!(
             ir.exprs[site.node as usize],
             IrExpr::Lambda { sam: None, .. }
@@ -1235,11 +1244,16 @@ fn replace_value(ir: &mut IrFile, site: &Site, fresh_instance: bool) {
 fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_instance: bool) {
     let internal = site.class;
     for node in std::iter::once(site.node).chain(site.template_copies.iter().copied()) {
-        let IrExpr::Lambda { captures, .. } = &ir.exprs[node as usize] else {
+        let IrExpr::Lambda { captures, sam, .. } = &ir.exprs[node as usize] else {
             unreachable!("a lambda class site builds a lambda value");
         };
         let captures = captures.clone();
-        ir.exprs[node as usize] = if captures.is_empty() && !fresh_instance {
+        let singleton = captures.is_empty() && !fresh_instance;
+        let sam_type = sam
+            .as_deref()
+            .filter(|target| singleton && !target.nullable)
+            .map(|target| Ty::obj_name(target.classifier));
+        let instance = if singleton {
             IrExpr::ExternalStaticInstance {
                 owner: internal,
                 ty: internal,
@@ -1257,8 +1271,22 @@ fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_i
                 default_prefix_count: 0,
             }
         };
-        // The value's type is the class's: a consumer that needs its `FunctionN` casts it.
-        ir.set_logical_type(node, Ty::obj_name(internal));
+        match sam_type {
+            // A SAM conversion's singleton is read as the interface: kotlinc casts the class's
+            // `INSTANCE` to it wherever the conversion stands, a call's receiver included.
+            Some(interface) => {
+                let value = ir.add_expr(instance);
+                ir.copy_position(node, value);
+                ir.set_logical_type(value, Ty::obj_name(internal));
+                ir.exprs[node as usize] = IrExpr::type_op(IrTypeOp::Cast, value, interface);
+                ir.set_logical_type(node, interface);
+            }
+            None => {
+                ir.exprs[node as usize] = instance;
+                // The value's type is the class's: a consumer that needs its `FunctionN` casts it.
+                ir.set_logical_type(node, Ty::obj_name(internal));
+            }
+        }
     }
 }
 

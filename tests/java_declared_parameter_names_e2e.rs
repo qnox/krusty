@@ -1,9 +1,10 @@
 //! A Java method's parameter names are declared, not callable.
 //!
-//! A `MethodParameters` entry names a Java parameter, and krusty now keeps those names so a
-//! diagnostic can render a Java declaration as its author wrote it. Kotlin still passes no argument
-//! to a Java method by name, so the names must never reach argument mapping: the reference
-//! compiler rejects `target.add(amount = 1L)` for a Java `add(long amount)`, and so must krusty.
+//! A `MethodParameters` entry names a Java parameter, and krusty now publishes those names as the
+//! declaration's parameter identities, which a Kotlin override's bridge names its locals by. Kotlin
+//! still passes no argument to a Java method by name, so the names must never reach argument
+//! mapping: the reference compiler rejects `target.add(amount = 1L)` for a Java
+//! `add(long amount)`, and so must krusty.
 
 use super::common;
 

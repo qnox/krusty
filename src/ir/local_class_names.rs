@@ -472,8 +472,7 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             }
             return;
         }
-        IrCheckedOperation::IllegalProgressionStep { .. }
-        | IrCheckedOperation::AtomicField { .. }
+        IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
         | IrCheckedOperation::AtomicArrayElement { .. }
@@ -1724,6 +1723,7 @@ impl super::IrFile {
         remap_keyed(&mut self.ctor_close_lines, names);
         remap_keyed(&mut self.ctor_open_lines, names);
         remap_keyed(&mut self.ctor_visibilities, names);
+        remap_keyed(&mut self.ctor_return_value_statuses, names);
         remap_keyed(&mut self.declared_class_statics, names);
         remap_keyed(&mut self.super_constructor_default_arguments, names);
         remap_keyed(&mut self.external_super_constructors, names);
@@ -2191,6 +2191,12 @@ mod tests {
                 }),
                 step: 2,
                 last_element: runtime(),
+                failure: crate::ir::IrRuntimeConstruction {
+                    classifier: crate::libraries::RuntimeExceptionKind::IllegalArgument
+                        .classifier(),
+                    constructor: crate::fir::ExternalCallableId::from_raw(2),
+                    parameters: vec![Ty::String],
+                },
             },
             unsigned_compare: Some(runtime()),
             body: 3,

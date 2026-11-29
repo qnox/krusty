@@ -717,6 +717,9 @@ fn configuration_report(opts: &cli::Options) -> Result<String, String> {
 pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     let report = configuration_report(opts)?;
     eprint!("{report}");
+    for note in &opts.fragment_library_notes {
+        eprintln!("info: {note}");
+    }
 
     let version = match opts.kotlin_reference_version {
         Some(version) => version,
@@ -884,12 +887,8 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
                 .module_diagnostics
                 .retain(|diagnostic| diagnostic.severity == krusty::diag::Severity::Error);
         }
-        let errors = diags.error_count();
         return Err(CompileError {
-            report: format!(
-                "{}krusty: {errors} error(s)\n",
-                diags.render_all(&rendered, opts.diagnostic_names)
-            ),
+            report: diags.render_all(&rendered, opts.diagnostic_names),
             plugin_refusal,
         });
     }

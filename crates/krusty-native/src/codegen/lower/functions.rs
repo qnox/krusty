@@ -121,6 +121,24 @@ fn reference_identity(
     file: &FileLowering<'_>,
     reference: &krusty::ir::IrCallableReference,
 ) -> Result<ReferenceIdentity, Unsupported> {
+    let identity = declaration_reference_identity(file, reference)?;
+    // An adapted reference is not equal to a plain one to the same declaration, nor to one
+    // adapted another way: kotlinc compares the arity and the flags of an adapted reference.
+    let Some(shape) = reference.adaptation_identity() else {
+        return Ok(identity);
+    };
+    Ok(match identity {
+        ReferenceIdentity::Local(marker) => ReferenceIdentity::Local(format!("{marker}_{shape}")),
+        ReferenceIdentity::Program(marker) => {
+            ReferenceIdentity::Program(format!("{marker}_{shape}"))
+        }
+    })
+}
+
+fn declaration_reference_identity(
+    file: &FileLowering<'_>,
+    reference: &krusty::ir::IrCallableReference,
+) -> Result<ReferenceIdentity, Unsupported> {
     use krusty::ir::{
         IrCallableReferenceTarget as Target, IrConstructorReferenceDeclaration as Constructor,
     };
@@ -700,10 +718,15 @@ impl<'a> FileLowering<'a> {
                 .map_or(0, |(number, _)| *number as usize + 1)
         ];
         let mut lambda_numbers = Vec::new();
+        let mut bridged_numbers = Vec::new();
         for (number, entry) in object.entries {
             itable_template[number as usize] = match entry {
                 LambdaEntry::Lambda => {
                     lambda_numbers.push(number);
+                    continue;
+                }
+                LambdaEntry::LambdaAt(declared) => {
+                    bridged_numbers.push((number, declared));
                     continue;
                 }
                 LambdaEntry::Body(slot) => model::Slot::lambda_object_body(slot),
@@ -713,6 +736,30 @@ impl<'a> FileLowering<'a> {
         let mut itable = self.table_functions(&itable_template, None)?;
         for number in lambda_numbers {
             itable[number as usize] = thunk;
+        }
+        // A declaration the converted member overrides at other carriers (a generic parent's
+        // erased member) gets an entry of its own over the same lambda body, at its carriers.
+        let mut bridges: Vec<(_, FuncId)> = Vec::new();
+        for (number, declared) in bridged_numbers {
+            let bridge = match bridges.iter().find(|(known, _)| *known == declared) {
+                Some(&(_, bridge)) => bridge,
+                None => {
+                    let (parameters, result) = self
+                        .model
+                        .numbers()
+                        .function_carriers(PlanKey::Callable(declared))
+                        .map(|(parameters, result)| (parameters.to_vec(), result))
+                        .ok_or("an overridden functional interface member with no carriers")?;
+                    let mut signature = vec![any()];
+                    signature.extend(parameters.iter().copied());
+                    let name = format!("{base}_invoke{}", bridges.len() + 1);
+                    let bridge = self.declare_local_function(&name, &signature, result)?;
+                    self.define_sam_thunk(bridge, &name, impl_fn, captures, &parameters, result)?;
+                    bridges.push((declared, bridge));
+                    bridge
+                }
+            };
+            itable[number as usize] = bridge;
         }
         // A functional interface that is itself a function type (`fun interface F : (Int) -> String`)
         // is also called through the one invoke slot every function value declares, whose entry

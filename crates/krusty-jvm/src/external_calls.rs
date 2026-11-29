@@ -236,6 +236,34 @@ fn realize_expressions(
                     constructed,
                     callable.physical_ret,
                 );
+                // The static construction takes its arguments as the checked constructor declares
+                // them. A static `constructor-impl` belongs to a value class, which has no
+                // enclosing instance or captures, so its default prefix is always empty and the
+                // default positions below index the physical parameters directly.
+                debug_assert_eq!(
+                    default_prefix_count, 0,
+                    "a static value-class construction has no default prefix"
+                );
+                let declared_parameters = ir.construction_declared_params(expression).map(
+                    |declared| -> Box<[krusty::types::Ty]> {
+                        if defaults.is_empty() {
+                            return Box::from(declared);
+                        }
+                        // Supplied operands adapt to their declared types; the placeholders, masks
+                        // and marker already have the stub's physical parameter types.
+                        real_params
+                            .iter()
+                            .enumerate()
+                            .take(args.len())
+                            .map(|(position, physical)| match declared.get(position) {
+                                Some(declared) if !defaults.contains(&(position as u32)) => {
+                                    *declared
+                                }
+                                _ => *physical,
+                            })
+                            .collect()
+                    },
+                );
                 ir.exprs[index] = IrExpr::Call {
                     callee: Box::new(Callee::Static {
                         owner,
@@ -246,6 +274,9 @@ fn realize_expressions(
                     dispatch_receiver: None,
                     args,
                 };
+                if let Some(parameters) = declared_parameters {
+                    ir.call_declared_params.insert(expression, parameters);
+                }
                 continue;
             }
             let default = if defaults.is_empty() {
@@ -1085,6 +1116,7 @@ fn realize_expressions(
             unreachable!()
         };
         let mut physical_result = polymorphic_result.unwrap_or(callable.physical_ret);
+        let mut inline_member_dispatch = None;
         let selected_intrinsic = match callable.compiler_intrinsic {
             Some(krusty::libraries::CompilerIntrinsic::StringPlus) => {
                 unreachable!("a String.plus call is realized as a concatenation above")
@@ -1238,7 +1270,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::PrimitiveHashCode
                 | krusty::libraries::CompilerIntrinsic::PrimitiveEquals
                 | krusty::libraries::CompilerIntrinsic::PrimitiveBitNot
-                | krusty::libraries::CompilerIntrinsic::PrimitiveBinary(_),
+                | krusty::libraries::CompilerIntrinsic::PrimitiveBinary(..),
             )
             | None => None,
         };
@@ -1271,6 +1303,11 @@ fn realize_expressions(
                 let position = callable.context_count.min(args.len());
                 args.insert(position, receiver);
                 extension_receiver_at = Some(position as u32);
+                // `KClass<T>.java` is kotlinc's `JavaClassProperty` intrinsic, which marks its line
+                // before its receiver.
+                if is_java_class_property(&callable.physical_owner, &physical_name, &descriptor) {
+                    default_call_operands.record_intrinsic_call(expression);
+                }
                 **callee = Callee::Static {
                     owner: callable.physical_owner,
                     name: physical_name.clone(),
@@ -1285,8 +1322,9 @@ fn realize_expressions(
                     // dispatch receiver, but route the selected physical handle through the JVM
                     // bytecode splicer. `Callee::Static` is the common IR's existing opaque inline
                     // handle; with a dispatch receiver the emitter prepends `this` to the splice-local
-                    // descriptor and emits no static invocation on success. Public inline members keep
-                    // ordinary virtual dispatch as their legal fallback.
+                    // descriptor and emits no static invocation on success. A public inline member is
+                    // inlined as well, as kotlinc does (a lambda that returns non-locally has no
+                    // function-object realization); it is realized below.
                     if let krusty::ir::IrPropertyDispatch::Super { owner, interface } =
                         property_dispatch
                     {
@@ -1377,14 +1415,28 @@ fn realize_expressions(
                                 classifier: missing.0,
                             }
                         })?;
-                        **callee = Callee::Virtual {
+                        let dispatch = Callee::Virtual {
                             owner,
                             name: physical_name.clone(),
-                            descriptor,
+                            descriptor: descriptor.clone(),
                             params: None,
                             interface,
                             module_target: None,
                             target: Some(selected),
+                        };
+                        // A public inline member is the inline handle the splicer reads its body
+                        // through; the call it is when the splicer declines that body is this
+                        // ordinary dispatch, emitted by the virtual call's own path.
+                        **callee = if callable.inline.can_inline() {
+                            inline_member_dispatch = Some(dispatch);
+                            Callee::Static {
+                                owner: callable.physical_owner,
+                                name: physical_name.clone(),
+                                descriptor,
+                                inline: callable.inline,
+                            }
+                        } else {
+                            dispatch
                         };
                     }
                 }
@@ -1603,6 +1655,10 @@ fn realize_expressions(
                 ))
         }) {
             default_call_operands.record_polymorphic_object_result(realized_call);
+        }
+        if let Some(dispatch) = inline_member_dispatch {
+            ir.jvm_inline_member_dispatch
+                .insert(realized_call, dispatch);
         }
         record_protected_dependency_call(ir, realized_call, &callable);
         if let Some(role) = semantic_role {
@@ -2045,6 +2101,14 @@ fn align_inline_modifiers(
     }
     roles.resize(argument_count, InlineParameterModifier::None);
     Some(roles.into_boxed_slice())
+}
+
+/// Whether the selected physical callee is the standard library's `KClass<T>.java` getter,
+/// kotlinc's `JavaClassProperty` intrinsic.
+fn is_java_class_property(owner: &krusty::types::TypeName, name: &str, descriptor: &str) -> bool {
+    *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
+        && name == "getJavaClass"
+        && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
 }
 
 #[cfg(test)]

@@ -81,6 +81,19 @@ impl ProductionSignatureSemantics<'_> {
         expected: crate::fir::ResolvedTy,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         if expected.get() == Ty::Unit {
+            // kotlinc relates a discarded tail that is a postponed variable to the `Unit` result.
+            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
+                let scope = crate::fir::SignatureScope {
+                    owner: declaration,
+                    source: anchor.source,
+                };
+                let variables = self.active_postponed_type_variables(scope);
+                let bound = super::super::postponed_constraints::unit_coerced_tail_bound(
+                    actual.get(),
+                    |tail| crate::types::ty_mentions_param(tail, &variables),
+                );
+                self.commit_postponed_assignability(scope, bound, actual.get());
+            }
             return Ok(expected);
         }
         if expected.get().mentions_ty_param() {

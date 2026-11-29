@@ -16,6 +16,7 @@ pub(super) fn builtin_call(body: &FirBody, expression: &FirExpr) -> Option<IrBui
             operation,
             lhs,
             rhs,
+            ..
         } => (
             IrBuiltinCallKind::Binary(*operation),
             vec![ty(*lhs)?, ty(*rhs)?],

@@ -2818,22 +2818,6 @@ impl Classpath {
         })
     }
 
-    fn class_entry_indices(&self, tree: &PackageTree, internal: &str) -> Vec<usize> {
-        let mut indices = tree.jars_for_class(internal);
-        indices.extend(tree.incomplete_entries.iter().copied());
-        indices.sort_unstable();
-        indices.dedup();
-        indices
-    }
-
-    fn class_entry_indices_name(&self, tree: &PackageTree, internal: TypeName) -> Vec<usize> {
-        let mut indices = tree.jars_for_class_name(internal);
-        indices.extend(tree.incomplete_entries.iter().copied());
-        indices.sort_unstable();
-        indices.dedup();
-        indices
-    }
-
     pub fn find_name(&self, internal: TypeName) -> Option<std::sync::Arc<ClassInfo>> {
         // The front end names built-in types in Kotlin terms (`kotlin/Any`); a classpath artifact is
         // a real JVM class, so map to the JVM name (`java/lang/Object`) before looking it up. The parsed

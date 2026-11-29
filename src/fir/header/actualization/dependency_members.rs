@@ -36,6 +36,16 @@ pub struct InheritedDependencyMember {
     /// A Java field. kotlinc lists one beside the members of its name but never matches it against
     /// a property (KT-63667).
     pub(crate) java_field: bool,
+    /// A constructor of an annotation class, with whether every one of its value parameters has a
+    /// default (a Java annotation's elements, each with or without a `default`). kotlinc lets such
+    /// a constructor implement an `expect` annotation's constructor that declares no parameters.
+    pub(crate) annotation_constructor: Option<AnnotationConstructorDefaults>,
+}
+
+/// Whether every value parameter of a dependency annotation's constructor has a default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnnotationConstructorDefaults {
+    pub(crate) every_parameter_defaulted: bool,
 }
 
 /// What the inherited members of one name prove about an `expect` member.
@@ -264,7 +274,19 @@ fn implements(
         (!unprovable).then_some(true)
     };
     let parameters_match = |parameters: &[crate::fir::HeaderParameter]| {
-        if parameters.len() != member.parameters.len() {
+        let counts_compatible = super::value_parameter_counts_compatible(
+            parameters.len(),
+            expect.kind == DeclarationKind::Constructor
+                && super::annotation_constructor(headers, expect.id),
+            super::ActualParameterCount {
+                count: member.parameters.len(),
+                annotation_constructor: member.annotation_constructor.is_some(),
+                every_parameter_defaulted: member
+                    .annotation_constructor
+                    .is_some_and(|defaults| defaults.every_parameter_defaulted),
+            },
+        );
+        if !counts_compatible {
             return Some(false);
         }
         all(&mut parameters

@@ -59,7 +59,11 @@ fn candidate_source(candidate: &IncompatibleCandidate) -> Result<String, &'stati
             .join(", "))
     };
     if member.java_field {
-        return Ok(format!("field {}: {}", member.name, member.result.source_name()));
+        return Ok(format!(
+            "field {}: {}",
+            member.name,
+            member.result.source_name()
+        ));
     }
     Ok(match member.kind {
         DeclarationKind::Function => format!(

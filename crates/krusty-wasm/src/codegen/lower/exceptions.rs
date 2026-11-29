@@ -126,6 +126,45 @@ fn finally_input(
 }
 
 impl Body<'_> {
+    /// Emit the recorded exception for a zero divisor at the top of the stack.
+    pub(super) fn emit_zero_divisor_check(
+        &mut self,
+        operand: ValType,
+        check: krusty::ir::ZeroDivisorCheck,
+    ) -> Result<(), Unsupported> {
+        let identity = check.exception().classifier();
+        if self.classifiers.classifier(identity).is_none() {
+            return Err("the checked divisor exception has no authenticated ArithmeticException representation".into());
+        }
+        let is_zero = match operand {
+            ValType::I64 => EQZ64,
+            ValType::I32 => EQZ32,
+            _ => return Err("a checked divisor with a non-integer carrier".into()),
+        };
+        let structure = self
+            .runtime
+            .exception_class(self.module, self.classifiers, identity)?;
+        let divisor = self.local(operand);
+        self.code.local_tee(divisor);
+        self.code.op(is_zero);
+        self.code.if_(BlockType::Empty);
+        let message = check.message().map(|text| {
+            self.string_constant(text);
+            let local = self.local(STRING);
+            self.code.local_set(local);
+            local
+        });
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            structure,
+            message,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag).end();
+        self.code.local_get(divisor);
+        Ok(())
+    }
+
     /// A reference assertion keeps its precise heap carrier and evaluates its input once. Its
     /// failed edge throws the authenticated Kotlin NPE through the ordinary exception tag.
     pub(super) fn assert_nonnull_reference(
@@ -373,36 +412,6 @@ impl Body<'_> {
                     describe(Ty::obj_name(identity))
                 )
             })
-    }
-
-    /// A progression's `step` that is not positive: `IllegalArgumentException("Step must be
-    /// positive, was: $step.")`, as the standard library's `step` raises it.
-    pub(super) fn illegal_progression_step(&mut self, step: u32) -> Result<(), Unsupported> {
-        let exception = self.runtime.exception_class(
-            self.module,
-            self.classifiers,
-            krusty::libraries::RuntimeExceptionKind::IllegalArgument.classifier(),
-        )?;
-        let prefix = "Step must be positive, was: "
-            .encode_utf16()
-            .collect::<Vec<_>>();
-        self.runtime
-            .string_constant(self.module, &mut self.code, &prefix);
-        self.string_of(step)?;
-        self.code.call(self.runtime.string_concat);
-        self.runtime
-            .string_constant(self.module, &mut self.code, &[u16::from(b'.')]);
-        self.code.call(self.runtime.string_concat);
-        let message = self.local(STRING);
-        self.code.local_set(message);
-        self.runtime.exceptions.construct_class(
-            &mut self.code,
-            exception,
-            Some(message),
-            self.runtime.string,
-        )?;
-        self.code.throw(self.runtime.exceptions.tag);
-        Ok(())
     }
 
     pub(super) fn throw_value(&mut self, operand: u32) -> Result<(), Unsupported> {

@@ -1,8 +1,9 @@
 use super::test_support::{
-    checked_function_body, checked_function_body_with_platform, jvm_stdlib_semantics,
-    root_expression,
+    checked_function_body, checked_function_body_with_features,
+    checked_function_body_with_platform, jvm_stdlib_semantics, root_expression,
 };
 use super::*;
+use crate::features::LangFeatures;
 use crate::types::TyKind;
 
 fn first_statement_call(body: &FirBody) -> &FirCall {
@@ -52,7 +53,13 @@ fn nullable_narrow_integer_constant_expression_retains_numeric_conversion() {
 
 #[test]
 fn unnamed_local_evaluates_its_initializer_without_allocating_storage() {
-    let (body, _) = checked_function_body("fun call() {}\nfun use() { val _ = call() }\n", "use");
+    let mut features = LangFeatures::new();
+    features.enable("UnnamedLocalVariables");
+    let (body, _) = checked_function_body_with_features(
+        "fun call() {}\nfun use() { val _ = call() }\n",
+        "use",
+        &features,
+    );
     let FirExprKind::Block { statements, .. } = &body
         .expr(root_expression(&body))
         .expect("function block")
@@ -827,4 +834,24 @@ fn unreachable_val_write_is_not_published_to_checked_fir() {
         1,
         "the unreachable assignment must not cross the checked-FIR boundary"
     );
+}
+
+#[test]
+fn compound_assignment_to_companion_associated_properties_checks_without_a_receiver_value() {
+    // `C` qualifies the property; it is not a value the read and the write evaluate once.
+    let (body, _) = checked_function_body(
+        "// LANGUAGE: +CompanionBlocks +CompanionExtensions\n\
+         private var stored = 1\n\
+         class C { companion { var block: Int = 1 } }\n\
+         companion var C.extension: Int\n\
+             get() = stored\n\
+             set(value) { stored = value }\n\
+         fun box(): String {\n\
+             C.block += 1\n\
+             C.extension *= 3\n\
+             return if (C.block == 2 && C.extension == 3) \"OK\" else \"Fail\"\n\
+         }\n",
+        "box",
+    );
+    assert!(body.expr(root_expression(&body)).is_some());
 }

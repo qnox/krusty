@@ -129,6 +129,23 @@ pub fn reference_outcome(
     Some(CompilerOutcome::decode(&files))
 }
 
+/// The `kotlinc-native` arguments and libraries a program's directives select (the atomicfu plugin
+/// and runtime for `// WITH_ATOMICFU`), as kotlinc's own box runner passes them.
+pub fn kotlin_native_directive_arguments(source: &str) -> Vec<String> {
+    let mut arguments = krusty::conformance::platform_compiler_configuration(
+        source,
+        krusty::conformance::TestTarget::Native,
+    )
+    .unwrap_or_else(|reason| panic!("{reason}"))
+    .arguments;
+    for library in krusty::toolchain::klib_libraries_for(source, CompilationTarget::Native)
+        .unwrap_or_else(|reason| panic!("{reason}"))
+    {
+        arguments.extend(["-l".to_string(), library.display().to_string()]);
+    }
+    arguments
+}
+
 /// What `box()` answers when kotlinc-native builds and runs `source`. `None` when kotlin-native is
 /// not provisioned and no recording exists. The program must not crash; see
 /// [`kotlin_native_box_run`] for one that may.
@@ -153,20 +170,29 @@ pub enum NativeBoxRun {
 /// How the program kotlinc-native builds from `source` ends: `box()`'s answer, or the signal that
 /// killed it. `None` when kotlin-native is not provisioned and no recording exists.
 pub fn kotlin_native_box_run(source: &str) -> Option<NativeBoxRun> {
+    kotlin_native_box_run_with(source, &[])
+}
+
+/// Run the Native box with explicit compiler arguments and preserve its exit signal.
+pub fn kotlin_native_box_run_with(source: &str, args: &[String]) -> Option<NativeBoxRun> {
     let program = format!("{source}\nfun main() {{ print(box()) }}\n");
     let sources = [("box.kt", program.as_str())];
     let files = recorded(
         CompilationTarget::Native,
         "program",
         &sources,
-        &[],
+        args,
         |work| {
+            // The directives are part of the recorded source, so the recording key leaves out the
+            // host-specific paths of the arguments they select, and a replay needs none of them.
+            let mut arguments = kotlin_native_directive_arguments(source);
+            arguments.extend(args.iter().cloned());
             let paths = super::common::write_fixture_sources(work, &sources);
             let built = run_reference(
                 CompilationTarget::Native,
                 work,
                 &paths,
-                &[],
+                &arguments,
                 Output::Program,
             )?;
             assert!(

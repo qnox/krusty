@@ -183,7 +183,10 @@ pub(super) fn emit_default_stub(
         if let Some(line) = signature_line {
             code.mark_line(line);
         }
-        if singleton.is_none() {
+        // A protected `@JvmStatic` companion member's stub, like kotlinc's, ends in a call of the
+        // outer class's static proxy rather than of the companion's own method.
+        let companion_proxy = super::jvm_static_members::protected_companion_static_proxy(ir, fid);
+        if singleton.is_none() && companion_proxy.is_none() {
             code.aload(0);
         }
         for (index, &(slot, ty)) in param_slots.iter().enumerate() {
@@ -210,6 +213,11 @@ pub(super) fn emit_default_stub(
                 .methodref(&holder, &method_name, &holder_descriptor);
             // The receiver was loaded first, so the static target's arguments are already in order.
             code.invokestatic(method, argument_words + 1, slot_words(ret) as i32);
+        } else if let Some(outer) = companion_proxy {
+            let method = emitter
+                .cw
+                .methodref(&outer.render(), &method_name, &descriptor);
+            code.invokestatic(method, argument_words, slot_words(ret) as i32);
         } else {
             let method = if is_interface {
                 emitter

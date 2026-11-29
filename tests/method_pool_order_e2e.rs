@@ -666,3 +666,54 @@ fun test() {
         &["HeaderDescriptorKt"],
     );
 }
+
+/// A lifted local function's continuation re-enters through an `access$` bridge that kotlinc
+/// writes in the order it lifts the functions: the deepest local function first.
+#[test]
+fn nested_local_suspend_functions_write_their_bridges_deepest_first() {
+    assert_identical_with_stdlib(
+        "NestedLocalBridges",
+        r#"suspend fun callLocal(): String {
+    suspend fun local(): String {
+        suspend fun local(): String {
+            suspend fun local(): String {
+                return "OK"
+            }
+            return local()
+        }
+        return local()
+    }
+    return local()
+}
+"#,
+        &["NestedLocalBridgesKt"],
+    );
+}
+
+/// Overloads share one `$lambda$N` sequence, but each one's lambdas are lifted with its own
+/// declaration: the lambdas of an overload declared after `test1Nested` follow its nested ones.
+#[test]
+fn overloads_lift_their_lambdas_with_their_own_declarations() {
+    assert_identical_with_stdlib(
+        "OverloadLambdas",
+        r#"fun Array<String>.test1(): Array<String> {
+    val func = { i: Int -> this }
+    return func(1)
+}
+
+fun Array<String>.test1Nested(): Array<String> {
+    val func = { i: Int ->
+        val lam = { this }
+        lam()
+    }
+    return func(1)
+}
+
+fun Array<Array<Double>>.test1(): Array<Array<Double>> {
+    val func = { i: Int -> this }
+    return func(1)
+}
+"#,
+        &["OverloadLambdasKt"],
+    );
+}

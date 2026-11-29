@@ -39,7 +39,7 @@ mod expression_storage;
 mod ranges;
 pub use ranges::{
     FirIndices, FirProgressionClass, FirProgressionSource, FirRangeComparisonProvenance,
-    FirRangeCounterKind, FirRangeOperation, FirRuntimeFunction,
+    FirRangeCounterKind, FirRangeOperation, FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
 pub use indexed_iteration::{FirBuiltinIterableKind, FirCharSequenceIndexing};
@@ -280,6 +280,11 @@ pub enum FirIntrinsic {
     /// `enumValues<T>()` of a reified type parameter, inside the inline function that declares it.
     /// Inline specialization names the enum; until then `classifier` is that parameter.
     EnumValues {
+        classifier: ResolvedTy,
+    },
+    /// `enumEntries<T>()` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumEntries {
         classifier: ResolvedTy,
     },
 }
@@ -893,6 +898,25 @@ pub struct FirReferenceAdaptation {
 }
 
 impl FirReferenceAdaptation {
+    /// Whether the reference differs from a plain one to the same declaration: binding context
+    /// arguments alone is not an adaptation, since kotlinc keeps the plain reference for a
+    /// reference whose value parameters pass through in order.
+    pub fn changes_invocation(&self, declaration_result: Ty) -> bool {
+        let mut next = None;
+        let identity = self.arguments.iter().all(|argument| match argument {
+            FirAdaptedReferenceArgument::Context => true,
+            FirAdaptedReferenceArgument::Value(ordinal) => {
+                let in_order = next.is_none_or(|expected| *ordinal == expected);
+                next = Some(*ordinal + 1);
+                in_order
+            }
+            _ => false,
+        });
+        !identity
+            || self.suspend_conversion
+            || (self.result_type.get() == Ty::Unit && declaration_result != Ty::Unit)
+    }
+
     /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
     /// kotlinc's argument mapping did not take as the whole array.
     pub fn vararg_conversion(&self) -> bool {
@@ -1288,6 +1312,7 @@ pub enum FirExprKind {
         operation: FirBinaryOperation,
         lhs: FirExprId,
         rhs: FirExprId,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` with the equality mode the checker selected from the static operand types.
     Equality {

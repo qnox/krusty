@@ -775,6 +775,7 @@ fn materialize_top_level_property(
             accessor_lines: crate::ir::IrAccessorLines::default(),
             source_order,
             property_delegate: false,
+            deferred: false,
         });
         if companion_block_owner.is_some() {
             ir.companion_blocks.mark_storage(storage_index);
@@ -947,7 +948,7 @@ fn materialize_top_level_property(
 
 /// The class whose `companion { … }` block declared this top-level-shaped property, if any: the
 /// same-file class its [`super::companion_blocks::static_placement`] names.
-fn companion_block_owner(
+pub(super) fn companion_block_owner(
     index: &ResolvedModuleIndex,
     property_id: crate::fir::PropertyId,
     property: &IrCheckedProperty,
@@ -964,7 +965,7 @@ fn companion_block_owner(
 }
 
 /// A companion-block property's accessors are static methods of its class, like its functions.
-fn place_companion_block_accessors(
+pub(super) fn place_companion_block_accessors(
     ir: &mut IrFile,
     owner: crate::ir::ClassId,
     accessors: impl Iterator<Item = FunId>,
@@ -977,14 +978,14 @@ fn place_companion_block_accessors(
 
 /// Where a `companion { … }` block property was realized on its class: its static storage (absent
 /// for an accessor-only property), its generated accessors, and its source position.
-struct CompanionBlockRealization {
-    storage: Option<u32>,
-    getter: Option<FunId>,
-    setter: Option<FunId>,
-    source_order: u32,
+pub(super) struct CompanionBlockRealization {
+    pub(super) storage: Option<u32>,
+    pub(super) getter: Option<FunId>,
+    pub(super) setter: Option<FunId>,
+    pub(super) source_order: u32,
 }
 
-fn record_companion_block_property(
+pub(super) fn record_companion_block_property(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     owner: crate::ir::ClassId,
@@ -1013,6 +1014,11 @@ fn record_companion_block_property(
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
             field_annotations,
+            annotations: index
+                .declaration_annotations(property.declaration)
+                .to_vec()
+                .into_boxed_slice(),
+            flags: property.flags,
             ty: property.ty,
             is_var: property.flags.has(DeclarationFlags::MUTABLE),
             is_const: property.flags.has(DeclarationFlags::CONST),
@@ -1182,6 +1188,7 @@ fn materialize_member_property(
             accessor_lines: crate::ir::IrAccessorLines::default(),
             source_order,
             property_delegate: false,
+            deferred: false,
         });
         ir.declared_class_statics
             .entry(owner)
@@ -1786,6 +1793,8 @@ pub(super) fn member_property_modifiers(
         delegated,
         lateinit: flags.has(DeclarationFlags::LATEINIT),
         member_kind: crate::ir::IrMemberKind::Declaration,
+        getter_inline: false,
+        setter_inline: false,
     }
 }
 

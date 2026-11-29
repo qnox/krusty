@@ -1,8 +1,11 @@
 // WITH_STDLIB
 // WITH_ATOMICFU
+// FIX_KOTLINC_DEFECTS: NativeAtomicAddAndGetEvaluatesDeltaTwice
 // Arguments of an atomic operation run before the operation reads or writes the field.
 // compareAndSet evaluates its update even when the comparison fails, and addAndGet / getAndSet
-// observe a mutation that argument made to the same atomic.
+// observe a mutation that argument made to the same atomic. kotlinc-native evaluates addAndGet's
+// argument a second time; that program is the NativeAtomicAddAndGetEvaluatesDeltaTwice entry of
+// tests/kotlinc_defects_e2e.rs.
 // FILE: argumentOrder.kt
 package ordering
 

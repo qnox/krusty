@@ -1,11 +1,13 @@
-//! Loop back-edge invalidation and the nested-write scan it shares with capture analysis.
+//! Loop checking, flow invalidation, and the nested-write scan shared with capture analysis.
 
 use crate::fx_hash::{HashMap, HashSet};
 use std::cell::RefCell;
 
-use crate::ast::{Expr, ExprId, File, Stmt, StmtId};
+use crate::ast::{BinOp, Expr, ExprId, File, Stmt, StmtId};
 
-use super::scope::{Ns, PathRoot};
+use crate::types::Ty;
+
+use super::scope::{Ns, PathRoot, ScopeKind};
 use super::{local_class_capture_expressions, Checker, CheckerScope};
 
 /// Resolve a loop's writes to the exact bindings visible at its entry. Definite replacements are
@@ -79,9 +81,11 @@ fn collect_loop_entry_writes(
                 }
             }
             Expr::IncDec { target, .. } => {
+                // An increment is an operator write of the variable's own value, as a compound
+                // assignment is: kotlinc keeps the variable's smart cast at the loop entry.
                 if let Expr::Name(name) = file.expr(*target) {
                     if let Some(binding) = entry.get(name) {
-                        written.borrow_mut().insert(binding.flow_identity);
+                        compound.borrow_mut().insert(binding.flow_identity);
                     }
                 }
                 visit_expression(file, *target, entry, written, compound);
@@ -129,7 +133,7 @@ fn collect_loop_entry_writes(
             }
             Stmt::IncDec { name, .. } => {
                 if let Some(binding) = visible.get(name) {
-                    written.borrow_mut().insert(binding.flow_identity);
+                    compound.borrow_mut().insert(binding.flow_identity);
                 }
             }
             Stmt::Local { name, init, .. } => {
@@ -347,8 +351,9 @@ fn collect_loop_entry_writes(
 struct LoopEntryWrites {
     /// Writes that replace the binding regardless of later overload selection.
     definite: HashSet<u32>,
-    /// Compound targets that invalidate ordinary path/local flow on the loop back edge while
-    /// leaving saved Boolean implications intact.
+    /// Compound-assignment and increment targets that invalidate ordinary path/local flow on the
+    /// loop back edge while leaving the variable's smart-cast proof and saved Boolean implications
+    /// intact.
     compound: HashSet<u32>,
 }
 
@@ -408,6 +413,87 @@ pub(super) fn collect_all_reassigned(file: &File, expression: ExprId, out: &mut 
 }
 
 impl Checker<'_> {
+    pub(super) fn stmt_while(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        cond: ExprId,
+        body: ExprId,
+        label: Option<String>,
+    ) {
+        self.check_loop_with_writes(scope, &[cond, body], |checker| {
+            let ct = checker.expr(scope, cond);
+            checker.expect_assignable(Ty::Boolean, ct, checker.span(cond), "while condition");
+            // `while (x != null) …` — the condition holds on body entry, so narrow stable
+            // bindings exactly like an `if` then-branch (kotlinc does the same).
+            let (casts, declined) = checker.condition_narrowings(scope, cond, true);
+            let compound = matches!(checker.file.expr(cond), Expr::Binary { op: BinOp::And, .. });
+            {
+                let body_scope = scope.child(ScopeKind::Block);
+                let scope = &body_scope;
+                checker.apply_narrowings(scope, &casts, &declined, compound);
+                checker.apply_condition_exclusions(scope, cond, true);
+                checker.check_loop_body(scope, body, &label);
+            }
+        });
+    }
+
+    pub(super) fn stmt_do_while(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        body: ExprId,
+        cond: ExprId,
+        label: Option<String>,
+    ) {
+        let parts = LoopParts::DoWhile {
+            body,
+            condition: cond,
+        };
+        self.clear_narrowings_for_loop_parts(scope, parts);
+        // Unlike a while body, a do-while block and its condition share one lexical scope:
+        // `do { val x = ... } while (x)` is legal Kotlin. Keep that scope alive through
+        // condition checking instead of rebuilding declarations from typed syntax.
+        let do_scope = scope.child(ScopeKind::Block);
+        let body_shape = self.file.expr(body).clone();
+        if let Some(label) = &label {
+            self.loop_labels.push(label.clone());
+        }
+        self.loop_depth += 1;
+        match body_shape {
+            Expr::Block { stmts, trailing } => {
+                self.discarded_exprs.insert(body);
+                self.expr_inner_block_in_scope(&do_scope, body, None, false, stmts, trailing);
+                self.report_unbound_call_result_type_parameter(&do_scope, body);
+            }
+            _ => {
+                self.expr_statement(&do_scope, body);
+            }
+        }
+        let ct = self.expr(&do_scope, cond);
+        self.expect_assignable(Ty::Boolean, ct, self.span(cond), "do-while condition");
+        self.loop_depth -= 1;
+        if label.is_some() {
+            self.loop_labels.pop();
+        }
+        self.clear_narrowings_for_loop_parts(scope, parts);
+    }
+
+    pub(super) fn check_loop_body(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        body: ExprId,
+        label: &Option<String>,
+    ) {
+        if let Some(label) = label {
+            self.loop_labels.push(label.clone());
+        }
+        self.loop_depth += 1;
+        self.expr_statement(scope, body);
+        self.loop_depth -= 1;
+        if label.is_some() {
+            self.loop_labels.pop();
+        }
+    }
+
     fn clear_narrowings_for_loop_parts(&mut self, scope: &CheckerScope<'_>, parts: LoopParts<'_>) {
         let mut entry = HashMap::default();
         let mut shadowed = HashSet::default();
@@ -430,31 +516,26 @@ impl Checker<'_> {
                 scope.forget_paths_rooted_at(&PathRoot::Value(binding.flow_identity));
                 if definite {
                     self.forget_implied_facts(scope, binding.flow_identity);
+                    self.record_local_read_fact(scope, &name, None);
+                } else {
+                    // Only a plain assignment ends the variable's smart cast at the loop entry; an
+                    // operator write (`i++`, `i += 1`) leaves the proof in place, as in kotlinc.
+                    scope.narrow_local(&name, None);
                 }
-                scope.narrow_local(&name, None);
             }
         }
     }
 
-    /// Drop flow proofs invalidated by a loop's back-edge writes before checking its condition.
-    ///
-    /// The enclosing scope must lose those proofs so the condition, body, and continuation all see
-    /// the back edge. A proof established by the condition is applied afterwards and therefore
-    /// remains valid on each body entry.
-    pub(super) fn clear_narrowings_a_loop_invalidates(
+    /// Account for back-edge writes on entry and clear any proof about those values at the exit.
+    pub(super) fn check_loop_with_writes(
         &mut self,
         scope: &CheckerScope<'_>,
-        parts: &[ExprId],
+        expressions: &[ExprId],
+        check: impl FnOnce(&mut Self),
     ) {
-        self.clear_narrowings_for_loop_parts(scope, LoopParts::Independent(parts))
-    }
-
-    pub(super) fn clear_narrowings_a_do_while_invalidates(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        body: ExprId,
-        condition: ExprId,
-    ) {
-        self.clear_narrowings_for_loop_parts(scope, LoopParts::DoWhile { body, condition })
+        let parts = LoopParts::Independent(expressions);
+        self.clear_narrowings_for_loop_parts(scope, parts);
+        check(self);
+        self.clear_narrowings_for_loop_parts(scope, parts);
     }
 }

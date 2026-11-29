@@ -12,7 +12,7 @@ impl Parser<'_> {
         while self.at(TokenKind::At) {
             let at = self.tok().span.lo;
             self.bump(); // '@'
-            let (name, annotation_span) = self.parse_annotation_reference();
+            let (name, annotation_span, name_end) = self.parse_annotation_reference();
             // In a type, whitespace before `(` is significant (kotlinc's
             // `WITH_SIGNIFICANT_WHITESPACE_BEFORE_ARGUMENTS`): `@Ann("a") String` owns the
             // parentheses, while `@Composable (() -> Unit)?` and `@Composable () -> Unit` leave
@@ -29,6 +29,7 @@ impl Parser<'_> {
                 annotations.push(AnnotationRef {
                     name,
                     at,
+                    name_end,
                     span: annotation_span,
                     property_site: None,
                 });

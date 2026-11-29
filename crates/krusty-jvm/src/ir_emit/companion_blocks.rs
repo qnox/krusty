@@ -69,8 +69,11 @@ pub(super) fn property_signature(
             format!("({})V", type_descriptor(property.ty)),
         )
     };
+    // A `@JvmField` property's field is its whole JVM surface: it has no accessors to record.
+    let accessors = !property.visibility.is_private()
+        && !storage_index.is_some_and(|storage| ir.is_jvm_field_static(storage));
     JvmPropertySignature {
-        getter: (!property.is_const && !property.visibility.is_private())
+        getter: (!property.is_const && accessors)
             .then(|| {
                 property
                     .getter
@@ -79,7 +82,7 @@ pub(super) fn property_signature(
             .flatten(),
         // A bodiless `private set` leaves the default setter private, so it is never generated
         // (its storage records the setter `Absent`) and has no signature.
-        setter: (property.is_var && !property.visibility.is_private())
+        setter: (property.is_var && accessors)
             .then(|| match property.setter {
                 Some(setter) => accessor_sig(setter),
                 None => storage
@@ -88,7 +91,11 @@ pub(super) fn property_signature(
             })
             .flatten(),
         field: storage.map(|storage| JvmFieldSignature {
-            name: None,
+            // The physical field when it is not the property's own name: a delegated property's
+            // `x$delegate`, or a mangled one.
+            name: storage_index
+                .map(|storage| ir.static_field_jvm_name(storage).to_string())
+                .filter(|physical| *physical != property.name),
             desc: Some(type_descriptor(storage.ty)).filter(|physical| {
                 super::super::metadata_method_signatures::requires_field_signature(
                     property.ty,

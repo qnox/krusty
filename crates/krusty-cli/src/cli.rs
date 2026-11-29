@@ -13,13 +13,14 @@ use krusty::kotlin_version::KotlinVersion;
 use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
-use krusty::plugins::registry::{Activation, NativePlugins, PluginRegistry};
-use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes};
+pub use krusty::plugins::command_line::PluginResolution;
+use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode};
 use krusty_jvm::JvmBackend;
 
 use crate::kotlinc_arguments::{self, Catalog, Disposition, Lifecycle, Origin, ValueKind};
 
 mod arguments;
+mod fragment_libraries;
 mod fragments;
 mod language_features;
 mod source_roots;
@@ -114,6 +115,9 @@ pub struct Options {
     /// kotlinc's configuration errors (a feature that cannot be disabled), in its words. They are
     /// reported before the configuration warnings and fail the invocation.
     pub configuration_errors: Vec<String>,
+    /// kotlinc's `info:` lines about the libraries a common fragment is compiled against, in its
+    /// words.
+    pub fragment_library_notes: Vec<String>,
     /// Named CLI warnings and their configured severity. These are evaluated before compilation;
     /// an `error` level fails the invocation and `disabled` removes the diagnostic entirely.
     pub warning_policy: WarningPolicy,
@@ -184,15 +188,17 @@ pub struct Options {
     /// `-Xexplicit-api=strict|warning|disable`: kotlinc's explicit API mode, applied to the
     /// language settings once they are built.
     pub explicit_api: Option<String>,
+    /// `-Xreturn-value-checker=default|check|full|disable`: kotlinc's return value checker mode,
+    /// applied to the language settings once they are built.
+    pub return_value_checker: Option<String>,
     /// `-XXexplicit-return-types=strict|warning|disable`: only the return-type checks of explicit
     /// API mode.
     pub explicit_return_types: Option<String>,
     /// `-Xassertions=always-enable|always-disable|legacy`: the `assert(...)` mode, applied to the
     /// language settings once they are built.
     pub assertions: Option<String>,
-    /// `-Xstring-concat=inline`: build every string concatenation with `StringBuilder`, whatever
-    /// the JVM target.
-    pub inline_string_concat: bool,
+    /// `-Xstring-concat`: how a string concatenation is built.
+    pub string_concat: StringConcatMode,
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
     pub inline_scopes_numbers: bool,
@@ -234,6 +240,7 @@ impl Default for Options {
             unknown_extra_flags: Vec::new(),
             language_feature_problems: Vec::new(),
             configuration_errors: Vec::new(),
+            fragment_library_notes: Vec::new(),
             warning_policy: WarningPolicy::default(),
             diagnostic_names: krusty::diag::DiagnosticNames::Hidden,
             warnings: Vec::new(),
@@ -260,8 +267,9 @@ impl Default for Options {
             plugins: PluginConfig::default(),
             explicit_api: None,
             explicit_return_types: None,
+            return_value_checker: None,
             assertions: None,
-            inline_string_concat: false,
+            string_concat: StringConcatMode::default(),
             inline_scopes_numbers: false,
             opt_in: Vec::new(),
             suppress_version_warnings: false,
@@ -472,6 +480,23 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     }
     opts.configuration_errors
         .extend(fragments.configuration_errors);
+    let libraries = fragment_libraries::load(
+        &fragments.libraries,
+        &fragments.common_sessions,
+        reference_version,
+    );
+    for library in libraries.classpath {
+        if !opts.classpath.contains(&library) {
+            opts.classpath.push(library.clone());
+        }
+        if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
+            opts.friend_paths.push(library);
+        }
+    }
+    opts.fragment_library_notes = libraries.notes;
+    for refusal in libraries.refusals {
+        opts.refuse(refusal);
+    }
     opts.plugins.finish();
     opts.errors.append(&mut opts.plugins.errors);
     let lifecycle = kotlinc_arguments::lifecycle_warnings(&tokenized, reference_version)
@@ -493,16 +518,6 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     opts
 }
 
-/// What krusty does with the compiler plugins a command line requests.
-pub struct PluginResolution {
-    /// The native extensions to run in place of the requested plugin jars.
-    pub native: NativePlugins,
-    /// Printed as `info:` — a plugin krusty substitutes with its own implementation.
-    pub notes: Vec<String>,
-    /// Printed as `error:` — any one fails the compilation before it starts.
-    pub errors: Vec<String>,
-}
-
 impl Options {
     /// Report something kotlinc compiles that krusty does not implement.
     fn refuse(&mut self, refusal: String) {
@@ -510,19 +525,8 @@ impl Options {
         self.errors.push(refusal);
     }
 
-    /// Resolve the requested compiler plugins against krusty's extension registry, which alone knows
-    /// which plugins krusty implements. A jar that does not exist is kotlinc's own error; a plugin
-    /// krusty can neither substitute nor host is an error too, because ignoring it would compile
-    /// silently wrong code. This driver runs no codegen host, so a KSP request is refused as well.
+    /// Resolve the requested compiler plugins ([`krusty::plugins::command_line::resolve`]).
     pub fn resolve_plugins(&self, classpath: &[PathBuf]) -> PluginResolution {
-        let missing = plugin_jar_problems(&self.plugins);
-        if !missing.is_empty() {
-            return PluginResolution {
-                native: NativePlugins::none(),
-                notes: Vec::new(),
-                errors: missing,
-            };
-        }
         let classpath = classpath
             .iter()
             .map(|entry| entry.display().to_string())
@@ -532,46 +536,13 @@ impl Options {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
-        let resolved = PluginRegistry::with_builtins().resolve(&Activation {
-            config: &self.plugins,
-            classpath: &classpath,
-            module_name: &self.module_name,
-            codegen_host: false,
-            module_ir_host: false,
-            reproduced_releases: &reproduced_releases,
-        });
-        let (errors, notes) = resolved
-            .diagnostics
-            .iter()
-            .partition::<Vec<_>, _>(|diagnostic| diagnostic.is_error());
-        PluginResolution {
-            native: resolved.native,
-            notes: notes.iter().map(|note| note.message()).collect(),
-            errors: errors.iter().map(|error| error.message()).collect(),
-        }
+        krusty::plugins::command_line::resolve(
+            &self.plugins,
+            &classpath,
+            &self.module_name,
+            &reproduced_releases,
+        )
     }
-}
-
-/// kotlinc refuses a plugin jar that does not exist, in these words (measured on 2.4.20): the legacy
-/// syntax per entry, the modern one per plugin classpath.
-fn plugin_jar_problems(plugins: &PluginConfig) -> Vec<String> {
-    let exists = |jar: &String| std::path::Path::new(jar).exists();
-    let legacy = plugins
-        .plugin_jars
-        .iter()
-        .filter(|jar| !exists(jar))
-        .map(|jar| format!("plugin classpath entry points to a non-existent location: {jar}"));
-    let modern = plugins
-        .compiler_plugins
-        .iter()
-        .filter(|plugin| !plugin.classpath.iter().all(exists))
-        .map(|plugin| {
-            format!(
-                "no plugins found in given classpath: {}",
-                plugin.classpath.join(",")
-            )
-        });
-    legacy.chain(modern).collect()
 }
 
 impl Options {
@@ -652,7 +623,7 @@ impl Options {
             .with_jvm_default(self.jvm_default)
             .with_java_parameters(self.java_parameters)
             .with_lambda_modes(self.lambda_modes)
-            .with_inline_string_concat(self.inline_string_concat)
+            .with_string_concat(self.string_concat)
             .with_inline_scopes_numbers(self.inline_scopes_numbers)
             .with_param_assertions(!self.no_param_assertions)
             .with_call_assertions(!self.no_call_assertions)
@@ -689,6 +660,9 @@ impl Options {
     pub(super) fn install_language_settings(&mut self, mut settings: LanguageSettings) {
         if let Some(mode) = &self.explicit_api {
             settings.features.apply_explicit_api_mode(mode);
+        }
+        if let Some(mode) = &self.return_value_checker {
+            settings.features.apply_return_value_checker_mode(mode);
         }
         if let Some(mode) = &self.explicit_return_types {
             settings.features.apply_explicit_return_types_mode(mode);
@@ -1282,14 +1256,22 @@ mod tests {
     }
 
     #[test]
-    fn string_concat_selects_inline_only() {
-        let parsed = parse_args(&["-Xstring-concat=inline", "x.kt"]);
-        assert_eq!(parsed.errors, Vec::<String>::new());
-        assert!(parsed.inline_string_concat);
-        assert!(!parse_args(&["x.kt"]).inline_string_concat);
+    fn string_concat_selects_the_build_shape() {
+        for (argument, mode) in [
+            ("-Xstring-concat=inline", StringConcatMode::Inline),
+            (
+                "-Xstring-concat=indy-with-constants",
+                StringConcatMode::IndyWithConstants,
+            ),
+            ("-Xstring-concat=indy", StringConcatMode::Indy),
+        ] {
+            let parsed = parse_args(&[argument, "x.kt"]);
+            assert_eq!(parsed.errors, Vec::<String>::new());
+            assert_eq!(parsed.string_concat, mode);
+        }
         assert_eq!(
-            parse_args(&["-Xstring-concat=indy", "x.kt"]).errors,
-            vec!["-Xstring-concat=indy selects an output shape krusty does not emit"]
+            parse_args(&["x.kt"]).string_concat,
+            StringConcatMode::IndyWithConstants
         );
         assert_eq!(
             parse_args(&["-Xstring-concat=sideways", "x.kt"]).errors,
@@ -2106,6 +2088,48 @@ mod tests {
         );
     }
 
+    /// `-Xreturn-value-checker` selects kotlinc's mode; `default`, which leaves the language
+    /// version to decide, exists only in the releases that have it, and anything else is refused
+    /// with kotlinc's wording.
+    #[test]
+    fn return_value_checker_takes_kotlincs_modes() {
+        for mode in ["check", "full", "disable"] {
+            let options = parse_args(&[&format!("-Xreturn-value-checker={mode}"), "f.kt"]);
+            assert_eq!(options.errors, Vec::<String>::new(), "{mode}");
+            assert_eq!(options.return_value_checker.as_deref(), Some(mode));
+        }
+        for release in KotlinVersion::supported() {
+            let options = parse_args(&[
+                &format!("-Xkotlin-reference-version={release}"),
+                "-Xreturn-value-checker=default",
+                "f.kt",
+            ]);
+            if krusty::kotlin_version::ReferenceProfile::of_release(release)
+                .has(krusty::kotlin_version::Quirk::ReturnValueCheckerHasNoDefaultMode)
+            {
+                assert_eq!(
+                    options.errors,
+                    [
+                        "unknown value for parameter -Xreturn-value-checker: 'default'. Value \
+                         should be one of {disable, check, full}"
+                    ],
+                    "{release}"
+                );
+                assert_eq!(options.return_value_checker, None, "{release}");
+            } else {
+                assert_eq!(options.errors, Vec::<String>::new(), "{release}");
+                assert_eq!(options.return_value_checker.as_deref(), Some("default"));
+            }
+        }
+        assert_eq!(
+            parse_args(&["-Xreturn-value-checker=bogus", "f.kt"]).errors,
+            [
+                "unknown value for parameter -Xreturn-value-checker: 'bogus'. Value should be \
+                 one of {disable, check, full}"
+            ]
+        );
+    }
+
     /// `-Werror` and `-nowarn` are one global policy. Promotion wins when both are present,
     /// independent of argument order; named levels remain explicit overrides.
     #[test]
@@ -2452,7 +2476,7 @@ mod tests {
 
     /// A jar declaring the registrar of the builtin extension `plugin_id`, as the registry records it.
     fn builtin_plugin_jar(dir: &std::path::Path, name: &str, plugin_id: &str) -> String {
-        let registry = PluginRegistry::with_builtins();
+        let registry = krusty::plugins::registry::PluginRegistry::with_builtins();
         let extension = registry
             .extensions()
             .iter()
