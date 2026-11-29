@@ -368,7 +368,6 @@ contextParameters/kt63430.kt
 contextParameters/kt65953.kt
 contextParameters/kt66368.kt
 contextParameters/propertyCompoundAssignment.kt
-contextParameters/sameExtensionContextAndDispatchReceiver.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
 contextParameters/unaryOperators.kt
