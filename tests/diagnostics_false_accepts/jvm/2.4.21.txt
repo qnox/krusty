@@ -1176,7 +1176,6 @@ compiler/testData/diagnostics/tests/versionOverload/propertySetterParameter.kt
 compiler/testData/diagnostics/tests/versionOverload/vararg.kt
 compiler/testData/diagnostics/tests/visibility/javaInterfaceFieldDirectAccess.kt
 compiler/testData/diagnostics/tests/visibility/kt63434.kt
-compiler/testData/diagnostics/tests/visibility/packagePrivateStaticInterfaceMethod.kt
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticViaInternal.kt
 compiler/testData/diagnostics/tests/visibility/privateDeclarationInAnotherFile.kt
 compiler/testData/diagnostics/tests/visibility/privateToThis.kt
