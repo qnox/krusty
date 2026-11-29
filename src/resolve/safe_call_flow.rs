@@ -152,7 +152,7 @@ impl Checker<'_> {
         let Some(path) = self.expr_access_path(expression) else {
             return;
         };
-        let property = path.segments.last().or_else(|| match &path.root {
+        let property = path.segments.last().or(match &path.root {
             PathRoot::TopLevel(property) => Some(property),
             _ => None,
         });
