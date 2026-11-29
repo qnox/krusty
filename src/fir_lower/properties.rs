@@ -775,6 +775,7 @@ fn materialize_top_level_property(
             accessor_lines: crate::ir::IrAccessorLines::default(),
             source_order,
             property_delegate: false,
+            deferred: false,
         });
         if companion_block_owner.is_some() {
             ir.companion_blocks.mark_storage(storage_index);
@@ -1013,7 +1014,11 @@ pub(super) fn record_companion_block_property(
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
             field_annotations,
-            annotations: property.annotations.clone(),
+            annotations: index
+                .declaration_annotations(property.declaration)
+                .to_vec()
+                .into_boxed_slice(),
+            flags: property.flags,
             ty: property.ty,
             is_var: property.flags.has(DeclarationFlags::MUTABLE),
             is_const: property.flags.has(DeclarationFlags::CONST),
@@ -1183,6 +1188,7 @@ fn materialize_member_property(
             accessor_lines: crate::ir::IrAccessorLines::default(),
             source_order,
             property_delegate: false,
+            deferred: false,
         });
         ir.declared_class_statics
             .entry(owner)

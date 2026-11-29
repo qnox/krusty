@@ -133,7 +133,6 @@ pub(super) fn sam_candidate(target: &krusty::ir::IrSamTarget) -> bool {
         && !target.function_adapter
         && !target.wraps_function_value
         && !target.nullable
-        && !crate::override_results::boxes_sam_result(target)
 }
 
 /// For a value class `ty` erases to (a type parameter through its upper bound), whether the

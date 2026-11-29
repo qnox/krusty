@@ -13,13 +13,13 @@
 # error counts) and is not built by this corpus. Parse time, type-information latency, and
 # navigation latency are not measured by that scan.
 okhttp	https://github.com/lysine-dev/okhttp	fb34d4da74628621bb83c5d31a830dc19cf8e833	.	21	gradle/libs.versions.toml:kotlin
-leakcanary	https://github.com/square/leakcanary	eb60b0be53732aa016c79b7774b497770ad1e4f3	.	21	-
-quarkdown	https://github.com/iamgio/quarkdown	5ac1a4d3f3473f87cc06127379317bbb4d88106e	.	17	-
+leakcanary	https://github.com/square/leakcanary	eb60b0be53732aa016c79b7774b497770ad1e4f3	.	21	gradle/libs.versions.toml:kotlin
+quarkdown	https://github.com/iamgio/quarkdown	5ac1a4d3f3473f87cc06127379317bbb4d88106e	.	17	gradle/libs.versions.toml:kotlin
 Maestro	https://github.com/mobile-dev-inc/Maestro	028c18b9ce7441c117f161da4dfe8007e46fa61d	.	21	gradle/libs.versions.toml:kotlin
 mirai	https://github.com/mamoe/mirai	283f8840d4682cc30fbdd87c66fe76f6a71ff8db	.	17	buildSrc/src/main/kotlin/Versions.kt:kotlinCompiler
 ktor	https://github.com/ktorio/ktor	d96280165fc9890217196ed0dffd45228e35987d	.	21	gradle/libs.versions.toml:kotlin
 kotlinx.coroutines	https://github.com/Kotlin/kotlinx.coroutines	7e0d1b3e9ca83652427ae00dda7d1673f058a743	.	21	gradle.properties:kotlin_version
-Unciv	https://github.com/yairm210/Unciv	18827b1ffdce84d6f39f7914b27cc43d5234d430	.	21	-
+Unciv	https://github.com/yairm210/Unciv	18827b1ffdce84d6f39f7914b27cc43d5234d430	.	21	gradle/libs.versions.toml:kotlin
 moshi	https://github.com/square/moshi	889013ec2edb8d8034902662a1dc8c4f3b3f8111	.	21	gradle/libs.versions.toml:kotlin
 koin	https://github.com/InsertKoinIO/koin	bba2318a63c01d3c8592236b35da89192b4413c9	projects	21	projects/gradle/libs.versions.toml:kotlin
 Exposed	https://github.com/JetBrains/Exposed	09f814c61c22851b76840ccb65c1ac2c4db97452	.	21	gradle/libs.versions.toml:kotlin
@@ -27,5 +27,5 @@ okio	https://github.com/lysine-dev/okio	e84aa17bac2b31e688c8be4f61557779032f7a7c
 nowinandroid	https://github.com/android/nowinandroid	2982e63cb691ad49cd009aab43dc206fee6699c2	.	21	gradle/libs.versions.toml:kotlin	demoDebug
 bitwarden	https://github.com/bitwarden/android	6829b0add474461912f1c817975756011ab68cdd	.	21	-	fdroidDebug,debug
 element-x-android	https://github.com/element-hq/element-x-android	010fe5a25d55214a3c9c764406a67598ad4e6f5f	.	21	-	fdroidDebug,debug
-intellij-community	https://github.com/JetBrains/intellij-community	1608e029bb2c308b5c5f81a91a3e3d55830eb804	.	21	-	-	compile,lsp
+intellij-community	https://github.com/JetBrains/intellij-community	954412bd36b13c510eaa49b12000a0a2c39bde17	.	21	-	-	compile,lsp
 kotlin	https://github.com/JetBrains/kotlin	9180ce6a7a7d3627f88b424717583f28ddca052d	.	21	gradle.properties:bootstrap.kotlin.version	-	compile,lsp

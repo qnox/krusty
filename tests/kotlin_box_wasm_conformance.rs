@@ -1990,6 +1990,70 @@ fn wasm_generic_elvis_preserves_its_non_null_type_parameter() {
     }
 }
 
+// PLATFORM-SPECIFIC: Kotlin/Wasm's order of class initialization (`class_initialization_order`).
+#[test]
+fn wasm_class_initialization_follows_kotlin_wasm() {
+    use krusty::compilation_target::CompilationTarget;
+
+    let stem = "classInitializationOrder";
+    let source =
+        super::class_initialization_order::program(super::class_initialization_order::WASM);
+    let modules = krusty::conformance::split_modules(&source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let [unit] = units.as_slice() else {
+        panic!("the common fragment folds into the main unit: {units:?}");
+    };
+    for (target, compilation_target) in [
+        (WasmTarget::Js, CompilationTarget::WasmJs),
+        (WasmTarget::Wasi, CompilationTarget::WasmWasi),
+    ] {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let work = crate::common::scratch_dir().expect("allocate the Wasm reference directory");
+        let mut paths = Vec::new();
+        for (name, text) in &unit.files {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).expect("write a reference source");
+            paths.push(path);
+        }
+        let entry = work.join("ReferenceMain.kt");
+        std::fs::write(&entry, "fun main() {\n    println(box())\n}\n")
+            .expect("write the reference entry point");
+        let common_sources = paths[..unit.common_file_count]
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        paths.push(entry);
+        let arguments = [
+            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
+            "-Xmulti-platform".to_string(),
+            format!("-Xcommon-sources={common_sources}"),
+        ];
+        let reference = super::reference_wasm_program::run_wasm_reference_program_with(
+            compilation_target,
+            &work,
+            &paths,
+            &arguments,
+        )
+        .expect("the exact Kotlin/Wasm reference compiler is provisioned")
+        .unwrap_or_else(|error| panic!("{} reference: {error}", target.name()));
+        assert_eq!(
+            reference.trim_end(),
+            "OK",
+            "kotlinc-wasm's trace on {}",
+            target.name()
+        );
+        assert_eq!(
+            lane.compile_modules_and_run(&work, stem, &units, &source),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name()
+        );
+        std::fs::remove_dir_all(work).expect("remove the reference directory");
+    }
+}
+
 // PLATFORM-SPECIFIC: kotlinc-wasm stores a library file's constant initializer in that file's
 // initialization order, as the JVM does, so an earlier initializer reading it sees the default.
 // Kotlin/Native stores every constant before any code of the file runs and reads 7 instead.
@@ -2180,5 +2244,15 @@ fn wasm_links_a_library_s_inline_function_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt"),
         "wasmLibraryInlineFunctionBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_public_inline_members_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!(
+            "box_regressions/multimodule/publicInlineMemberNonLocalReturnAcrossModules.kt"
+        ),
+        "wasmPublicInlineMemberNonLocalReturn",
     );
 }

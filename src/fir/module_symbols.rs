@@ -25,6 +25,30 @@ mod declaration_name_tests;
 #[cfg(test)]
 mod unfinalized_classifier_tests;
 
+fn property_read_stability(
+    flags: DeclarationFlags,
+    open: bool,
+    contextual: bool,
+) -> crate::libraries::PropertyReadStability {
+    use crate::libraries::{PropertyGetterKind, PropertyReadStability};
+
+    let getter = if flags.has(DeclarationFlags::EXTERNAL) || flags.has(DeclarationFlags::EXPECT) {
+        PropertyGetterKind::Unavailable
+    } else if flags.has(DeclarationFlags::DELEGATED) {
+        PropertyGetterKind::Delegated
+    } else if flags.has(DeclarationFlags::CUSTOM_GETTER) {
+        PropertyGetterKind::Custom
+    } else {
+        PropertyGetterKind::Default
+    };
+    PropertyReadStability::from_declaration(
+        flags.has(DeclarationFlags::MUTABLE),
+        getter,
+        open,
+        contextual,
+    )
+}
+
 /// Pass-2 current-module provider. Its type deliberately cannot retain the Pass-1 symbol table.
 pub(crate) struct StreamedModuleSymbols<'a> {
     index: &'a ResolvedModuleIndex,
@@ -708,6 +732,7 @@ impl<'a> StreamedModuleSymbols<'a> {
     ) -> LibraryCallable {
         let declared_params = Some(parameters.clone().into_boxed_slice());
         LibraryCallable {
+            return_value_status: None,
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
@@ -1467,12 +1492,8 @@ impl<'a> StreamedModuleSymbols<'a> {
                 setter_declaration: None,
                 source_member: None,
                 producer: crate::libraries::PropertyProducer::KotlinAccessor,
-                read_stability: crate::libraries::PropertyReadStability::from_declaration(
-                    header.flags.has(DeclarationFlags::MUTABLE),
-                    header.flags.has(DeclarationFlags::CUSTOM_GETTER)
-                        || header.flags.has(DeclarationFlags::DELEGATED)
-                        || header.flags.has(DeclarationFlags::EXTERNAL)
-                        || header.flags.has(DeclarationFlags::EXPECT),
+                read_stability: property_read_stability(
+                    header.flags,
                     !is_final,
                     context_count != 0,
                 ),
@@ -1881,12 +1902,8 @@ impl<'a> StreamedModuleSymbols<'a> {
                 setter_declaration: None,
                 source_member: None,
                 producer: crate::libraries::PropertyProducer::KotlinAccessor,
-                read_stability: crate::libraries::PropertyReadStability::from_declaration(
-                    header.flags.has(DeclarationFlags::MUTABLE),
-                    header.flags.has(DeclarationFlags::CUSTOM_GETTER)
-                        || header.flags.has(DeclarationFlags::DELEGATED)
-                        || header.flags.has(DeclarationFlags::EXTERNAL)
-                        || header.flags.has(DeclarationFlags::EXPECT),
+                read_stability: property_read_stability(
+                    header.flags,
                     header.flags.has(DeclarationFlags::OPEN),
                     context_count != 0,
                 ),

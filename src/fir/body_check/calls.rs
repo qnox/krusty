@@ -226,7 +226,12 @@ impl BodyFirChecker<'_> {
         &self,
         expression: ExprId,
         convention: &str,
-    ) -> Option<(FirBinaryOperation, Ty, Ty)> {
+    ) -> Option<(
+        FirBinaryOperation,
+        Ty,
+        Ty,
+        Option<crate::ir::ZeroDivisorCheck>,
+    )> {
         let ResolvedCall::Member(selected) =
             self.info.resolved_operator_call(expression, convention)?
         else {
@@ -236,11 +241,12 @@ impl BodyFirChecker<'_> {
         else {
             return None;
         };
-        super::compiler_intrinsics::binary_semantics(
+        let (operation, lhs, rhs) = super::compiler_intrinsics::binary_semantics(
             intrinsic,
             *selected.member.params.first()?,
             selected.member.ret,
-        )
+        )?;
+        Some((operation, lhs, rhs, intrinsic.zero_divisor_check()))
     }
 
     /// A primitive floating relational operator has IEEE-754 ordering semantics, distinct from an
@@ -1716,7 +1722,7 @@ impl BodyFirChecker<'_> {
         )?;
         let selected_intrinsic = super::compiler_intrinsics::selected_top_level(
             selected.callable.compiler_intrinsic,
-            self.file.assertions,
+            self.file.language.assertions,
             selected.callable.name.as_str(),
         )
         .or(reified_enum_operation);
@@ -1955,6 +1961,8 @@ impl BodyFirChecker<'_> {
                 operation,
                 lhs,
                 rhs,
+                zero_divisor: primitive_operation
+                    .and_then(crate::libraries::CompilerIntrinsic::zero_divisor_check),
             });
         }
         if primitive_operation == Some(crate::libraries::CompilerIntrinsic::PrimitiveCompare) {

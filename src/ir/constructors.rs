@@ -6,10 +6,33 @@
 //! declaration rather than reconstructing it from the primary or from a body expression.
 
 use super::{
-    ClassId, CtorDelegateTarget, DeclarationAnnotations, ExprId, IrFile,
-    IrGeneratedDeclarationDebug, IrParameterCheck, Ty,
+    ClassId, DeclarationAnnotations, ExprId, IrFile, IrGeneratedDeclarationDebug, IrParameterCheck,
+    Ty,
 };
 use crate::types::TypeName;
+
+/// The delegation target of a secondary constructor.
+#[derive(Clone, Debug)]
+pub enum CtorDelegateTarget {
+    /// `this(args)` → `invokespecial` an own `<init>(target_params)` (the primary, or a sibling
+    /// secondary). The class init body runs in the reached constructor, not here.
+    This {
+        target_params: Vec<Ty>,
+        target: IrConstructorTarget,
+        default_masks: Vec<i32>,
+    },
+    /// `super(args)` (or implicit) → the exact checker-selected superclass constructor.
+    Super {
+        owner: TypeName,
+        target_params: Vec<Ty>,
+        target: IrConstructorTarget,
+        default_masks: Vec<i32>,
+    },
+    /// An enum secondary constructor with no written `this(…)` delegation. Kotlin implicitly
+    /// initializes the language enum base with the compiler-supplied entry name and ordinal; a
+    /// target backend chooses that base and its physical constructor prefix.
+    ImplicitEnumBase,
+}
 
 /// The checker-selected constructor a `super(…)`/`this(…)` delegation reaches, as the declaration
 /// facts a target's constructor ABI depends on. Lowering records them once from the selection; a
@@ -83,6 +106,9 @@ pub struct IrSecondaryCtor {
     /// means the constructor is a target/compiler realization with no Kotlin declaration record,
     /// independently of its parameter names, arity, descriptor, or [`Self::synthetic`] flag.
     pub metadata_visibility: Option<crate::types::Visibility>,
+    /// Whether a caller must use the constructed value, as the checker resolved it; written to the
+    /// `Constructor` metadata record.
+    pub return_value_status: crate::types::ReturnValueStatus,
     /// Debug representation for a compiler-generated constructor. Source constructors derive their
     /// own tables from source declarations and leave this as `None`.
     pub generated_debug: IrGeneratedDeclarationDebug,

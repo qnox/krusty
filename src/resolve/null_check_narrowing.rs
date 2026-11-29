@@ -21,6 +21,17 @@ impl Checker<'_> {
         out: &mut Vec<(NarrowPath, Ty)>,
         declined: &mut Vec<(String, Ty)>,
     ) {
+        let _ = self.collect_non_null_narrowings(scope, operand, out, declined);
+    }
+
+    /// Collect the proof and return the already selected root of a chain ending in a call.
+    pub(super) fn collect_non_null_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<(String, Ty)>,
+    ) -> Option<NarrowPath> {
         let Some(path) = self.expr_access_path(operand) else {
             // A call's non-null result proves its contract's `returnsNotNull() implies …`.
             self.contract_result_narrowings(
@@ -40,15 +51,11 @@ impl Checker<'_> {
             // A non-null safe cast (`x as? T`, or a safe-call chain rooted at one) proves `x is T`.
             if let Some(test) = self.safe_cast_type_test(root) {
                 self.type_test_narrowings(scope, test, out, declined);
-                return;
+                return None;
             }
-            if let Some(root_path) = self
-                .expr_access_path(root)
-                .filter(|path| path.segments.is_empty())
-            {
-                self.null_proof_or_decline(scope, &root_path, out, declined, self.span(operand));
-            }
-            return;
+            let root_path = self.expr_access_path(root)?;
+            self.null_proof_or_decline(scope, &root_path, out, declined, self.span(operand));
+            return (root != operand).then_some(root_path);
         };
         // A plain chain's proof covers only the full path; a safe-call chain's covers every prefix.
         let shortest = if matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
@@ -63,5 +70,6 @@ impl Checker<'_> {
             };
             self.null_proof_or_decline(scope, &prefix, out, declined, self.span(operand));
         }
+        None
     }
 }

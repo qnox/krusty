@@ -53,6 +53,7 @@ fn consuming_lowering_materializes_common_ir_roots() {
             operation: FirBinaryOperation::Add,
             lhs: one,
             rhs: two,
+            zero_divisor: None,
         },
     });
     let local = body.add_statement(FirStatement {
@@ -120,6 +121,7 @@ fn an_operation_over_constants_lowers_to_its_value() {
             operation: FirBinaryOperation::Add,
             lhs: one,
             rhs: two,
+            zero_divisor: None,
         },
     });
     let local = body.add_statement(FirStatement {

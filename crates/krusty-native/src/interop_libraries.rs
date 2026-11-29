@@ -11,7 +11,7 @@ use super::cinterop::link_facts;
 use super::linker::{ImportLibrary, ProgramLinkError};
 use crate::NativeTarget;
 use krusty::klib_libraries::{
-    KlibLibraries, KlibLibrariesOpenError, KlibLibraryInput, OpenedKlibLibraries,
+    KlibLibraries, KlibLibrariesOpenError, KlibLibraryInput, KlibSignatureLink, OpenedKlibLibraries,
 };
 
 /// The complete Native view of one selected set of KLIB inputs.
@@ -25,16 +25,19 @@ pub struct NativeKlibInputs {
 }
 
 impl NativeKlibInputs {
-    /// Open `inputs` once for `target`, refusing malformed declarations or Native link facts.
+    /// Open `inputs` once for `target`, for a program that links a signature several of them
+    /// serialize as `link` says, refusing malformed declarations or Native link facts.
     pub fn open(
         inputs: &[KlibLibraryInput],
         target: NativeTarget,
+        link: KlibSignatureLink,
     ) -> Result<Self, NativeKlibInputsOpenError> {
         let opened = OpenedKlibLibraries::open_native(inputs)
             .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
         let imports = interop_link_libraries(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
         let libraries = opened
+            .linking_signatures(link)
             .into_libraries()
             .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
         Ok(Self { libraries, imports })
@@ -173,7 +176,7 @@ mod tests {
             .into_iter()
             .map(KlibLibraryInput::dependency)
             .collect::<Vec<_>>();
-        NativeKlibInputs::open(&inputs, target)
+        NativeKlibInputs::open(&inputs, target, KlibSignatureLink::default())
     }
 
     #[test]
@@ -289,7 +292,7 @@ mod tests {
             directory.clone(),
             KlibStdlibSemantics::Native,
         )];
-        let first = NativeKlibInputs::open(&first_inputs, LINUX_X64)
+        let first = NativeKlibInputs::open(&first_inputs, LINUX_X64, KlibSignatureLink::default())
             .expect("assemble the first selected generation");
         let first_snapshot = first
             .libraries()
@@ -318,8 +321,9 @@ mod tests {
             directory,
             KlibStdlibSemantics::Native,
         )];
-        let second = NativeKlibInputs::open(&second_inputs, LINUX_X64)
-            .expect("assemble the replacement generation");
+        let second =
+            NativeKlibInputs::open(&second_inputs, LINUX_X64, KlibSignatureLink::default())
+                .expect("assemble the replacement generation");
         assert_ne!(
             &first_snapshot,
             second

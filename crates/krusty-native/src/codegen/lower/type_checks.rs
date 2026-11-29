@@ -275,9 +275,18 @@ impl<'a> FileLowering<'a> {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
-    /// Fail loudly on a null receiver, as the runtime's `kt_dispatch` did: a member access on
-    /// `null` is a checked failure, never a load from address zero.
+    /// Reject a null receiver with the JVM's `NullPointerException`, or, as kotlinc-native does
+    /// ([`krusty::kotlin_version::Quirk::NullReceiverIsNotChecked`]), check nothing and let the
+    /// member access read through address zero.
     pub(super) fn null_check(&mut self, receiver: Value) -> Result<(), Unsupported> {
+        if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NullReceiverIsNotChecked)
+        {
+            return Ok(());
+        }
         let is_null = self.is_null(receiver);
         let fail = self.builder.create_block();
         let proceed = self.builder.create_block();
