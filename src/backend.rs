@@ -214,6 +214,14 @@ pub trait Backend {
         false
     }
 
+    /// Whether this target's boxed unsigned array (`UIntArray` as a `Collection<UInt>`) dispatches
+    /// to the library class's own overrides, as an ordinary value class's box does, rather than to
+    /// a representation the target provides itself. Emission then walks those overrides with every
+    /// construction or member of the class.
+    fn boxes_array_value_classes_by_overrides(&self) -> bool {
+        false
+    }
+
     /// Whether a dependency-support body may call an exact provider declaration which has no
     /// serialized KLIB body. Such a call is admitted only when the target's ordinary dependency
     /// registry can realize the frozen provider handle directly.
