@@ -251,6 +251,7 @@ impl<'a> BodyLowering<'a> {
             member.declaring,
             member.receiver,
             &member.fields,
+            member.properties.clone(),
         ));
         self.reading_outer_instance(member.class, member.outer)
     }
