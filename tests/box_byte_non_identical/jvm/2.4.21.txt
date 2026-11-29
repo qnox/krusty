@@ -196,7 +196,6 @@ callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/function/local/extensionToLocalClass.kt
 callableReference/function/local/extensionWithClosure.kt
-callableReference/function/local/localFunctionName.kt
 callableReference/function/local/localLocal.kt
 callableReference/function/local/withValueArguments.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
@@ -1948,9 +1947,7 @@ reflection/classLiterals/lambdaClass.kt
 reflection/classLiterals/simpleClassLiteral.kt
 reflection/classes/localClassSimpleName.kt
 reflection/classes/multiplatformKClassCreation.kt
-reflection/constructors/constructorName.kt
 reflection/functions/genericOverriddenFunction.kt
-reflection/functions/simpleNames.kt
 reflection/kClassCompanion.kt
 reflection/noReflectAtRuntime/methodsFromAny/delegatedProperty.kt
 reflection/noReflectAtRuntime/simpleClassLiterals.kt
@@ -2128,7 +2125,6 @@ regressions/polymorphicSignatureUnitArgument.kt
 regressions/primitiveArrayStorage.kt
 regressions/primitiveTypeTests.kt
 regressions/propertyInitializedByFunctionOfSameName.kt
-regressions/propertyReferenceGetAndName.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
