@@ -591,8 +591,6 @@ coroutines/inlineClasses/resume/overrideSuspendFun_Int.kt
 coroutines/inlineClasses/resume/returnResult.kt
 coroutines/inlineClasses/resume/syntheticAccessor.kt
 coroutines/inlineClasses/resumeWithException/boxReturnValueOfSuspendFunctionReference.kt
-coroutines/inlineClasses/resumeWithException/boxTypeParameterOfSuperType.kt
-coroutines/inlineClasses/resumeWithException/boxTypeParameterOfSuperTypeResult.kt
 coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_InlineInt.kt
 coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_Int.kt
 coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_Long.kt
@@ -841,7 +839,6 @@ delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
 delegatedProperty/local/kt23117.kt
 delegatedProperty/local/kt78073.kt
-delegatedProperty/observable.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
 delegatedProperty/optimizedDelegatedProperties/inSeparateModule.kt
@@ -1614,10 +1611,8 @@ multiplatform/k2/migratedOldTests/mpp_default_args.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
 multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
 multiplatform/k2/privateConstructorWithDefaults.kt
-nameBasedDestructuring/fullFormExtraPropType.kt
 nameBasedDestructuring/fullFormFromSmartCast.kt
 nameBasedDestructuring/fullFormLoopsAndLambdas.kt
-nameBasedDestructuring/shortFormExtraPropType.kt
 nameBasedDestructuring/shortFormFromSmartCast.kt
 nameBasedDestructuring/shortFormLoopsAndLambdas.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
@@ -2119,7 +2114,6 @@ regressions/nullReceiverInvocationThrowsNpe.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/objectCaptureOuterConstructorProperty.kt
 regressions/objectInsideDelegation.kt
-regressions/observableDelegateMember.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/overloadedExtensionReferenceArgument.kt
