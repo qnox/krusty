@@ -34,6 +34,8 @@ enum Outcome {
     Rejected,
     /// `box()`'s answer.
     Answer(String),
+    /// The program dies of a signal instead of answering.
+    Signal(i32),
 }
 
 /// The platform a program is compiled for.
@@ -214,6 +216,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("raised [1, 2, 3, null, null]".to_string()),
             fixed: Outcome::Answer("appended [1, 2, 3, 1, 2]".to_string()),
         }),
+        Quirk::NullReceiverIsNotChecked => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[Platform::Jvm],
+            source: include_str!("kotlinc_defects/nullReceiverMemberCall.kt"),
+            java: &[],
+            with_defect: Outcome::Signal(libc::SIGSEGV),
+            fixed: Outcome::Answer("NullPointerException".to_string()),
+        }),
         Quirk::JavaRenamedBuiltinEntryOverridesJavaMember => Some(Defect {
             platforms: &[Platform::Jvm],
             fixed_on: &[],
@@ -335,6 +345,33 @@ fn the_fix_is_what_the_platforms_without_the_defect_give() {
     }
 }
 
+#[test]
+fn a_null_unsigned_array_carrier_follows_the_platform_oracle() {
+    let defect = Defect {
+        platforms: &[Platform::Native],
+        fixed_on: &[Platform::Jvm],
+        source: include_str!("kotlinc_defects/nullUnsignedArrayCarrier.kt"),
+        java: &[],
+        with_defect: Outcome::Answer("null carrier".to_string()),
+        fixed: Outcome::Answer("NullPointerException".to_string()),
+    };
+    assert_eq!(
+        kotlinc_outcome(Platform::Jvm, &defect),
+        Some(defect.fixed.clone())
+    );
+    if let Some(reference) = kotlinc_outcome(Platform::Native, &defect) {
+        assert_eq!(reference, defect.with_defect);
+    }
+    if let Some(default) = krusty_outcome(Platform::Native, &defect, &[]) {
+        assert_eq!(default, defect.with_defect);
+        let key = "-Xjvm-platform-behavior=NullReceiverIsNotChecked";
+        assert_eq!(
+            krusty_outcome(Platform::Native, &defect, &[key]),
+            Some(defect.fixed)
+        );
+    }
+}
+
 /// kotlinc's outcome for `source` on `platform`; `None` where kotlinc-native is neither provisioned
 /// nor recorded, or the kotlinc distribution has no Kotlin/Wasm compiler.
 fn kotlinc_outcome(platform: Platform, defect: &Defect) -> Option<Outcome> {
@@ -356,7 +393,10 @@ fn kotlinc_outcome(platform: Platform, defect: &Defect) -> Option<Outcome> {
                 ))
             })
         }
-        Platform::Native => common::kotlin_native_box(source).map(Outcome::Answer),
+        Platform::Native => common::kotlin_native_box_run(source).map(|run| match run {
+            common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
+            common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
+        }),
         Platform::WasmJs => kotlinc_wasm_outcome(CompilationTarget::WasmJs, source),
         Platform::WasmWasi => kotlinc_wasm_outcome(CompilationTarget::WasmWasi, source),
     }
@@ -460,6 +500,9 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
         .output()
         .expect("run the krusty Native program");
     let _ = std::fs::remove_dir_all(&work);
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
+        return Some(Outcome::Signal(signal));
+    }
     assert!(
         run.status.success(),
         "the krusty Native program exited with {}:\n{}",

@@ -315,7 +315,8 @@ KRef kt_array_new(const KType *type, kt_int length);
    Ordinary arrays are returned unchanged. */
 KRef kt_array_storage(KRef array);
 
-/* Wrap the selected unsigned array's exact signed carrier without copying or retagging it. */
+/* Wrap the selected unsigned array's exact signed carrier without copying or retagging it.
+   A NULL carrier is preserved as NULL. */
 KRef kt_unsigned_array_wrap(const KType *type, KRef storage);
 
 /* Copy `source`'s elements into `destination` at `at`, answering where the next element goes. What

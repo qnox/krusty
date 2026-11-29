@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: NullReceiverIsNotChecked
 // Calling a member on a null value that a static type promised non-null throws the Kotlin
 // NullPointerException the program can catch: a function value, a member of a library interface
 // and a member of a source interface.
