@@ -614,3 +614,56 @@ fun localFunctionWritesNull(): Int {\n\
 }\n";
     same_rejection("closure_write_not_conforming", SRC);
 }
+
+#[test]
+fn type_tests_of_ordinary_casts_keep_captured_locals_at_their_declared_type() {
+    const SOURCE: &str = r#"fun captured(input: Any?): Int {
+    var x = input
+    val mutate = { x = null }
+    val size = if ((x as Any?) is String) x.length else 0
+    mutate()
+    return size
+}
+
+fun capturedNullable(input: CharSequence?): Int {
+    var x = input
+    val mutate = { x = null }
+    val size = if ((x as Any?) is String) x.length else 0
+    mutate()
+    return size
+}
+
+fun capturedNonNullWrites(input: CharSequence?): Int {
+    var x = input
+    val mutate = { x = StringBuilder("second") }
+    val size = if ((x as Any?) is String) x.length else 0
+    mutate()
+    return size
+}
+
+fun stable(input: CharSequence?): Int =
+    if ((input as Any?) is String) input.length else 0
+"#;
+    let result = common::compiler_diagnostics(&[("CapturedCast.kt", SOURCE)], &[]);
+    common::expect_identical_rejection(&result, "type tests of ordinary casts on captured locals");
+    let expected = |line, column, message: &str| common::CompilerError {
+        file: "CapturedCast.kt".to_owned(),
+        line,
+        column,
+        message: message.to_owned(),
+    };
+    const UNSAFE: &str =
+        "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'CharSequence?'.";
+    assert_eq!(
+        common::compiler_errors(&result.reference_stderr),
+        [
+            expected(
+                4,
+                45,
+                "unresolved reference 'length' on receiver of type 'Any?'."
+            ),
+            expected(12, 44, UNSAFE),
+            expected(20, 44, UNSAFE),
+        ]
+    );
+}

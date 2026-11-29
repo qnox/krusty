@@ -44,6 +44,21 @@ impl Checker<'_> {
         };
         // The target is computed before the stability gate so a DECLINED proof can still name it.
         let stable_ty = self.stable_path_ty(scope, &path, site);
+        // A successful test of an ordinary cast can prove the original operand non-null if
+        // its read is stable. It proves no tested type about that operand, even for an unstable
+        // local. A safe cast is different: its non-null result proves the tested type directly.
+        if matches!(
+            self.file.expr(operand),
+            Expr::As {
+                nullable: false,
+                ..
+            }
+        ) {
+            if let Some(narrowed) = stable_ty.filter(|stable| !nullable && stable.is_nullable()) {
+                out.push((path, narrowed.non_null()));
+            }
+            return;
+        }
         let tt = self
             .resolved_type_tys
             .get(&(ty.span.lo, ty.span.hi))
@@ -78,20 +93,6 @@ impl Checker<'_> {
                 }
                 None => false,
             };
-        // kotlinc's data flow carries only nullability from a cast back to its operand: a
-        // non-null test of `x as T` proves `x` non-null, never a `T` (`(a as Any) is B` leaves
-        // `a` an `A`), while `x as? T` is a test of `x` itself (`safe_cast_type_test`).
-        if matches!(
-            self.file.expr(operand),
-            Expr::As {
-                nullable: false,
-                ..
-            }
-        ) {
-            narrowed = stable_ty
-                .filter(|stable| !nullable && stable.is_nullable())
-                .map(Ty::non_null);
-        }
         if stable_ty.is_none() && !closure_stable {
             crate::trace_compiler!(
                 "smartcast",

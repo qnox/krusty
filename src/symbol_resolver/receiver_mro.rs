@@ -222,17 +222,13 @@ fn supertype_ranks(src: &dyn SymbolSource, recv: Ty) -> Vec<(Ty, u32)> {
 /// The supertype closure of an intersection receiver: a value proved to be several types is each
 /// of them, so every constituent's closure starts at rung 0. No constituent outranks another, so
 /// extensions declared on two unrelated constituents (`A.cast()` and `B.cast()` on `A & B`) tie
-/// here and the call is ambiguous, as in kotlinc. A classifier several constituents reach keeps
-/// its nearest rung.
+/// here and the call is ambiguous, as in kotlinc. An applied supertype several constituents reach
+/// keeps its nearest rung. Distinct applications remain available to receiver matching.
 fn intersection_ranks(src: &dyn SymbolSource, parts: impl Iterator<Item = Ty>) -> Vec<(Ty, u32)> {
     let mut ranks: Vec<(Ty, u32)> = Vec::new();
     for part in parts {
         for (applied, rung) in supertype_ranks(src, part) {
-            let internal = applied.kotlin_class_internal();
-            match ranks
-                .iter_mut()
-                .find(|(seen, _)| seen.kotlin_class_internal() == internal)
-            {
+            match ranks.iter_mut().find(|(seen, _)| *seen == applied) {
                 Some(seen) if rung < seen.1 => *seen = (applied, rung),
                 Some(_) => {}
                 None => ranks.push((applied, rung)),
