@@ -1484,7 +1484,7 @@ impl CheckedBackendCallables {
         Ok(fact)
     }
 
-    pub(crate) fn select_zero_divisor_message(&mut self, message: Option<&'static str>) {
+    pub(crate) fn apply_zero_divisor_message(&mut self, message: Option<&'static str>) {
         use BackendCompilerIntrinsic::PrimitiveBinary;
         for fact in self.callables.values_mut() {
             if let Some(PrimitiveBinary(_, Some(check))) = &mut fact.compiler_intrinsic {

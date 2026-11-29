@@ -218,7 +218,7 @@ pub(super) fn lower_checked_file<B: Backend>(
                 *check = check.with_message(message);
             }
         }
-        file.callables.select_zero_divisor_message(message);
+        file.callables.apply_zero_divisor_message(message);
     }
     backend.lower_ir_file(file, state, diags)
 }
