@@ -287,10 +287,25 @@ pub fn assert_same_cli_diagnostic_stream(
     arguments: &[&str],
 ) {
     let path = scratch.to_string_lossy();
+    // krusty writes a file under its working directory relative to it, as kotlinc does, while the
+    // reference compiler server runs elsewhere and writes the absolute path.
+    let relative = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| {
+            scratch
+                .strip_prefix(cwd)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+        .filter(|relative| !relative.is_empty());
     let normalize = |stderr: &str| {
-        stderr
+        let stderr = stderr
             .replace("\r\n", "\n")
-            .replace(path.as_ref(), "<work>")
+            .replace(path.as_ref(), "<work>");
+        match &relative {
+            Some(relative) => stderr.replace(relative.as_str(), "<work>"),
+            None => stderr,
+        }
     };
     let actual = normalize(&String::from_utf8_lossy(&krusty.stderr));
     let trailer = format!("krusty: {} error(s)\n", compiler_errors(&actual).len());
