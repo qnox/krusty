@@ -21,6 +21,10 @@ class Rule private constructor(private val sink: Sink<*>) {
 
 fun starParameter(block: Function1<*, Unit>) {}
 
+fun starParameterAndResult(block: Function1<*, *>) {}
+
+fun starResult(block: Function0<*>): Any? = block.invoke()
+
 // MODULE: main(lib)
 // FILE: main.kt
 
@@ -29,5 +33,7 @@ fun box(): String {
     val rule = Rule.create { type -> if (type == type) seen++ }
     rule.fire()
     starParameter { value -> value.hashCode() }
+    starParameterAndResult { value -> value.toString() }
+    if (starResult { 42 } != 42) return "FAIL2"
     return if (seen == 1) "OK" else "FAIL: $seen"
 }
