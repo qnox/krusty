@@ -32,7 +32,6 @@ annotations/instances/repeatableInstantiation.kt
 annotations/instances/typeAliasesAndGenericsInterop.kt
 annotations/instances/unsignedAndBooleanArrays.kt
 annotations/instances/withDefaults.kt
-arithmetic/division.kt
 arithmetic/divisionByZero.kt
 arrays/forInUnsignedArray/forInUnsignedArrayReversed.kt
 arrays/kt47483.kt
@@ -54,7 +53,6 @@ basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 basics/unchecked_cast7.kt
 basics/unchecked_cast9.kt
-binaryOp/divisionByZero.kt
 binaryOp/eqNullableDoubles.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
@@ -131,7 +129,6 @@ collectionLiterals/sequenceOperatorOf.kt
 collectionLiterals/stdlibCollections.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
-companionBlocksAndExtensions/companionBlockAccessCrossModuleInline.kt
 companionBlocksAndExtensions/crossModuleExtensions.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
 companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
@@ -140,21 +137,16 @@ companionBlocksAndExtensions/initializersCompanionObjectInitMigration.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterface.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterfaceWithDefaultMember.kt
 companionBlocksAndExtensions/initializersEnumTriggeredByCompanionBlockMember.kt
-companionBlocksAndExtensions/initializersInParentInAnotherModule.kt
 companionBlocksAndExtensions/initializersInheritanceMixedWithObject.kt
 companionBlocksAndExtensions/initializersPropertyAccessFromNestedClass.kt
-companionBlocksAndExtensions/initializersSequenceInParentVersusChild.kt
-companionBlocksAndExtensions/initializersSuperclassSeparateModule.kt
 companionBlocksAndExtensions/initializersTriggeredByObject.kt
 companionBlocksAndExtensions/interfaceCompanionBlockAndObject.kt
 companionBlocksAndExtensions/lateinitIsInitializedFromAnonymousInitializer.kt
 companionBlocksAndExtensions/lateinitIsInitializedFromClassPropertyInitializer.kt
 companionBlocksAndExtensions/lateinitIsInitializedFromNestedClass.kt
-companionBlocksAndExtensions/multiModule.kt
 companionBlocksAndExtensions/throwingInitializersCompanionExtensions.kt
 companionBlocksAndExtensions/throwingInitializersMixedCompanions.kt
 constants/comparisonFalse.kt
-constants/divisionByZero.kt
 constants/kt9532.kt
 contextParameters/callableReferences/contextual/delegation/boundExtensionReceiver.kt
 contextParameters/callableReferences/contextual/delegation/boundReceiver.kt
@@ -561,7 +553,6 @@ multiplatform/k2/basic/substitutionOverrideInCommonModule.kt
 multiplatform/k2/basic/widerVisibilityInActualClassifier.kt
 multiplatform/k2/complexInheritanceWithDelegation.kt
 multiplatform/k2/defaultArguments/kt67488.kt
-multiplatform/k2/expectStatic.kt
 multiplatform/k2/hmpp/arrayDequeExtension.kt
 multiplatform/k2/hmpp/classpathSubstitution2-2.kt
 multiplatform/k2/hmpp/iheritanceFromExpected2-2.kt

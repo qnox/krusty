@@ -908,21 +908,12 @@ fn emit_jvm_interface_companion_surface(
                     let Some(init) = static_fields::clinit_initializer(ir, s) else {
                         continue;
                     };
-                    let pc = clinit.bytes.len() as u16;
-                    if let Some(&line) = c
-                        .companion_class
-                        .as_ref()
-                        .and_then(|companion| ir.prop_decl_lines.get(&(*companion, s.name.clone())))
-                    {
-                        if line != 0 {
-                            clinit_lines.push((pc, line));
-                        }
-                    }
-                    emitter.emit_static_initializer_store(
-                        &fq_name,
+                    emitter.emit_interface_clinit_store(
+                        c,
                         static_index,
                         init,
                         &mut clinit,
+                        &mut clinit_lines,
                     );
                 }
             }

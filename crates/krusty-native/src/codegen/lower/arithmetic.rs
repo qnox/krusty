@@ -340,6 +340,23 @@ impl BodyLowering<'_, '_, '_> {
         self.builder.ins().icmp(IntCC::Equal, value, zero)
     }
 
+    pub(super) fn primitive_binary(
+        &mut self,
+        id: u32,
+        operation: IrExpr,
+    ) -> Result<Option<Value>, Unsupported> {
+        let IrExpr::PrimitiveBinOp {
+            op,
+            lhs,
+            rhs,
+            zero_divisor,
+        } = operation
+        else {
+            unreachable!("primitive binary operations are dispatched by their expression kind");
+        };
+        self.binary(id, op, lhs, rhs, zero_divisor)
+    }
+
     /// A built-in binary operator, with Kotlin's semantics where the machine's differ.
     pub(super) fn binary(
         &mut self,
@@ -347,6 +364,7 @@ impl BodyLowering<'_, '_, '_> {
         op: IrBinOp,
         lhs: u32,
         rhs: u32,
+        zero_divisor: Option<krusty::ir::ZeroDivisorCheck>,
     ) -> Result<Option<Value>, Unsupported> {
         let lhs_physical = self.physical_type(lhs);
         let rhs_physical = self.physical_type(rhs);
@@ -632,9 +650,11 @@ impl BodyLowering<'_, '_, '_> {
             IrBinOp::Add => self.builder.ins().iadd(left, right),
             IrBinOp::Sub => self.builder.ins().isub(left, right),
             IrBinOp::Mul => self.builder.ins().imul(left, right),
-            // Division by zero throws and `MIN_VALUE / -1` wraps in Kotlin; the machine traps on
-            // both, so the runtime decides.
+            // The recorded divisor guard handles the exception. The representation helper
+            // handles `MIN_VALUE / -1` without reaching C's undefined overflow.
             IrBinOp::Div | IrBinOp::Rem => {
+                let check = zero_divisor.ok_or("an integral operator without its divisor check")?;
+                self.emit_zero_divisor_check(right, check)?;
                 let (name, kotlin) = if ty == types::I64 {
                     ("long", Ty::Long)
                 } else {
@@ -642,7 +662,7 @@ impl BodyLowering<'_, '_, '_> {
                 };
                 let helper = if op == IrBinOp::Div { "div" } else { "rem" };
                 let result = self.runtime_call(
-                    &format!("kt_{helper}_{name}"),
+                    &format!("kt_{helper}_{name}_nonzero"),
                     &[kotlin, kotlin],
                     kotlin,
                     &[left, right],

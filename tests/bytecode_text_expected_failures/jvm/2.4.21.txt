@@ -64,7 +64,6 @@ inline/noFakeVariableForInlineOnlyFun.kt
 inline/syntheticPropertyReference.kt
 inlineClasses/boxingForNonLocalAndLabeledReturnsOfInlineClasses.kt
 inlineClasses/equalsIsCalledByInlineClass.kt
-inlineClasses/isCheckForInlineClass.kt
 inlineClasses/noManglingForFunctionsWithJvmName.kt
 inlineClasses/passInlineClassesWithSpreadOperatorToVarargs.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
@@ -94,7 +93,6 @@ mapGetOrDefault.kt
 nullCheckOptimization/localLateinit/checkedOnce.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
 optimizedDelegatedProperties/definedInSources.kt
-optimizedDelegatedProperties/inSeparateModule.kt
 optimizedDelegatedProperties/withNonNullMetadataParameter.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt

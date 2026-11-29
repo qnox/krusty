@@ -5081,7 +5081,6 @@ compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithJump.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithoutCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/impossible.kt
-compiler/testData/diagnostics/tests/smartCasts/castchecks/insideCall.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/variables.kt
 compiler/testData/diagnostics/tests/smartCasts/classObjectMember.kt
 compiler/testData/diagnostics/tests/smartCasts/comparisonOfBuiltInTypesUnderOr.kt
@@ -5178,7 +5177,6 @@ compiler/testData/diagnostics/tests/smartCasts/loops/elvisIfBreakInsideWhileTrue
 compiler/testData/diagnostics/tests/smartCasts/loops/elvisInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/endlessLoops.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/forLoopWithAssignment.kt
-compiler/testData/diagnostics/tests/smartCasts/loops/loopInInitBlock.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedDoWhileWithLongContinue.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedLoops.kt
@@ -5225,17 +5223,13 @@ compiler/testData/diagnostics/tests/smartCasts/receivers/implicitReceivers.kt
 compiler/testData/diagnostics/tests/smartCasts/safeAs.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/argument.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/boundSafeCallAndIsCheck.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/chainAndUse.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/chainInChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/childProperty.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/falseChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/insideIfExpr.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/longChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverInLongChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverWithExclExcl.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/propertyChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/safeCallIsAlwaysNullable.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/safeCalls.kt
 compiler/testData/diagnostics/tests/smartCasts/savedSmartcastResult.kt
 compiler/testData/diagnostics/tests/smartCasts/severalSmartCastsOnReified.kt
 compiler/testData/diagnostics/tests/smartCasts/smartCastOnAlienPropertyFromInvisibleClass.kt
@@ -5282,7 +5276,6 @@ compiler/testData/diagnostics/tests/smartCasts/variables/reassignment.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/staticJavaFieldFromOtherModule.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/staticJavaFieldFromSameModule.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/unstableAliasing.kt
-compiler/testData/diagnostics/tests/smartCasts/variables/varChangedInLoop.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/whileTrue.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/boundInitializer.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/boundInitializerWrong.kt
@@ -6382,7 +6375,6 @@ compiler/testData/diagnostics/testsWithStdLib/intellij/baseIntrospector.kt
 compiler/testData/diagnostics/testsWithStdLib/intellij/hideBySeverity.kt
 compiler/testData/diagnostics/testsWithStdLib/intellij/javaFunctionParamNullability.kt
 compiler/testData/diagnostics/testsWithStdLib/intersectDynamicAndString.kt
-compiler/testData/diagnostics/testsWithStdLib/intersectRawAndMutable.kt
 compiler/testData/diagnostics/testsWithStdLib/j+k/AnnotationWithEnum.kt
 compiler/testData/diagnostics/testsWithStdLib/j+k/FieldSubstitution.kt
 compiler/testData/diagnostics/testsWithStdLib/j+k/JavaMethodWithTypeParameterAndContinuation.kt

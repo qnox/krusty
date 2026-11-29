@@ -565,9 +565,15 @@ impl LangFeatures {
     }
 
     /// [`Self::from_source`] over [`Self::from_environment`], for a harness that mirrors a
-    /// provisioned kotlinc.
+    /// provisioned kotlinc, fixing the quirks the test names
+    /// ([`QuirkFixes::from_test_directives`]).
+    ///
+    /// # Panics
+    ///
+    /// When a quirk-fix directive names no quirk of its kind: the test itself is wrong.
     pub fn from_source_in_environment(src: &str) -> Self {
-        let mut f = Self::from_environment();
+        let fixes = QuirkFixes::from_test_directives(src).unwrap_or_else(|error| panic!("{error}"));
+        let mut f = Self::from_environment().with_fixes(fixes);
         f.apply_source_directives(src);
         f
     }

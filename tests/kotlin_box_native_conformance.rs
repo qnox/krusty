@@ -848,6 +848,18 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
     std::fs::remove_dir_all(work).expect("remove the producer directory");
 }
 
+// PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
+#[test]
+fn native_class_initialization_follows_kotlin_native() {
+    let source =
+        super::class_initialization_order::program(super::class_initialization_order::NATIVE);
+    assert_eq!(
+        run_native_abi_case(&source, "classInitializationOrder"),
+        Outcome::Pass,
+        "each class initializes alone, on entry to its constructor"
+    );
+}
+
 #[test]
 fn native_class_properties_export_their_checked_accessors() {
     for (source, stem) in [
@@ -1378,5 +1390,15 @@ fn native_links_a_library_s_inline_function_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt"),
         "nativeLibraryInlineFunctionBodies",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_public_inline_members_from_its_klib() {
+    expect_native_klib_route(
+        include_str!(
+            "box_regressions/multimodule/publicInlineMemberNonLocalReturnAcrossModules.kt"
+        ),
+        "nativePublicInlineMemberNonLocalReturn",
     );
 }

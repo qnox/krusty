@@ -139,6 +139,18 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// Kotlin/Native throws its integer divide-by-zero exception without a message.
+    NativeIntegerDivisionByZeroHasNoMessage {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
+    WasmIntegerDivisionByZeroHasPlatformMessage {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
     /// A `null` function value suspend-converted to a nullable suspend function type converts to an
     /// adapter whose `invoke` yields `null`, instead of staying `null` (KT-89451).
     NullFunctionValueConvertsToAdapter {
@@ -232,6 +244,40 @@ quirks! {
     /// the argument first and appends the range. A library behavior, which only those platforms'
     /// backends test.
     ArrayListAddAllGrowsBeforeReadingItsArgument {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// Kotlin/Native checks no receiver for `null`: a member call, property access or array access
+    /// on a `null` that an unchecked cast let through as a non-null type reads through address
+    /// zero, so the program dies of a segmentation fault where the JVM throws a catchable
+    /// `NullPointerException`. A platform quirk, which only the Native backend tests.
+    NullReceiverIsNotChecked {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// Kotlin/Native initializes each class alone, on entry to its own constructor, after the
+    /// constructor's arguments (KT-86521). A superclass's `companion { }` statics and companion
+    /// object initialize only when the subclass's constructor reaches the superclass's, and a
+    /// superinterface's statics only at their own first use; a static use of a class initializes
+    /// only that class. The language rule, which the JVM follows, initializes the class before
+    /// the arguments of its construction, with each superclass and its companion object first and
+    /// each superinterface that has statics and a non-abstract member. A backend quirk, which
+    /// only the Native backend tests.
+    NativeClassInitializesAlone {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+    }
+    /// Kotlin/Wasm initializes a class on entry to its constructor, after the constructor's
+    /// arguments, and a superclass's companion object that has no `companion { }` statics beside
+    /// it initializes after the class's own statics; a static use of the class leaves such a
+    /// companion object alone. KT-84267 already gave companion objects the JVM's superclass-first
+    /// order. The language rule, which the JVM follows, initializes the class before the arguments
+    /// of its construction, with each superclass and its companion object first. A backend quirk,
+    /// which only the Wasm backend tests.
+    WasmClassInitializesInItsConstructor {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,

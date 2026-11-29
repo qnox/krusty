@@ -52,7 +52,7 @@ impl Body<'_> {
                     "the operator member {operation:?} with malformed operands"
                 ));
             };
-            return self.binary(site, op, lhs, *rhs);
+            return self.binary(site, op, lhs, *rhs, operation.zero_divisor_check());
         }
         let receiver_ty = match receiver {
             Some(_) => Some(

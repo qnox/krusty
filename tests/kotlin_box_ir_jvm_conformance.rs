@@ -2411,3 +2411,27 @@ fn language_directive_args_parse() {
         ]
     );
 }
+
+// PLATFORM-SPECIFIC: the JVM's order of class initialization (`class_initialization_order`).
+#[test]
+fn jvm_class_initialization_follows_the_jvm_order() {
+    let stem = "classInitializationOrder";
+    let source = super::class_initialization_order::program(super::class_initialization_order::JVM);
+    box_reference_classes::checked_box(&source, stem)
+        .expect("kotlinc's JVM program must produce the JVM trace");
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    let classpath = common::classpath_jars_for(&source);
+    let classes = compile_module_test(&source, &classpath, Some(jdk.as_path()), &|_| {})
+        .expect("krusty compiles the program");
+    let box_class = classes.box_class().expect("the main module emits box()");
+    let classes: Vec<_> = classes
+        .flat
+        .into_iter()
+        .filter(|(_, bytes)| bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]))
+        .collect();
+    assert_eq!(
+        common::run_box(&classes, &box_class, std::slice::from_ref(&stdlib)),
+        Some("OK".to_string())
+    );
+}

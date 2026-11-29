@@ -4455,7 +4455,7 @@ impl<'a> Checker<'a> {
                     compile_time_constant,
                     source_member,
                     mut stable_declaration,
-                    stable_read,
+                    read_stability,
                     ..
                 } = *member;
                 if let Some(publication) = publication.as_ref() {
@@ -4469,9 +4469,8 @@ impl<'a> Checker<'a> {
                     stable_declaration = source_member
                         .and_then(|source| self.active_source_member_declaration(source));
                 }
-                if stable_read {
-                    self.stable_property_reads.insert(expression);
-                }
+                self.member_property_read_stability
+                    .insert(expression, read_stability);
                 self.expr_lowers.insert(
                     expression,
                     ExprLowering::MemberPropertyRead {
@@ -8403,12 +8402,8 @@ impl<'a> Checker<'a> {
                 }
                 let receiver_diag_mark = self.diags.diags.len();
                 let mut rt = self.expr(scope, receiver);
-                let inferred_intersection = self.inferred_expression_intersection(receiver);
-                if inferred_intersection.len() > 1 {
-                    // Keep the expression's denotable/physical type in its own slot. Candidate
-                    // collection sees the complete inferred semantic intersection, and the
-                    // selected declaration records any required receiver conversion.
-                    rt = Ty::intersection(&inferred_intersection);
+                if let Some(view) = self.receiver_intersection_view(scope, receiver) {
+                    rt = view;
                 }
                 if let Some(projected) = self
                     .flow_intersection_member_receiver(scope, receiver, &name)
@@ -13267,70 +13262,24 @@ impl<'a> Checker<'a> {
                 self.check_loop_jump(self.file.stmt_spans[s.0 as usize], label.as_deref())
             }
             Stmt::Return(e, label) => self.stmt_return(scope, s, e, label),
-            Stmt::While { cond, body, label } => {
-                self.clear_narrowings_a_loop_invalidates(scope, &[cond, body]);
-                let ct = self.expr(scope, cond);
-                self.expect_assignable(Ty::Boolean, ct, self.span(cond), "while condition");
-                // `while (x != null) …` — the condition holds on body entry, so narrow stable
-                // bindings exactly like an `if` then-branch (kotlinc does the same).
-                let (casts, declined) = self.condition_narrowings(scope, cond, true);
-                let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::And, .. });
-                {
-                    let body_scope = scope.child(ScopeKind::Block);
-                    let scope = &body_scope;
-                    self.apply_narrowings(scope, &casts, &declined, compound);
-                    self.apply_condition_exclusions(scope, cond, true);
-                    self.check_loop_body(scope, body, &label);
-                }
-            }
-            Stmt::DoWhile { body, cond, label } => {
-                self.clear_narrowings_a_do_while_invalidates(scope, body, cond);
-                // Unlike a while body, a do-while block and its condition share one lexical scope:
-                // `do { val x = ... } while (x)` is legal Kotlin. Keep that scope alive through
-                // condition checking instead of rebuilding declarations from typed syntax.
-                let do_scope = scope.child(ScopeKind::Block);
-                let body_shape = self.file.expr(body).clone();
-                if let Some(label) = &label {
-                    self.loop_labels.push(label.clone());
-                }
-                self.loop_depth += 1;
-                match body_shape {
-                    Expr::Block { stmts, trailing } => {
-                        self.discarded_exprs.insert(body);
-                        self.expr_inner_block_in_scope(
-                            &do_scope, body, None, false, stmts, trailing,
-                        );
-                        self.report_unbound_call_result_type_parameter(&do_scope, body);
-                    }
-                    _ => {
-                        self.expr_statement(&do_scope, body);
-                    }
-                }
-                let ct = self.expr(&do_scope, cond);
-                self.expect_assignable(Ty::Boolean, ct, self.span(cond), "do-while condition");
-                self.loop_depth -= 1;
-                if label.is_some() {
-                    self.loop_labels.pop();
-                }
-            }
+            Stmt::While { cond, body, label } => self.stmt_while(scope, cond, body, label),
+            Stmt::DoWhile { body, cond, label } => self.stmt_do_while(scope, body, cond, label),
             Stmt::For {
                 name,
                 range,
                 body,
                 label,
-            } => {
-                self.clear_narrowings_a_loop_invalidates(scope, &[body]);
-                self.stmt_for(scope, s, name, range, body, label);
-            }
+            } => self.check_loop_with_writes(scope, &[body], |checker| {
+                checker.stmt_for(scope, s, name, range, body, label)
+            }),
             Stmt::ForEach {
                 name,
                 iterable,
                 body,
                 label,
-            } => {
-                self.clear_narrowings_a_loop_invalidates(scope, &[body]);
-                self.stmt_for_each(scope, s, name, iterable, body, label);
-            }
+            } => self.check_loop_with_writes(scope, &[body], |checker| {
+                checker.stmt_for_each(scope, s, name, iterable, body, label)
+            }),
             Stmt::Expr(e) => {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any
@@ -13945,7 +13894,7 @@ impl<'a> Checker<'a> {
                             owner,
                             name: name.clone(),
                             ty,
-                            stable: true,
+                            stability: scope::PropertyPathStability::Stable,
                         });
                     if let Some(implications) = self.value_implications(scope, value, ty) {
                         scope.record_value_implications(path.clone(), implications);
@@ -14018,18 +13967,18 @@ impl<'a> Checker<'a> {
                         } else {
                             self.set_local_narrow(scope, &name, narrowing);
                         }
-                        // A write under a live smart-cast shadow must also move the PROOF binding:
-                        // reads below the shadow's rung type the variable through it, so a stale
-                        // shadow would keep a killed cast alive (`if (t != null) { t = null;
-                        // t.length }`). A write in the shadow's OWN rung is dominated by the
-                        // guard, so the new flow type is exact; a write in a nested rung may not
-                        // execute, so the proof keeps the wider of the old and new facts (the
-                        // conservative join falls back to the declared type).
+                        // A write under a live smart-cast shadow ends that proof only for the
+                        // edge it runs on: a branch's write must not reach its sibling edge, so
+                        // the proof binding stays as it was and the write's own read fact, recorded
+                        // above, hides it from reads below the write. A closure body is no edge of
+                        // the enclosing flow. Once it exists it may write at any later point, so
+                        // its write moves the PROOF binding itself.
                         if let Some(cur) = scoped {
                             let declared = cur.write_ty.unwrap_or(cur.ty);
                             if matches!(cur.origin, ReceiverFnValueOrigin::Local)
                                 && cur.is_var
                                 && cur.ty != declared
+                                && scope.binding_crosses_function_rung(&name, Ns::Value)
                             {
                                 // This assignment may be sequential for reads in its own lambda,
                                 // but the closure still invalidates a proof owned by the enclosing
@@ -23513,7 +23462,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         local_initialization: Default::default(),
         read_callable_reference_types: HashMap::default(),
         anonymous_super_read_provenance: HashMap::default(),
-        stable_property_reads: crate::fx_hash::HashSet::default(),
+        member_property_read_stability: HashMap::default(),
         implicit_receiver_identity_uses: receiver_uses::ReceiverUses::default(),
         resolved_source_calls: HashMap::default(),
         extension_receiver_expr_uses: vec![Vec::new(); file.expr_arena.len()],
@@ -25594,7 +25543,7 @@ struct Checker<'a> {
     /// existence probes consult this base when the narrowed type itself lacks the member.
     narrowed_read_base: HashMap<ExprId, Ty>,
     /// Declined smart-cast target for a local read, keyed by its exact source span.
-    declined_read_targets: HashMap<Span, (String, Ty)>,
+    declined_read_targets: HashMap<Span, safe_call_flow::DeclinedRead>,
     /// Error expressions whose originating diagnostic remains authoritative for later accesses.
     silent_error_exprs: crate::fx_hash::HashSet<ExprId>,
     local_decl_types: HashMap<StmtId, Ty>,
@@ -25668,7 +25617,7 @@ struct Checker<'a> {
     /// consumes the decision without rescanning a later scope or comparing source spellings.
     anonymous_super_read_provenance: HashMap<ExprId, AnonymousSuperReadProvenance>,
     /// Member property reads whose selected declaration reads the same value twice.
-    stable_property_reads: crate::fx_hash::HashSet<ExprId>,
+    member_property_read_stability: HashMap<ExprId, scope::PropertyPathStability>,
     /// Semantic uses of exact lexical receiver bindings; see [`receiver_uses`].
     implicit_receiver_identity_uses: receiver_uses::ReceiverUses,
     resolved_source_calls: HashMap<ExprId, (u32, u32)>,
@@ -26639,18 +26588,6 @@ impl<'a> Checker<'a> {
         self.ret_ty = prev;
         self.return_allowed = previous_return_allowed;
         r
-    }
-
-    fn check_loop_body(&mut self, scope: &CheckerScope<'_>, body: ExprId, label: &Option<String>) {
-        if let Some(label) = label {
-            self.loop_labels.push(label.clone());
-        }
-        self.loop_depth += 1;
-        self.expr_statement(scope, body);
-        self.loop_depth -= 1;
-        if label.is_some() {
-            self.loop_labels.pop();
-        }
     }
 
     fn check_loop_jump(&mut self, span: Span, label: Option<&str>) {
@@ -38563,13 +38500,6 @@ impl<'a> Checker<'a> {
             return;
         }
         if actual.is_nullable() && !expected.is_nullable() {
-            if let Some((name, target)) = self.declined_read_targets.get(&span).cloned() {
-                if self.receiver_is_assignable(target, expected) {
-                    self.diags
-                        .error(span, Self::declined_smartcast_message(&name, target));
-                    return;
-                }
-            }
             self.report_assignability_error(declared_expected, declared_actual, span, ctx);
             return;
         }
@@ -38824,6 +38754,12 @@ impl<'a> Checker<'a> {
 
     fn report_assignability_error(&mut self, expected: Ty, actual: Ty, span: Span, ctx: &str) {
         if expected.mentions_pending() || actual.mentions_pending() {
+            return;
+        }
+        if actual.is_nullable()
+            && !expected.is_nullable()
+            && self.report_declined_read(span, expected)
+        {
             return;
         }
         crate::trace_compiler!(
@@ -39220,7 +39156,7 @@ impl<'a> Checker<'a> {
         if !matches!(self.file.expr(expression), Expr::Name(_)) {
             return None;
         }
-        if let Some((_, local)) = self
+        if let Some((name, local)) = self
             .expr_access_path(expression)
             .filter(|path| path.segments.is_empty())
             .and_then(|path| match path.root {
@@ -39228,7 +39164,7 @@ impl<'a> Checker<'a> {
                 _ => None,
             })
         {
-            let nominal = local.ty;
+            let nominal = self.local_narrowing(scope, &name).unwrap_or(local.ty);
             let stable_reference = (!local.is_var)
                 .then_some(local.callable_reference_type)
                 .flatten();
@@ -41864,17 +41800,7 @@ impl<'a> Checker<'a> {
             // temporary or unstable property has no stable access path and therefore contributes no
             // reusable narrowing.
             let selector_scope = scope.child(ScopeKind::Block);
-            if let Some(path) = self.expr_access_path(receiver).filter(|path| {
-                self.stable_path_ty(scope, path, self.span(receiver))
-                    .is_some()
-            }) {
-                self.apply_narrowing_unchecked(&selector_scope, &path, safe_rt);
-                // The same branch also proves the receiver's own safe-call ORIGIN non-null: a chain
-                // stored in a local (`val parent = explicit?.let { … }`) is null whenever its base
-                // is, so reaching the selector proves the base non-null too. Without it,
-                // `parent?.let { explicit.name }` reads `explicit` as still nullable.
-                self.apply_implied_non_null_narrowing(&selector_scope, &path, self.span(receiver));
-            }
+            self.narrow_safe_call_selector(scope, &selector_scope, receiver, safe_rt);
             let scope = &selector_scope;
             // Diagnostic checkpoint for the "nothing resolved, nothing reported" report below. Taken
             // AFTER the receiver so a receiver-only diagnostic doesn't mask an unresolved member.
@@ -42775,8 +42701,15 @@ impl<'a> Checker<'a> {
                     && self.closure_reassigned_before(&n, self.span(e))
                 {
                     if let Some(target) = scope.declined_cast(&n) {
-                        self.declined_read_targets
-                            .insert(self.span(e), (n.clone(), target));
+                        let span = self.span(e);
+                        self.declined_read_targets.insert(
+                            span,
+                            safe_call_flow::DeclinedRead {
+                                name: n.clone(),
+                                target,
+                                property_stability: None,
+                            },
+                        );
                     }
                 }
                 ty
@@ -47667,10 +47600,12 @@ impl<'a> Checker<'a> {
                 signature,
                 specialized_params,
                 has_receiver,
-                result_constraint: if signature.ret.mentions_ty_param() {
-                    LambdaResultConstraint::Open
-                } else {
+                // A result that mentions only the enclosing declarations' own type parameters is
+                // as fixed as a concrete one; only a callee's open formal leaves it to inference.
+                result_constraint: if Self::type_is_lexically_fixed(scope, signature.ret) {
                     LambdaResultConstraint::Fixed(signature.ret)
+                } else {
+                    LambdaResultConstraint::Open
                 },
             },
             label,
