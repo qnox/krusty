@@ -14,6 +14,21 @@ impl JvmLibraries {
         self
     }
 
+    /// Whether `ConcurrentHashMap` and `ConcurrentSkipListMap` purely implement `MutableMap`, as
+    /// the language feature `ConcurrentMapPurelyImplemented` decides for this compilation.
+    pub fn with_concurrent_map_purely_implemented(mut self, enabled: bool) -> Self {
+        self.concurrent_map_purely_implemented = enabled;
+        self
+    }
+
+    /// The settings that partition the shared classpath's normalized record caches.
+    pub(super) fn class_view(&self) -> crate::jvm::classpath::ClassView {
+        crate::jvm::classpath::ClassView {
+            api_version: self.api_version,
+            concurrent_map_purely_implemented: self.concurrent_map_purely_implemented,
+        }
+    }
+
     /// Both forms are absent from overload resolution. Kotlinc reports the missing callable as an
     /// unresolved reference and omits the receiver type when it was the applicable declaration.
     pub(super) fn hides_callable(
