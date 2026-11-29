@@ -446,7 +446,9 @@ fn the_unsigned_array_library_bodies_over_its_storage_answer_as_kotlinc_does() {
          \x20   val u = uintArrayOf(4294967295u, 1u)\n\
          \x20   if (u.reversed().toString() != \"[1, 4294967295]\") return \"fail reversed: ${u.reversed()}\"\n\
          \x20   val l = ulongArrayOf(18446744073709551615uL).toList().toString()\n\
-         \x20   return if (l == \"[18446744073709551615]\") \"OK\" else \"fail toList: $l\"\n\
+         \x20   if (l != \"[18446744073709551615]\") return \"fail toList: $l\"\n\
+         \x20   val indexed = u.withIndex().toList().toString()\n\
+         \x20   return if (indexed == \"[IndexedValue(index=0, value=4294967295), IndexedValue(index=1, value=1)]\") \"OK\" else \"fail withIndex: $indexed\"\n\
          }\n";
     assert_eq!(
         kotlinc_box_result(source),
