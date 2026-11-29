@@ -404,6 +404,23 @@ fn an_unconstrained_builder_variable_cannot_be_inferred() {
     common::expect_identical_rejection(&result, "unconstrained builder variable");
 }
 
+/// A caller type parameter spelled like the callee's formal is a solution, not the unsolved
+/// formal: `generate<S> { }` and `generate(g)` inside `fun <S>` infer `S`.
+#[test]
+fn a_caller_type_parameter_spelled_like_the_formal_solves_it() {
+    common::assert_accepted_like_kotlinc(
+        "interface Controller<T>\n\
+         fun <S> generate(g: Controller<S>.() -> Unit): S = TODO()\n\
+         fun <S> explicit(): S = generate<S> { }\n\
+         fun <S> forwarded(g: Controller<S>.() -> Unit): S = generate(g)\n\
+         fun <S> branch(flag: Boolean, value: S): S = if (flag) generate<S> { } else value\n\
+         fun <S> both(flag: Boolean): S = if (flag) generate<S> { } else generate<S> { }\n\
+         fun <S> statement(flag: Boolean) { if (flag) generate<S> { } else generate<S> { } }\n\
+         fun <S> passed(flag: Boolean, g: Controller<S>.() -> Unit) { if (flag) generate(g) else generate(g) }\n\
+         fun <S> chosen(k: Int) { when (k) { 1 -> generate<S> { }; else -> generate<S> { } } }\n",
+    );
+}
+
 const BUILDEE_DECLARATIONS: &str = "open class Buildee<TV> {\n\
     fun get(): TV = TODO()\n\
 }\n\

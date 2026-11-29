@@ -23577,7 +23577,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         stmt_return_targets: HashMap::default(),
         expr_return_targets: HashMap::default(),
         discarded_exprs: crate::fx_hash::HashSet::default(),
-        unit_coerced_tails: crate::fx_hash::HashSet::default(),
         narrowed_read_base: HashMap::default(),
         declined_read_targets: HashMap::default(),
         silent_error_exprs: crate::fx_hash::HashSet::default(),
@@ -25682,8 +25681,6 @@ struct Checker<'a> {
     stmt_return_targets: HashMap<StmtId, ReturnTarget>,
     expr_return_targets: HashMap<ExprId, ReturnTarget>,
     discarded_exprs: crate::fx_hash::HashSet<ExprId>,
-    /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
-    unit_coerced_tails: crate::fx_hash::HashSet<ExprId>,
     /// Declared type of a local read whose type a narrowing shadow replaced (a `t = null` write
     /// narrows the flow type to `Nothing?`). kotlinc still resolves a member against the DECLARED
     /// type before rejecting the access on the narrowed nullable receiver, so the nullable-receiver
@@ -38985,29 +38982,6 @@ impl<'a> Checker<'a> {
     fn expr(&mut self, scope: &CheckerScope<'_>, e: ExprId) -> Ty {
         // A script's trailing statement is its `$$result` initializer, but still a statement.
         self.expr_with_context(scope, e, self.file.script_result != Some(e))
-    }
-
-    fn expr_statement(&mut self, scope: &CheckerScope<'_>, e: ExprId) -> Ty {
-        self.discarded_exprs.insert(e);
-        let ty = self.expr_with_context(scope, e, false);
-        // kotlinc checks the last expression of a lambda coerced to `Unit` against `Unit`, so a
-        // call whose result is its own open formal infers it (`coerceToUnit { builder {} }`)
-        // unless the formal's bound excludes `Unit` (`T : Number` stays uninferred).
-        if self.unit_coerced_tails.contains(&e)
-            && self.unbound_call_result_signature(e).is_some()
-            && ty
-                .ty_param_bound()
-                .is_some_and(|bound| self.receiver_is_assignable(Ty::Unit, bound))
-        {
-            return self.expr_expected(scope, e, Ty::Unit);
-        }
-        if !self.joined_branch_values.contains(&e)
-            && self.report_unbound_call_result_type_parameter(scope, e)
-        {
-            Ty::Error
-        } else {
-            ty
-        }
     }
 
     fn expr_with_context(

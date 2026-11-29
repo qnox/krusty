@@ -393,7 +393,9 @@ impl Checker<'_> {
     }
 
     /// Whether the call selected at `call` recorded no solution for its `formal` at `index`. A
-    /// record that is the formal itself, as a receiver lambda leaves it, is no solution either.
+    /// record that is the formal itself, as a receiver lambda leaves it, is no solution either:
+    /// that commitment keeps the formal as a type parameter, not as the call's inference variable,
+    /// so the record carries no other identity to compare.
     fn recorded_solution_is_absent(
         &self,
         call: ExprId,

@@ -77,6 +77,8 @@ pub(super) struct LambdaReturnScopes {
     exits: HashMap<ExprId, LambdaExitForms>,
     /// Open lambda results fixed to `Unit` while their owning body was checked once.
     unit_from_exits: HashSet<ExprId>,
+    /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
+    pub(super) unit_coerced_tails: HashSet<ExprId>,
 }
 
 impl Default for LambdaReturnScopes {
@@ -94,6 +96,7 @@ impl Default for LambdaReturnScopes {
             collected_returns: None,
             exits: HashMap::default(),
             unit_from_exits: HashSet::default(),
+            unit_coerced_tails: HashSet::default(),
         }
     }
 }
@@ -606,15 +609,16 @@ impl Checker<'_> {
     ) -> Ty {
         if coerce_return_to_unit {
             let result = super::conditional_branch::branch_value_expression(self.file, body);
-            let inserted = self.unit_coerced_tails.insert(result);
+            let inserted = self.lambda_returns.unit_coerced_tails.insert(result);
             let tail = self.expr_statement(scope, body);
             if inserted {
-                self.unit_coerced_tails.remove(&result);
+                self.lambda_returns.unit_coerced_tails.remove(&result);
             }
-            // kotlinc still relates a tail that is itself a call-owned variable to the `Unit` result, so
-            // `build { get() }` constrains the builder variable although the value is discarded.
-            if tail.ty_param_name().is_some() && self.postponed_call_mentions(tail) {
-                self.expect_assignable(Ty::Unit, tail, self.span(result), "return");
+            let bound = super::postponed_constraints::unit_coerced_tail_bound(tail, |tail| {
+                self.postponed_call_mentions(tail)
+            });
+            if let Some(bound) = bound {
+                self.expect_assignable(bound, tail, self.span(result), "return");
             }
             return match tail {
                 Ty::Nothing => Ty::Nothing,

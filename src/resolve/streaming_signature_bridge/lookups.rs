@@ -87,8 +87,12 @@ impl ProductionSignatureSemantics<'_> {
                     owner: declaration,
                     source: anchor.source,
                 };
-                let tail = actual.get().ty_param_name().map(|_| Ty::Unit);
-                self.commit_postponed_assignability(scope, tail, actual.get());
+                let variables = self.active_postponed_type_variables(scope);
+                let bound = super::super::postponed_constraints::unit_coerced_tail_bound(
+                    actual.get(),
+                    |tail| crate::types::ty_mentions_param(tail, &variables),
+                );
+                self.commit_postponed_assignability(scope, bound, actual.get());
             }
             return Ok(expected);
         }
