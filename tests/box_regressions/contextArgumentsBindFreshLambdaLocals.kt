@@ -16,7 +16,7 @@ fun local(): String {
     return context(k, n) { contextOf<String>() + contextOf<Int>() }
 }
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Count(val n: Int)
 
 class Labels {
