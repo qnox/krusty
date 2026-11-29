@@ -631,6 +631,16 @@ fn krusty_native_outcome(
     compilation: common::FragmentCompilation,
     arguments: &[&str],
 ) -> Option<Outcome> {
+    krusty_native_outcome_and_diagnostics(source, compilation, arguments)
+        .map(|(outcome, _)| outcome)
+}
+
+/// [`krusty_native_outcome`], with the compiler's complete stderr.
+fn krusty_native_outcome_and_diagnostics(
+    source: &str,
+    compilation: common::FragmentCompilation,
+    arguments: &[&str],
+) -> Option<(Outcome, String)> {
     let target = krusty_native::NativeTarget::host()?;
     if !krusty_native::can_link(target) {
         return None;
@@ -655,14 +665,16 @@ fn krusty_native_outcome(
             .arg(work.join("program"))
             .output()
             .expect("run krusty kotlinc-native");
+        let diagnostics = String::from_utf8_lossy(&result.stderr)
+            .replace(work.to_string_lossy().as_ref(), "<work>");
         if !result.status.success() {
-            return Outcome::Rejected;
+            return (Outcome::Rejected, diagnostics);
         }
         let run = std::process::Command::new(work.join("program.kexe"))
             .output()
             .expect("run the krusty Native program");
         if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
-            return Outcome::Signal(signal);
+            return (Outcome::Signal(signal), diagnostics);
         }
         assert!(
             run.status.success(),
@@ -671,10 +683,11 @@ fn krusty_native_outcome(
             String::from_utf8_lossy(&run.stderr)
         );
         let stdout = String::from_utf8(run.stdout).expect("box() answers text");
-        Outcome::Answer(match stdout.split_once(krusty::backend::BOX_RESULT_FRAME) {
+        let answer = match stdout.split_once(krusty::backend::BOX_RESULT_FRAME) {
             Some((_, answer)) => answer.to_string(),
             None => stdout,
-        })
+        };
+        (Outcome::Answer(answer), diagnostics)
     });
     let _ = std::fs::remove_dir_all(&work);
     outcome
@@ -783,11 +796,19 @@ fn kotlinc_native_cannot_actualize_a_platform_class_over_a_fragment_library_clas
 #[test]
 fn krusty_declines_a_platform_class_over_a_fragment_library_class_unless_the_defect_is_fixed() {
     let compilation = common::FragmentCompilation::Separate;
-    let Some(default) = krusty_native_outcome(PLATFORM_CLASS_OVER_LIBRARY_CLASS, compilation, &[])
+    let Some((default, diagnostics)) =
+        krusty_native_outcome_and_diagnostics(PLATFORM_CLASS_OVER_LIBRARY_CLASS, compilation, &[])
     else {
         return;
     };
     assert_eq!(default, Outcome::Rejected);
+    assert_eq!(
+        diagnostics,
+        "<work>/modules/module-0001/source-0001/app-platform.kt:18:1: error: the platform \
+         fragment's class `Single` redeclares one of the library `lib-platform`, which a common \
+         fragment depends on: kotlinc-native cannot actualize it with -Xseparate-kmp-compilation \
+         and fails with `Key Module <program> is missing in the map` (KT-89466)\nobject Single {\n^\n"
+    );
     assert_eq!(
         krusty_native_outcome(
             PLATFORM_CLASS_OVER_LIBRARY_CLASS,

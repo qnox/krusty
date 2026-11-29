@@ -310,7 +310,7 @@ impl Backend for CraneliftBackend {
                 actualization.check_file(file.source.raw(), &file.ir, &file.classifiers)
             {
                 diags.error_kind(
-                    krusty::diag::Span::new(0, 0),
+                    redeclared.span.unwrap_or(krusty::diag::Span::new(0, 0)),
                     krusty::diag::DiagnosticKind::Actualization,
                     redeclared.message(file.module_name),
                 );

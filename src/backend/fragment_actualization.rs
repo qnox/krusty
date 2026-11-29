@@ -28,6 +28,8 @@ pub struct UnactualizableRedeclaration {
     pub classifier: TypeName,
     /// The `unique_name` of the library module declaring the classifier a common fragment sees.
     pub library: String,
+    /// The class declaration in the platform fragment's source, when it has a recorded one.
+    pub span: Option<crate::diag::Span>,
 }
 
 impl SeparateActualization {
@@ -62,9 +64,13 @@ impl SeparateActualization {
                 continue;
             };
             if self.common_libraries.contains(&library) {
+                let span = ir
+                    .class_id_by_name(class.fq_name)
+                    .and_then(|id| ir.class_diagnostic_span(id));
                 return Err(UnactualizableRedeclaration {
                     classifier: class.fq_name,
                     library,
+                    span,
                 });
             }
         }
