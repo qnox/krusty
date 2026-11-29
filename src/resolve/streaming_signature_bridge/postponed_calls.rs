@@ -237,13 +237,11 @@ impl ProductionSignatureSemantics<'_> {
                 };
                 Some((parameters, slots))
             });
-        let (parameters, slots) = match shared {
-            Some(shared) => shared,
-            None => (
-                self.common_candidate_mapped_parameters(resolver, callables.functions(), call)?,
-                (0..arguments.len()).map(Some).collect(),
-            ),
-        };
+        let (parameters, slots) = shared.or_else(|| {
+            let mapped =
+                self.common_candidate_mapped_parameters(resolver, callables.functions(), call)?;
+            Some((mapped, (0..arguments.len()).map(Some).collect()))
+        })?;
         let parameters = parameters
             .into_iter()
             .map(|parameter| {
@@ -359,7 +357,10 @@ impl ProductionSignatureSemantics<'_> {
                         if shapes.len() > 1 {
                             return None;
                         }
-                        shapes.pop().unwrap_or_default()
+                        let Some(shape) = shapes.pop() else {
+                            return Some(Vec::new());
+                        };
+                        shape
                     }
                 };
                 let mut source_parameters = vec![Ty::obj("kotlin/Any"); arguments.len()];
