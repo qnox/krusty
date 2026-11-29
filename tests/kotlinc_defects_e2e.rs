@@ -293,7 +293,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
-        | Quirk::FragmentSessionLacksJvmStandardLibrary => None,
+        | Quirk::FragmentSessionLacksJvmStandardLibrary
+        | Quirk::ReturnValueCheckerHasNoDefaultMode => None,
     }
 }
 

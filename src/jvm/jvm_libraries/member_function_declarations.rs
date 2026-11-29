@@ -300,6 +300,7 @@ impl JvmLibraries {
                             &m.descriptor,
                         );
                         let callable = LibraryCallable {
+                            return_value_status: m.return_value_status,
                             annotations: m.annotations.clone(),
                             signature_polymorphic: m.is_signature_polymorphic(),
                             deprecation: m.deprecation.clone(),

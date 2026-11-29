@@ -524,7 +524,9 @@ pub struct AnnotationRef {
     /// The `@` that begins this application. Target diagnostics cover the complete `@site:Name`
     /// prefix while semantic occurrence identity remains keyed by the classifier span below.
     pub at: u32,
-    /// Exact classifier-reference span; resolved identities are keyed by this occurrence.
+    /// The end of the written classifier, including all qualifier segments.
+    pub name_end: u32,
+    /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
     /// Other use-site targets belong to accessors/parameters and are stored by those declarations.
@@ -2017,6 +2019,12 @@ pub struct File {
     /// `+IntrinsicConstEvaluation`: a constant context (an annotation argument, a `const val`)
     /// also evaluates the intrinsic-const reads it otherwise rejects, such as an entry's `name`.
     pub intrinsic_const_evaluation: bool,
+    /// The return value checker mode in effect (`-Xreturn-value-checker`, else the language
+    /// version's default).
+    pub return_value_checker: crate::features::ReturnValueCheckerMode,
+    /// `+ReturnValueCheckerIsStable`: the ignorability annotations are accepted whatever the
+    /// checker mode, as the checker is no longer experimental.
+    pub return_value_checker_is_stable: bool,
     /// `+CustomEqualsInValueClasses`: permit the typed `equals(Self)` convention in a value class
     /// whose selected representation is inline rather than full/boxed.
     pub custom_equals_in_value_classes: bool,

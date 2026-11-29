@@ -760,15 +760,13 @@ impl JvmLibraries {
             let ret = metadata_return_info(function.ret_class, function.ret_nullable())
                 .apply(physical_ret);
             let callable = LibraryCallable {
+                return_value_status: Some(function.return_value_status),
                 annotations: function.annotations.clone(),
                 suspend: function.is_suspend(),
                 inline: function_inline,
                 context_count: function.context_count(),
                 generic_sig: generic_sig.clone().map(Box::new),
-                reified_type_parameter_ordinals: function
-                    .reified_type_parameter_ordinals()
-                    .to_vec()
-                    .into_boxed_slice(),
+                reified_type_parameter_ordinals: function.reified_type_parameter_ordinals().into(),
                 singleton_dispatch: Some(Box::new(singleton)),
                 physical_name: (function.jvm_name != function.kotlin_name)
                     .then(|| function.jvm_name.clone()),
