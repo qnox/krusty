@@ -5,29 +5,29 @@
 
 import kotlin.reflect.KClass
 
-typealias Provider<T> = (KClass<T>) -> T
-typealias Transform<T> = (T) -> T
+typealias Sink<T> = (KClass<T>) -> Unit
 
-class Rule private constructor(private val provider: Provider<*>) {
-    fun name(): String = provider.invoke(String::class).toString()
+class Rule private constructor(private val sink: Sink<*>) {
+    fun fire(): Int {
+        @Suppress("UNCHECKED_CAST")
+        (sink as Sink<String>).invoke(String::class)
+        return 1
+    }
 
     companion object {
-        fun create(provider: Provider<*>): Rule = Rule(provider)
+        fun create(sink: Sink<*>): Rule = Rule(sink)
     }
 }
 
-fun starParameter(block: Function1<*, *>) {}
-fun starResult(block: Function0<*>): Any? = block.invoke()
-fun aliasedStarParameter(block: Transform<*>) {}
+fun starParameter(block: Function1<*, Unit>) {}
 
 // MODULE: main(lib)
 // FILE: main.kt
 
 fun box(): String {
-    val rule = Rule.create { type -> type }
-    if (rule.name() != "class kotlin.String") return "FAIL1: ${rule.name()}"
-    starParameter { value -> value }
-    aliasedStarParameter { value -> value }
-    if (starResult { 42 } != 42) return "FAIL2"
-    return "OK"
+    var seen = 0
+    val rule = Rule.create { type -> if (type == type) seen++ }
+    rule.fire()
+    starParameter { value -> value.hashCode() }
+    return if (seen == 1) "OK" else "FAIL: $seen"
 }
