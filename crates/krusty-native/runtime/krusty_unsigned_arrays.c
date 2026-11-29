@@ -81,6 +81,12 @@ static const kt_fn kt_unsigned_array_vtable[3] = {
     (kt_fn)kt_unsigned_array_equals, (kt_fn)kt_unsigned_array_hash_code,
     (kt_fn)kt_unsigned_array_to_string};
 
+/* `UIntArray` and its siblings implement `Collection<UInt>`: the interfaces are published so
+   `is Collection` and `is Iterable` hold. The members are read through the array protocol by the
+   runtime's collection entry points. */
+static const KType *const kt_unsigned_array_interfaces[] = {&kt_type_collection_interface,
+                                                           &kt_type_iterable_interface};
+
 #define KT_UNSIGNED_ARRAY_TYPE(identifier, simple)                                                 \
     const KType identifier = {KT_NAMED("kotlin.", simple),                                         \
                               .instance_size = sizeof(KUnsignedArrayView),                          \
@@ -89,7 +95,9 @@ static const kt_fn kt_unsigned_array_vtable[3] = {
                               .super = &kt_type_any,                                               \
                               .vtable = kt_unsigned_array_vtable,                                  \
                               .vtable_length = 3,                                                  \
-                              .element_references = 0};
+                              .element_references = 0,                                             \
+                              .interfaces = kt_unsigned_array_interfaces,                          \
+                              .interface_count = 2};
 
 KT_UNSIGNED_ARRAY_TYPE(kt_type_ubyte_array, "UByteArray")
 KT_UNSIGNED_ARRAY_TYPE(kt_type_ushort_array, "UShortArray")
