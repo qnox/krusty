@@ -500,12 +500,13 @@ impl Checker<'_> {
                             },
                             &mut bindings,
                         );
-                        // A caller-owned lexical variable cannot ordinarily be constructed from
-                        // its upper bound. Integer constants are the exception when contextual
-                        // literal typing can publish that exact symbolic type (`T : Int`, then
-                        // `IntBox(-1)` in an `IntBox<T>` position). Prove the complete parameter
-                        // substitution before committing this equality; an ordinary `Int` value
-                        // still cannot masquerade as an arbitrary lexical `T`.
+                        // An invariant occurrence of a class variable in the constructed result is an
+                        // equality constraint from the expected type, the same rule an ordinary
+                        // generic call applies. Argument evidence is only a bound on the variable
+                        // (a `Strategy<in K>` argument bounds `K` from above), so the equality
+                        // replaces it once the complete parameter substitution admits every
+                        // argument and the declared bounds. An ordinary `Int` value still cannot
+                        // masquerade as an arbitrary lexical `T`: it does not fit `T`.
                         let invariant = crate::symbol_resolver::expected_result_equality_formals(
                             &source,
                             signature,
@@ -526,14 +527,12 @@ impl Checker<'_> {
                             {
                                 continue;
                             }
-                            let Some(&fixed) =
-                                expected_bindings.get(formal.as_str()).filter(|&&fixed| {
-                                    fixed.non_null().is_ty_param()
-                                        && Self::type_is_lexically_fixed(scope, fixed)
-                                })
-                            else {
+                            let Some(&fixed) = expected_bindings.get(formal.as_str()) else {
                                 continue;
                             };
+                            if bindings.get(formal.as_str()).copied() == Some(fixed) {
+                                continue;
+                            }
                             let mut trial = bindings.clone();
                             trial.insert(crate::types::TyParamName::new(&formal), fixed);
                             if !crate::symbol_resolver::generic_bindings_satisfy_bounds(
