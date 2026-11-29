@@ -273,6 +273,7 @@ impl BodyLowering<'_> {
                     container: sequence.container.clone(),
                     path: path.into(),
                     lifted: true,
+                    in_parameter_default: false,
                 },
             ),
         );

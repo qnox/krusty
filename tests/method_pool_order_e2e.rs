@@ -717,3 +717,34 @@ fun Array<Array<Double>>.test1(): Array<Array<Double>> {
         &["OverloadLambdasKt"],
     );
 }
+
+/// A lambda a parameter default writes belongs to the function's `$default` stub, so it is lifted
+/// after the lambdas the function's own body writes, whatever their source order.
+#[test]
+fn a_parameter_default_lambda_is_lifted_after_the_body_lambdas() {
+    assert_identical_with_stdlib(
+        "DefaultLambdaOrder",
+        r#"class Builder {
+    var out = ""
+    fun text(value: String) {
+        out += value
+    }
+}
+
+fun build(block: Builder.() -> Unit): String {
+    val builder = Builder()
+    builder.block()
+    return builder.out
+}
+
+fun withDefault(
+    text: Builder.() -> Unit,
+    placeholder: Builder.() -> Unit = { text("p") },
+): String = build {
+    text()
+    placeholder()
+}
+"#,
+        &["DefaultLambdaOrderKt"],
+    );
+}
