@@ -177,16 +177,16 @@ pub fn kotlin_native_box_run(source: &str) -> Option<NativeBoxRun> {
 pub fn kotlin_native_box_run_with(source: &str, args: &[String]) -> Option<NativeBoxRun> {
     let program = format!("{source}\nfun main() {{ print(box()) }}\n");
     let sources = [("box.kt", program.as_str())];
-    // The directives are part of the recorded source, so the recording key leaves out the
-    // host-specific paths of the arguments they select.
-    let mut arguments = kotlin_native_directive_arguments(source);
-    arguments.extend(args.iter().cloned());
     let files = recorded(
         CompilationTarget::Native,
         "program",
         &sources,
         args,
         |work| {
+            // The directives are part of the recorded source, so the recording key leaves out the
+            // host-specific paths of the arguments they select, and a replay needs none of them.
+            let mut arguments = kotlin_native_directive_arguments(source);
+            arguments.extend(args.iter().cloned());
             let paths = super::common::write_fixture_sources(work, &sources);
             let built = run_reference(
                 CompilationTarget::Native,
