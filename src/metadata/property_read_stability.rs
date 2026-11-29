@@ -51,14 +51,14 @@ mod tests {
             read(1 << 4, None, false),
             PropertyReadStability::StableOnFinalReceiver
         );
-        assert_eq!(read(IS_VAR, None, false), PropertyReadStability::Unstable);
+        assert_eq!(read(IS_VAR, None, false), PropertyReadStability::Mutable);
         assert_eq!(
             read(IS_DELEGATED, None, false),
-            PropertyReadStability::Unstable
+            PropertyReadStability::CustomGetter
         );
         assert_eq!(
             read(0, Some(ACCESSOR_IS_NOT_DEFAULT), false),
-            PropertyReadStability::Unstable
+            PropertyReadStability::CustomGetter
         );
         assert_eq!(read(0, None, true), PropertyReadStability::Unstable);
     }

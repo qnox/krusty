@@ -7,7 +7,7 @@
 //! a binding, receiver or property from its spelling, so a proof about one receiver's property is
 //! never consumed by a read of a same-named property of a nearer receiver.
 
-use super::scope::{PathProperty, PathRoot};
+use super::scope::{PathProperty, PathRoot, PropertyPathStability};
 use super::*;
 use crate::types::TyKind;
 
@@ -116,7 +116,11 @@ impl Checker<'_> {
                 owner: *owner,
                 name: name.clone(),
                 ty: *declaration_ty,
-                stable: self.stable_property_reads.contains(&read),
+                stability: self
+                    .member_property_read_stability
+                    .get(&read)
+                    .copied()
+                    .unwrap_or_default(),
             }),
             _ => None,
         }
@@ -136,9 +140,11 @@ impl Checker<'_> {
             owner: property.owner,
             name: property.name.clone(),
             ty: property.ty,
-            stable: property.context_count == 0
-                && source_file == Some(self.file_index)
-                && property.read_stability == crate::libraries::PropertyReadStability::Stable,
+            stability: if property.context_count == 0 && source_file == Some(self.file_index) {
+                PropertyPathStability::for_read(property.read_stability, false, false)
+            } else {
+                PropertyPathStability::Unstable
+            },
         }
     }
 

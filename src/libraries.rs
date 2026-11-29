@@ -1893,10 +1893,13 @@ impl Default for PropertyAccessorAvailability {
 /// with the receiver's finality instead of reopening provider-specific declarations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PropertyReadStability {
-    /// A custom/delegated getter, mutable property, context-dependent read, or dependency property
-    /// whose stability is not represented by normalized metadata.
+    /// A context-dependent read or a dependency property with no usable stability facts.
     #[default]
     Unstable,
+    /// A setter permits another write between reads.
+    Mutable,
+    /// A custom or delegated getter can return a different value on each read.
+    CustomGetter,
     /// A final default-getter `val`.
     Stable,
     /// An open default-getter `val`, stable only through a statically final receiver classifier.
@@ -1914,7 +1917,11 @@ impl PropertyReadStability {
         open: bool,
         has_context_parameters: bool,
     ) -> Self {
-        if mutable || unstable_getter || has_context_parameters {
+        if mutable {
+            Self::Mutable
+        } else if unstable_getter {
+            Self::CustomGetter
+        } else if has_context_parameters {
             Self::Unstable
         } else if open {
             Self::StableOnFinalReceiver

@@ -4454,7 +4454,7 @@ impl<'a> Checker<'a> {
                     compile_time_constant,
                     source_member,
                     mut stable_declaration,
-                    stable_read,
+                    read_stability,
                     ..
                 } = *member;
                 if let Some(publication) = publication.as_ref() {
@@ -4468,9 +4468,8 @@ impl<'a> Checker<'a> {
                     stable_declaration = source_member
                         .and_then(|source| self.active_source_member_declaration(source));
                 }
-                if stable_read {
-                    self.stable_property_reads.insert(expression);
-                }
+                self.member_property_read_stability
+                    .insert(expression, read_stability);
                 self.expr_lowers.insert(
                     expression,
                     ExprLowering::MemberPropertyRead {
@@ -13944,7 +13943,7 @@ impl<'a> Checker<'a> {
                             owner,
                             name: name.clone(),
                             ty,
-                            stable: true,
+                            stability: scope::PropertyPathStability::Stable,
                         });
                     if let Some(implications) = self.value_implications(scope, value, ty) {
                         scope.record_value_implications(path.clone(), implications);
@@ -23512,7 +23511,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         local_initialization: Default::default(),
         read_callable_reference_types: HashMap::default(),
         anonymous_super_read_provenance: HashMap::default(),
-        stable_property_reads: crate::fx_hash::HashSet::default(),
+        member_property_read_stability: HashMap::default(),
         implicit_receiver_identity_uses: receiver_uses::ReceiverUses::default(),
         resolved_source_calls: HashMap::default(),
         extension_receiver_expr_uses: vec![Vec::new(); file.expr_arena.len()],
@@ -25593,7 +25592,7 @@ struct Checker<'a> {
     /// existence probes consult this base when the narrowed type itself lacks the member.
     narrowed_read_base: HashMap<ExprId, Ty>,
     /// Declined smart-cast target for a local read, keyed by its exact source span.
-    declined_read_targets: HashMap<Span, (String, Ty)>,
+    declined_read_targets: HashMap<Span, safe_call_flow::DeclinedRead>,
     /// Error expressions whose originating diagnostic remains authoritative for later accesses.
     silent_error_exprs: crate::fx_hash::HashSet<ExprId>,
     local_decl_types: HashMap<StmtId, Ty>,
@@ -25667,7 +25666,7 @@ struct Checker<'a> {
     /// consumes the decision without rescanning a later scope or comparing source spellings.
     anonymous_super_read_provenance: HashMap<ExprId, AnonymousSuperReadProvenance>,
     /// Member property reads whose selected declaration reads the same value twice.
-    stable_property_reads: crate::fx_hash::HashSet<ExprId>,
+    member_property_read_stability: HashMap<ExprId, scope::PropertyPathStability>,
     /// Semantic uses of exact lexical receiver bindings; see [`receiver_uses`].
     implicit_receiver_identity_uses: receiver_uses::ReceiverUses,
     resolved_source_calls: HashMap<ExprId, (u32, u32)>,
@@ -38560,13 +38559,6 @@ impl<'a> Checker<'a> {
             return;
         }
         if actual.is_nullable() && !expected.is_nullable() {
-            if let Some((name, target)) = self.declined_read_targets.get(&span).cloned() {
-                if self.receiver_is_assignable(target, expected) {
-                    self.diags
-                        .error(span, Self::declined_smartcast_message(&name, target));
-                    return;
-                }
-            }
             self.report_assignability_error(declared_expected, declared_actual, span, ctx);
             return;
         }
@@ -38820,6 +38812,12 @@ impl<'a> Checker<'a> {
     }
 
     fn report_assignability_error(&mut self, expected: Ty, actual: Ty, span: Span, ctx: &str) {
+        if actual.is_nullable()
+            && !expected.is_nullable()
+            && self.report_declined_read(span, expected)
+        {
+            return;
+        }
         if expected.mentions_pending() || actual.mentions_pending() {
             return;
         }
@@ -42751,8 +42749,15 @@ impl<'a> Checker<'a> {
                     && self.closure_reassigned_before(&n, self.span(e))
                 {
                     if let Some(target) = scope.declined_cast(&n) {
-                        self.declined_read_targets
-                            .insert(self.span(e), (n.clone(), target));
+                        let span = self.span(e);
+                        self.declined_read_targets.insert(
+                            span,
+                            safe_call_flow::DeclinedRead {
+                                name: n.clone(),
+                                target,
+                                property_stability: None,
+                            },
+                        );
                     }
                 }
                 ty
