@@ -5231,7 +5231,6 @@ compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverInLongC
 compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverWithExclExcl.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/propertyChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/safeCallIsAlwaysNullable.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/safeCalls.kt
 compiler/testData/diagnostics/tests/smartCasts/savedSmartcastResult.kt
 compiler/testData/diagnostics/tests/smartCasts/severalSmartCastsOnReified.kt
 compiler/testData/diagnostics/tests/smartCasts/smartCastOnAlienPropertyFromInvisibleClass.kt
