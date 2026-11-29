@@ -192,6 +192,7 @@ pub(super) enum PropertyPathStability {
     Stable,
     Mutable,
     OpenOrCustomGetter,
+    Delegated,
 }
 
 /// A recorded property-path narrowing. It sits in the frame of the scope that proved it and dies

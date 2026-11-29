@@ -167,3 +167,41 @@ fn an_explicit_mutable_property_root_reports_the_whole_read() {
         format!("{}krusty: 1 error(s)\n", expected(krusty_path))
     );
 }
+
+#[test]
+fn a_delegated_property_root_reports_its_delegation() {
+    let source = format!(
+        "{PRELUDE}
+class Holder(private val backing: Config?) {{
+    val config: Config? by lazy {{ backing }}
+    fun implicit(): String? = config?.get(\"k\")?.invoke(config)
+    fun explicit(): String? = this.config?.get(\"k\")?.invoke(this.config)
+}}
+"
+    );
+    let result = compile(&source);
+    common::expect_identical_rejection(&result, "delegated property on safe-call roots");
+    let reference_path = result
+        .reference_stderr
+        .split(':')
+        .next()
+        .expect("kotlinc diagnostic path");
+    let krusty_path = result
+        .krusty_stderr
+        .split(':')
+        .next()
+        .expect("krusty diagnostic path");
+    let expected = |path| {
+        format!(
+            "{path}:8:56: error: smart cast to 'Config' is impossible, because 'config' is a delegated property.\n    fun implicit(): String? = config?.get(\"k\")?.invoke(config)\n{}^^^^^^\n\
+             {path}:9:61: error: smart cast to 'Config' is impossible, because 'config' is a delegated property.\n    fun explicit(): String? = this.config?.get(\"k\")?.invoke(this.config)\n{}^^^^^^^^^^^\n",
+            " ".repeat(55),
+            " ".repeat(60),
+        )
+    };
+    assert_eq!(result.reference_stderr, expected(reference_path));
+    assert_eq!(
+        result.krusty_stderr,
+        format!("{}krusty: 2 error(s)\n", expected(krusty_path))
+    );
+}

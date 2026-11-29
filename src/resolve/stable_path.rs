@@ -101,6 +101,7 @@ impl PropertyPathStability {
         }
         match stability {
             PropertyReadStability::Mutable => Self::Mutable,
+            PropertyReadStability::Delegated => Self::Delegated,
             PropertyReadStability::CustomGetter | PropertyReadStability::StableOnFinalReceiver => {
                 Self::OpenOrCustomGetter
             }

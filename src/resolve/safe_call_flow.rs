@@ -128,7 +128,9 @@ impl Checker<'_> {
         };
         matches!(
             property.stability,
-            PropertyPathStability::Mutable | PropertyPathStability::OpenOrCustomGetter
+            PropertyPathStability::Mutable
+                | PropertyPathStability::OpenOrCustomGetter
+                | PropertyPathStability::Delegated
         )
         .then(|| proven_non_null(property.ty))
         .flatten()
@@ -186,6 +188,10 @@ impl Checker<'_> {
             ),
             Some(PropertyPathStability::OpenOrCustomGetter) => format!(
                 "smart cast to '{}' is impossible, because '{}' is a property that has an open or custom getter.",
+                read.target.source_name(), read.name,
+            ),
+            Some(PropertyPathStability::Delegated) => format!(
+                "smart cast to '{}' is impossible, because '{}' is a delegated property.",
                 read.target.source_name(), read.name,
             ),
             None => Self::declined_smartcast_message(&read.name, read.target),

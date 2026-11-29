@@ -1898,8 +1898,10 @@ pub enum PropertyReadStability {
     Unstable,
     /// A setter permits another write between reads.
     Mutable,
-    /// A custom or delegated getter can return a different value on each read.
+    /// A custom getter can return a different value on each read.
     CustomGetter,
+    /// The read calls a delegate instead of a default backing-field getter.
+    Delegated,
     /// A final default-getter `val`.
     Stable,
     /// An open default-getter `val`, stable only through a statically final receiver classifier.
@@ -1910,23 +1912,32 @@ pub enum PropertyReadStability {
     ValueClassComponentOfOtherModule,
 }
 
+/// Declaration-owned getter facts, before a read supplies its receiver.
+#[derive(Clone, Copy)]
+pub(crate) enum PropertyGetterKind {
+    Default,
+    Custom,
+    Delegated,
+    Unavailable,
+}
+
 impl PropertyReadStability {
     pub(crate) fn from_declaration(
         mutable: bool,
-        unstable_getter: bool,
+        getter: PropertyGetterKind,
         open: bool,
         has_context_parameters: bool,
     ) -> Self {
         if mutable {
-            Self::Mutable
-        } else if unstable_getter {
-            Self::CustomGetter
-        } else if has_context_parameters {
-            Self::Unstable
-        } else if open {
-            Self::StableOnFinalReceiver
-        } else {
-            Self::Stable
+            return Self::Mutable;
+        }
+        match getter {
+            PropertyGetterKind::Custom => Self::CustomGetter,
+            PropertyGetterKind::Delegated => Self::Delegated,
+            PropertyGetterKind::Unavailable => Self::Unstable,
+            PropertyGetterKind::Default if has_context_parameters => Self::Unstable,
+            PropertyGetterKind::Default if open => Self::StableOnFinalReceiver,
+            PropertyGetterKind::Default => Self::Stable,
         }
     }
 
