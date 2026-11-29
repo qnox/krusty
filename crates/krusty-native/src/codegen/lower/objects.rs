@@ -2179,6 +2179,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         internal: TypeName,
         args: &[u32],
         selected: Option<&[Ty]>,
+        declared: Option<&[Ty]>,
         defaulted: Option<&[u32]>,
         placement: super::frame_objects::Placement,
     ) -> Result<Option<Value>, Unsupported> {
@@ -2230,7 +2231,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return constructed;
         }
         if let Some(constructed) =
-            self.unsigned_array_carrier_construction(internal, args, selected)
+            // A construction a phase synthesized records only the declaration's own parameters,
+            // which name the constructor it selected.
+            self.unsigned_array_carrier_construction(internal, args, selected.or(declared))
         {
             return constructed;
         }
