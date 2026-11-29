@@ -106,3 +106,23 @@ fun box(): String {\n\
         "OK"
     );
 }
+
+/// A nearer implicit receiver whose invoke-operator property is ambiguous for the call owns it: the
+/// ambiguity is reported there, and a farther receiver's property never shapes the lambda.
+#[test]
+fn a_nearer_ambiguous_property_invoke_blocks_a_farther_receivers_shape() {
+    const SRC: &str = "class Ambiguous {\n\
+    operator fun invoke(f: (Int) -> Unit) = \"int\"\n\
+    operator fun invoke(f: (String) -> Unit) = \"string\"\n\
+}\n\
+class Single {\n\
+    operator fun invoke(f: (Long) -> Unit) = \"long\"\n\
+}\n\
+class Inner { val key = Ambiguous() }\n\
+class Outer { val key = Single() }\n\
+\n\
+fun Outer.call(): String = with(Inner()) { key { it.inc() } }\n";
+    let result = common::compiler_diagnostics(&[("Use.kt", SRC)], &[common::stdlib_jar()]);
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 2);
+    common::expect_identical_rejection(&result, "nearer ambiguous property invoke");
+}

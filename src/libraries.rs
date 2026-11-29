@@ -1156,6 +1156,9 @@ pub struct CallSig {
     pub inline_modifiers: Vec<InlineParameterModifier>,
     /// Per logical Java parameter, whether nullable arguments are accepted.
     pub platform_nullable_params: ParamFlags,
+    /// Per logical Java parameter, whether it was flexible and an overridden declaration fixed it
+    /// not-null, so it is read as rigid and keeps the enhancement mark a forwarder checks.
+    pub enhanced_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.

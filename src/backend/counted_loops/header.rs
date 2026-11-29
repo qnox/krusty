@@ -14,7 +14,7 @@
 
 use crate::fir::FirRangeOperation;
 use crate::ir::{
-    ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrProgressionSource,
+    ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrProgressionSource, IrRuntimeConstruction,
     IrRuntimeFunction, IrShortCircuitKind,
 };
 use crate::types::Ty;
@@ -256,9 +256,10 @@ impl Realizer<'_> {
                 nested,
                 step,
                 last_element,
+                failure,
             } => {
                 let nested = self.nested_header(nested, ty);
-                self.stepped_header(nested, *step, last_element)
+                self.stepped_header(nested, *step, last_element, failure)
             }
             IrProgressionSource::Reversed(nested) => {
                 let nested = self.nested_header(nested, ty);
@@ -300,6 +301,7 @@ impl Realizer<'_> {
             nested,
             step,
             last_element,
+            failure,
         } = stepped
         else {
             return None;
@@ -317,7 +319,7 @@ impl Realizer<'_> {
         }
         let last = self.exclusive_bound(end, Direction::Decreasing, ty)?;
         let nested = self.range_literal_header(ty, FirRangeOperation::Through, start, last);
-        Some(self.stepped_header(nested, *step, last_element))
+        Some(self.stepped_header(nested, *step, last_element, failure))
     }
 
     /// `RangeToHandler`, `DownToHandler`, `UntilHandler` and `RangeUntilHandler`: an inclusive
@@ -428,6 +430,7 @@ impl Realizer<'_> {
         nested: ProgressionHeader,
         step: ExprId,
         last_element: &IrRuntimeFunction,
+        failure: &IrRuntimeConstruction,
     ) -> ProgressionHeader {
         let nested = nested.revert_to_last_inclusive();
         let step_ty = nested.step_ty;
@@ -453,14 +456,14 @@ impl Realizer<'_> {
         match step_argument_constant {
             None => {
                 let not_positive = self.compare_with_zero(step_argument, step_ty, IrBinOp::Le);
-                let failure = self.illegal_step(step_argument);
+                let failure = self.illegal_step(step_argument, failure);
                 let check = self.add(IrExpr::When {
                     branches: vec![(Some(not_positive), failure)],
                 });
                 step_statements.push(check);
             }
             Some(value) if value <= 0 => {
-                let failure = self.illegal_step(step_argument);
+                let failure = self.illegal_step(step_argument, failure);
                 step_statements.push(failure);
             }
             Some(_) => {}
@@ -588,11 +591,31 @@ impl Realizer<'_> {
         }
     }
 
-    fn illegal_step(&mut self, step: ExprId) -> ExprId {
+    /// `checkStepIsPositive`'s failure: `throw IllegalArgumentException("Step must be positive,
+    /// was: $step.")`, constructed through the selected stdlib constructor.
+    fn illegal_step(&mut self, step: ExprId, failure: &IrRuntimeConstruction) -> ExprId {
         let step = self.reread(step);
-        self.add(IrExpr::Checked(Box::new(
-            IrCheckedOperation::IllegalProgressionStep { step },
-        )))
+        let prefix = self.add_checked(
+            IrExpr::Const(IrConst::String("Step must be positive, was: ".into())),
+            Ty::String,
+        );
+        let suffix = self.add_checked(IrExpr::Const(IrConst::String(".".into())), Ty::String);
+        let message =
+            self.add_checked(IrExpr::StringConcat(vec![prefix, step, suffix]), Ty::String);
+        let exception = self.add_checked(
+            IrExpr::New {
+                internal: failure.classifier,
+                args: vec![message],
+                ctor_params: Some(failure.parameters.clone()),
+                declared_params: Some(failure.parameters.clone().into_boxed_slice()),
+                ctor_desc: None,
+                external_target: Some(failure.constructor),
+                defaults: Box::new([]),
+                default_prefix_count: 0,
+            },
+            Ty::obj_name(failure.classifier),
+        );
+        self.add_checked(IrExpr::Throw { operand: exception }, Ty::Nothing)
     }
 
     /// `asStepType`/`asElementType`: the coercion between a `Char` element and its `Int` step.

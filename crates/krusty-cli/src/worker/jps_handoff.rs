@@ -5,8 +5,10 @@
 //! target. The integration patch starts this worker with the command that runs the JPS builder
 //! (`--jps-builder`, one argument at a time). After a failure the worker runs that builder as a
 //! one-request persistent worker of its own and forwards the original request to it: the same
-//! arguments, which name the action's flagfile, and the same inputs. The JPS builder speaks only
-//! bazel's protobuf worker protocol, so the request and response are encoded here.
+//! arguments, which name the action's flagfile, and the same inputs, less the ones that belong to
+//! the krusty worker rather than the target (`--worker-input`): the JPS builder refuses any input
+//! that is not the target's own. The JPS builder speaks only bazel's protobuf worker protocol, so
+//! the request and response are encoded here.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -54,18 +56,39 @@ impl WorkFailure {
     }
 }
 
-/// The command that starts the JPS builder as a persistent worker, without `--persistent_worker`.
+/// The command that starts the JPS builder as a persistent worker, without `--persistent_worker`,
+/// and the inputs of every work request that belong to the krusty worker, such as its own
+/// executable, which the forwarded request leaves out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handoff {
     command: Vec<String>,
+    worker_inputs: Vec<String>,
 }
 
 impl Handoff {
-    pub fn new(command: Vec<String>) -> Result<Self, String> {
+    pub fn new(command: Vec<String>, worker_inputs: Vec<String>) -> Result<Self, String> {
         if command.is_empty() {
             return Err("--jps-builder names no command".to_string());
         }
-        Ok(Self { command })
+        Ok(Self {
+            command,
+            worker_inputs,
+        })
+    }
+
+    /// `request` as the JPS builder receives it: the target's own inputs only.
+    fn forwarded(&self, request: &WorkRequest) -> WorkRequest {
+        WorkRequest {
+            arguments: request.arguments.clone(),
+            inputs: request
+                .inputs
+                .iter()
+                .filter(|input| !self.worker_inputs.contains(&input.path))
+                .cloned()
+                .collect(),
+            request_id: request.request_id,
+            cancel: request.cancel,
+        }
     }
 
     /// Compile `request` with the JPS builder after krusty failed it. `note` is what krusty
@@ -105,7 +128,7 @@ impl Handoff {
     }
 
     fn run(&self, request: &WorkRequest) -> Result<JpsResponse, String> {
-        let message = encode_request(request)?;
+        let message = encode_request(&self.forwarded(request))?;
         let mut child = Command::new(&self.command[0])
             .args(&self.command[1..])
             .arg("--persistent_worker")
@@ -296,6 +319,22 @@ mod tests {
         );
     }
 
+    /// The krusty worker's own inputs are not the target's, and the JPS builder refuses them.
+    #[test]
+    fn a_forwarded_request_leaves_out_the_worker_inputs() {
+        let handoff =
+            Handoff::new(vec!["builder".to_string()], vec!["krusty.bin".to_string()]).unwrap();
+        let original = request(
+            &["--flagfile=a"],
+            &[("krusty.bin", "AQI="), ("A.kt", "AwQ=")],
+            3,
+        );
+        assert_eq!(
+            handoff.forwarded(&original),
+            request(&["--flagfile=a"], &[("A.kt", "AwQ=")], 3)
+        );
+    }
+
     #[test]
     fn a_negative_request_id_is_a_sign_extended_varint() {
         let encoded = encode_request(&request(&[], &[], -1)).unwrap();
@@ -345,11 +384,14 @@ mod tests {
     #[test]
     fn a_failed_target_is_compiled_by_the_jps_builder_and_the_reason_recorded() {
         // A stand-in builder: it reads the request, then answers exit code 0 and "built\n".
-        let handoff = Handoff::new(vec![
-            "sh".to_string(),
-            "-c".to_string(),
-            r"cat >/dev/null; printf '\012\010\000\022\006built\n'".to_string(),
-        ])
+        let handoff = Handoff::new(
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                r"cat >/dev/null; printf '\012\010\000\022\006built\n'".to_string(),
+            ],
+            Vec::new(),
+        )
         .unwrap();
         let response = handoff.compile(
             &request(&["--flagfile=a"], &[], 4),
@@ -376,11 +418,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_builder_that_cannot_answer_fails_the_target_with_both_reports() {
-        let handoff = Handoff::new(vec![
-            "sh".to_string(),
-            "-c".to_string(),
-            "cat >/dev/null".to_string(),
-        ])
+        let handoff = Handoff::new(
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "cat >/dev/null".to_string(),
+            ],
+            Vec::new(),
+        )
         .unwrap();
         let response = handoff.compile(
             &request(&[], &[], 0),

@@ -773,7 +773,7 @@ impl Inventor<'_> {
                             enclosing_function: chain.enclosing_function,
                             ..Chain::classifier(
                                 Some(declaration),
-                                format!("local:{}", declaration.0),
+                                format!("local:{}", source.name_span.lo),
                             )
                         };
                         self.class_body(declaration, hoisted, &own, false);

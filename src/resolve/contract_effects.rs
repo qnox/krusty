@@ -181,6 +181,12 @@ impl Checker<'_> {
                 param,
                 negated: true,
             } => {
+                // An argument written as an expression (`requireNotNull(a?.b)`) is proved
+                // non-null exactly as `a?.b != null` is, including every safe-call prefix.
+                if let Some(argument) = self.contract_arg_expr(call, *param) {
+                    let _ = self.collect_non_null_narrowings(scope, argument, out, declined);
+                    return;
+                }
                 let Some(path) = self.contract_stable_arg_path(scope, call, *param) else {
                     return;
                 };
@@ -294,6 +300,36 @@ impl Checker<'_> {
             ty
         } else {
             crate::symbol_resolver::ty_subst(ty, &binds)
+        }
+    }
+
+    /// A function whose contract has `returns() implies <cond>`: once `call` completes, the
+    /// conclusion holds for the rest of the block. Uniform for stdlib preconditions
+    /// (`require(x is T)`, `requireNotNull(x)` — contracts deserialized from `@Metadata`) and
+    /// same-module source functions alike.
+    pub(super) fn apply_returns_contract_narrowings(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+    ) {
+        if !matches!(self.file.expr(call), Expr::Call { .. }) {
+            return;
+        }
+        let Some(contract) = self.contract_for_call(call) else {
+            return;
+        };
+        for effect in &contract.effects {
+            if let crate::contracts::Effect::ConditionalReturns {
+                returns: crate::contracts::ReturnsValue::Any,
+                conclusion,
+            } = effect
+            {
+                let mut casts = Vec::new();
+                let mut declined = Vec::new();
+                self.conclusion_narrowings(scope, call, conclusion, &mut casts, &mut declined);
+                let compound = matches!(conclusion, crate::contracts::Condition::And(..));
+                self.apply_narrowings(scope, &casts, &declined, compound);
+            }
         }
     }
 

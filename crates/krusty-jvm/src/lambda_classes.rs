@@ -271,9 +271,16 @@ pub(super) struct Site {
 
 /// The one expression that builds `fid`'s lambda value, when the lambda can compile to a class of
 /// its own: a plain Kotlin function value the source's naming walk named, not one an inline call's
-/// splice consumes, nor a SAM conversion.
+/// splice consumes, nor a SAM conversion. A lambda written in this file's inline function is also
+/// built by each same-file caller that inlines the function; the declaration's node is the site and
+/// every copy builds the same class.
 pub(super) fn site(ir: &IrFile, fid: FunId) -> Option<Site> {
-    site_in_roots(ir, fid, true, None, None).filter(|site| {
+    let inline_declaration = (reachable_lambdas(ir, fid, true).len() > 1)
+        .then(|| inline_scope::InlineScopes::new(ir).inline_scope(ir, fid))
+        .flatten()
+        .filter(|scope| !scope.foreign)
+        .map(|scope| scope.node);
+    site_in_roots(ir, fid, true, inline_declaration, None).filter(|site| {
         matches!(
             ir.exprs[site.node as usize],
             IrExpr::Lambda { sam: None, .. }
