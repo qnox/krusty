@@ -606,16 +606,21 @@ pub(super) fn constructor_template_body(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
     selected: KlibBodyCallable<'_>,
-    target_expands_constructors: &dyn Fn(crate::types::TypeName) -> bool,
+    target_expands_constructors: &crate::ir::ConstructorExpansionQuery<'_>,
 ) -> Option<crate::klib_libraries::EmittedBody> {
     let classifier = selected.class_contract()?.classifier;
-    (target_expands_constructors(classifier)
-        && bodies.expands_constructor_from_body(identity, classifier, &|callable| {
-            platform
-                .external_callable_by_dependency(callable)
-                .map(|(_, realization)| realization)
-        }))
-    .then(|| crate::klib_lowering::emitted_body(bodies, identity))
+    bodies
+        .expands_constructor_from_body(
+            identity,
+            classifier,
+            target_expands_constructors,
+            &|callable| {
+                platform
+                    .external_callable_by_dependency(callable)
+                    .map(|(_, realization)| realization)
+            },
+        )
+        .then(|| crate::klib_lowering::emitted_body(bodies, identity))
 }
 
 pub(super) struct OrdinaryRootCapabilities<'a> {

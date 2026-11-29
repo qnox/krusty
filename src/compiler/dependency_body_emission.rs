@@ -174,8 +174,9 @@ pub(super) fn emit_dependencies<B: Backend>(
     }
     let target_represents_classifier =
         |classifier| backend.represents_dependency_classifier(classifier);
-    let target_expands_constructors =
-        |classifier| backend.expands_dependency_constructors(classifier);
+    let target_expands_constructors = |classifier, parameters: &[crate::types::Ty]| {
+        backend.expands_dependency_constructors(classifier, parameters)
+    };
     let dispatched_classes = backend.dispatched_dependency_classes();
     // One file's checked graph is its own; several files' graphs are checked again as one, so the
     // class hierarchy answers for every class any of them reaches.
@@ -1114,7 +1115,7 @@ struct DependencyLeafCapabilities<'a> {
     target_realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
     target_realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
     target_represents_classifier: &'a dyn Fn(crate::types::TypeName) -> bool,
-    target_expands_constructors: &'a dyn Fn(crate::types::TypeName) -> bool,
+    target_expands_constructors: &'a crate::ir::ConstructorExpansionQuery<'a>,
 }
 
 impl DependencyLeafCapabilities<'_> {

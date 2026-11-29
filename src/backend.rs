@@ -37,6 +37,7 @@ pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
 
 pub use crate::fir::{BuiltinImplementation, BuiltinOverrideDeclaration};
+pub use crate::ir::{ConstructorExpansionQuery, ConstructorParameters};
 pub use constructor_selection::selected_constructor;
 pub use dependency_call_shape::{DeclaredOperandRoles, DependencyCallShape, DependencyExportCall};
 #[cfg(any(test, feature = "test-support"))]
@@ -255,11 +256,16 @@ pub trait Backend {
         std::rc::Rc::new(|_| false)
     }
 
-    /// Whether a constructor of the dependency class `classifier` that delegates to another
-    /// constructor of its class and then runs statements of its own expands from its body at each
-    /// call. A target that realizes such a construction itself keeps it; by default it expands for
-    /// every class the target [represents](Self::represents_dependency_classifier).
-    fn expands_dependency_constructors(&self, classifier: DependencyClassifier) -> bool {
+    /// Whether the constructor of the dependency class `classifier` taking `parameters`, one that
+    /// delegates to another constructor of its class and then runs statements of its own, expands
+    /// from its body at each call. A target that realizes that construction itself keeps it; by
+    /// default it expands for every class the target
+    /// [represents](Self::represents_dependency_classifier).
+    fn expands_dependency_constructors(
+        &self,
+        classifier: DependencyClassifier,
+        _parameters: &crate::ir::ConstructorParameters,
+    ) -> bool {
         self.represents_dependency_classifier(classifier)
     }
 
@@ -267,8 +273,9 @@ pub trait Backend {
     /// common lowering keeps for the file.
     fn dependency_constructor_expansion(
         &self,
-    ) -> std::rc::Rc<dyn Fn(DependencyClassifier) -> bool> {
-        self.dependency_classifier_representation()
+    ) -> std::rc::Rc<crate::ir::ConstructorExpansionQuery<'static>> {
+        let represents = self.dependency_classifier_representation();
+        std::rc::Rc::new(move |classifier, _| represents(classifier))
     }
 
     /// The dependency classes this target lays out itself (each one it

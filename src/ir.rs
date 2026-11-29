@@ -57,7 +57,9 @@ mod checked_types;
 mod class_activation;
 mod companion_blocks;
 mod compiled_inline_calls;
-pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
+pub use compiled_inline_calls::{
+    CompiledInlineOperands, ConstructorExpansionQuery, ConstructorParameters, SameModuleInlining,
+};
 mod constants;
 mod constructors;
 mod default_arguments;

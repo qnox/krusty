@@ -1253,6 +1253,7 @@ impl KlibDeclarationBodies {
         &self,
         identity: &KlibDependencyCallable,
         classifier: TypeName,
+        target_expands: &dyn Fn(TypeName, &[crate::types::Ty]) -> bool,
         realization: &dyn Fn(
             &KlibDependencyCallable,
         ) -> Option<crate::libraries::ExternalCallableRealization>,
@@ -1288,10 +1289,16 @@ impl KlibDeclarationBodies {
                 .and_then(|callable| callable.class_contract())
                 .is_some_and(|class| class.classifier == classifier)
         });
-        delegates_to_own_class
-            && !realization(identity)
-                .and_then(|realization| realization.callable.compiler_intrinsic)
-                .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
+        if !delegates_to_own_class {
+            return false;
+        }
+        let Some(own) = realization(identity) else {
+            return false;
+        };
+        !own.callable
+            .compiler_intrinsic
+            .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
+            && target_expands(classifier, &own.callable.params)
     }
 
     /// Public classifiers present in the serialized type table of one exact body declaration.

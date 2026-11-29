@@ -109,9 +109,6 @@ impl<'s> Linker<'_, 's> {
         classifier: TypeName,
     ) -> Result<Option<super::super::body_lowering::ConstructorTemplate>, KlibBodyDeclineReason>
     {
-        if !self.sources.callees.target_expands_constructors(classifier) {
-            return Ok(None);
-        }
         let identity = self.callee_identity(callee)?;
         let (arena, function) = self.sources.bodies.function(&identity).ok_or_else(|| {
             KlibBodyDeclineReason::SignatureMismatch(
@@ -120,15 +117,16 @@ impl<'s> Linker<'_, 's> {
         })?;
         let statements = block_statements(function)?;
         let declarations = self.sources.declarations;
-        if !self
-            .sources
-            .bodies
-            .expands_constructor_from_body(&identity, classifier, &|callable| {
+        if !self.sources.bodies.expands_constructor_from_body(
+            &identity,
+            classifier,
+            self.sources.callees.target_expands_constructors(),
+            &|callable| {
                 declarations
                     .external_callable_by_dependency(callable)
                     .map(|(_, realization)| realization)
-            })
-        {
+            },
+        ) {
             return Ok(None);
         }
         let selected = match self.sources.callees.get(&identity) {

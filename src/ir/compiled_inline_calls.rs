@@ -32,13 +32,21 @@ pub struct CompiledInlineOperands {
     pub arguments: Vec<ExprId>,
 }
 
+/// The parameter types of a constructor, as the target's expansion decision sees them.
+pub type ConstructorParameters = [crate::types::Ty];
+
+/// Whether the target leaves the constructor of a dependency class taking the given parameter
+/// types to expand from its body.
+pub type ConstructorExpansionQuery<'a> =
+    dyn Fn(crate::types::TypeName, &ConstructorParameters) -> bool + 'a;
+
 #[derive(Default)]
 pub(super) struct CompiledInlineCalls {
     lowering: SameModuleInlining,
     /// Which dependency classifiers the backend lays out itself.
     target_representation: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
     /// Which dependency classifiers' constructors the backend leaves to expand from their bodies.
-    target_constructor_expansion: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
+    target_constructor_expansion: Option<std::rc::Rc<ConstructorExpansionQuery<'static>>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
 }
@@ -65,18 +73,22 @@ impl IrFile {
 
     /// Whether a constructor of the dependency classifier `class` that runs statements after
     /// delegating expands from its body, rather than being realized by the backend.
-    pub fn target_expands_constructors(&self, class: crate::types::TypeName) -> bool {
+    pub fn target_expands_constructors(
+        &self,
+        class: crate::types::TypeName,
+        parameters: &[crate::types::Ty],
+    ) -> bool {
         self.compiled_inline_calls
             .target_constructor_expansion
             .as_ref()
-            .is_some_and(|expands| expands(class))
+            .is_some_and(|expands| expands(class, parameters))
     }
 
     /// State which dependency classifiers' constructors expand from their bodies. Set once, before
     /// any body is lowered.
     pub fn set_target_constructor_expansion(
         &mut self,
-        expands: std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>,
+        expands: std::rc::Rc<ConstructorExpansionQuery<'static>>,
     ) {
         self.compiled_inline_calls.target_constructor_expansion = Some(expands);
     }
