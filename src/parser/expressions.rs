@@ -1432,7 +1432,7 @@ impl Parser<'_> {
         let unsupported = self
             .text()
             .starts_with('$')
-            .then(|| self.unsupported_multi_dollar.clone())
+            .then(|| self.syntax.unsupported_multi_dollar.clone())
             .flatten();
         // A raw (triple-quoted) template's chunks are verbatim — no escape processing.
         let raw = self.kind() == TokenKind::RawTemplateStart;
@@ -1659,7 +1659,7 @@ impl Parser<'_> {
                         self.t[self.i.saturating_sub(1)].span,
                         "guard statements are only allowed in 'when' with subject.",
                     );
-                } else if !self.when_guards {
+                } else if !self.syntax.when_guards {
                     self.diags.error(
                         self.t[self.i.saturating_sub(1)].span,
                         "when guards are disabled by the language feature set",

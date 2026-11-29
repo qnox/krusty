@@ -159,7 +159,9 @@ impl Checker<'_> {
                     index == 0
                 }
             };
-            if name.is_none() && !permitted {
+            // A Java annotation written as a constructor call (an annotation nested in another
+            // annotation's argument) takes positional arguments: kotlinc 2.4 reports nothing there.
+            if name.is_none() && !permitted && nested_call.is_none() {
                 self.diags.error(
                     self.span(argument),
                     "only named arguments are available for Java annotations.".to_string(),

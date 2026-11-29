@@ -40,6 +40,34 @@ pub(crate) enum CallArgKind {
 }
 
 impl CallArgKind {
+    /// The result of a selected library call whose result formals neither an input, an explicit
+    /// type argument nor an expected type constrains (`emptySequence()` before the enclosing call
+    /// has one parameter for it). kotlinc keeps such a formal a variable of the enclosing call's
+    /// system, so the result keeps it, as a source callable's result does, and the enclosing
+    /// selection sees an open nested result instead of the formal's upper bound.
+    pub(crate) fn open_producer_result(
+        signature: Option<&crate::libraries::GenericSig>,
+        type_arguments: &[Ty],
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        let signature = signature?;
+        if expected.is_some() || !type_arguments.is_empty() || signature.receiver.is_some() {
+            return None;
+        }
+        let result_formals = signature
+            .formals
+            .iter()
+            .filter(|formal| {
+                crate::types::ty_mentions_param(signature.ret, std::slice::from_ref(*formal))
+            })
+            .collect::<Vec<_>>();
+        (!result_formals.is_empty()
+            && !result_formals
+                .iter()
+                .any(|formal| formal_is_input_constrained(signature, formal)))
+        .then_some(signature.ret)
+    }
+
     /// This argument with every type it carries rewritten by `map`.
     pub(crate) fn map_types(self, map: impl Fn(Ty) -> Ty) -> Self {
         match self {

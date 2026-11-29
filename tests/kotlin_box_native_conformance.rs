@@ -800,6 +800,7 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
             krusty::klib_libraries::KlibLibraryInput::dependency(library),
         ],
         target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
     )
     .map(krusty_native::NativeKlibInputs::into_parts)
     .expect("the official producer artifact and the Native stdlib");

@@ -55,7 +55,7 @@ impl Parser<'_> {
         self.bump(); // 'context'
         let named_parameters = self.context_clause_has_named_parameters(self.i);
         if named_parameters {
-            if let Some(report) = self.unsupported_context_parameters.clone() {
+            if let Some(report) = self.syntax.unsupported_context_parameters.clone() {
                 self.diags.report_error(context_span, report);
             }
             self.pending_context_params = self.parse_param_list();
@@ -67,7 +67,7 @@ impl Parser<'_> {
                 };
             }
         } else {
-            if !self.context_receivers {
+            if !self.syntax.context_receivers {
                 self.diags.error(
                     context_span,
                     "the feature 'context receivers' is disabled".to_string(),
