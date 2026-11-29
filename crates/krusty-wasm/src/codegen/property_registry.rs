@@ -280,8 +280,16 @@ impl PropertyRegistry {
                 continue;
             };
             let mutable = declaration.flags.has(DeclarationFlags::MUTABLE);
-            if declaration.visibility == krusty::types::Visibility::Private
-                || !accessor_realized(declaration.flags, mutable)
+            // A block property's private storage is still read by an inline function another file
+            // splices; it keeps a storage entry, since it has no accessor to call.
+            let block = matches!(
+                layout,
+                IrLocalPropertyLayout::TopLevelStorage { storage, .. }
+                    if ir.companion_blocks.is_storage(*storage)
+            );
+            if !is_private_block_storage(declaration.flags, mutable, declaration.visibility, block)
+                && (declaration.visibility == krusty::types::Visibility::Private
+                    || !accessor_realized(declaration.flags, mutable))
             {
                 continue;
             }
@@ -303,9 +311,19 @@ impl PropertyRegistry {
                 krusty::ir::IrStaticPlacement::CompanionBlock { .. } => false,
                 krusty::ir::IrStaticPlacement::Package => declaration.owner.is_some(),
             };
+            let private_block = is_private_block_storage(
+                declaration.flags,
+                declaration.mutable,
+                declaration.visibility,
+                matches!(
+                    declaration.placement,
+                    krusty::ir::IrStaticPlacement::CompanionBlock { .. }
+                ),
+            );
             if dispatched
-                || declaration.visibility == krusty::types::Visibility::Private
-                || !accessor_realized(declaration.flags, declaration.mutable)
+                || (!private_block
+                    && (declaration.visibility == krusty::types::Visibility::Private
+                        || !accessor_realized(declaration.flags, declaration.mutable)))
             {
                 continue;
             }
@@ -515,6 +533,21 @@ impl PropertyRegistry {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether a `companion { }` block property keeps private storage with no accessor of its own: the
+/// only way another file's spliced inline body reaches it. The defining and the using file decide
+/// this from the same declaration facts, so one reserves exactly the entry the other defines.
+fn is_private_block_storage(
+    flags: DeclarationFlags,
+    mutable: bool,
+    visibility: krusty::types::Visibility,
+    block: bool,
+) -> bool {
+    block
+        && visibility == krusty::types::Visibility::Private
+        && !flags.has(DeclarationFlags::CONST)
+        && storage_capabilities(flags, mutable) == Some((true, mutable))
 }
 
 /// Direct storage is valid only for the accessor directions whose source declaration left the
