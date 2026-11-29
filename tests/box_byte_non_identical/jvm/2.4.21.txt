@@ -821,7 +821,6 @@ defaultArguments/kt48391.kt
 defaultArguments/kt52702.kt
 defaultArguments/private/memberExtensionFunction.kt
 defaultArguments/private/memberFunction.kt
-defaultArguments/recursiveDefaultArguments.kt
 defaultArguments/suspendLambdaInTailrecDefault.kt
 delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
