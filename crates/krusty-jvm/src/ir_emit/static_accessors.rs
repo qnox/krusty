@@ -998,8 +998,17 @@ impl Walk<'_> {
                 continue;
             };
             let needed = match accessor {
+                // A call inlined from the callee's compiled body runs no invoke of the callee,
+                // so another class reaches a private inline function without an accessor, as
+                // kotlinc's `SyntheticAccessorLowering` leaves an inline callee alone.
                 StaticAccessor::Function(function) => {
-                    routes_through_accessor(ir, self.helper_access, context == owner, function)
+                    (ir.compiled_inline_call(expression).is_none()
+                        && routes_through_accessor(
+                            ir,
+                            self.helper_access,
+                            context == owner,
+                            function,
+                        ))
                         || inline_exports_private_call(ir, export_private, function)
                 }
                 StaticAccessor::MemberGetter { .. } | StaticAccessor::MemberSetter { .. } => {

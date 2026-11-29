@@ -1650,6 +1650,11 @@ pub fn facade_package_metadata_from_ir(
         .package_functions
         .iter()
         .map(|declaration| {
+            // kotlinc records a JVM signature only for a declaration its class file realizes: one
+            // replaced by compiler-plugin copies (an atomic extension's specializations) has none.
+            if ir.inline_only_fns.contains(&declaration.function) {
+                return krusty::metadata::declaration_records::package_function(ir, declaration);
+            }
             let physical = ir.functions.get(declaration.function as usize);
             let jvm_name = physical
                 .filter(|function| function.name != declaration.name)
