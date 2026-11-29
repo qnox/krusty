@@ -3,6 +3,11 @@ use super::common;
 enum Outcome {
     Clean,
     Error(&'static str),
+    Inaccessible {
+        line: usize,
+        column: usize,
+        message: &'static str,
+    },
     BoxOk,
 }
 
@@ -256,7 +261,11 @@ object Hidden {
 fun result() = Hidden.choose(1)
 "#,
         )],
-        outcome: Outcome::Error("cannot access 'choose': it is private"),
+        outcome: Outcome::Inaccessible {
+            line: 6,
+            column: 23,
+            message: "cannot access 'fun choose(value: Int): Int': it is private in 'Hidden'.",
+        },
     },
     Case {
         name: "inherited protected visibility",
@@ -272,7 +281,11 @@ object Derived : Base()
 fun result() = Derived.choose(1)
 "#,
         )],
-        outcome: Outcome::Error("cannot access 'choose': it is protected"),
+        outcome: Outcome::Inaccessible {
+            line: 8,
+            column: 24,
+            message: "cannot access 'fun choose(value: Int): Int': it is protected in 'Base'.",
+        },
     },
     Case {
         name: "an annotation does not synthesize an inactive plugin callable",
@@ -295,29 +308,55 @@ fun result() = Token.serializer()
 fn singleton_member_calls_use_the_shared_source_set_harness() {
     let stdlib = common::stdlib_jar();
     for case in CASES {
-        let source_texts = case
-            .sources
-            .iter()
-            .map(|(_, source)| *source)
-            .collect::<Vec<_>>();
-        let diagnostics = common::front_end_diagnostics_files(
-            &source_texts,
-            std::slice::from_ref(&stdlib),
-            Some(&common::jdk_modules()),
-        );
+        let diagnostics = || {
+            let source_texts = case
+                .sources
+                .iter()
+                .map(|(_, source)| *source)
+                .collect::<Vec<_>>();
+            common::front_end_diagnostics_files(
+                &source_texts,
+                std::slice::from_ref(&stdlib),
+                Some(&common::jdk_modules()),
+            )
+        };
         match case.outcome {
-            Outcome::Clean | Outcome::BoxOk => assert!(
-                diagnostics.is_empty(),
-                "{}: unexpected diagnostics: {diagnostics:?}",
-                case.name
-            ),
+            Outcome::Clean | Outcome::BoxOk => {
+                let diagnostics = diagnostics();
+                assert!(
+                    diagnostics.is_empty(),
+                    "{}: unexpected diagnostics: {diagnostics:?}",
+                    case.name
+                );
+            }
             Outcome::Error(expected) => {
+                let diagnostics = diagnostics();
                 assert!(
                     diagnostics.iter().any(|message| message.contains(expected)),
                     "{}: expected {expected:?}, got {diagnostics:?}",
                     case.name
                 );
-                continue;
+            }
+            Outcome::Inaccessible {
+                line,
+                column,
+                message,
+            } => {
+                let [(stem, source)] = case.sources else {
+                    panic!("{}: expected one source file", case.name);
+                };
+                let file = format!("{stem}.kt");
+                let result = common::compiler_diagnostics(&[(&file, source)], &[]);
+                common::expect_identical_rejection(&result, case.name);
+                assert_eq!(
+                    common::compiler_errors(&result.reference_stderr),
+                    [common::CompilerError {
+                        file,
+                        line,
+                        column,
+                        message: message.to_owned(),
+                    }]
+                );
             }
         }
         if matches!(case.outcome, Outcome::BoxOk) {
