@@ -194,6 +194,16 @@ quirks! {
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Output,
     }
+    /// Constant folding outside a constant context (kotlinc's `ConstEvaluationLowering`) folds an
+    /// operation that reads or produces NaN: `0.0 / 0` becomes `NaN` and `Double.NaN == Double.NaN`
+    /// becomes `false`. From 2.5 kotlinc leaves such an operation to run time unless its result is
+    /// a `String` (`"${Double.NaN}"`); a `const val` initializer and an annotation argument still
+    /// fold to NaN.
+    NanOperationsFold {
+        since: None,
+        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        kind: Output,
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still

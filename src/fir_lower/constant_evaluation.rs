@@ -12,11 +12,13 @@
 //! declaration or inspects a source spelling.
 //!
 //! An operation kotlinc's interpreter would reject is left alone: an integer division by zero or a
-//! referential comparison.
+//! referential comparison. From 2.5 that includes an operation over NaN, unless it produces a
+//! `String` ([`Quirk::NanOperationsFold`]).
 
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::kt_string::{KtString, KtStringBuf};
+use crate::kotlin_version::{Quirk, ReferenceProfile};
 use crate::types::{SemanticCallRole, Ty};
 
 mod numeric_operations;
@@ -55,17 +57,27 @@ pub(super) enum TemplateRun {
 ///
 /// An expression bound to a runtime temporary is opaque from then on: it has no value and no
 /// structure an operation reading it can fold through.
-#[derive(Default)]
 pub(super) struct ConstantEvaluation {
     values: HashMap<FirExprId, Option<EvaluatedConstant>>,
     temporaries: HashSet<FirExprId>,
     depth: u32,
+    /// The reference release folds an operation that reads or produces NaN.
+    nan_operations_fold: bool,
 }
 
 /// How many nested evaluations run between checks that the stack can take more.
 const STACK_CHECK_INTERVAL: u32 = 64;
 
 impl ConstantEvaluation {
+    pub(super) fn new(reference: ReferenceProfile) -> Self {
+        Self {
+            values: HashMap::default(),
+            temporaries: HashSet::default(),
+            depth: 0,
+            nan_operations_fold: reference.has(Quirk::NanOperationsFold),
+        }
+    }
+
     /// The constant `expression` evaluates to, when it is an operation kotlinc folds and every
     /// operand is itself constant. A literal is not an operation and yields `None`.
     pub(super) fn fold(
@@ -120,7 +132,7 @@ impl ConstantEvaluation {
             return None;
         };
         let constant = self.evaluate(body, expression)?;
-        let converted = convert(constant, conversion)?;
+        let converted = self.admitted(&[&constant], convert(constant.clone(), conversion))?;
         (converted.ty == to.get().canonical_semantic()).then_some(converted)
     }
 
@@ -222,11 +234,11 @@ impl ConstantEvaluation {
             }),
             FirExprKind::ImplicitConversion { value, conversion } => {
                 let value = self.evaluate(body, *value)?;
-                convert(value, *conversion)
+                self.admitted(&[&value], convert(value.clone(), *conversion))
             }
             FirExprKind::Unary { operation, operand } => {
                 let operand = self.evaluate(body, *operand)?;
-                unary(*operation, operand, ty)
+                self.admitted(&[&operand], unary(*operation, operand.clone(), ty))
             }
             FirExprKind::Equality {
                 operation,
@@ -241,7 +253,7 @@ impl ConstantEvaluation {
             } => {
                 let lhs = self.evaluate(body, *lhs)?;
                 let rhs = self.evaluate(body, *rhs)?;
-                binary(*operation, lhs, rhs, ty)
+                self.admitted(&[&lhs, &rhs], binary(*operation, lhs.clone(), rhs.clone(), ty))
             }
             FirExprKind::StringTemplate(parts) => {
                 let mut text = KtStringBuf::new();
@@ -292,7 +304,8 @@ impl ConstantEvaluation {
         match &call.target {
             FirCallTarget::Intrinsic { operation, .. } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
-                intrinsic(operation, receiver, &arguments)
+                let value = intrinsic(operation, receiver.clone(), &arguments);
+                self.admitted_call(&receiver, &arguments, value)
             }
             // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
             // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
@@ -304,15 +317,45 @@ impl ConstantEvaluation {
                 ..
             } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
-                declared_operation(
+                let value = declared_operation(
                     *role,
-                    receiver,
+                    receiver.clone(),
                     &arguments,
                     result.get().canonical_semantic().non_null(),
-                )
+                );
+                self.admitted_call(&receiver, &arguments, value)
             }
             _ => None,
         }
+    }
+
+    /// `value`, the result of an operation over `operands`, unless the reference release leaves
+    /// an operation over NaN to run time: one whose operand or result is NaN and whose result is
+    /// not a `String`.
+    fn admitted(
+        &self,
+        operands: &[&EvaluatedConstant],
+        value: Option<EvaluatedConstant>,
+    ) -> Option<EvaluatedConstant> {
+        let value = value?;
+        let over_nan = || is_nan(&value) || operands.iter().any(|operand| is_nan(operand));
+        if self.nan_operations_fold || value.ty == Ty::String || !over_nan() {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    fn admitted_call(
+        &self,
+        receiver: &EvaluatedConstant,
+        arguments: &[EvaluatedConstant],
+        value: Option<EvaluatedConstant>,
+    ) -> Option<EvaluatedConstant> {
+        let operands = std::iter::once(receiver)
+            .chain(arguments)
+            .collect::<Vec<_>>();
+        self.admitted(&operands, value)
     }
 
     /// The receiver and argument values of a call whose every operand is a constant.
@@ -380,6 +423,14 @@ impl ConstantEvaluation {
             Some(conversion) => convert(value, conversion),
             None => Some(value),
         }
+    }
+}
+
+fn is_nan(constant: &EvaluatedConstant) -> bool {
+    match constant.value {
+        FirConstant::Float(value) => value.is_nan(),
+        FirConstant::Double(value) => value.is_nan(),
+        _ => false,
     }
 }
 
