@@ -271,6 +271,7 @@ use inner_constructor_calls::BoundInnerConstruction;
 mod import_diagnostics;
 mod inspection_analysis;
 pub(crate) use import_diagnostics::{check_import_deprecations, check_module_import_paths};
+mod equality_bounds;
 mod integer_constants;
 mod interface_delegate_calls;
 mod interface_delegation;
@@ -1379,6 +1380,8 @@ pub struct TypeInfo {
     /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
     /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
     pub(crate) unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
+    /// The operand types an equality is classified by, where one differs from its checked type.
+    pub(crate) equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     /// Context-selected conversion of a folded integer constant expression to its declaration or
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
     /// carries this boundary explicitly so lowering never repeats constant-expression inference.
@@ -23466,6 +23469,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         inferred_expression_intersections: HashMap::default(),
         selected_value_smartcasts: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
+        equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
         deferred_constructor_failures: HashMap::default(),
         selected_function_value_conversions: HashMap::default(),
@@ -24495,6 +24499,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         selected_generic_calls,
         selected_value_smartcasts,
         unnarrowed_dispatch_calls,
+        equality_operand_types,
         selected_numeric_conversions,
         selected_function_value_conversions,
         narrowed_this_member,
@@ -24814,6 +24819,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         selected_generic_calls,
         selected_value_smartcasts,
         unnarrowed_dispatch_calls,
+        equality_operand_types,
         selected_numeric_conversions,
         selected_function_value_conversions,
         generated_class_names,
@@ -25592,6 +25598,7 @@ struct Checker<'a> {
         HashMap<ExprId, intersection_inference::InferredIntersection>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
+    equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
     /// A qualified call's inapplicable nested-constructor rung, kept while its later rungs select.
     deferred_constructor_failures:
@@ -32302,39 +32309,6 @@ impl<'a> Checker<'a> {
                 .filter(|declared| crate::assignable::is_subtype(&context, self, *declared, target))
                 .unwrap_or(target)
         })
-    }
-
-    /// Compiler-known equality bound selected by the receiver's semantic `equals` declaration.
-    /// The closest declaration wins; inherited bounds remain available when an override omits the
-    /// annotation because the bound is part of the overridden parameter contract.
-    fn equality_bound_for_receiver(&self, receiver: Ty) -> Option<Ty> {
-        receiver.non_null().obj_internal()?;
-        // Current-module and dependency classifiers share the federated semantic provider. Walk
-        // that one hierarchy so an inherited bound survives module boundaries without reopening a
-        // parser-era class signature.
-        let source = self.fed_source();
-        let mut pending = vec![receiver.non_null()];
-        let mut visited = crate::fx_hash::HashSet::default();
-        while let Some(current) = pending.pop() {
-            let Some(classifier) = current.obj_internal() else {
-                continue;
-            };
-            if !visited.insert(classifier) {
-                continue;
-            }
-            let callables =
-                crate::symbol_resolver::declared_member_callables(&source, current, "equals");
-            if let Some(bound) = callables
-                .functions()
-                .iter()
-                .filter(|function| function.semantic_params().len() == 1)
-                .find_map(|function| function.callable.equality_bound)
-            {
-                return Some(bound);
-            }
-            pending.extend(crate::symbol_resolver::direct_supertypes(&source, current));
-        }
-        None
     }
 
     fn equality_bound_narrowing(
@@ -42900,20 +42874,20 @@ impl<'a> Checker<'a> {
                     && (self.unbound_contextual_result_signature(rhs).is_some()
                         || contains_bottom_evidence(provisional))
                 {
-                    // Generic construction participates bidirectionally in equality even without the
-                    // optional context-sensitive-name feature: `known == Box(null)` supplies the only
-                    // solution for `Box<T : Any>`. Probe first so this branch is selected from the
-                    // resolved generic signature, then commit the left operand's type as the result
-                    // expectation. Bare enum entries and nested classifier names remain gated by the
-                    // language feature because they never acquire a generic call signature here.
+                    // Generic construction is bidirectional in equality without the context-sensitive
+                    // name feature (`known == Box(null)` solves `Box<T : Any>`): probe the generic
+                    // signature, then commit the left operand's type as the result expectation. Bare
+                    // enum entries and nested classifier names stay gated by that feature.
                     self.expr_expected(scope, rhs, lt)
                 } else {
                     provisional
                 }
             };
-            // A bottom-typed operand affects reachability, not the selected operator's result type.
-            // Kotlin still types `nothingValue == null` as `Boolean`; body-flow analysis separately
-            // records whether evaluating the operand can complete.
+            if equality {
+                self.record_unnarrowed_equality_operands(scope, e, [(lhs, lt), (rhs, rt)]);
+            }
+            // A bottom-typed operand affects reachability, not the operator's result type: Kotlin
+            // types `nothingValue == null` as `Boolean`, and body flow records the completion.
             // Unsigned arithmetic is declared by the unsigned classifiers themselves. Select that
             // ordinary member before applying any representation-level numeric shortcut: metadata
             // distinguishes `UByte.plus(UInt): UInt`, `ULong.plus(UInt): ULong`, and the other mixed

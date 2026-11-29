@@ -230,7 +230,6 @@ casts/functions/asFunKBig.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/functions/reifiedSafeAsFunKBig.kt
 casts/functions/reifiedSafeAsFunKSmall.kt
-casts/genericReturnCast.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
@@ -1035,7 +1034,6 @@ funInterface/multimodule.kt
 funInterface/nonAbstractMethod.kt
 funInterface/nonTrivialProjectionInSuperType.kt
 funInterface/nullableSam.kt
-funInterface/primitiveConversions.kt
 funInterface/receiverEvaluatedOnce.kt
 funInterface/subtypeOfFunctionalTypeToFunInterfaceConversion.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
@@ -1627,7 +1625,6 @@ operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201.kt
 operatorConventions/kt14201_2.kt
-operatorConventions/kt4987.kt
 operatorConventions/operatorSetLambda.kt
 operatorConventions/overloadedSet.kt
 operatorConventions/suspendOperators.kt
@@ -1647,7 +1644,6 @@ primitiveTypes/equalityWithObject/generated/primitiveEqBoxedByte.kt
 primitiveTypes/equalityWithObject/generated/primitiveEqBoxedShort.kt
 primitiveTypes/equalityWithObject/intEqualsNullableInt.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
-primitiveTypes/equalityWithObject/objectWithAsymmetricEqualsEqPrimitive.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt16732.kt
@@ -2050,7 +2046,6 @@ regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyContextLambdaArguments.kt
 regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
-regressions/multimodule/dependencyInterfaceAppliedAbi.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
 regressions/multimodule/inlineNarrowElementInRange.kt
@@ -2114,7 +2109,6 @@ regressions/unitValuesAndToString.kt
 regressions/unsignedArrayRendering.kt
 regressions/unsignedArraySignedStorage.kt
 regressions/unsignedArrayStorage.kt
-regressions/unsignedArrayViews.kt
 regressions/unsignedDecimalStrings.kt
 regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
@@ -2295,7 +2289,6 @@ unsignedTypes/implicitIntegerCoercionNamedArg.kt
 unsignedTypes/implicitIntegerCoercionOverloadResolutionAmbiguity.kt
 unsignedTypes/inUnsignedRange.kt
 unsignedTypes/iterateOverArrayOfUnsignedValues.kt
-unsignedTypes/nullableUnsignedEqualsLiteral.kt
 unsignedTypes/signedToUnsignedConversions.kt
 unsignedTypes/unsignedInStringInterpolation.kt
 unsignedTypes/unsignedIntDivide.kt
