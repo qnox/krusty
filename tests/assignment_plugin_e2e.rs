@@ -186,7 +186,7 @@ fn non_unit_assign_is_rejected_like_kotlinc() {
     );
     assert_eq!(
         fixture.krusty_rejects("main-krusty", &sources, &[], &switches),
-        format!("{}", reference.replace("/main/", "/main-krusty/"))
+        reference.replace("/main/", "/main-krusty/")
     );
 }
 
@@ -285,6 +285,6 @@ fn inapplicable_assign_is_rejected_like_kotlinc() {
     );
     assert_eq!(
         fixture.krusty_rejects("main-krusty", &sources, &[], &switches),
-        format!("{}", reference.replace("/main/", "/main-krusty/"))
+        reference.replace("/main/", "/main-krusty/")
     );
 }
