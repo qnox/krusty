@@ -856,7 +856,6 @@ delegation/kt30102_comparable.kt
 delegation/kt44199.kt
 delegation/smartCastedDelegation.kt
 destructuringDeclInLambdaParam/extensionComponents.kt
-destructuringDeclInLambdaParam/stdlibUsages.kt
 destructuringDeclInLambdaParam/withIndexed.kt
 devirtualization/anonymousObject.kt
 devirtualization/lateinitInterface.kt
@@ -1946,7 +1945,6 @@ regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
 regressions/conditionalArgumentBranchView.kt
 regressions/constructorReferenceDeclaredSignature.kt
-regressions/contextArgumentWithinTypeVariableBound.kt
 regressions/crossFileAccessorProperties.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
@@ -1960,7 +1958,6 @@ regressions/emptyArrayOfConstructorDelegation.kt
 regressions/enumEntryPropertyCustomSetter.kt
 regressions/enumEntryPropertyReceiverWrites.kt
 regressions/enumEntryReceiverFunctionProperty.kt
-regressions/explicitContextArgumentReceiverOrder.kt
 regressions/finallyOnEveryExit.kt
 regressions/finallyValueAndKotlinThrow.kt
 regressions/floatingSign.kt
