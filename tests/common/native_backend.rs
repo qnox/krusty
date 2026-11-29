@@ -312,9 +312,13 @@ pub(crate) fn compile_native_sources(
     use krusty_native::{CraneliftBackend, Entry, NativeKlibInputs};
 
     let inputs = native_library_inputs(&[]).ok_or(NativeBox::Unavailable)?;
-    let (libraries, imports) = NativeKlibInputs::open(&inputs, target)
-        .map_err(|error| NativeBox::Failed(format!("Native KLIB inputs: {error}")))?
-        .into_parts();
+    let (libraries, imports) = NativeKlibInputs::open(
+        &inputs,
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .map_err(|error| NativeBox::Failed(format!("Native KLIB inputs: {error}")))?
+    .into_parts();
     let mut diags = DiagSink::new();
     let (analysis, stems) = analyze_with_native_libraries(sources, libraries, false, &mut diags);
     if let Some(refusal) = diags.diags.first() {

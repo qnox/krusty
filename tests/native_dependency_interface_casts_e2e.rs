@@ -81,6 +81,7 @@ fn selected_klib_interfaces_authenticate_erased_receivers_across_files() {
             ),
         ],
         target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
     )
     .expect("read real Native producer and stdlib KLIBs")
     .into_parts();
