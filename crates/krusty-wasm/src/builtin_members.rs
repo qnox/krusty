@@ -19,10 +19,11 @@ use krusty::backend::{BackendClassifierSource, BackendCompilerIntrinsic, Builtin
 use krusty::libraries::RuntimeExceptionKind;
 use krusty::types::{Ty, TypeName};
 
+use super::array_objects::{unsigned_carrier_element, ArrayForm, STORAGE_FIELD};
 use super::boxes::BoxForm;
 use super::builtin_order;
 use super::encode::{BlockType, Code, Function, HeapType, Module, ValType};
-use super::interface_dispatch::MemberRef;
+use super::interface_dispatch::{ClassRef, MemberRef};
 use super::numeric_conversions;
 use super::runtime::Runtime;
 
@@ -58,6 +59,8 @@ struct BuilderMembers {
 
 struct Member {
     member: MemberRef,
+    /// What an unsigned array class (by its element type) runs for the member, from its override.
+    arrays: Vec<(Ty, Operation)>,
     /// What the box of each builtin classifier runs for the member, by the classifier's identity.
     boxes: BoxImplementations,
 }
@@ -89,6 +92,8 @@ enum Representation {
     Box(Ty),
     /// The runtime's `StringBuilder`.
     StringBuilder,
+    /// The object of an unsigned array class, which wraps the signed array holding its bits.
+    UnsignedArray,
 }
 
 impl Representation {
@@ -98,6 +103,7 @@ impl Representation {
             Self::String => "a `String`".to_string(),
             Self::Box(boxed) => format!("a boxed `{boxed:?}`"),
             Self::StringBuilder => "a `StringBuilder`".to_string(),
+            Self::UnsignedArray => "an unsigned array".to_string(),
         }
     }
 }
@@ -123,6 +129,8 @@ enum Operation {
     Compare,
     /// A builder member the runtime realizes (`StringBuilder.append(Char)`).
     Builder(BuilderMember),
+    /// The length of the signed array an unsigned array object wraps (`UIntArray.size`).
+    ArraySize,
 }
 
 /// A `StringBuilder` override the runtime realizes, as a direct call of it does
@@ -169,10 +177,21 @@ impl Runtime {
             return Ok(());
         }
         let mut boxes = Vec::new();
+        let mut arrays = Vec::new();
         let mut string = None;
         let mut builder = None;
         for implementation in implementations {
             let receiver = implementation.receiver;
+            if let Some(element) = unsigned_array_element(receiver) {
+                // An override this generator cannot write is left unrecorded: no unsigned array
+                // answers it, as before, rather than every call through the member declining.
+                if let Ok(operation) =
+                    operation(Representation::UnsignedArray, implementation, signature)
+                {
+                    arrays.push((element, operation));
+                }
+                continue;
+            }
             let representation = if receiver == Ty::String {
                 Representation::String
             } else if receiver
@@ -207,6 +226,7 @@ impl Runtime {
                         .ok_or_else(|| format!("a library member implemented by `{boxed:?}`"))?;
                     boxes.push((identity, implementation.clone()));
                 }
+                Representation::UnsignedArray => {}
             }
         }
         if let Some(operation) = string {
@@ -247,6 +267,7 @@ impl Runtime {
         let index = self.builtin_members.members.len();
         self.builtin_members.members.push(Member {
             member,
+            arrays,
             boxes: BoxImplementations {
                 signature: signature.clone(),
                 declarations: boxes,
@@ -255,7 +276,74 @@ impl Runtime {
         for form in self.box_forms() {
             self.implement_box_member(module, index, form)?;
         }
+        for (element, form, class) in self.unsigned_array_forms() {
+            self.implement_array_member(module, index, element, (form, class));
+        }
         Ok(())
+    }
+
+    /// Write the implementation of every recorded member by the new unsigned array class `form`
+    /// of `element`s.
+    pub(super) fn implement_unsigned_array_members(
+        &mut self,
+        module: &mut Module,
+        element: Ty,
+        form: ArrayForm,
+        class: ClassRef,
+    ) {
+        for index in 0..self.builtin_members.members.len() {
+            self.implement_array_member(module, index, element, (form, class));
+        }
+    }
+
+    /// Write the unsigned array `form`'s implementation of the member at `index`, if it has one.
+    /// Each member is written once per class: when its first call is recorded, or when the class
+    /// is declared, whichever comes second.
+    fn implement_array_member(
+        &mut self,
+        module: &mut Module,
+        index: usize,
+        element: Ty,
+        (form, class): (ArrayForm, ClassRef),
+    ) {
+        let recorded = &self.builtin_members.members[index];
+        let member = recorded.member;
+        let Some((_, operation)) = recorded.arrays.iter().find(|(known, _)| *known == element)
+        else {
+            return;
+        };
+        let Operation::ArraySize = *operation else {
+            return;
+        };
+        let function = self.define_array_size(module, member, form);
+        self.objects
+            .interfaces
+            .implement(class, member, function)
+            .expect("an unsigned array class implements a member once");
+    }
+
+    /// `(array) -> Int`: the length of the signed array `form`'s object wraps.
+    fn define_array_size(
+        &mut self,
+        module: &mut Module,
+        member: MemberRef,
+        form: ArrayForm,
+    ) -> u32 {
+        let mut code = Code::default();
+        code.local_get(0)
+            .ref_cast(false, HeapType::Concrete(form.object))
+            .struct_get(form.object, STORAGE_FIELD)
+            .array_len();
+        let function = module.declare();
+        module.define(
+            function,
+            Function {
+                ty: self.objects.interfaces.ty(member),
+                locals: Vec::new(),
+                code,
+            },
+        );
+        function
     }
 
     /// Record that the program constructs a runtime `StringBuilder`, so a member it cannot answer
@@ -432,6 +520,12 @@ impl Runtime {
     }
 }
 
+/// The element type of the unsigned array class `receiver` is, if it is one.
+fn unsigned_array_element(receiver: Ty) -> Option<Ty> {
+    let element = receiver.non_null().array_elem()?;
+    unsigned_carrier_element(element).map(|_| element)
+}
+
 /// How an implementation reads its receiver.
 #[derive(Clone, Copy)]
 enum Receiver {
@@ -514,6 +608,14 @@ fn operation(
         {
             numeric_conversions::convert(&mut Code::default(), boxed, declaration.ret)?;
             Ok(Operation::Convert(declaration.ret))
+        }
+        (Representation::UnsignedArray, Some(BackendCompilerIntrinsic::ArraySize))
+            if declaration.params.is_empty()
+                && declaration.ret == Ty::Int
+                && params.len() == 1
+                && *results == [ValType::I32] =>
+        {
+            Ok(Operation::ArraySize)
         }
         (Representation::String, Some(BackendCompilerIntrinsic::StringLength))
             if declaration.params.is_empty() && params.len() == 1 && *results == [ValType::I32] =>

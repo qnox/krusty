@@ -13,6 +13,7 @@ use krusty::types::{Ty, TyKind};
 
 use super::encode::{Code, CompositeType, FieldType, Module, StorageType, SubType, ValType};
 use super::identity::IdentityObjects;
+use super::interface_dispatch::ClassRef;
 use super::objects::{immutable, ObjectRoot};
 use super::runtime::Runtime;
 
@@ -50,6 +51,8 @@ pub(super) struct ArrayObjects {
     primitives: HashMap<Ty, ArrayForm>,
     /// Unsigned array classes by element type.
     unsigned: HashMap<Ty, ArrayForm>,
+    /// The class each unsigned array form's interface-member implementations are recorded for.
+    unsigned_classes: HashMap<Ty, ClassRef>,
 }
 
 impl ArrayObjects {
@@ -61,7 +64,7 @@ impl ArrayObjects {
         to_string: u32,
     ) -> Self {
         let methods = [objects.identity_equals, identity.hash_code, to_string];
-        let (object, table) = declare_object(
+        let (_, object, table) = declare_object(
             module,
             objects,
             identity,
@@ -79,11 +82,24 @@ impl ArrayObjects {
             },
             primitives: HashMap::default(),
             unsigned: HashMap::default(),
+            unsigned_classes: HashMap::default(),
         }
     }
 }
 
 impl Runtime {
+    /// The unsigned array classes this module has declared, with their element types.
+    pub(super) fn unsigned_array_forms(&self) -> Vec<(Ty, ArrayForm, ClassRef)> {
+        let mut forms = self
+            .arrays
+            .unsigned
+            .iter()
+            .map(|(element, form)| (*element, *form, self.arrays.unsigned_classes[element]))
+            .collect::<Vec<_>>();
+        forms.sort_unstable_by_key(|(_, form, _)| form.object);
+        forms
+    }
+
     /// The form of `array`'s values and the type of the element its storage holds: `Any?` for a
     /// reference array, the primitive itself for a primitive one.
     pub(super) fn array_form(&mut self, module: &mut Module, array: Ty) -> Option<(ArrayForm, Ty)> {
@@ -113,7 +129,7 @@ impl Runtime {
             let to_string = module.declare();
             let equals = module.declare();
             let hash_code = module.declare();
-            let (object, table) = declare_object(
+            let (class_ref, object, table) = declare_object(
                 module,
                 &mut self.objects,
                 &self.identity,
@@ -142,6 +158,8 @@ impl Runtime {
                 view: Some((signed_form.object, signed_form.table)),
             };
             self.arrays.unsigned.insert(element, form);
+            self.arrays.unsigned_classes.insert(element, class_ref);
+            self.implement_unsigned_array_members(module, element, form, class_ref);
             return Some((form, element));
         }
         let (packed, read) = primitive_storage(element)?;
@@ -163,7 +181,7 @@ impl Runtime {
             self.identity.hash_code,
             to_string,
         ];
-        let (object, table) = declare_object(
+        let (_, object, table) = declare_object(
             module,
             &mut self.objects,
             &self.identity,
@@ -184,7 +202,7 @@ impl Runtime {
 }
 
 /// The signed element whose array an unsigned array class (`UIntArray`) wraps.
-fn unsigned_carrier_element(element: Ty) -> Option<Ty> {
+pub(super) fn unsigned_carrier_element(element: Ty) -> Option<Ty> {
     Some(match element.kind() {
         TyKind::UBYTE => Ty::Byte,
         TyKind::USHORT => Ty::Short,
@@ -224,7 +242,7 @@ fn declare_object(
     storage: u32,
     class: krusty::types::TypeName,
     (methods, view): ([u32; 3], Option<u32>),
-) -> (u32, u32) {
+) -> (ClassRef, u32, u32) {
     let mut fields = vec![
         immutable(ValType::reference(objects.any_table)),
         immutable(ValType::I32),
@@ -238,7 +256,7 @@ fn declare_object(
         supertype: Some(identity.object),
         open: false,
     });
-    let (_, itable) = objects
+    let (class_ref, itable) = objects
         .interfaces
         .class(module, objects.itable, vec![object]);
     let info = objects.type_infos.global(module, class);
@@ -251,5 +269,5 @@ fn declare_object(
     objects.push_type_info(&mut init, Some(info));
     init.struct_new(objects.any_table);
     let table = module.constant_global(ValType::reference(objects.any_table), init);
-    (object, table)
+    (class_ref, object, table)
 }
