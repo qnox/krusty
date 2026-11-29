@@ -6124,7 +6124,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/expectedSomeT
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionPriority.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionWithNonValuableConstraints.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionsWithNonValuableConstraintsGenericBase.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt15516.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt33542.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt35684.kt
