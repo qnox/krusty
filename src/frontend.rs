@@ -1884,6 +1884,13 @@ where
         // genuine signature error would make every use of an unrelated inferred declaration look
         // unresolved in an editor's steady state. Failed declarations remain absent.
         crate::resolve::project_finalized_signatures(&index, &mut symbols);
+        // A `const val` whose own signature finalized still folds for the declarations that read
+        // it (an annotation argument), exactly as when no other declaration failed.
+        crate::resolve::publish_checked_compile_time_constants(
+            &files[..inferred_end],
+            &mut symbols,
+        );
+        crate::resolve::publish_compile_time_constants(&mut index, &symbols);
         // Pass 2 checks each finalized declaration type against the spelling it was written with.
         crate::resolve::publish_declared_spellings(&mut index, &symbols);
         // File-level policies (`@file:Suppress`, opt-ins) govern the recovery diagnostics too.

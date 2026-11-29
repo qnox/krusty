@@ -508,7 +508,8 @@ pub(crate) use dependency_body_call_edges::{
 pub(crate) use dependency_platform::DependencyPlatform;
 use extension_reference_selection::ExtensionReferenceChoice;
 pub(crate) use finalized_projection::{
-    project_finalized_signatures, publish_declared_spellings, publish_stable_declaration_metadata,
+    project_finalized_signatures, publish_compile_time_constants, publish_declared_spellings,
+    publish_stable_declaration_metadata,
 };
 pub use for_loop_iteration::{IterationPlans, LoopMemberProperty};
 pub(crate) use inspection_analysis::{
