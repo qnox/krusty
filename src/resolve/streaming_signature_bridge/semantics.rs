@@ -1737,6 +1737,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     callable.name,
                     callable.ret,
                 );
+                let open_result = selection.signature.as_ref().and_then(|signature| {
+                    crate::symbol_resolver::CallArgKind::open_producer_result(
+                        signature,
+                        &resolved_type_arguments,
+                        expected.map(crate::fir::ResolvedTy::get),
+                    )
+                });
                 let publication = CompactSelectedResultPublication::callable(
                     &callable,
                     *selection,
@@ -1803,7 +1810,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 }
                 let inputs = SelectionInputs::new(None, &selected_argument_types);
                 self.record_selected_result_publication(origin, publication, inputs);
-                crate::fir::ResolvedTy::new(callable.ret).map_err(|_| Self::failure())
+                crate::fir::ResolvedTy::new(open_result.unwrap_or(callable.ret))
+                    .map_err(|_| Self::failure())
             }
             SelectedTopLevelCall::Value(property) => {
                 let callee = match self.demanded_source_signature(
