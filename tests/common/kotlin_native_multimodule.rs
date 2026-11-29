@@ -215,12 +215,6 @@ fn build_module_klibs(native_root: &Path, work: &Path, source: &str) -> NativeMo
                     .clone()
             })
             .collect::<Vec<_>>();
-        // Kotlin/Native coalesces equal internal linker symbols from distinct KLIBs by library
-        // order even though frontend selection correctly admits only the friend. Releases before
-        // 2.4.20 select the first definition while 2.4.20 selects the last, so put the friend at
-        // the precedence position used by the pinned compiler.
-        order_libraries_for_native_linker(&mut libraries, &friend_paths);
-
         // Only the arguments are used: the persistent server runs the compiler.
         let mut command = Command::new(&compiler);
         command.args(&compiler_arguments);
@@ -267,11 +261,6 @@ fn build_module_klibs(native_root: &Path, work: &Path, source: &str) -> NativeMo
         );
     }
     unreachable!("the final unit returns its program")
-}
-
-/// kotlinc-native's linker gives a friend library the lowest precedence.
-fn order_libraries_for_native_linker(libraries: &mut [PathBuf], friends: &[PathBuf]) {
-    libraries.sort_by_key(|library| friends.contains(library));
 }
 
 /// Select the callable the final module's generated runner can invoke. Libraries are not in this
@@ -538,22 +527,6 @@ mod tests {
             box_call_in_final_unit(&ambiguous),
             Err("the final Native module has multiple executable top-level box() entries")
         );
-    }
-
-    #[test]
-    fn friend_libraries_link_last() {
-        let friend = PathBuf::from("/work/friend.klib");
-        let sibling = PathBuf::from("/work/sibling.klib");
-        let transitive = PathBuf::from("/work/transitive.klib");
-        let other = PathBuf::from("/work/other.klib");
-        let mut libraries = vec![
-            friend.clone(),
-            sibling.clone(),
-            transitive.clone(),
-            other.clone(),
-        ];
-        order_libraries_for_native_linker(&mut libraries, std::slice::from_ref(&friend));
-        assert_eq!(libraries, [sibling, transitive, other, friend]);
     }
 
     #[test]
