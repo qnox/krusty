@@ -285,8 +285,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[],
             source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
             java: &[],
-            with_defect: Outcome::Answer("second second".to_string()),
-            fixed: Outcome::Answer("first second".to_string()),
+            with_defect: Outcome::Answer("second/second second/second".to_string()),
+            fixed: Outcome::Answer("first/first second/second".to_string()),
         }),
         Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::TailrecDotlessCallReportedAtOperator

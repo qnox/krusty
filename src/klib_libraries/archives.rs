@@ -429,8 +429,11 @@ impl<'a> OpenedKlibLibraries<'a> {
         let bodies = KlibDeclarationBodies::from_body_libraries(body_libraries)
             .map_err(KlibLibrariesOpenError::Bodies)?
             .linked_by(signature_link);
+        // The prepared-inline copies come from the same libraries in the same order, so a call
+        // inside one links to the declaration the ordinary bodies link it to.
         let inline_bodies = KlibDeclarationBodies::from_body_libraries(inline_body_libraries)
-            .map_err(KlibLibrariesOpenError::Bodies)?;
+            .map_err(KlibLibrariesOpenError::Bodies)?
+            .linked_by(signature_link);
         let body_snapshot = platform_module.map(|platform_module| {
             let reachable = bodies.body_provider_modules(&platform_module);
             crate::libraries::DependencyBodySnapshot::new(
