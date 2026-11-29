@@ -6375,7 +6375,6 @@ compiler/testData/diagnostics/testsWithStdLib/intellij/baseIntrospector.kt
 compiler/testData/diagnostics/testsWithStdLib/intellij/hideBySeverity.kt
 compiler/testData/diagnostics/testsWithStdLib/intellij/javaFunctionParamNullability.kt
 compiler/testData/diagnostics/testsWithStdLib/intersectDynamicAndString.kt
-compiler/testData/diagnostics/testsWithStdLib/intersectRawAndMutable.kt
 compiler/testData/diagnostics/testsWithStdLib/j+k/AnnotationWithEnum.kt
 compiler/testData/diagnostics/testsWithStdLib/j+k/FieldSubstitution.kt
 compiler/testData/diagnostics/testsWithStdLib/j+k/JavaMethodWithTypeParameterAndContinuation.kt
