@@ -1064,6 +1064,7 @@ fn push_secondary_constructor(
         .into_iter()
         .skip(classifier_context_count)
         .collect::<Vec<_>>();
+    let class_is_sealed = ir.classes[constructor.class as usize].is_sealed;
     ir.classes[constructor.class as usize]
         .secondary_ctors
         .push(crate::ir::IrSecondaryCtor {
@@ -1085,12 +1086,18 @@ fn push_secondary_constructor(
                 .cloned()
                 .unwrap_or_default(),
             named_params,
-            metadata_visibility: Some(
-                index
+            metadata_visibility: Some({
+                let declared = index
                     .declaration_header(declaration)
                     .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?
-                    .visibility,
-            ),
+                    .visibility;
+                // A sealed class's constructors are protected unless declared private.
+                match declared {
+                    crate::types::Visibility::Private => declared,
+                    _ if class_is_sealed => crate::types::Visibility::Protected,
+                    _ => declared,
+                }
+            }),
             return_value_status: index.constructor_return_value_status(declaration),
             generated_debug: crate::ir::IrGeneratedDeclarationDebug::None,
             vararg_index,
