@@ -156,6 +156,7 @@ pub(crate) fn extension_tower_rank(
 /// the declaration itself has no value parameters. An exact tie that still carries
 /// the vararg's array type is resolved here from the supplied element shapes.
 pub(super) fn select_fixed_or_more_specific_vararg<'a>(
+    source: &dyn SymbolSource,
     candidates: &[(&'a FunctionInfo, Vec<Ty>)],
     args: &[CallArgKind],
     fits: impl Fn(usize, &Ty, &CallArgKind) -> bool,
@@ -184,6 +185,12 @@ pub(super) fn select_fixed_or_more_specific_vararg<'a>(
         return CandidateSelectionWithTies::None;
     }
     fixed.append(&mut elements);
+    declaration_specificity::retain_equivalent_applicable_extensions(
+        source,
+        &mut fixed,
+        args,
+        &at_least_as_specific,
+    );
     select_equally_specific(fixed, at_least_as_specific)
 }
 
@@ -191,6 +198,7 @@ pub(super) fn select_fixed_or_more_specific_vararg<'a>(
 /// own inputs. A result-only contextual producer has no exact provisional type: its enclosing
 /// parameter shapes it, so it must reach the ordinary fixed/vararg declaration comparison.
 pub(super) fn select_recorded_exact<'a>(
+    source: &dyn SymbolSource,
     candidates: &[(&'a FunctionInfo, Vec<Ty>)],
     args: &[CallArgKind],
     at_least_as_specific: impl Fn(usize, Ty, Ty) -> bool,
@@ -213,19 +221,28 @@ pub(super) fn select_recorded_exact<'a>(
             }
             _ => *parameter == argument.ty(),
         };
+    let mut applicable = candidates
+        .iter()
+        .filter(|(candidate, parameters)| {
+            parameters.len() == args.len()
+                && parameters
+                    .iter()
+                    .zip(args)
+                    .all(|(parameter, argument)| exact(parameter, argument))
+                && (!args.is_empty() || declaration_specificity_params(candidate).is_empty())
+        })
+        .map(|(candidate, parameters)| (parameters.clone(), *candidate))
+        .collect::<Vec<_>>();
+    declaration_specificity::retain_equivalent_applicable_extensions(
+        source,
+        &mut applicable,
+        args,
+        &at_least_as_specific,
+    );
     select_equally_specific(
-        candidates
-            .iter()
-            .filter_map(|(candidate, parameters)| {
-                let declared = declaration_specificity_params(candidate);
-                (parameters.len() == args.len()
-                    && parameters
-                        .iter()
-                        .zip(args)
-                        .all(|(parameter, argument)| exact(parameter, argument))
-                    && (!args.is_empty() || declared.len() == parameters.len()))
-                .then_some((declared, *candidate))
-            })
+        applicable
+            .into_iter()
+            .map(|(_, candidate)| (declaration_specificity_params(candidate), candidate))
             .collect(),
         at_least_as_specific,
     )
@@ -1764,7 +1781,7 @@ fn best_by_args_at_priority_with_ties<'a>(
     let adapts = |p: &Ty, arg: &CallArgKind, _i: usize| arg.adapts_integer_literal_to(*p);
     let fits =
         |_position: usize, p: &Ty, arg: &CallArgKind| receiver_argument_fits(lib, src, p, arg);
-    match select_recorded_exact(cands, args, |_, left, right| {
+    match select_recorded_exact(src, cands, args, |_, left, right| {
         parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
     }) {
         CandidateSelectionWithTies::Selected(candidate) => {
@@ -1802,7 +1819,7 @@ fn best_by_args_at_priority_with_ties<'a>(
 
     // Contextual nested calls use this same comparison. Keeping them in a fixed-only pre-pass
     // would discard an applicable vararg element shape before specificity can compare it.
-    match select_fixed_or_more_specific_vararg(cands, args, fits, specificity) {
+    match select_fixed_or_more_specific_vararg(src, cands, args, fits, specificity) {
         CandidateSelectionWithTies::Selected(candidate) => {
             return CandidateSelectionWithTies::Selected(candidate);
         }
@@ -2024,6 +2041,64 @@ mod tests {
     }
 
     #[test]
+    fn receiver_declaration_specificity_cannot_discard_the_only_applicable_candidate() {
+        use crate::libraries::EmptySymbolSource;
+
+        let extension = |parameter| {
+            FunctionInfo::plain(
+                FnKind::Extension,
+                Some(Ty::String),
+                LibraryCallable::library(
+                    "fixture/OverloadsKt",
+                    "pick",
+                    vec![Ty::String, parameter],
+                    Ty::String,
+                    Ty::String,
+                    "(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/String;",
+                ),
+            )
+        };
+        let general = extension(Ty::nullable(Ty::obj_name(crate::types::wk::any())));
+        let specific = extension(Ty::String);
+        let candidates = [
+            (&general, vec![Ty::nullable(Ty::String)]),
+            (&specific, vec![Ty::String]),
+        ];
+        let args = [super::CallArgKind::Typed(Ty::Null)];
+        let equivalent = |_, left: Ty, right: Ty| left.non_null() == right.non_null();
+
+        // The two mapped shapes compare equally, but applicability still distinguishes their
+        // nullability. Applying declaration specificity to the input family loses the only fit.
+        let mut before_applicability = candidates
+            .iter()
+            .map(|(candidate, parameters)| (parameters.clone(), *candidate))
+            .collect::<Vec<_>>();
+        super::declaration_specificity::retain_equivalent_applicable_extensions(
+            &EmptySymbolSource,
+            &mut before_applicability,
+            &args,
+            equivalent,
+        );
+        assert!(matches!(
+            before_applicability.as_slice(),
+            [(_, candidate)] if std::ptr::eq(*candidate, &specific)
+        ));
+
+        let selected = select_fixed_or_more_specific_vararg(
+            &EmptySymbolSource,
+            &candidates,
+            &args,
+            |_, parameter, argument| argument.ty() == Ty::Null && parameter.admits_null(),
+            equivalent,
+        );
+        assert!(matches!(
+            selected,
+            CandidateSelectionWithTies::Selected(candidate)
+                if std::ptr::eq(candidate, &general)
+        ));
+    }
+
+    #[test]
     fn contextual_vararg_uses_its_element_before_its_raw_array() {
         let root = Ty::obj("fixture/Root");
         let leaf = Ty::obj("fixture/Leaf");
@@ -2033,6 +2108,7 @@ mod tests {
         let args = [super::CallArgKind::Typed(Ty::Error)];
 
         let selected = select_fixed_or_more_specific_vararg(
+            &crate::libraries::EmptySymbolSource,
             &candidates,
             &args,
             |_, _, _| true,
