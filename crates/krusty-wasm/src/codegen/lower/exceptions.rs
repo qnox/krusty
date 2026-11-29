@@ -3,7 +3,6 @@
 use krusty::backend::BackendCompilerIntrinsic as CompilerIntrinsic;
 use krusty::fir::ExternalCallableId;
 use krusty::ir::IrCatch;
-use krusty::kotlin_version::Quirk;
 use krusty::types::TypeName;
 
 use super::*;
@@ -221,13 +220,6 @@ impl Body<'_> {
                 self.require_nonnull_as(reference, RuntimeExceptionKind::ClassCast)
             }
         }
-    }
-
-    /// Whether a member called on a `null` receiver is left to trap, as kotlinc-wasm leaves it
-    /// ([`Quirk::NullReceiverIsNotChecked`]), rather than throwing the JVM's
-    /// `NullPointerException`.
-    pub(super) fn null_receiver_is_not_checked(&self) -> bool {
-        self.ir.reference.has(Quirk::NullReceiverIsNotChecked)
     }
 
     fn require_nonnull_as(

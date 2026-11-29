@@ -412,7 +412,7 @@ impl Body<'_> {
                 },
             )?;
         }
-        if !self.null_receiver_is_not_checked() {
+        if !self.ir.null_receiver_is_unchecked.wasm {
             self.runtime
                 .null_receiver_throws(self.module, self.classifiers)?;
         }

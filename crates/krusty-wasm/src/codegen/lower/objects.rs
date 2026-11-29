@@ -755,7 +755,7 @@ impl Body<'_> {
         if call.params.len() != args.len() {
             return Err("a call whose arguments do not match its parameters".into());
         }
-        if !self.null_receiver_is_not_checked() {
+        if !self.ir.null_receiver_is_unchecked.wasm {
             self.runtime
                 .null_receiver_throws(self.module, self.classifiers)?;
         }
