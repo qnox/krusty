@@ -449,31 +449,6 @@ impl Checker<'_> {
             .collect()
     }
 
-    /// A bare name that no function answers may still name a PROPERTY on an implicit receiver
-    /// whose value has an `invoke` operator. That invoke is planned exactly as for an explicit
-    /// receiver, at the nearest receiver that answers, so its parameter types shape the lambdas.
-    pub(super) fn plan_implicit_property_invoke(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        name: &str,
-        arguments: InvokeArguments<'_>,
-        expected: Option<Ty>,
-    ) -> Option<PropertyInvokePlan> {
-        self.implicit_member_receiver_types(scope)
-            .into_iter()
-            .find_map(|receiver| {
-                self.plan_property_invoke(
-                    scope,
-                    call,
-                    receiver,
-                    name,
-                    arguments,
-                    CallResultConstraint::direct(expected),
-                )
-            })
-    }
-
     /// Select the property and its value's invoke operator once, while non-contextual arguments are
     /// already typed and lambda slots are still postponed. Only an exact overload produces a plan;
     /// ambiguity or incomplete declaration facts remain non-permissive and are diagnosed by the

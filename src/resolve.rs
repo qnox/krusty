@@ -10542,6 +10542,7 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|(depth, _)| *depth);
                 let mut implicit_property_function = None;
+                let mut implicit_property_invoke_receiver = None;
                 let this_member_shaping = (implicit_member_lambda_enabled
                     && source_member_depth != Some(0))
                 .then(|| {
@@ -10600,6 +10601,8 @@ impl<'a> Checker<'a> {
                             Ok(Some(property)) => {
                                 let value = property.ty().non_null();
                                 implicit_property_function = value.is_fun().then_some(value);
+                                implicit_property_invoke_receiver =
+                                    (!value.is_fun()).then_some(receiver);
                                 return None;
                             }
                             Ok(None) => {}
@@ -10632,18 +10635,18 @@ impl<'a> Checker<'a> {
                 let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
                     .filter(|_| this_member_shaping.is_none())
                     .map(|(_, shape)| shape);
-                let implicit_property_invoke_plan = (implicit_member_lambda_enabled
-                    && source_member_depth.is_none()
-                    && this_member_shaping.is_none()
-                    && toplevel_lambda_shape.is_none())
-                .then(|| {
-                    let arguments = invoke_selection::InvokeArguments {
-                        expressions: args,
-                        partial_types: this_member_partial.as_deref().unwrap_or_default(),
-                    };
-                    self.plan_implicit_property_invoke(scope, call, &fname, arguments, expected)
-                })
-                .flatten();
+                // The receiver whose invoke-operator property answered the sweep plans that invoke,
+                // so its parameter types shape the lambdas; an ambiguity there left none.
+                let implicit_property_invoke_plan = implicit_property_invoke_receiver
+                    .filter(|_| source_member_depth.is_none() && toplevel_lambda_shape.is_none())
+                    .and_then(|receiver| {
+                        let arguments = invoke_selection::InvokeArguments {
+                            expressions: args,
+                            partial_types: this_member_partial.as_deref().unwrap_or_default(),
+                        };
+                        let result = CallResultConstraint::direct(expected);
+                        self.plan_property_invoke(scope, call, receiver, &fname, arguments, result)
+                    });
                 let this_member_ext_lambda_plan = this_member_shaping
                     .as_ref()
                     .and_then(|shaping| {
