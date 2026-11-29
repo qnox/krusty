@@ -2292,10 +2292,6 @@ compiler/testData/diagnostics/tests/generics/TypeParametersInTypeParameterBounds
 compiler/testData/diagnostics/tests/generics/argumentsForT.kt
 compiler/testData/diagnostics/tests/generics/bareTypesWithStarProjections.kt
 compiler/testData/diagnostics/tests/generics/capturedParameters/captured.kt
-compiler/testData/diagnostics/tests/generics/capturedParameters/innerLocalClass.kt
-compiler/testData/diagnostics/tests/generics/capturedParameters/localClass.kt
-compiler/testData/diagnostics/tests/generics/capturedParameters/localWithTypeParameter.kt
-compiler/testData/diagnostics/tests/generics/capturedParameters/objectLiteral.kt
 compiler/testData/diagnostics/tests/generics/capturedParameters/uncheckedCast.kt
 compiler/testData/diagnostics/tests/generics/conflictingStarAndTypeParameterBounds.kt
 compiler/testData/diagnostics/tests/generics/constructorOnGenericQualifier.kt
