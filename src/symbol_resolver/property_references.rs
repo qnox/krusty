@@ -26,6 +26,8 @@ pub struct ResolvedPropertyRef {
     pub context_count: usize,
     /// Source names of those context parameters, for diagnostics only.
     pub context_names: Vec<String>,
+    /// `const val`, whose constant a use site inlines.
+    pub is_const: bool,
     /// A Java bean property derived from a getter: it ranks below the member functions of its name.
     pub java_synthetic: bool,
 }
@@ -82,6 +84,7 @@ pub(super) fn select_extension_property_ref(property: PropertyInfo) -> Option<Re
         stable_declaration: property.stable_declaration,
         context_count,
         context_names,
+        is_const: false,
         java_synthetic: false,
     })
 }
@@ -129,6 +132,7 @@ pub(super) fn build_property_reference_from_declaration(
         extension_facade: None,
         context_count: property.context_count,
         context_names: property.context_param_names.clone(),
+        is_const: property.is_const,
         java_synthetic: is_java_synthetic(property, family),
     })
 }

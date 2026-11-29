@@ -524,7 +524,9 @@ pub struct AnnotationRef {
     /// The `@` that begins this application. Target diagnostics cover the complete `@site:Name`
     /// prefix while semantic occurrence identity remains keyed by the classifier span below.
     pub at: u32,
-    /// Exact classifier-reference span; resolved identities are keyed by this occurrence.
+    /// The end of the written classifier, including all qualifier segments.
+    pub name_end: u32,
+    /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
     /// Other use-site targets belong to accessors/parameters and are stored by those declarations.
@@ -1813,6 +1815,10 @@ pub struct File {
     /// a LOCAL return (from the anonymous function itself), so the lowerer must compile its body's
     /// `return` as the closure method's own return rather than a non-local return of the enclosing fn.
     pub anon_fun_lambdas: crate::fx_hash::HashSet<u32>,
+    /// The subset of [`Self::anon_fun_lambdas`] written with an expression body (`fun (): T = e`).
+    /// Its value is the function's result, so it must conform to the declared return type; a block
+    /// body states its results with `return`.
+    pub anon_fun_expression_bodies: crate::fx_hash::HashSet<u32>,
     /// Number of leading named context parameters on an anonymous function expression
     /// (`context(x: C) fun () = …`). They are physical leading parameters and ordinary named values
     /// in the body, while this count preserves the function type's context-receiver shape.
@@ -1843,6 +1849,9 @@ pub struct File {
     /// `__`). Such a name is reserved: kotlinc reports its use once the reference resolves, so the
     /// checker consults this syntax fact rather than re-reading the spelling.
     pub unescaped_underscore_names: crate::fx_hash::HashSet<u32>,
+    /// Start offset of each name written as underscores only and without back-ticks where the parser
+    /// expected a name to declare. The checker reports such a declaration as reserved.
+    pub unescaped_underscore_declarations: crate::fx_hash::HashSet<u32>,
     /// The EXPLICIT label a lambda literal was written with (`list.forEach outer@{ … }`), keyed by the
     /// lambda's `ExprId.0`. A labelled lambda REPLACES the implicit label (the callee's name) a
     /// `return@name` inside it targets, so the splicer must register `outer`, not `forEach`. Absent ⇒
@@ -1935,9 +1944,6 @@ pub struct File {
     pub type_alias_declaration_starts: crate::fx_hash::HashSet<u32>,
     /// The language-feature policy this file is compiled under.
     pub language: FileLanguagePolicy,
-    /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
-    /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
-    pub assertions: Option<crate::types::AssertionCompilation>,
 }
 
 impl File {
@@ -2010,6 +2016,7 @@ impl File {
         self.lambda_parameter_roles = Default::default();
         self.lambda_explicit_arrows = Default::default();
         self.anon_fun_lambdas = Default::default();
+        self.anon_fun_expression_bodies = Default::default();
         self.anon_fun_context_count = Default::default();
         self.callable_reference_provenance = Default::default();
         self.generated_class_sequence_starts = Default::default();

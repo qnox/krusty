@@ -118,12 +118,13 @@ impl Parser<'_> {
                 if self.at(TokenKind::RBracket) || self.at(TokenKind::Eof) {
                     break;
                 }
-                let (qname, annotation_span) = self.parse_annotation_reference();
+                let (qname, annotation_span, name_end) = self.parse_annotation_reference();
                 let args = self.parse_annotation_args();
                 if !qname.is_empty() {
                     let annotation = AnnotationRef {
                         name: qname,
                         at,
+                        name_end,
                         span: annotation_span,
                         property_site: None,
                     };
@@ -136,12 +137,13 @@ impl Parser<'_> {
             self.eat(TokenKind::RBracket);
             return (None, Vec::new());
         }
-        let (qname, annotation_span) = self.parse_annotation_reference();
+        let (qname, annotation_span, name_end) = self.parse_annotation_reference();
         let args = self.parse_annotation_args();
         if target == "file" && !qname.is_empty() {
             let annotation = AnnotationRef {
                 name: qname.clone(),
                 at,
+                name_end,
                 span: annotation_span,
                 property_site: None,
             };
@@ -166,6 +168,7 @@ impl Parser<'_> {
                 Some(AnnotationRef {
                     name: qname,
                     at,
+                    name_end,
                     span: annotation_span,
                     property_site: Some(property_site),
                 }),
@@ -178,6 +181,7 @@ impl Parser<'_> {
                 Some(AnnotationRef {
                     name: qname,
                     at,
+                    name_end,
                     span: annotation_span,
                     property_site: None,
                 }),

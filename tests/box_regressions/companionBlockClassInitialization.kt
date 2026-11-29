@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: NativeClassInitializesAlone, WasmClassInitializesInItsConstructor
 // LANGUAGE: +CompanionBlocks
 // A companion block property is initialized with its class, not at program start: on the class's
 // first construction (before the constructor's arguments), block function call, or storage access,

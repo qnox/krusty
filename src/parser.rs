@@ -5,7 +5,7 @@
 mod file_headers;
 
 use crate::ast::*;
-use crate::diag::{unsupported_feature, DiagSink, Span};
+use crate::diag::{DiagSink, Span};
 use crate::features::LangFeatures;
 use crate::fx_hash::HashMap;
 use crate::kt_string::{KtString, KtStringBuf};
@@ -23,6 +23,7 @@ mod context_clause;
 mod debug_lines;
 mod declaration_bodies;
 mod declaration_modifiers;
+mod declaration_names;
 mod declaration_stream;
 mod destructuring;
 mod enum_entries;
@@ -44,6 +45,7 @@ mod return_labels;
 mod scripts;
 mod statements;
 mod superclass_references;
+mod syntax_features;
 mod type_annotations;
 mod type_parameters;
 mod value_parameters;
@@ -631,17 +633,8 @@ struct Parser<'a> {
     i: usize,
     file: File,
     diags: &'a mut DiagSink,
-    /// `NameBasedDestructuring` language feature: allow square-bracket destructuring (`[a, b]`).
-    name_based_destructuring: bool,
-    explicit_backing_fields: bool,
-    /// `+EnableNameBasedDestructuringShortForm`: a plain paren entry `(a, b)` binds each variable to
-    /// the RECEIVER PROPERTY of the same name (not `componentN`). An explicit `(a = prop)` still
-    /// renames. Bracket `[a, b]` stays positional.
-    short_form_destructuring: bool,
-    unsupported_multi_dollar: Option<crate::diag::NamedMessage>,
-    unsupported_context_parameters: Option<crate::diag::NamedMessage>,
-    context_receivers: bool,
-    when_guards: bool,
+    /// The language features the grammar reads.
+    syntax: syntax_features::SyntaxFeatures,
     /// When set, `parse_postfix` does NOT attach a trailing `{ … }` to a call as a lambda argument —
     /// used where a following `{` belongs to an enclosing construct (a `: I by Impl()` delegate, whose
     /// `{` opens the class body, not a lambda on the delegate call).
@@ -822,13 +815,7 @@ impl<'a> Parser<'a> {
             i: 0,
             file,
             diags,
-            name_based_destructuring: features.has("NameBasedDestructuring"),
-            short_form_destructuring: features.has("EnableNameBasedDestructuringShortForm"),
-            unsupported_multi_dollar: unsupported_feature(features, "MultiDollarInterpolation"),
-            explicit_backing_fields: features.has("ExplicitBackingFields"),
-            unsupported_context_parameters: unsupported_feature(features, "ContextParameters"),
-            context_receivers: features.has("ContextReceivers"),
-            when_guards: features.has("WhenGuards"),
+            syntax: syntax_features::SyntaxFeatures::new(features),
             no_trailing_lambda: false,
             annotation_value_context: false,
             annotation_class_header: false,
@@ -1386,7 +1373,7 @@ impl<'a> Parser<'a> {
             }
             if self.t.get(j + 1)?.kind == TokenKind::Colon {
                 j += 2;
-            } else if !self.context_receivers {
+            } else if !self.syntax.context_receivers {
                 return None;
             }
 
@@ -1549,45 +1536,6 @@ impl<'a> Parser<'a> {
             }
             _ => self.parse_class(),
         }
-    }
-
-    /// Consume the classifier reference (and optional type arguments) shared by declaration, type-use,
-    /// and type-parameter annotations. The source spelling is retained only until the common classifier
-    /// resolver commits the exact annotation identity for this occurrence.
-    fn parse_annotation_reference(&mut self) -> (String, Span) {
-        let annotation_span = self.tok().span;
-        let (qname, arguments, qualifier_arguments) = self.parse_annotation_name();
-        if !qname.is_empty() {
-            let mut reference = simple_type_ref(&qname, annotation_span);
-            reference.flags = reference.flags.with_annotation(true);
-            reference.targs = arguments;
-            reference.qualifier_arguments = qualifier_arguments.into();
-            self.file
-                .annotation_type_references
-                .insert(annotation_span.lo, reference.clone());
-            self.file.detached_type_refs.push(reference);
-            let suppressions = self
-                .pending_annotations
-                .iter()
-                .zip(&self.pending_annotation_args)
-                .filter(|(annotation, _)| {
-                    annotation
-                        .name
-                        .rsplit('.')
-                        .next()
-                        .is_some_and(|name| name == "Suppress")
-                })
-                .flat_map(|(_, arguments)| arguments)
-                .filter_map(|argument| self.file.const_string_value(*argument))
-                .map(|value| value.to_lossy().to_owned())
-                .collect::<Vec<_>>();
-            if !suppressions.is_empty() {
-                self.file
-                    .detached_type_ref_suppressions
-                    .insert(annotation_span.lo, suppressions);
-            }
-        }
-        (qname, annotation_span)
     }
 
     /// Parse the complete declaration-shaped part of a type alias. Semantic registration differs
@@ -3804,19 +3752,6 @@ impl<'a> Parser<'a> {
             .assignment_target_spans
             .insert(statement.0, target);
         statement
-    }
-
-    fn ident_or_error(&mut self, what: &str) -> String {
-        self.declaration_name_span = self.tok().span;
-        if self.at(TokenKind::Ident) {
-            let n = self.text().to_string();
-            self.bump();
-            n
-        } else {
-            self.diags
-                .error(self.tok().span, format!("expected {what}"));
-            "<error>".to_string()
-        }
     }
 }
 

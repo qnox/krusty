@@ -315,7 +315,8 @@ KRef kt_array_new(const KType *type, kt_int length);
    Ordinary arrays are returned unchanged. */
 KRef kt_array_storage(KRef array);
 
-/* Wrap the selected unsigned array's exact signed carrier without copying or retagging it. */
+/* Wrap the selected unsigned array's exact signed carrier without copying or retagging it.
+   A NULL carrier is preserved as NULL. */
 KRef kt_unsigned_array_wrap(const KType *type, KRef storage);
 
 /* Copy `source`'s elements into `destination` at `at`, answering where the next element goes. What
@@ -1313,6 +1314,11 @@ kt_int  kt_div_int(kt_int a, kt_int b);
 kt_int  kt_rem_int(kt_int a, kt_int b);
 kt_long kt_div_long(kt_long a, kt_long b);
 kt_long kt_rem_long(kt_long a, kt_long b);
+/* Generated-code variants require a nonzero divisor. */
+kt_int  kt_div_int_nonzero(kt_int a, kt_int b);
+kt_int  kt_rem_int_nonzero(kt_int a, kt_int b);
+kt_long kt_div_long_nonzero(kt_long a, kt_long b);
+kt_long kt_rem_long_nonzero(kt_long a, kt_long b);
 /* The unsigned pair. Only division by zero is undefined for unsigned operands — there is no
    `MIN_VALUE / -1` to wrap — so these are the signed helpers minus that case. */
 kt_int  kt_div_uint(kt_int a, kt_int b);

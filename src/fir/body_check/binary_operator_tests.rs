@@ -14,6 +14,7 @@ fn binary(body: &FirBody, operation: FirBinaryOperation) -> (FirExprId, FirExprI
                 operation: found,
                 lhs,
                 rhs,
+                ..
             }
             | FirExprKind::Equality {
                 operation: found,

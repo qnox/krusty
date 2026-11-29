@@ -39,7 +39,9 @@ pub(crate) use declaration_bodies::{
     member_signature, EmittedBody, KlibCalleeOrigin, LocatedClass, LocatedMember,
     LocatedStaticField,
 };
-pub use declaration_bodies::{KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError};
+pub use declaration_bodies::{
+    KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,
+};
 pub use declaration_signatures::KlibLibraryError;
 pub use serialized_references::{
     KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch, KlibReferenceOrigin,
@@ -225,6 +227,11 @@ impl SymbolSource for KlibLibraries {
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
         let mut realization = self.identities.realization(identity)?;
+        // The checker bound the declaration it sees; the program's link decides which library's
+        // declaration of that signature the call reaches.
+        realization.dependency_callable = realization
+            .dependency_callable
+            .map(|identity| self.bodies.linked(identity));
         if let Some((owner, class)) = realization
             .dependency_callable
             .as_ref()

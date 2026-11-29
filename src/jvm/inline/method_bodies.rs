@@ -91,6 +91,13 @@ pub trait MethodBodies {
         false
     }
 
+    /// Whether an instruction-level method or field reference is declared with package or
+    /// protected access: neither public nor private. Such a member is reachable from a destination
+    /// class only when it is in the owner's package (or a subclass).
+    fn member_is_package_scoped(&self, _owner: &str, _name: &str, _descriptor: &str) -> bool {
+        false
+    }
+
     /// Whether a bootstrap dependency is provably reachable from any destination class.
     ///
     /// This is intentionally stronger than “not private”: unknown, protected, package-private, or
@@ -109,6 +116,19 @@ pub trait MethodBodies {
     /// Whether a selected JVM method realization is static.
     fn method_is_static(&self, _owner: &str, _name: &str, _descriptor: &str) -> bool {
         false
+    }
+
+    /// The outer class whose static proxy realizes the companion method `owner.name descriptor`
+    /// when that method is protected: the companion's own method is not callable from a subclass
+    /// of the outer class in another package, so kotlinc calls the outer class's static proxy of a
+    /// protected `@JvmStatic` member instead. `None` for any other method.
+    fn companion_static_proxy(
+        &self,
+        _owner: TypeName,
+        _name: &str,
+        _descriptor: &str,
+    ) -> Option<TypeName> {
+        None
     }
 
     /// Decode a selected property read into its exact accessor or field realization.

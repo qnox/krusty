@@ -2994,8 +2994,9 @@ pub(crate) fn lower_value_classes(
                 }
                 _ => None,
             };
-            if let IrExpr::Call { args, .. } = &ir.exprs[id as usize] {
+            if let IrExpr::Call { args, callee, .. } = &ir.exprs[id as usize] {
                 call_arguments::record_boundaries(
+                    callee,
                     ir.call_declared_params
                         .get(&id)
                         .map(|parameters| parameters.as_ref())
@@ -3049,40 +3050,6 @@ pub(crate) fn lower_value_classes(
                             .map(|(a, p)| (*a, *p))
                             .collect()
                     }
-                }
-                // A sibling-source call has already crossed from its stable `Module` identity into
-                // the JVM `CrossFile` realization. Its retained finalized declaration signature is
-                // still the authoritative representation boundary: a concrete value class selected
-                // for a declaration type parameter must be BOXED into the erased generic slot. A
-                // member `$default` bridge additionally leads with its dispatch receiver and trails
-                // with masks/marker; neither is a Kotlin declaration parameter.
-                IrExpr::Call {
-                    callee: call_callee,
-                    args,
-                    ..
-                } if let Callee::CrossFile {
-                    module_target: Some(target),
-                    module_default_call,
-                    ..
-                } = &**call_callee =>
-                {
-                    ir.referenced_module_callables
-                        .get(target)
-                        .map(|callable| {
-                            let offset =
-                                usize::from(*module_default_call && callable.owner.is_some());
-                            args.iter()
-                                .skip(offset)
-                                .zip(callable.parameters.iter())
-                                .map(|(argument, parameter)| {
-                                    (
-                                        repr_ctx.through_erased_generic_coercion(*argument).0,
-                                        *parameter,
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
                 }
                 // `Array<T>.set(index, value)` stores into the receiver array's semantic element
                 // slot. Reference arrays of value classes keep boxed elements, so the value-class

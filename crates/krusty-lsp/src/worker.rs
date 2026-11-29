@@ -1622,7 +1622,7 @@ mod tests {
     #[test]
     fn language_wire_preserves_the_selected_reference_release() {
         let selected = LanguageSettings::for_release(
-            KotlinVersion::V2_4_21,
+            KotlinVersion::newest(),
             LanguageVersion::V2_3,
             Some(LanguageVersion::V2_2),
             &[],
@@ -1630,9 +1630,9 @@ mod tests {
         .unwrap();
 
         let wire = WireLanguage::of(&selected);
-        assert_eq!(wire.reference_version, "2.4.21");
+        assert_eq!(wire.reference_version, KotlinVersion::newest().to_string());
         let carried = WireLanguage::settings(Some(&wire)).unwrap();
-        assert_eq!(carried.features.release(), KotlinVersion::V2_4_21);
+        assert_eq!(carried.features.release(), KotlinVersion::newest());
         assert_eq!(carried.language_version, LanguageVersion::V2_3);
         assert_eq!(carried.api_version, LanguageVersion::V2_2);
     }

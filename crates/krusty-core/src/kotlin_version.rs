@@ -20,6 +20,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+mod quirk_directives;
 mod quirks;
 
 use quirks::Quirks;

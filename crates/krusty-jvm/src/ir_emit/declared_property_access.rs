@@ -80,6 +80,15 @@ impl Emitter<'_> {
             selected_interface,
             receiver,
         )
+        .map(|access| {
+            jvm_static_members::protected_companion_accessor_access(
+                self.ir,
+                &self.ir.classes[class as usize],
+                property,
+                PropertyAccessorSide::Getter,
+                access,
+            )
+        })
     }
 
     /// Whether a property of `owner` may be reached as its raw backing FIELD from the class currently
@@ -432,6 +441,15 @@ impl Emitter<'_> {
             Some((index, declared)),
             receiver,
         )
+        .map(|access| {
+            jvm_static_members::protected_companion_accessor_access(
+                self.ir,
+                class,
+                property,
+                PropertyAccessorSide::Setter,
+                access,
+            )
+        })
     }
 
     /// The write analogue of [`Self::declared_property_read_access`] for a node that carries no

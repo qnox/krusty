@@ -5,7 +5,6 @@
 # The list only shrinks, except that a case new to the lane may be listed in the change that
 # adds it; a case the base already scored fails instead of being re-listed.
 annotations/annotationWithDefaultArgInDifferentModule.kt
-annotations/checkReturnValue.kt
 annotations/deserializedLocalClassArgument.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationAnyDispatch.kt
@@ -1342,7 +1341,6 @@ extensionProperties/genericContextOverride.kt
 extensionProperties/inClassWithPrivateSetter.kt
 extensionProperties/kt9897.kt
 extensionProperties/kt9897_topLevel.kt
-fakeOverride/kt40180_2.kt
 fakeOverride/kt40180_3.kt
 fakeOverride/privateFakeOverrides0.kt
 fakeOverride/privateFakeOverrides1.kt
@@ -1541,8 +1539,6 @@ inference/pcla/issues/kt49160b.kt
 inference/pcla/issues/kt49887.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt60291c.kt
-inference/pcla/issues/kt60447a.kt
-inference/pcla/issues/kt60447b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
 inference/pcla/issues/kt65300g.kt
@@ -1604,7 +1600,6 @@ inline/inline5.kt
 inline/inlineCallInsideStringTemplate.kt
 inline/inlineFunctionInLambda.kt
 inline/inlineInInlineWithLambdaPrivate.kt
-inline/innerInlineFunCapturesOuter.kt
 inline/iteratorOnInlineFunctionResult.kt
 inline/kt20245.kt
 inline/kt26117.kt
@@ -1625,7 +1620,6 @@ inline/safeCall.kt
 inline/severalClosures.kt
 inline/severalUsage.kt
 inline/simpleDouble.kt
-inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/kotlinReflect.kt
 inlineArgsInPlace/kt49370.kt
@@ -2195,7 +2189,6 @@ properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
 properties/privatePropertyInConstructor.kt
 properties/privatePropertyWithoutBackingField.kt
-publishedApi/simple.kt
 ranges/contains/evaluationOrderForCollection.kt
 ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
@@ -2661,7 +2654,6 @@ regressions/moduleDelegationSuspendForwarderSlots.kt
 regressions/multimodule/boundExtensionReferences.kt
 regressions/multimodule/companionBlockAndValueClassLibrary.kt
 regressions/multimodule/crossinlineObjectInitializer.kt
-regressions/multimodule/delegatedPropertiesExpandInlineLibraryConventions.kt
 regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyContextLambdaArguments.kt
 regressions/multimodule/dependencyCountedLoops.kt
@@ -2669,7 +2661,6 @@ regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyInterfaceAppliedAbi.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
-regressions/multimodule/dependencyMemberContractInitialization.kt
 regressions/multimodule/dependencyObjectLiteralSuperclass.kt
 regressions/multimodule/dependencySuspendFunctionBodies.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
@@ -2686,7 +2677,6 @@ regressions/multimodule/multimoduleExpectDefaultProvider.kt
 regressions/multimodule/multimoduleExpectMemberDefaultProvider.kt
 regressions/multimodule/multimoduleFloatingBitReferences.kt
 regressions/multimodule/multimoduleFloatingBits.kt
-regressions/multimodule/multimoduleInheritedGenericInlineMembers.kt
 regressions/multimodule/multimoduleLocalMemberExtensionExpectReceiver.kt
 regressions/multimodule/multimoduleOverriddenAnyMemberOnAliasActualizedBase.kt
 regressions/multimodule/multimoduleReifiedCallableOrigins.kt
@@ -2834,7 +2824,6 @@ sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/funInterfaceExtendsSuspendFunction.kt
 sam/funInterfaceExtendsSuspendFunction2.kt
-sam/kt59858.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 sam/topLevelConversions.kt
@@ -2845,7 +2834,6 @@ secondaryConstructors/callFromLocalSubClass.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/fieldInitializerOptimization.kt
 secondaryConstructors/localClasses.kt
-serialization/deserializedMembers.kt
 serialization/serializedDefaultArgs.kt
 smartCasts/genericSet.kt
 smartCasts/implicitMemberReceiver.kt

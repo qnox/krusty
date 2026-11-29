@@ -552,6 +552,34 @@ class D { fun m(a: Int): Int = 1; fun m(a: Int) {}; fun m(a: Int): String = \"\"
             ],
             errors: 5,
         },
+        // Type arguments outside their bounds: an alias's own expansion has a name of its own,
+        // a classifier nested inside it does not. A call rejected by them names its candidate,
+        // and so does a call rejected by its receiver alone.
+        Case {
+            file: "Bounds.kt",
+            source: "\
+class Box<T : Number>(val t: T)
+typealias B<X> = Box<X>
+typealias L<X> = List<Box<X>>
+fun direct(): Box<String>? = null
+fun expanded(): B<String>? = null
+fun nested(): L<String>? = null
+fun <T : Number> f(t: T) = t
+fun call() = f<String>(\"\")
+fun Int.ext() = 1
+fun receiver(): Int { return \"\".ext() }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Bounds.kt:4:19: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
+                "Bounds.kt:5:19: error: [UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
+                "Bounds.kt:6:17: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
+                "Bounds.kt:8:14: error: [INAPPLICABLE_CANDIDATE] Inapplicable candidate(s): fun <T : Number> f(t: T): T",
+                "Bounds.kt:8:16: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of fun <T : Number> f)' must be subtype of 'Number', but actual: 'String'.",
+                "Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.",
+            ],
+            errors: 6,
+        },
         // A parameter without a default that the call leaves unpassed: source, constructor,
         // annotation and library callees all report it at the callee's name.
         Case {

@@ -69,8 +69,11 @@ pub(super) fn property_signature(
             format!("({})V", type_descriptor(property.ty)),
         )
     };
+    // A `@JvmField` property's field is its whole JVM surface: it has no accessors to record.
+    let accessors = !property.visibility.is_private()
+        && !storage_index.is_some_and(|storage| ir.is_jvm_field_static(storage));
     JvmPropertySignature {
-        getter: (!property.is_const && !property.visibility.is_private())
+        getter: (!property.is_const && accessors)
             .then(|| {
                 property
                     .getter
@@ -79,7 +82,7 @@ pub(super) fn property_signature(
             .flatten(),
         // A bodiless `private set` leaves the default setter private, so it is never generated
         // (its storage records the setter `Absent`) and has no signature.
-        setter: (property.is_var && !property.visibility.is_private())
+        setter: (property.is_var && accessors)
             .then(|| match property.setter {
                 Some(setter) => accessor_sig(setter),
                 None => storage
@@ -127,11 +130,13 @@ impl StorageGroup {
     }
 }
 
-/// Whether block-property storage `index` lives in its interface's storage class.
+/// Whether block-property storage `index` lives in its interface's storage class. A constant's
+/// or a `@JvmField` property's field is public, so it stays on the interface.
 pub(super) fn in_interface_storage_class(ir: &IrFile, index: u32) -> bool {
     let storage = &ir.statics[index as usize];
     ir.companion_blocks.is_storage(index)
         && !storage.is_const
+        && !ir.is_jvm_field_static(index)
         && owning_interface(ir, index).is_some()
 }
 

@@ -8,23 +8,29 @@ use crate::fir::{FirClassifierCallable, FirIntrinsic, ResolvedTy};
 use crate::libraries::CompilerIntrinsic;
 use crate::types::{Ty, TypeName};
 
-/// `enumValues` of a reified type parameter, which only an inline template holds. It stays a
-/// compiler operation on that parameter: the builtin declaration has no body to expand, and inline
-/// specialization substitutes the enum the call site names.
+/// `enumValues` or the zero-argument `enumEntries` of a reified type parameter, which only an
+/// inline template holds. It stays a compiler operation on that parameter: the builtin declaration
+/// has no body to expand, and inline specialization substitutes the enum the call site names.
 pub(super) fn reified_parameter_operation<E>(
     intrinsic: Option<CompilerIntrinsic>,
     ret: Ty,
     resolve: impl FnOnce(Ty) -> Result<ResolvedTy, E>,
 ) -> Result<Option<FirIntrinsic>, E> {
-    let Some(CompilerIntrinsic::EnumValues) = intrinsic else {
+    let (classifier, operation): (_, fn(ResolvedTy) -> FirIntrinsic) = match intrinsic {
+        Some(CompilerIntrinsic::EnumValues) => (ret.array_elem(), |classifier| {
+            FirIntrinsic::EnumValues { classifier }
+        }),
+        Some(CompilerIntrinsic::EnumEntries) => {
+            (ret.non_null().type_args().first().copied(), |classifier| {
+                FirIntrinsic::EnumEntries { classifier }
+            })
+        }
+        _ => return Ok(None),
+    };
+    let Some(classifier) = classifier.filter(|ty| ty.non_null().is_ty_param()) else {
         return Ok(None);
     };
-    let Some(classifier) = ret.array_elem().filter(|ty| ty.non_null().is_ty_param()) else {
-        return Ok(None);
-    };
-    Ok(Some(FirIntrinsic::EnumValues {
-        classifier: resolve(classifier)?,
-    }))
+    Ok(Some(operation(resolve(classifier)?)))
 }
 
 pub(super) fn selected_classifier_call(

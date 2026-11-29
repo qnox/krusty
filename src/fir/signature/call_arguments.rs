@@ -69,4 +69,9 @@ impl<'a> SigCallArgumentProbe<'a> {
             | SigCallArgumentProbe::PostponedCallableReference { name, .. } => *name,
         }
     }
+
+    /// Whether this argument is already typed rather than a postponed literal or reference.
+    pub fn is_typed(&self) -> bool {
+        matches!(self, SigCallArgumentProbe::Typed(_))
+    }
 }

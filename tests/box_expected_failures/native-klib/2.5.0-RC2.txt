@@ -74,11 +74,9 @@ classes/kt2566_2.kt
 classes/kt3001.kt
 classes/typedDelegation.kt
 collectionLiterals/sequenceOperatorOf.kt
-collectionLiterals/stdlibCollections.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
-companionBlocksAndExtensions/companionBlockAccessCrossModuleInline.kt
 companionBlocksAndExtensions/crossModuleExtensions.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
 companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
@@ -87,14 +85,12 @@ companionBlocksAndExtensions/initializersCompanionObjectInitMigration.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterface.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterfaceWithDefaultMember.kt
 companionBlocksAndExtensions/initializersEnumTriggeredByCompanionBlockMember.kt
-companionBlocksAndExtensions/initializersInParentInAnotherModule.kt
 companionBlocksAndExtensions/initializersInheritanceMixedWithObject.kt
 companionBlocksAndExtensions/initializersPropertyAccessFromNestedClass.kt
 companionBlocksAndExtensions/initializersSequenceInParentVersusChild.kt
 companionBlocksAndExtensions/initializersSuperclassSeparateModule.kt
 companionBlocksAndExtensions/initializersTriggeredByObject.kt
 companionBlocksAndExtensions/interfaceCompanionBlockAndObject.kt
-companionBlocksAndExtensions/multiModule.kt
 companionBlocksAndExtensions/throwingInitializersCompanionExtensions.kt
 companionBlocksAndExtensions/throwingInitializersMixedCompanions.kt
 compileKotlinAgainstKotlin/delegatedDefault.kt
@@ -114,8 +110,6 @@ compileKotlinAgainstKotlin/privateSuperTypeDefaults.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults2.kt
 compileKotlinAgainstKotlin/secondaryConstructors.kt
 compileKotlinAgainstKotlin/useDeserializedFunInterface.kt
-constants/comparisonFalse.kt
-constants/comparisonTrue.kt
 contextParameters/callableReferences/contextual/delegation/boundExtensionReceiver.kt
 contextParameters/callableReferences/contextual/delegation/boundReceiver.kt
 contextParameters/callableReferences/contextual/delegation/multipleBoundValues.kt
@@ -303,7 +297,6 @@ enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntryMembers.kt
 enum/sortEnumEntries.kt
 evaluate/intrinsicConst/charConstructor.kt
-evaluate/intrinsicConst/constTrim.kt
 evaluate/intrinsicConst/equals_after.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
 fakeOverride/intersectionInLocal.kt
@@ -383,7 +376,6 @@ inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerNested/passingOuterRef.kt
-intrinsics/trimMarginWithBlankString.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/innerClassInEnumEntryClass.kt
 jdk/iteratingOverHashMap.kt
@@ -412,7 +404,6 @@ multiplatform/k2/basic/widerVisibilityInActualClassifier.kt
 multiplatform/k2/complexInheritanceWithDelegation.kt
 multiplatform/k2/defaultArguments/kt67488.kt
 multiplatform/k2/delegation/delegationToExpectInterface_noNewMembers.kt
-multiplatform/k2/expectStatic.kt
 multiplatform/k2/hmpp/arrayDequeExtension.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflictDefaults.kt
@@ -435,7 +426,6 @@ objects/companionObjectAccess/companionObjectInitOrderWithSuperinterface.kt
 objects/companionObjectAccess/multipleCompanionsWithAccessors/fromAnonymousObjectInNestedClass.kt
 objects/companionObjectAccess/multipleCompanionsWithAccessors/fromInitBlock.kt
 objects/companionObjectAccess/multipleCompanionsWithAccessors/fromInitBlockOfNestedClass.kt
-objects/companionObjectAccess/nativeCompanionInitOrderLegacy.kt
 operatorConventions/kt20387.kt
 operatorConventions/kt44647.kt
 operatorConventions/plusAssignWithComplexRHS.kt
@@ -540,7 +530,6 @@ strictEquals/crossModuleInheritance.kt
 strings/kt2592.kt
 strings/kt3571.kt
 strings/surrogatePair.kt
-strings/trimOptimization.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt

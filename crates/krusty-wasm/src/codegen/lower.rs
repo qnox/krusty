@@ -171,8 +171,6 @@ pub(super) fn lower_file(
         classes: laid_out_classes,
         tables: module_tables,
     } = state;
-    // A classifier-owned static (an object or companion `const val`) is the same storage as a
-    // top-level one: a global initialized with the file, which its qualified reads address.
     let globals = property_registry.prepare_file(ir, module, carrier)?;
     let class_initializers =
         class_statics::ClassInitializers::declare(ir, module, property_registry)?;
@@ -356,7 +354,7 @@ pub(super) fn lower_file(
             .plan()
             .function_activation(ir, id as FunId)
         {
-            body.activate_class(class, None)?;
+            body.activate_class(class, |triggers| &triggers.on_static_use)?;
         }
         body.initializers = ir.single_assignment_initializers(root);
         body.shared_cell_parameters(id as FunId)?;
@@ -419,46 +417,16 @@ pub(super) fn lower_file(
     }
     accessor_property_entries::define(&context, &accessor_property_definitions, module)?;
     class_initializers.define(&context, module, runtime)?;
-    let file_statics = || {
-        ir.statics
-            .iter()
-            .zip(&globals)
-            .enumerate()
-            .filter(|(index, _)| !class_initializers.plan().is_deferred(*index as u32))
-            .map(|(_, static_global)| static_global)
-    };
-    let initializer = if file_statics().any(|(property, _)| property.init.is_some()) {
-        let index = module.declare();
-        let ty = module.func_type(Vec::new(), Vec::new());
-        let mut body = Body::new(
-            &context,
-            module,
-            runtime,
-            &[],
-            file_statics()
-                .filter_map(|(property, _)| property.init)
-                .flat_map(|init| ir.declared_value_slot_types(init))
-                .collect(),
-            Ty::Unit,
-        );
-        for (property, global) in file_statics() {
-            if let Some(init) = property.init {
-                body.value(init, property.ty)?;
-                body.code.global_set(*global);
-            }
-        }
-        let Body { code, locals, .. } = body;
-        module.define(index, Function { ty, locals, code });
-        Some(index)
-    } else {
-        None
-    };
+    let initializer = class_initializers.define_file_initializer(&context, module, runtime)?;
     if let Some(classes) = &classes {
         for (name, record) in classes.records(
             module,
             ir,
-            &indices,
-            &signatures,
+            super::classes::RecordedFunctions {
+                functions: &indices,
+                signatures: &signatures,
+                activation_of: &|class| class_initializers.activation_function(class),
+            },
             dependency_exports,
             callables,
         )? {
@@ -1332,7 +1300,9 @@ impl<'a> Body<'a> {
                 let target = self.find_loop(label.as_deref())?.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => self.binary(id, op, lhs, rhs)?,
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+                self.binary(id, op, lhs, rhs, zero_divisor)?
+            },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
             IrExpr::RefGet { holder, elem } => self.shared_cell_read(holder, elem)?,
             IrExpr::RefSet {
@@ -1751,7 +1721,19 @@ impl<'a> Body<'a> {
                 dispatch_receiver,
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
-                self.intrinsic(*operation, dispatch_receiver, &args)?
+                if operation.enum_reflection_classifier().is_some_and(|classifier| {
+                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                }) {
+                    // Only a reified declaration's own template reads the constants of its
+                    // unsubstituted parameter. It keeps the arguments' effects, then traps as a
+                    // template's type test does.
+                    for argument in args {
+                        self.statement(argument)?;
+                    }
+                    self.code.unreachable();
+                } else {
+                    self.intrinsic(*operation, dispatch_receiver, &args)?
+                }
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
@@ -2414,7 +2396,14 @@ impl<'a> Body<'a> {
         Ok(())
     }
 
-    fn binary(&mut self, id: u32, op: IrBinOp, lhs: u32, rhs: u32) -> Result<(), Unsupported> {
+    fn binary(
+        &mut self,
+        id: u32,
+        op: IrBinOp,
+        lhs: u32,
+        rhs: u32,
+        zero_divisor: Option<krusty::ir::ZeroDivisorCheck>,
+    ) -> Result<(), Unsupported> {
         let (Some(left), Some(right)) = (self.type_of(lhs)?, self.type_of(rhs)?) else {
             // An operand that does not complete: emit up to it and stop.
             self.expression(lhs)?;
@@ -2516,6 +2505,9 @@ impl<'a> Body<'a> {
         // not encode it. Shifts take an ordinary Int count, so the value (left operand) decides.
         let opcode = opcode(op, operand, unsigned)
             .ok_or_else(|| format!("the operator {op:?} on `{}`", describe(left)))?;
+        if let Some(check) = zero_divisor {
+            self.emit_zero_divisor_check(operand, check)?;
+        }
         match opcode {
             Opcode::Plain(opcode) => {
                 self.code.op(opcode);
