@@ -321,7 +321,6 @@ collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
 companion/genericLambdaOnStringCompanion.kt
-companion/protectedConstValFromSuperCompanion.kt
 companionBlocksAndExtensions/callableReferences_block.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
 companionBlocksAndExtensions/companionExtensionsWithContext.kt
@@ -1980,7 +1979,6 @@ regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/SpacedTypeAnnotationParenthesizedFunctionType.kt
 regressions/StringConcatIndyChunkedAtTheSlotLimit.kt
-regressions/WidenedLiteralCallArgumentKeepsItsCandidate.kt
 regressions/anonymousInterfaceDelegateOperands.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
