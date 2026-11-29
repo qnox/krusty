@@ -42,6 +42,20 @@ impl Emitter<'_> {
         }
     }
 
+    /// kotlinc marks the call's line before the reified marker an inline template keeps for
+    /// `enumValues<T>()` and `enumEntries<T>()`, so the template's line table starts at the call and
+    /// not at the `return` that follows it.
+    pub(super) fn mark_reified_enum_call_site(
+        &mut self,
+        call: ExprId,
+        classifier: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        if classifier.non_null().is_ty_param() {
+            self.mark_inline_call_site_line(call, code);
+        }
+    }
+
     pub(super) fn emit_enum_entries(&mut self, classifier: Ty, code: &mut CodeBuilder) {
         {
             let classifier = classifier.non_null();

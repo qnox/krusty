@@ -838,9 +838,11 @@ impl super::Emitter<'_> {
                         self.emit_builtin_member(e, op, dispatch_receiver.unwrap(), args, code)
                     }
                     krusty::ir::IrIntrinsic::EnumValues { classifier } => {
+                        self.mark_reified_enum_call_site(e, *classifier, code);
                         self.emit_enum_values(*classifier, code);
                     }
                     krusty::ir::IrIntrinsic::EnumEntries { classifier } => {
+                        self.mark_reified_enum_call_site(e, *classifier, code);
                         self.emit_enum_entries(*classifier, code);
                     }
                     krusty::ir::IrIntrinsic::EnumValueOf { classifier } => {
