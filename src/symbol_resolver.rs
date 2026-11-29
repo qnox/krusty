@@ -1591,7 +1591,7 @@ impl<'a> SymbolResolver<'a> {
                     .map(|selected| {
                         self.materialize_member_function(ty, args, type_args, selected)
                     });
-                let member_dispatch = receiver_allows_member_dispatch(ty);
+                let member_dispatch = !self.can_be_null(ty);
                 let member_property = member_dispatch
                     .then(|| self.declared_member_property(ty, name, &callables))
                     .flatten();
@@ -1607,9 +1607,11 @@ impl<'a> SymbolResolver<'a> {
                 let write = writable_member_property
                     .as_ref()
                     .and_then(member_property_write_from_declaration);
-                let method_ref = member_dispatch
-                    .then(|| select_instance_reference_from_functions(ty, callables.functions()))
-                    .flatten();
+                let method_ref = select_instance_reference_from_functions(
+                    &SourceOracle(&self.src),
+                    ty,
+                    callables.functions(),
+                );
                 // A reference may name a property with context parameters: whether the language
                 // binds them is decided where the reference is checked, not by which declarations
                 // the family offers.
@@ -2755,17 +2757,8 @@ fn select_instance_member_ty(
 /// no call arguments to drive overload resolution. Returns the UNIQUE natural-shape overload of `name`
 /// on `internal`, or `None` when the member is absent or ambiguous. Defaults and varargs do not alter
 /// that natural shape: every declared parameter remains present and a vararg is its array parameter.
-fn receiver_allows_member_dispatch(receiver: Ty) -> bool {
-    match receiver.kind() {
-        TyKind::Nullable(_) | TyKind::Null => false,
-        TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => receiver_allows_member_dispatch(bound),
-        // Kotlin permits direct member calls on Java platform types despite uncertain nullability.
-        TyKind::PlatformNullable(_) => true,
-        _ => true,
-    }
-}
-
 pub(crate) fn select_instance_reference_from_functions(
+    oracle: &dyn crate::assignable::TypeOracle,
     recv: Ty,
     functions: &[FunctionInfo],
 ) -> Option<LibraryMember> {
@@ -2790,7 +2783,7 @@ pub(crate) fn select_instance_reference_from_functions(
     // (`A::equals`, `Int::toString`). Nullable and type-parameter receivers need kotlinc's null-guarded
     // realization (`null::toString`); decline only those semantic receiver shapes instead of deleting
     // the inherited declaration for every class and synthesizing its names in the checker.
-    if !receiver_allows_member_dispatch(recv) {
+    if crate::assignable::can_be_null(oracle, recv) {
         return None;
     }
     let ret = o.ret.apply(o.callable.ret);
@@ -4589,9 +4582,12 @@ mod tests {
         };
         let source = crate::symbol_source::CompositeSource::new(vec![&leaf_source, &base_source]);
         let callables = members_in_hierarchy(&source, Ty::obj("demo/Leaf"), "render");
-        let selected =
-            select_instance_reference_from_functions(Ty::obj("demo/Leaf"), callables.functions())
-                .expect("nearest override");
+        let selected = select_instance_reference_from_functions(
+            &SourceOracle(&source),
+            Ty::obj("demo/Leaf"),
+            callables.functions(),
+        )
+        .expect("nearest override");
 
         assert_eq!(selected.ret, Ty::String);
     }

@@ -617,6 +617,10 @@ impl Ty {
             TyKind::TyParam(..) | TyKind::Var(..) => {
                 self.with_symbol_bound(self.ty_param_bound().unwrap().definitely_non_null())
             }
+            // `T?` and a flexible `T!` are not null exactly when `T & Any` is.
+            TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) if inner.is_ty_param() => {
+                inner.definitely_non_null()
+            }
             // Narrowing `(A & B)?` to non-null intersects it with `Any`, which builds a new
             // intersection: the upper type the original was fixed below no longer applies.
             TyKind::Nullable(inner) if matches!(inner.kind(), TyKind::Intersection(_)) => {

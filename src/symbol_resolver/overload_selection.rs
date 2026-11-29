@@ -647,7 +647,7 @@ fn ranked_receiver_candidates<'f>(
     if matches!(
         mode,
         SelectionMode::Kind(FnKind::Member) | SelectionMode::Receiver
-    ) && receiver_allows_member_dispatch(recv)
+    ) && !crate::assignable::can_be_null(&SourceOracle(ext.source), recv)
     {
         ranked.extend(
             overloads

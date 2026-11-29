@@ -172,6 +172,21 @@ pub(crate) fn resolution_subtype(source: &dyn SymbolSource, sub: Ty, sup: Ty) ->
 }
 
 impl super::SymbolResolver<'_> {
+    /// [`crate::assignable::can_be_null`] over the declarations this resolver sees.
+    pub(crate) fn can_be_null(&self, ty: Ty) -> bool {
+        crate::assignable::can_be_null(&SourceOracle(&self.src), ty)
+    }
+
+    /// Whether `name` is a member of the non-null view of `receiver`, a receiver that can be null:
+    /// what turns a member missing from `receiver` into kotlinc's UNSAFE_CALL.
+    pub(crate) fn unsafe_receiver_member_exists(&self, receiver: Ty, name: &str) -> bool {
+        let non_null = receiver.non_null().definitely_non_null();
+        self.can_be_null(receiver)
+            && self
+                .resolve_symbol(super::SymRecv::Value(non_null), name, &[], &[])
+                .is_some()
+    }
+
     /// Whether a lambda whose shape is not known yet can be passed for `parameter`: a function
     /// type, a SAM interface, a type variable whose bound admits one, or a supertype of every
     /// function type such as `Any`.
