@@ -54,6 +54,8 @@ fn unsigned_array_argument(
         ([storage], Some([parameter])) if *parameter == carrier => {
             Ok(UnsignedArrayArgument::Storage(*storage))
         }
+        // No recorded selection names the primary constructor, which retains its storage.
+        ([storage], None) => Ok(UnsignedArrayArgument::Storage(*storage)),
         _ => Err(declined!(
             "construction of `{}` from {} arguments",
             owner.render(),
@@ -210,7 +212,7 @@ impl BodyLowering<'_, '_, '_> {
     /// That classifier's frozen value-class declaration must store a signed primitive array: the
     /// declaration, not the classifier's spelling, is what makes the carrier's operation the
     /// answer to the class's own member.
-    fn unsigned_array_carrier(&self, owner: krusty::types::TypeName) -> Option<Ty> {
+    pub(super) fn unsigned_array_carrier(&self, owner: krusty::types::TypeName) -> Option<Ty> {
         let declared = self.file.classifiers.classifier(owner).and_then(|fact| {
             fact.value_declaration
                 .as_ref()
