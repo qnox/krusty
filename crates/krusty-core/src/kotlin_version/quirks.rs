@@ -293,6 +293,16 @@ quirks! {
         fixed_in: None,
         kind: Defect,
     }
+    /// The inliner takes a class by its spelling, and a name containing `$sam$` is a SAM wrapper.
+    /// The class a lambda in an inline function named `sam` gets (`FileKt$sam$1`) is therefore
+    /// neither regenerated for a call site's reified type arguments nor copied: the call site
+    /// reuses it unspecialized and its reified operation throws `UnsupportedOperationException` at
+    /// run time. No KT issue tracks it yet.
+    InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+    }
     /// A Kotlin/Native program keeps one declaration of each signature that several of its
     /// libraries serialize, the one of the last library in its library order (each `-library` in
     /// order, after those of its dependencies not already listed), and links every reference to

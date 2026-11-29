@@ -280,6 +280,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("ccc".to_string()),
             fixed: Outcome::Answer("ggc".to_string()),
         }),
+        Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated => Some(Defect {
+            platforms: &[Platform::Jvm],
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/inlineLambdaClassNamedLikeSamWrapper.kt"),
+            java: &[],
+            with_defect: Outcome::Answer("unspecialized".to_string()),
+            fixed: Outcome::Answer("aString".to_string()),
+        }),
         Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt => Some(Defect {
             platforms: &[Platform::Native],
             fixed_on: &[],
