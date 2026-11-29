@@ -123,14 +123,29 @@ fn classifier_supertypes_from_templates(
     if classifier.supertype_templates.is_empty() {
         return classifier.supertypes.iter_ids().map(Ty::obj_name).collect();
     }
-    let formals = classifier.type_params();
-    let bounds = classifier.type_param_bounds();
-    let arguments = ty.type_args();
+    applied_supertype_templates(
+        &classifier.type_parameters,
+        &classifier.supertype_templates,
+        ty,
+    )
+}
+
+/// A classifier's direct supertype templates, which name its `formals`, applied to the
+/// classifier's application `ty`.
+pub(crate) fn applied_supertype_templates(
+    formals: &crate::types::TypeParameters<Vec<Vec<Ty>>>,
+    templates: &[Ty],
+    ty: Ty,
+) -> Vec<Ty> {
+    // A decoder-placeholder star reads as the star of its declared bound, as it does for members.
+    let arguments =
+        crate::libraries::application_arguments_with_star_bounds(formals, ty.type_args());
+    let bounds = formals.type_param_bounds();
+    let formals = formals.type_params();
     let any = Ty::obj_name(crate::types::wk::any());
     // Apply only this classifier's arguments. Enclosing type variables remain symbolic, and
     // applied arguments keep their validated nullability instead of being narrowed again here.
-    classifier
-        .supertype_templates
+    templates
         .iter()
         .map(|supertype| {
             crate::types::ty_subst_supertype_template(
@@ -277,11 +292,42 @@ pub fn is_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> b
     assignable_inner(cx, oracle, sub, sup)
 }
 
+/// The candidates whose result is a subtype of every other candidate's, in the order given: the
+/// declarations kotlinc's fake-override builder may keep when a class inherits several with
+/// different results. Equal results are equally specific and all stay, so the order decides
+/// between them; incomparable results leave none. `subtype(a, b)` tells whether the result of `a`
+/// is a subtype of the result of `b`, in the caller's own class model.
+pub(crate) fn most_specific_results<T: Copy>(
+    candidates: &[T],
+    subtype: impl Fn(T, T) -> bool,
+) -> Vec<T> {
+    candidates
+        .iter()
+        .copied()
+        .filter(|&candidate| candidates.iter().all(|&other| subtype(candidate, other)))
+        .collect()
+}
+
 /// Pure Kotlin SUBTYPING — like [`is_assignable`] but WITHOUT the value/inline-class erasure step (an
 /// `Aid` is NOT a subtype of its underlying `String`). Use where a genuine type-hierarchy relation is
 /// meant (a classpath supertype walk, a `when`-branch reachability), not a JVM-ABI boundary.
 pub fn is_subtype(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
     assignable_inner(cx, oracle, sub, sup)
+}
+
+/// Whether a value of type `ty` can be null, so that a member reached through it needs a safe
+/// call (kotlinc's `canBeNull`): a nullable type, or a type parameter that is not a subtype of
+/// `Any` because none of its bounds excludes null (`T : String?`, `U : T`). A definitely-non-null
+/// occurrence (`T & Any`, after `!!` or a null check) and a flexible platform type cannot.
+pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
+    match ty.kind() {
+        TyKind::Null | TyKind::Nullable(_) => true,
+        TyKind::TyParam(..) | TyKind::Var(..) => {
+            let any = Ty::obj_name(crate::types::wk::any());
+            !is_subtype(&TyCtx::new(), oracle, ty, any)
+        }
+        _ => false,
+    }
 }
 
 fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
@@ -334,6 +380,15 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
             .iter()
             .copied()
             .all(|part| assignable_inner(cx, oracle, sub, part));
+    }
+    // A nullable or flexible target over an intersection (`(A & B)?`, `(A & B)!`) admits what its
+    // non-null intersection admits: the value must meet every component, not merely one.
+    if let TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) = sup.kind() {
+        if matches!(inner.kind(), TyKind::Intersection(_))
+            && matches!(sub.kind(), TyKind::Intersection(_))
+        {
+            return assignable_inner(cx, oracle, sub, inner);
+        }
     }
     // `A & B` is a subtype of each component, so it meets a target that any component meets.
     if let TyKind::Intersection(parts) = sub.kind() {
@@ -765,6 +820,45 @@ pub(crate) fn applied_supertype(oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> Op
 
 fn class_assignable(oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
     applied_supertype(oracle, sub, sup).is_some()
+}
+
+/// The breadth-first applied hierarchy above `root`, `root` itself first at depth 0, where
+/// `parents` answers an applied classifier's direct supertypes. Each classifier appears once, at
+/// its first application; one declaring no supertype has `kotlin.Any`'s.
+pub(crate) fn applied_hierarchy_through(
+    root: Ty,
+    mut parents: impl FnMut(TypeName, Ty) -> Vec<Ty>,
+) -> Vec<(TypeName, Ty, usize)> {
+    let Some(internal) = root.kotlin_class_internal() else {
+        return Vec::new();
+    };
+    let mut pending = std::collections::VecDeque::from([(internal, root, 0)]);
+    let mut seen = crate::fx_hash::HashSet::default();
+    let mut hierarchy = Vec::new();
+    while let Some((owner, applied, depth)) = pending.pop_front() {
+        if !seen.insert(owner) {
+            continue;
+        }
+        hierarchy.push((owner, applied, depth));
+        let parents = with_implicit_any(owner, parents(owner, applied));
+        pending.extend(
+            parents
+                .into_iter()
+                .filter_map(|parent| Some((parent.kotlin_class_internal()?, parent, depth + 1))),
+        );
+    }
+    hierarchy
+}
+
+/// A classifier's direct supertypes including Kotlin's implicit root: one that declares no
+/// supertype still inherits `kotlin.Any`'s members, and an override of `toString`, `equals` or
+/// `hashCode` overrides that declaration.
+pub(crate) fn with_implicit_any(owner: TypeName, mut parents: Vec<Ty>) -> Vec<Ty> {
+    let any = crate::types::wk::any();
+    if parents.is_empty() && owner != any {
+        parents.push(Ty::obj_name(any));
+    }
+    parents
 }
 
 #[cfg(test)]

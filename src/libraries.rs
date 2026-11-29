@@ -12,6 +12,7 @@ mod call_sig;
 mod callable_scope_rung;
 mod class_identity;
 mod class_name_property;
+mod classifier_application;
 mod classifier_callables;
 mod classifier_declaration;
 mod classifier_kind;
@@ -21,11 +22,11 @@ mod core_builtins;
 mod core_identities;
 mod declaration_header;
 mod declared_members;
+mod declared_result_alias;
 mod default_value;
 mod dependency_access_policy;
 mod dependency_body_contract;
 mod dependency_body_modifiers;
-mod enhanced_nullability;
 pub mod function_classifiers;
 mod generic_signature;
 mod inline_body;
@@ -33,6 +34,7 @@ mod inline_kind;
 pub(crate) mod intrinsic_const_numeric;
 mod klib_body_accessor;
 mod klib_body_class;
+mod linear_memory;
 mod member_flags;
 mod member_records;
 mod metadata_normalization;
@@ -40,10 +42,12 @@ mod param_flags;
 pub mod physical_parameter_plan;
 mod platform_abi;
 mod platform_contract;
+mod property_accessor_role;
 mod property_producer;
 mod provider_override;
 mod result_nullability;
 mod runtime_exception;
+mod sam_application;
 mod scalar_instruction;
 mod singleton_dispatch;
 mod source_inputs;
@@ -57,14 +61,18 @@ pub use call_arg_mapping_failure::{CallArgMappingError, CallArgMappingFailure};
 pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
-    DefaultCallRealization, DirectCFunction, ExternalCallableKind, ExternalCallableRealization,
-    ExternalPropertyRealization, KlibBodyCallable, KlibDeclarationSignature,
-    KlibDependencyCallable, NonvirtualCallRealization, OverriddenCallKind,
-    OverriddenCallRealization,
+    CFunctionAbi, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
+    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
+    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::required_arity;
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::KlibClassIdentity;
+pub(crate) use classifier_application::{
+    application_arguments_with_star_bounds, classifier_bindings, classifier_type_parameter_bounds,
+    has_placeholder_star,
+};
 pub(crate) use classifier_callables::{
     constructor_declaration_signature, constructor_generic_signature, ConstructorAlias,
     ConstructorCallConstraints,
@@ -82,6 +90,7 @@ pub use declared_members::{
     DeclaredConstructor, DeclaredFunction, DeclaredMembers, DeclaredParameter, DeclaredProperty,
     KotlinModality,
 };
+pub use declared_result_alias::DeclaredResultAlias;
 pub use default_value::DefaultValue;
 pub use dependency_access_policy::DependencyAccessPolicy;
 pub use dependency_body_contract::DependencyBodyFacts;
@@ -89,20 +98,22 @@ pub(crate) use dependency_body_contract::{
     DependencyBodyProviderRole, DependencyBodyProviderSnapshot, DependencyBodySnapshot,
 };
 pub(crate) use dependency_body_modifiers::KlibBodyDeclarationModifiers;
-pub use enhanced_nullability::{enhance_from_overridden, EnhancedResult, TypeEnhancement};
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
+pub use krusty_core::enhanced_nullability::{EnhancedResult, TypeEnhancement};
 pub use param_flags::ParamFlags;
 pub use physical_parameter_plan::PhysicalParameterSlot;
 pub use platform_abi::PlatformAbi;
 pub use platform_contract::{
     PlatformInitializationError, PlatformSourceHeaderInput, SourceHeaderError,
 };
+pub use property_accessor_role::{PropertyAccessorCandidate, PropertyAccessorRole};
 pub use property_producer::PropertyProducer;
 pub use provider_override::ProviderOverrideSlot;
 pub use result_nullability::{ResultEnhancement, ReturnInfo};
 pub use runtime_exception::{RuntimeExceptionKind, RuntimeExceptionLayout};
+pub(crate) use sam_application::{sam_application_bindings, sam_substitute};
 pub use singleton_dispatch::SingletonDispatch;
 pub(crate) use source_inputs::{ReceiverInputBounds, SourceInputDeclaration};
 pub(crate) use stdlib_klib_intrinsics::{stdlib_klib_intrinsic, StdlibKlibIntrinsic};
@@ -112,10 +123,11 @@ use crate::types::InlineParameterModifier;
 pub use crate::types::Visibility;
 use crate::types::{SemanticCallRole, SemanticCallableOwner, Ty, TyKind, TypeName, TypeNameList};
 pub(crate) use array_factories::kotlin_array_factory_kind;
-pub(crate) use class_name_property::realize_class_name_property;
+pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
-    AtomicOperation, ClassNameKind, CompilerIntrinsic, IndicesReceiver, ListStorageConstruction,
-    ResultFailureIntrinsic,
+    AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
+    IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
+    ZeroDivisorCheck,
 };
 pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
@@ -130,6 +142,7 @@ pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
     KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField,
 };
+pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
 pub(crate) use metadata_normalization::{
     associated_function_parameter_identities, associated_property_parameter_identities,
@@ -348,6 +361,8 @@ pub struct LibraryMember {
     /// value-class pass reads this to decide the result's representation. `None` when the provider
     /// records no metadata return classifier.
     pub declared_ret: Option<Ty>,
+    /// See [`LibraryCallable::result_alias`].
+    pub result_alias: Option<DeclaredResultAlias>,
     /// See [`LibraryCallable::overridden_results`].
     pub overridden_results: Box<[Ty]>,
     /// See [`LibraryCallable::enhanced_result`].
@@ -533,9 +548,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
         None
     }
 
-    /// Whether classifier-qualified callable lookup may continue through this classifier's semantic
-    /// supertype chain. Foreign-language providers use this for declarations whose source language
-    /// permits inherited static members; ordinary Kotlin classifiers keep the default closed scope.
+    /// Whether this classifier's classifier callables are inherited by its subtypes, so that
+    /// classifier-qualified and lexical lookup continue through its semantic supertype chain.
+    /// Foreign-language providers use this for declarations whose source language permits
+    /// inherited static members (a Java class, not a Java interface); ordinary Kotlin classifiers
+    /// keep the default closed scope.
     fn inherits_classifier_callables(&self, _internal: TypeName) -> bool {
         false
     }
@@ -579,6 +596,12 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     /// represent. `None` where such an array is an ordinary value.
     fn array_of_nullable_nothing_error(&self) -> Option<&'static str> {
         None
+    }
+
+    /// Whether a suspension point inside a `synchronized` or `withLock` block is an error on this
+    /// platform: the JVM releases a monitor only on the thread that acquired it.
+    fn rejects_suspension_in_critical_sections(&self) -> bool {
+        false
     }
 
     /// Normalize a semantic type to the identity used when comparing source call arguments against
@@ -800,6 +823,7 @@ impl LibraryMember {
             default_realization: None,
             nonvirtual_realization: None,
             declared_ret: None,
+            result_alias: None,
             overridden_results: Box::new([]),
             enhanced_result: EnhancedResult::NONE,
             implicit_classifier_callable: None,
@@ -811,30 +835,6 @@ impl LibraryMember {
         }
     }
 
-    #[inline]
-    pub fn ret_nullable(&self) -> bool {
-        self.flags.has(LmFlags::RET_NULLABLE)
-    }
-    #[inline]
-    pub fn is_interface(&self) -> bool {
-        self.flags.has(LmFlags::IS_INTERFACE)
-    }
-    #[inline]
-    pub fn suspend(&self) -> bool {
-        self.flags.has(LmFlags::SUSPEND)
-    }
-    #[inline]
-    pub fn is_operator(&self) -> bool {
-        self.flags.has(LmFlags::IS_OPERATOR)
-    }
-    #[inline]
-    pub fn is_infix(&self) -> bool {
-        self.flags.has(LmFlags::IS_INFIX)
-    }
-    #[inline]
-    pub fn is_member_extension(&self) -> bool {
-        self.flags.has(LmFlags::IS_EXTENSION)
-    }
     /// The semantic extension receiver published by this declaration. Generic signatures retain
     /// the declaration-owned receiver; non-generic members carry it in the logical parameter list
     /// after the context prefix. Physical parameters and descriptors are deliberately irrelevant.
@@ -846,71 +846,6 @@ impl LibraryMember {
             .as_ref()
             .and_then(|signature| signature.receiver)
             .or_else(|| self.params.get(self.context_count).copied())
-    }
-    #[inline]
-    pub fn is_primary_constructor(&self) -> bool {
-        self.flags.has(LmFlags::IS_PRIMARY_CONSTRUCTOR)
-    }
-    #[inline]
-    pub fn deprecated_hidden(&self) -> bool {
-        self.flags.has(LmFlags::DEPRECATED_HIDDEN)
-    }
-
-    pub fn is_classifier_static(&self) -> bool {
-        self.flags.has(LmFlags::IS_CLASSIFIER_STATIC)
-    }
-    #[inline]
-    pub fn set_ret_nullable(&mut self, on: bool) {
-        self.flags = self.flags.with_ret_nullable(on);
-    }
-    #[inline]
-    pub fn set_is_primary_constructor(&mut self, on: bool) {
-        self.flags = self.flags.with_is_primary_constructor(on);
-    }
-    #[inline]
-    pub fn set_deprecated_hidden(&mut self, on: bool) {
-        self.flags = self.flags.with_deprecated_hidden(on);
-    }
-
-    pub fn set_is_classifier_static(&mut self, on: bool) {
-        self.flags = self.flags.with_is_classifier_static(on);
-    }
-    #[inline]
-    pub fn set_is_interface(&mut self, on: bool) {
-        self.flags = self.flags.with_is_interface(on);
-    }
-    #[inline]
-    pub fn set_suspend(&mut self, on: bool) {
-        self.flags = self.flags.with_suspend(on);
-    }
-    pub fn set_is_operator(&mut self, on: bool) {
-        self.flags = self.flags.with_is_operator(on);
-    }
-    pub fn set_is_infix(&mut self, on: bool) {
-        self.flags = self.flags.with_is_infix(on);
-    }
-    pub fn set_is_member_extension(&mut self, on: bool) {
-        self.flags = self.flags.with_is_extension(on);
-    }
-    pub fn is_abstract(&self) -> bool {
-        self.flags.has(LmFlags::IS_ABSTRACT)
-    }
-    pub fn set_is_abstract(&mut self, on: bool) {
-        self.flags = self.flags.with_is_abstract(on);
-    }
-    pub fn is_final(&self) -> bool {
-        self.flags.has(LmFlags::IS_FINAL)
-    }
-    pub fn set_is_final(&mut self, on: bool) {
-        self.flags = self.flags.with_is_final(on);
-    }
-    /// A class delegating an interface that declares this member does not forward it: the
-    /// member's own implementation stays inherited.
-    pub fn inherited_by_delegation(&self) -> bool {
-        self.flags.has(LmFlags::INHERITED_BY_DELEGATION)
-    }
-    pub fn set_inherited_by_delegation(&mut self, on: bool) {
-        self.flags = self.flags.with_inherited_by_delegation(on);
     }
     pub fn owner_name(&self) -> Option<String> {
         self.owner.map(TypeName::render)
@@ -968,6 +903,10 @@ pub struct LibraryCallable {
     /// Exact language-level role of this declaration, when target realization needs more than its
     /// stable callable identity. Providers assign it at the declaration boundary.
     pub semantic_role: Option<SemanticCallRole>,
+    /// The property accessor a Java method is, when it overrides an inherited Kotlin property's
+    /// accessor. The Java provider derives the candidate properties from the method's platform
+    /// spelling; the hierarchy confirms one with a Kotlin property declaration.
+    pub property_accessor_role: Option<Box<PropertyAccessorRole>>,
     /// Exact identities of the declarations this callable overrides, as the core member hierarchy
     /// proved them while normalizing the selected family; empty for a declaration that overrides
     /// nothing or was not reached through a hierarchy walk.
@@ -1032,6 +971,11 @@ pub struct LibraryCallable {
     /// default to such a declaration keeps the declaration's identity, with
     /// [`Self::default_call`] set; no platform `$default` symbol is named.
     pub defaults_from_declaration: bool,
+    /// [`Self::defaults_from_declaration`] holds because the declaration's compiled entry takes
+    /// the mask of omitted arguments after these synthetic parameters, which a compiler plugin's
+    /// transformation appended. The provider only reports the tail; whether it is a calling
+    /// convention the call can pass is for an enabled plugin to authenticate.
+    pub transformed_entry_tail: Option<Box<[Ty]>>,
     /// For a generic `vararg` callable resolved with a bound element type (`listOf<Long>(…)` →
     /// `Long`): the *logical* element type the trailing arguments adapt to. `None` for a non-vararg
     /// call or when the element type is not recovered. The backend uses it to coerce each packed
@@ -1061,9 +1005,15 @@ pub struct LibraryCallable {
     /// Annotation class identities declared on this callable. Consumers decide which annotations
     /// affect resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// See [`LibraryMember::is_signature_polymorphic`]: the JVM resolves a call to this declaration
+    /// against the call site's descriptor.
+    pub signature_polymorphic: bool,
     /// The deprecation in effect for this dependency declaration, with the SYMBOL rendering a use's
     /// diagnostic names. A source declaration leaves it unset: its checked annotations state it.
     pub deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
+    /// The return value status this dependency declaration records; `None` for a Java or
+    /// current-module declaration, whose status the checker resolves from annotations.
+    pub return_value_status: Option<crate::types::ReturnValueStatus>,
     /// The callee's DECLARED (un-erased, pre-substitution) parameter types in physical source order:
     /// leading contexts, then an extension receiver when present, then value parameters. An ordinary
     /// member's dispatch receiver is not included. This is the parameter analogue of
@@ -1090,6 +1040,8 @@ pub struct LibraryCallable {
     /// a BOX out of the generic slot `E` and `create` the erased carrier. Only non-null declared
     /// returns are recorded; a nullable value class really is boxed.
     pub declared_ret: Option<Ty>,
+    /// The typealias the declared return type was spelled through (`fun f(): Names`).
+    pub result_alias: Option<DeclaredResultAlias>,
     /// The declared results of the declarations this suspend callable overrides, as the core member
     /// hierarchy found them, nearest first; empty for a non-suspend one. A backend decides from them
     /// how the callable's own result crosses its continuation boundary.
@@ -1180,6 +1132,10 @@ pub struct CallSig {
     /// argument is checked for applicability after inference but contributes no type-variable
     /// constraint itself.
     pub no_infer_params: ParamFlags,
+    /// Per logical parameter: the declared type carries the Compose runtime's `@Composable` type
+    /// annotation, so a function value passed for it is compiled with the composer and `$changed`
+    /// parameters after its own.
+    pub composable_params: ParamFlags,
     /// Per logical parameter, the resolved declaration carries
     /// `kotlin.internal.ImplicitIntegerCoercion`.
     pub implicit_integer_coercion: ParamFlags,
@@ -1207,6 +1163,14 @@ pub struct CallSig {
     /// True if a logical param is `vararg` (callers pack values into its array).
     pub vararg: bool,
     pub vararg_index: Option<usize>,
+    /// A callable-reference specialization's reading of the vararg, never published by a provider:
+    /// kotlinc mapped the reference's last input onto the vararg as its whole array, and then bound
+    /// the vararg's element type to that input
+    /// ([`Quirk::VarargReferenceTakesTypeVariableInputAsElement`], KT-90169). The adapter still
+    /// collects the input as one element, but the reference reports no vararg conversion.
+    ///
+    /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
+    pub vararg_element_mapped_whole: bool,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -1391,10 +1355,7 @@ pub fn map_call_args<T: Copy>(
     if errors.is_empty() {
         Ok(slots)
     } else {
-        Err(CallArgMappingFailure {
-            errors,
-            recovery_argument,
-        })
+        Err(CallArgMappingFailure { errors })
     }
 }
 
@@ -1766,6 +1727,7 @@ impl FunctionInfo {
         // declarations say the former hands back an unboxed carrier. Without them every consumer,
         // the operator-invoke path included, would unbox a real carrier as though it were a box.
         member.declared_ret = self.callable.declared_ret;
+        member.result_alias = self.callable.result_alias;
         member.overridden_results = self.callable.overridden_results.clone();
         member.enhanced_result = self.callable.enhanced_result.clone();
         member.signature = self.callable.signature.clone();
@@ -1788,6 +1750,7 @@ impl FunctionInfo {
         member.set_is_abstract(self.flags.is_abstract);
         member.set_is_final(self.flags.is_final);
         member.set_deprecated_hidden(self.flags.deprecated_hidden);
+        member.set_signature_polymorphic(self.flags.signature_polymorphic);
         member.set_is_classifier_static(self.classifier_static);
         member.return_value_status = self.flags.return_value_status;
         // Interface-ness travels with the selected overload for the same reason `suspend` does: it is a
@@ -1847,6 +1810,8 @@ pub struct FnFlags {
     pub deprecated_hidden: bool,
     /// See [`LibraryMember::inherited_by_delegation`].
     pub inherited_by_delegation: bool,
+    /// See [`LibraryMember::is_signature_polymorphic`].
+    pub signature_polymorphic: bool,
     /// See [`LibraryMember::return_value_status`]. A current-module declaration leaves this `None`:
     /// its status is derived from its override edges after they are frozen.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
@@ -1929,10 +1894,15 @@ impl Default for PropertyAccessorAvailability {
 /// with the receiver's finality instead of reopening provider-specific declarations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PropertyReadStability {
-    /// A custom/delegated getter, mutable property, context-dependent read, or dependency property
-    /// whose stability is not represented by normalized metadata.
+    /// A context-dependent read or a dependency property with no usable stability facts.
     #[default]
     Unstable,
+    /// A setter permits another write between reads.
+    Mutable,
+    /// A custom getter can return a different value on each read.
+    CustomGetter,
+    /// The read calls a delegate instead of a default backing-field getter.
+    Delegated,
     /// A final default-getter `val`.
     Stable,
     /// An open default-getter `val`, stable only through a statically final receiver classifier.
@@ -1943,19 +1913,43 @@ pub enum PropertyReadStability {
     ValueClassComponentOfOtherModule,
 }
 
+/// Declaration-owned getter facts, before a read supplies its receiver.
+#[derive(Clone, Copy)]
+pub(crate) enum PropertyGetterKind {
+    Default,
+    Custom,
+    Delegated,
+    Unavailable,
+}
+
 impl PropertyReadStability {
     pub(crate) fn from_declaration(
         mutable: bool,
-        unstable_getter: bool,
+        getter: PropertyGetterKind,
         open: bool,
         has_context_parameters: bool,
     ) -> Self {
-        if mutable || unstable_getter || has_context_parameters {
-            Self::Unstable
-        } else if open {
-            Self::StableOnFinalReceiver
+        if mutable {
+            return Self::Mutable;
+        }
+        match getter {
+            PropertyGetterKind::Custom => Self::CustomGetter,
+            PropertyGetterKind::Delegated => Self::Delegated,
+            PropertyGetterKind::Unavailable => Self::Unstable,
+            PropertyGetterKind::Default if has_context_parameters => Self::Unstable,
+            PropertyGetterKind::Default if open => Self::StableOnFinalReceiver,
+            PropertyGetterKind::Default => Self::Stable,
+        }
+    }
+
+    /// What a module other than the declaring one may rely on: kotlinc treats another module's
+    /// property as unstable, except a final default-getter component of a value class, which it
+    /// smart-casts under `AllowSmartCastsOnValueClassUnderlyingProperties`.
+    pub(crate) fn across_modules(self, value_class_component: bool) -> Self {
+        if value_class_component && self == Self::Stable {
+            Self::ValueClassComponentOfOtherModule
         } else {
-            Self::Stable
+            Self::Unstable
         }
     }
 
@@ -2072,6 +2066,16 @@ pub struct PropertyInfo {
 }
 
 impl PropertyInfo {
+    /// The getter's selected parameters in the coordinates of its generic signature: the
+    /// extension receiver removed, the context prefix kept.
+    pub fn semantic_getter_params(&self) -> Cow<'_, [Ty]> {
+        drop_extension_receiver(
+            &self.getter.params,
+            self.kind == PropKind::Extension,
+            self.context_count,
+        )
+    }
+
     /// Whether this declaration participates in property-read selection.
     pub fn readable(&self) -> bool {
         !self.deprecated_hidden && self.accessor_availability.getter

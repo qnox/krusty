@@ -172,7 +172,7 @@ impl Checker<'_> {
                     .as_ref()
                     .map(|(_, companion)| *companion)
             },
-            self.file.prioritized_enum_entries,
+            self.file.language.prioritized_enum_entries,
         )
     }
 
@@ -229,7 +229,7 @@ impl Checker<'_> {
                 ))
             }
             Some(CallableCandidateSelection::Ambiguous(ambiguous, _)) => {
-                self.report_callable_ambiguity(call, name, &ambiguous);
+                self.report_callable_ambiguity(scope, call, name, &ambiguous);
                 AssociatedCall::Selected(Ty::Error)
             }
             None => AssociatedCall::Inapplicable(candidates),
@@ -285,6 +285,11 @@ impl Checker<'_> {
             AssociatedCall::Inapplicable(candidates) => candidates,
             AssociatedCall::Absent => return None,
         };
+        let applicability =
+            self.callable_rung_applicability(scope, call, args, &explicit_type_args, &candidates);
+        if self.settle_deferred_constructor_failure(scope, call, args, applicability) {
+            return Some(Ty::Error);
+        }
         let reported = call_diagnostics::report_inapplicable_callable_candidates(
             InapplicableTopLevelCall {
                 call,
@@ -528,7 +533,7 @@ impl Checker<'_> {
                     {
                         return;
                     }
-                    self.report_val_reassignment(target_span, "'val' cannot be reassigned.");
+                    self.report_val_reassignment(target_span);
                 }
                 let value_ty = self.expr_expected(scope, value, property.property.ty);
                 self.expect_assignable(
@@ -677,14 +682,13 @@ impl Checker<'_> {
                     self.record_top_level_function_ref(expression, name, selected, ty)
                 }
                 _ => {
-                    let mut message =
-                        "overload resolution ambiguity between candidates:".to_string();
-                    for candidate in &functions {
-                        message.push('\n');
-                        message.push_str(&Self::associated_candidate_display(name, candidate));
-                    }
+                    let message = crate::diagnostic_wording::overload_resolution_ambiguity(
+                        functions
+                            .iter()
+                            .map(|candidate| Self::associated_candidate_display(name, candidate)),
+                    );
                     self.diags
-                        .error(self.member_name_span(expression, name), message);
+                        .report_error(self.member_name_span(expression, name), message);
                     Ty::Error
                 }
             });

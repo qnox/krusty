@@ -161,15 +161,11 @@ impl Checker<'_> {
         &mut self,
         function: &FunDecl,
         declaration: Option<crate::fir::DeclarationId>,
-        implementation: Option<&crate::libraries::FunctionInfo>,
     ) -> bool {
         let Some(selected) =
             declaration.and_then(|declaration| self.selected_any_equals_override(declaration))
         else {
             return false;
-        };
-        let Some(implementation) = implementation else {
-            return true;
         };
         let target = format!(
             "fun equals(other: Any?): {}",
@@ -193,35 +189,6 @@ impl Checker<'_> {
                     "{implementation_kind} function '{}' cannot override {target_kind} function \
                      '{target}' defined in '{owner}'.",
                     function.name
-                ),
-            );
-            return true;
-        }
-        let actual = implementation
-            .ret
-            .apply(implementation.callable.ret)
-            .canonical_semantic();
-        let implementation = if actual == Ty::Error {
-            None
-        } else {
-            let source = self.fed_source();
-            (!crate::symbol_resolver::resolution_subtype(
-                &source,
-                actual,
-                selected.overridden_result.get(),
-            ))
-            .then(|| declaration_rendering::declared_function(&source, implementation))
-        };
-        if let Some(implementation) = implementation {
-            self.diags.error(
-                function
-                    .ret
-                    .as_ref()
-                    .map_or(function.name_span, |result| result.span),
-                format!(
-                    "return type of '{}' is not a subtype of the return type of the overridden \
-                     member '{target}' defined in '{owner}'.",
-                    implementation
                 ),
             );
         }
@@ -299,6 +266,9 @@ impl Checker<'_> {
             );
         }
         self.check_assignment_declaration(function, ret, site.call_receiver());
+        if let OperatorDeclarationSite::Member(declaration, _) = site {
+            self.record_operator_of_overload(function, ret, declaration);
+        }
         if !function.is_operator() {
             return;
         }
@@ -341,10 +311,12 @@ impl Checker<'_> {
                         }
                         return;
                     }
-                    if self.file.custom_equals_in_value_classes && facts.typed_value_class_equals {
+                    if self.file.language.custom_equals_in_value_classes
+                        && facts.typed_value_class_equals
+                    {
                         return;
                     }
-                    let message = if self.file.custom_equals_in_value_classes {
+                    let message = if self.file.language.custom_equals_in_value_classes {
                         facts.value_class_equals_hint.as_deref().map_or_else(
                             || {
                                 "'operator' modifier is not applicable to function: must override \
@@ -368,8 +340,12 @@ impl Checker<'_> {
                         self.report_deprecation_error(
                             operator,
                             self.file
+                                .language
                                 .forbid_operator_equals_in_enum_entries_and_anonymous_objects,
-                            self.file.inapplicable_operator_modifier_warning.as_deref(),
+                            self.file
+                                .language
+                                .inapplicable_operator_modifier_warning
+                                .as_deref(),
                             DeprecationNames {
                                 error: crate::diag::names::INAPPLICABLE_OPERATOR_MODIFIER,
                                 warning: crate::diag::names::INAPPLICABLE_OPERATOR_MODIFIER_WARNING,

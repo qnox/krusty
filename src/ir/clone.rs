@@ -451,6 +451,15 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
                 *receiver = map(*receiver);
                 operands.iter_mut().for_each(|value| *value = map(*value));
             }
+            IrCheckedOperation::FieldDesignation { receiver, .. } => *receiver = map(*receiver),
+            IrCheckedOperation::AtomicFieldThrough {
+                reference,
+                operands,
+                ..
+            } => {
+                *reference = map(*reference);
+                operands.iter_mut().for_each(|value| *value = map(*value));
+            }
             IrCheckedOperation::AtomicArrayElement {
                 array,
                 index,
@@ -489,10 +498,14 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
             IrCheckedOperation::PropertyReference {
                 dispatch_receiver,
                 extension_receiver,
+                context_arguments,
                 ..
             } => {
                 map_option(dispatch_receiver, &mut map);
                 map_option(extension_receiver, &mut map);
+                context_arguments
+                    .iter_mut()
+                    .for_each(|argument| *argument = map(*argument));
             }
         },
         IrExpr::CallableReference(reference) => {
@@ -852,6 +865,10 @@ mod tests {
             type_params: vec![IrTypeParameter {
                 name: "T".to_string(),
                 semantic_name: "T".to_string(),
+                erased_upper_bound: crate::ir::erased_upper_bound(&[(
+                    Ty::obj("kotlin/Any"),
+                    false,
+                )]),
                 bounds: vec![(Ty::obj("kotlin/Any"), false)],
                 variance: Default::default(),
                 reified: true,
@@ -995,6 +1012,7 @@ mod tests {
             vec![IrTypeParameter {
                 name: "C".to_string(),
                 semantic_name: "C".to_string(),
+                erased_upper_bound: crate::ir::erased_upper_bound(&[(parameter, false)]),
                 bounds: vec![(parameter, false)],
                 variance: Default::default(),
                 reified: false,

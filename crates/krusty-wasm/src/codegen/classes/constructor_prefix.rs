@@ -94,7 +94,9 @@ fn captured_receiver(ir: &IrFile, argument: &IrCtorArg, receiver: &IrCapturedRec
         IrCapturedReceiver::Context { types, index, .. } => {
             context_parameter(argument, types, *index)
         }
-        IrCapturedReceiver::Lambda(_) => receiver_lambda(argument),
+        IrCapturedReceiver::Lambda(_) | IrCapturedReceiver::SuspendLambda(_) => {
+            receiver_lambda(argument)
+        }
         IrCapturedReceiver::Callable { .. } => callable_receiver(argument),
     }
 }
@@ -126,7 +128,7 @@ fn callable_receiver(argument: &IrCtorArg) -> bool {
     matches!(
         argument.capture_identity,
         None | Some(ClassCaptureIdentity::Receiver(_))
-    ) && matches!(argument.ty.kind(), TyKind::Obj(_, _))
+    ) && matches!(argument.ty.kind(), TyKind::Obj(_, _) | TyKind::Fun(_))
 }
 
 // A source enclosing receiver is an ordinary reference only after its selected declaration,

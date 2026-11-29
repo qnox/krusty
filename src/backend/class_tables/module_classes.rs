@@ -64,6 +64,9 @@ pub(crate) struct ModuleForwarder {
     /// The declarations it realizes, the delegated interface member first. A class member among
     /// them gives up its slot to the forwarder.
     pub(crate) realizes: Box<[ForwardedMember]>,
+    /// The language role of the member it realizes: an interface's redeclared `equals`,
+    /// `hashCode` or `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
+    pub(crate) overridden_role: Option<SemanticCallRole>,
 }
 
 /// A declaration a forwarder realizes.
@@ -92,6 +95,8 @@ pub(crate) enum ModuleInterfaceMember {
         callable: CallableId,
         parameters: Box<[Ty]>,
         result: Ty,
+        /// A `suspend` function, which takes its caller's continuation after `parameters`.
+        suspend: bool,
     },
     Property {
         property: PropertyId,
@@ -149,16 +154,21 @@ pub(crate) struct ModulePropertyOverride {
     /// member property. It crosses an accessor like the value does, so it decides a bridge too.
     pub(crate) declared_receiver: Option<Ty>,
     pub(crate) implementation_receiver: Option<Ty>,
+    /// The context parameters on each side, which lead the accessors' operands.
+    pub(crate) declared_contexts: Vec<Ty>,
+    pub(crate) implementation_contexts: Vec<Ty>,
     pub(crate) depth: u32,
 }
 
 impl ModulePropertyOverride {
     /// The value and receiver types either side of the edge carries.
-    fn carried_types(&self) -> impl Iterator<Item = Ty> {
+    fn carried_types(&self) -> impl Iterator<Item = Ty> + '_ {
         [self.declared_type, self.implementation_type]
             .into_iter()
             .chain(self.declared_receiver)
             .chain(self.implementation_receiver)
+            .chain(self.declared_contexts.iter().copied())
+            .chain(self.implementation_contexts.iter().copied())
     }
 }
 
@@ -238,6 +248,45 @@ impl ModuleClasses {
             .keys()
             .copied()
             .chain(self.interfaces.iter().map(|(name, _)| *name))
+    }
+
+    /// The member of `class`, or of the nearest superclass of the module that has one, that
+    /// realizes the dependency property getter `getter`: the class's own override, or the
+    /// forwarder an interface delegation generates for it. The key is the one the module plan
+    /// numbers that member under, so every file reaches it at the same slot.
+    pub fn dependency_getter_implementation(
+        &self,
+        class: TypeName,
+        getter: crate::fir::ExternalCallableId,
+    ) -> Option<super::module_slots::PlanKey> {
+        let target = ResolvedPropertyOverrideTarget::External(getter);
+        let mut at = Some(class);
+        while let Some(name) = at {
+            let declared = self.classes.get(&name)?;
+            if let Some(edge) = declared
+                .property_overrides
+                .iter()
+                .find(|edge| edge.overridden == target)
+            {
+                return Some(super::module_slots::PlanKey::accessor(
+                    edge.implementation,
+                    false,
+                ));
+            }
+            if let Some(ordinal) = declared.forwarders.iter().position(|forwarder| {
+                forwarder
+                    .realizes
+                    .iter()
+                    .any(|member| matches!(member, ForwardedMember::Getter(property) if *property == target))
+            }) {
+                return Some(super::module_slots::PlanKey::Forwarder {
+                    class: name,
+                    ordinal: u32::try_from(ordinal).expect("too many forwarders"),
+                });
+            }
+            at = declared.superclass;
+        }
+        None
     }
 
     /// The named classes of the module whose declared superclass is `superclass`.
@@ -455,6 +504,12 @@ fn property_override(edge: &crate::fir::ResolvedPropertyOverride) -> ModulePrope
         implementation_type: edge.implementation_type.get(),
         declared_receiver: edge.declared_receiver.map(|ty| ty.get()),
         implementation_receiver: edge.implementation_receiver.map(|ty| ty.get()),
+        declared_contexts: edge.declared_contexts.iter().map(|ty| ty.get()).collect(),
+        implementation_contexts: edge
+            .implementation_contexts
+            .iter()
+            .map(|ty| ty.get())
+            .collect(),
         depth: edge.depth,
     }
 }
@@ -496,6 +551,7 @@ fn interface_members(
                     callable: callable.id,
                     parameters: parameters.into_boxed_slice(),
                     result,
+                    suspend: flags.has(DeclarationFlags::SUSPEND),
                 });
             }
             DeclarationKind::Property => {
@@ -642,6 +698,10 @@ fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForward
                             .iter()
                             .map(|declaration| ForwardedMember::Function(declaration.target))
                             .collect(),
+                        overridden_role: function
+                            .overridden
+                            .iter()
+                            .find_map(|declaration| declaration.semantic_role),
                     });
                 }
                 ResolvedDelegatedMember::Property(property) => {
@@ -671,6 +731,7 @@ fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForward
                             .iter()
                             .map(|&p| ForwardedMember::Getter(p))
                             .collect(),
+                        overridden_role: None,
                     });
                     if property.setter.is_some() {
                         parameters.push(ty);
@@ -682,6 +743,7 @@ fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForward
                                 .iter()
                                 .map(|&p| ForwardedMember::Setter(p))
                                 .collect(),
+                            overridden_role: None,
                         });
                     }
                 }

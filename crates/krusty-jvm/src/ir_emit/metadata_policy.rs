@@ -11,17 +11,6 @@ pub struct KotlinMetadata {
     pub d2: Vec<String>,
 }
 
-pub(super) fn is_continuation_class(class: &krusty::ir::IrClass) -> bool {
-    class.superclass_matches("kotlin/coroutines/jvm/internal/ContinuationImpl")
-        || class.superclass_matches("kotlin/coroutines/jvm/internal/RestrictedContinuationImpl")
-}
-
-pub(super) fn is_coroutine_state_machine(class: &krusty::ir::IrClass) -> bool {
-    is_continuation_class(class)
-        || class.superclass_matches("kotlin/coroutines/jvm/internal/SuspendLambda")
-        || class.superclass_matches("kotlin/coroutines/jvm/internal/RestrictedSuspendLambda")
-}
-
 /// `ProtoBuf.Visibility` numbers kotlinc writes for a synthetic class.
 pub(super) const SYNTHETIC_INTERNAL: i32 = 0;
 pub(super) const SYNTHETIC_PROTECTED: i32 = 2;
@@ -111,17 +100,10 @@ pub(super) fn in_public_inline_scope(
 }
 
 /// `@Metadata.xi` of a `k=3` synthetic class: the IR flags with the class's normalized visibility
-/// in bits 8–10, unless the release writes the flags alone
-/// ([`krusty::kotlin_version::Quirk::SyntheticClassXiOmitsVisibility`]).
+/// in bits 8–10.
 pub(super) fn synthetic_class_xi(visibility: i32) -> i32 {
     const JVM_IR_AND_STABLE_ABI: i32 = 48;
-    if krusty::kotlin_version::Quirks::target()
-        .has(krusty::kotlin_version::Quirk::SyntheticClassXiOmitsVisibility)
-    {
-        JVM_IR_AND_STABLE_ABI
-    } else {
-        JVM_IR_AND_STABLE_ABI | (visibility << 8)
-    }
+    JVM_IR_AND_STABLE_ABI | (visibility << 8)
 }
 
 /// Finish a class kotlinc generates for an expression in the scope it was written in: a callable
@@ -187,11 +169,4 @@ pub(super) fn finish_public_synthetic_class(
         &[],
     );
     env.run.finish_class(cw)
-}
-
-/// Whether a synthetic annotation implementation stamps nullability on its constructor, `equals`
-/// and `toString` ([`krusty::kotlin_version::Quirk::AnnotationImplCarriesNullability`]).
-pub(super) fn annotation_impl_carries_nullability() -> bool {
-    krusty::kotlin_version::Quirks::target()
-        .has(krusty::kotlin_version::Quirk::AnnotationImplCarriesNullability)
 }

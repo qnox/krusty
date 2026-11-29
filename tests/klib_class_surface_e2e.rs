@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use krusty::diag::DiagSink;
 use krusty::klib::backend::KlibBackend;
-use krusty::klib::write::{KlibPlatform, KlibStamp};
+use krusty::klib::write::KlibPlatform;
 use krusty::klib::KlibArchive;
 use krusty::metadata::semantic::{parse_package_fragment_checked, KotlinPackage, KotlinType};
 
@@ -150,10 +150,7 @@ fn written_fragments(
 ) -> (Vec<String>, Vec<Vec<u8>>) {
     let backend = KlibBackend::new(
         KlibPlatform::Native,
-        KlibStamp::new(
-            krusty::kotlin_version::KotlinVersion::V2_4_20,
-            krusty::language_version::LanguageVersion::V2_4,
-        ),
+        common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
     );
     let entries = krusty::compiler::emit_analyzed(analysis, stems, &backend, "lib", &mut diags);
     let messages = diags
@@ -210,16 +207,13 @@ fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_source(library_source),
+        &krusty::features::LangFeatures::from_source_in_environment(library_source),
         &mut diags,
     );
     let stems = ["Probe".to_owned()];
     let backend = KlibBackend::new(
         KlibPlatform::Native,
-        KlibStamp::new(
-            krusty::kotlin_version::KotlinVersion::V2_4_20,
-            krusty::language_version::LanguageVersion::V2_4,
-        ),
+        common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
     )
     .with_native_target(krusty_native::NativeTarget::new(
         krusty_native::Arch::X86_64,
@@ -392,7 +386,7 @@ fn official_inline_expansions(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         &mut diags,
     );
 
@@ -583,7 +577,7 @@ fn constructor_property_annotation_sites_match_native_in_both_language_modes() {
         ];
         let reference = native_property_annotation_sites(&native, language);
         assert_eq!(reference, expected, "official Native language {language}");
-        let features = krusty::features::LangFeatures::for_language_version(language);
+        let features = common::lane_features(language, language);
         let (messages, packages) =
             written_packages_with_native_stdlib(&[("shapes", CLASSES)], &features)
                 .expect("the selected Native stdlib is provisioned");
@@ -699,7 +693,7 @@ fn executable_dependency_support_does_not_become_a_klib_fragment() {
             "Bits",
             "package bits\nfun bits(value: Float): Int = value.toBits()\n",
         )],
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
     ) else {
         return;
     };
@@ -947,3 +941,76 @@ class shapes/Registry Object Final Public nested=false : kotlin/Any
   val LIMIT(): kotlin/Long abstract=false const=Some(Long(10)) annotations=[]
   val count(): kotlin/Int abstract=false const=None annotations=["shapes/Marker"]
 "#;
+
+/// What a module of plain functions that return a literal or their own parameter writes as its
+/// ordinary IR, read back through the KLIB IR decoder.
+fn written_ordinary_ir_constants() -> Option<Vec<String>> {
+    use krusty::metadata::klib_ir::tree::{
+        KlibIrBody, KlibIrExprKind, KlibIrMember, KlibIrStatement,
+    };
+    use krusty::metadata::klib_ir::{read_declaration_trees, KlibIrConstant};
+
+    let source = "package bodies\nfun answer(): Int { return 42 }\nfun keep(value: String): String { return value }\n";
+    let mut diags = DiagSink::new();
+    let (analysis, stems) = common::native_analysis(&[("Bodies", source)], &mut diags)?;
+    let backend = KlibBackend::new(
+        KlibPlatform::Native,
+        common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
+    );
+    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "lib", &mut diags);
+    assert_eq!(
+        diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic.msg.as_str())
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new()
+    );
+    let root = common::scratch_dir().expect("allocate an independent written KLIB directory");
+    for (entry, bytes) in &entries {
+        let path = root.join(entry);
+        std::fs::create_dir_all(path.parent().expect("an entry has a directory"))
+            .expect("create the entry's directory");
+        std::fs::write(&path, bytes).expect("write the entry");
+    }
+    let archive = KlibArchive::open(&root).expect("open the written library");
+    let mut returned = Vec::new();
+    if entries
+        .iter()
+        .any(|(entry, _)| entry.starts_with("default/ir/"))
+    {
+        let trees = read_declaration_trees(&archive).expect("decode the ordinary IR");
+        for tree in trees.trees() {
+            let arena = &tree.arena;
+            let KlibIrMember::Function(id) = tree.declaration else {
+                continue;
+            };
+            let function = arena.function(id);
+            let Some(KlibIrBody::Block(statements)) = function.body.as_ref() else {
+                continue;
+            };
+            let [KlibIrStatement::Expression(statement)] = statements.as_slice() else {
+                continue;
+            };
+            let KlibIrExprKind::Return { value, .. } = &arena.expr(*statement).kind else {
+                continue;
+            };
+            returned.push(match &arena.expr(*value).kind {
+                KlibIrExprKind::Const(KlibIrConstant::Int(value)) => format!("int {value}"),
+                KlibIrExprKind::GetValue { .. } => "parameter".to_owned(),
+                other => format!("{other:?}"),
+            });
+        }
+    }
+    returned.sort();
+    std::fs::remove_dir_all(&root).expect("remove the library");
+    Some(returned)
+}
+
+#[test]
+fn ordinary_function_bodies_are_written_into_the_library() {
+    let Some(returned) = written_ordinary_ir_constants() else {
+        return;
+    };
+    assert_eq!(returned, ["int 42", "parameter"]);
+}

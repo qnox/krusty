@@ -346,7 +346,376 @@ pub(crate) fn actualization_type_bindings(
             );
         }
     }
+    bind_inherited_dependency_members(headers, platform, &declarations, &mut bindings);
     bindings
+}
+
+/// Publish, for each source classifier with dependency supertypes, the members the shared member
+/// hierarchy selects for them: the header matcher has no headers for those members, but they belong
+/// to the classifier's member scope. Only the names an `expect` declaration lists as a member are
+/// asked for.
+fn bind_inherited_dependency_members(
+    headers: &crate::fir::StreamedHeaderModule,
+    platform: &dyn SemanticPlatform,
+    declarations: &crate::fx_hash::HashSet<TypeName>,
+    bindings: &mut crate::fir::ActualizationTypeBindings,
+) {
+    let expected_names = expected_member_names(headers);
+    for stub in headers
+        .stubs
+        .iter()
+        .filter(|stub| stub.kind == crate::fir::DeclarationKind::TypeAlias)
+    {
+        // An `actual typealias` answers for its target's member scope. A target in this module
+        // has headers the matcher reads directly; a dependency or Java target has none, so its
+        // selected members are published under the alias.
+        let Some(crate::fir::HeaderDeclarationKind::TypeAlias { target, .. }) =
+            headers.syntax.declaration(stub.id).map(|value| value.kind)
+        else {
+            continue;
+        };
+        if has_type_arguments(headers, target) {
+            continue;
+        }
+        let Some(target) = bindings
+            .bound_type(stub.source, target)
+            .filter(|target| !declarations.contains(target))
+        else {
+            continue;
+        };
+        bindings.publish_dependency_scope(stub.id);
+        let receiver = crate::types::Ty::obj_name(target);
+        let mut records = Vec::new();
+        for name in &expected_names {
+            let members = inherited_members(platform, receiver, name);
+            records.extend(members.records);
+            for (kind, name) in members.unprojected {
+                bindings.bind_unprojected_member(stub.id, kind, name);
+            }
+        }
+        let constructors = dependency_constructors(platform, target);
+        records.extend(constructors.records);
+        for (kind, name) in constructors.unprojected {
+            bindings.bind_unprojected_member(stub.id, kind, name);
+        }
+        bindings.bind_inherited_dependency_members(stub.id, records);
+        bindings.bind_dependency_target_source_supertypes(
+            stub.id,
+            source_supertypes(platform, declarations, target),
+        );
+    }
+    if expected_names.is_empty() {
+        return;
+    }
+    for stub in headers
+        .stubs
+        .iter()
+        .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
+    {
+        let Some(crate::fir::HeaderDeclarationKind::Classifier {
+            supertypes, base, ..
+        }) = headers.syntax.declaration(stub.id).map(|value| value.kind)
+        else {
+            continue;
+        };
+        let dependency_supertypes = base
+            .into_iter()
+            .chain(headers.syntax.type_operands(supertypes).iter().copied())
+            // A written type argument specializes the supertype's members; the receiver built
+            // below carries only the classifier, so such a supertype contributes nothing.
+            .filter(|supertype| !has_type_arguments(headers, *supertype))
+            .filter_map(|supertype| bindings.bound_type(stub.source, supertype))
+            .filter(|supertype| !declarations.contains(supertype))
+            .map(crate::types::Ty::obj_name)
+            .collect::<Vec<_>>();
+        if dependency_supertypes.is_empty() {
+            continue;
+        }
+        let receiver = crate::types::Ty::intersection(&dependency_supertypes);
+        let members = expected_names
+            .iter()
+            .flat_map(|name| inherited_members(platform, receiver, name).records)
+            .collect();
+        bindings.bind_inherited_dependency_members(stub.id, members);
+    }
+}
+
+/// The classifiers of this module a dependency `target` extends, directly or through other
+/// dependency classifiers, in breadth-first order. A Java class compiled with the module can
+/// extend a Kotlin class or interface of it; those members are in the target's scope, with headers
+/// of their own rather than records.
+fn source_supertypes(
+    platform: &dyn SemanticPlatform,
+    declarations: &crate::fx_hash::HashSet<TypeName>,
+    target: TypeName,
+) -> Vec<TypeName> {
+    let mut found = Vec::new();
+    let mut visited = vec![target];
+    let mut next = 0;
+    while next < visited.len() {
+        let current = visited[next];
+        next += 1;
+        let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, current) else {
+            continue;
+        };
+        for supertype in class.supertypes.iter() {
+            if visited.contains(&supertype) {
+                continue;
+            }
+            visited.push(supertype);
+            if declarations.contains(&supertype) {
+                found.push(supertype);
+            }
+        }
+    }
+    found
+}
+
+/// The constructors an `actual typealias` to a dependency class makes available: they are the
+/// target's own, not inherited, and an `expect` constructor is implemented by the one that agrees
+/// on its value parameters. kotlinc gives a Java annotation the constructor of its elements, which
+/// the provider publishes as the annotation's parameter list. A constructor with a type parameter,
+/// context parameters or a `vararg` cannot be stated by a record and is kept as unprojected.
+fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) -> InheritedMembers {
+    let mut members = InheritedMembers::default();
+    let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target) else {
+        return members;
+    };
+    let record = |parameters: &[crate::types::Ty]| crate::fir::InheritedDependencyMember {
+        kind: crate::fir::DeclarationKind::Constructor,
+        name: String::new(),
+        parameters: parameters.into(),
+        result: crate::types::Ty::Unit,
+        mutable: false,
+        operator: false,
+        infix: false,
+        inline: false,
+    };
+    let unprojected = (crate::fir::DeclarationKind::Constructor, String::new());
+    for constructor in class
+        .constructors
+        .iter()
+        .filter(|constructor| crate::symbol_resolver::member_is_inheritable(constructor.visibility))
+    {
+        if constructor.context_count != 0
+            || constructor.call_sig.vararg
+            || constructor
+                .generic_sig
+                .as_ref()
+                .is_some_and(|signature| !signature.formals.is_empty())
+        {
+            members.unprojected.push(unprojected.clone());
+        } else {
+            members.records.push(record(&constructor.params));
+        }
+    }
+    if !class.is_kotlin && class.kind == crate::libraries::TypeKind::Annotation {
+        for list in class
+            .named_parameter_lists
+            .iter()
+            .filter(|list| list.annotation.is_some())
+        {
+            if list.vararg.is_some() || list.types.len() != list.names.len() {
+                members.unprojected.push(unprojected.clone());
+            } else {
+                members.records.push(record(&list.types));
+            }
+        }
+    }
+    members
+}
+
+fn has_type_arguments(
+    headers: &crate::fir::StreamedHeaderModule,
+    supertype: crate::fir::HeaderTypeId,
+) -> bool {
+    let Some(crate::fir::HeaderTypeKind::Classifier { detail, .. }) =
+        headers.syntax.ty(supertype).map(|ty| ty.kind)
+    else {
+        return true;
+    };
+    headers
+        .syntax
+        .classifier_type(detail)
+        .is_none_or(|detail| !headers.syntax.type_operands(detail.arguments).is_empty())
+}
+
+/// The members of one name the shared member hierarchy selects for `receiver`, normalized to the
+/// evidence an `expect` member states. The hierarchy has already decided inheritance, overriding
+/// and specialization, so a member a nearer declaration overrides is absent. Private members are
+/// never inherited, and a Java field is not matched against a property. A member the record
+/// cannot state is not projected into one it would then equal: one with context parameters, type
+/// parameters, a modifier the record cannot carry (`suspend`) or `vararg`, an accessor with its own
+/// availability or visibility, or a property synthesized from Java accessors. Its kind and name are
+/// kept instead, so its presence is not mistaken for absence.
+fn inherited_members(
+    platform: &dyn SemanticPlatform,
+    receiver: crate::types::Ty,
+    name: &str,
+) -> InheritedMembers {
+    // Actualization matches declarations, not call candidates: a member hidden from calls (a
+    // Java method's renamed builtin copy beside a declared `get`, a HIDDEN-deprecated member)
+    // is still a member that can actualize, so two compatible ones are ambiguous.
+    let callables =
+        crate::symbol_resolver::member_declarations_in_hierarchy(platform, receiver, name);
+    // A member the hierarchy also lists beside the one that overrides it (`String.length` and
+    // `CharSequence.length`) is that one's overridden declaration, not a second member.
+    let overridden = callables
+        .functions()
+        .iter()
+        .flat_map(|function| function.callable.overridden_declarations.iter())
+        .chain(
+            callables
+                .properties()
+                .iter()
+                .flat_map(|property| property.getter.overridden_declarations.iter()),
+        )
+        .collect::<Vec<_>>();
+    let mut members = InheritedMembers::default();
+    for function in callables.functions() {
+        let declared = function
+            .callable
+            .declared_params
+            .as_deref()
+            .unwrap_or(&function.callable.params);
+        // Neither an overridden declaration nor a member the class cannot see is in its scope.
+        if overridden.iter().any(|over| {
+            over.owner == function.callable.owner
+                && *over.name == *name
+                && *over.params == *declared
+        }) || function.kind != crate::libraries::FnKind::Member
+            || !crate::symbol_resolver::member_is_inheritable(function.callable.visibility)
+        {
+            continue;
+        }
+        if function.context_count != 0
+            || function.flags.suspend
+            || function.call_sig.vararg
+            || function
+                .generic_sig
+                .as_ref()
+                .is_some_and(|signature| !signature.formals.is_empty())
+        {
+            members
+                .unprojected
+                .push((crate::fir::DeclarationKind::Function, name.to_owned()));
+            continue;
+        }
+        // Kotlin sees a Java annotation's element methods as its `val` properties.
+        let annotation_element = function.callable.params.is_empty()
+            && crate::symbol_source::SymbolSource::classifier(platform, function.callable.owner)
+                .is_some_and(|owner| {
+                    !owner.is_kotlin && owner.kind == crate::libraries::TypeKind::Annotation
+                });
+        if annotation_element {
+            members.records.push(crate::fir::InheritedDependencyMember {
+                kind: crate::fir::DeclarationKind::Property,
+                name: name.to_owned(),
+                parameters: Box::default(),
+                result: function.callable.ret,
+                mutable: false,
+                operator: false,
+                infix: false,
+                inline: false,
+            });
+            continue;
+        }
+        members.records.push(crate::fir::InheritedDependencyMember {
+            kind: crate::fir::DeclarationKind::Function,
+            name: name.to_owned(),
+            parameters: function.callable.params.clone().into_boxed_slice(),
+            result: function.callable.ret,
+            mutable: false,
+            operator: function.flags.operator,
+            infix: function.flags.infix,
+            inline: function.flags.inline != crate::libraries::InlineKind::None,
+        });
+    }
+    for property in callables.properties() {
+        // kotlinc's matcher does not match a Java field against a property (KT-63667), so a field
+        // is not in the scope it reads.
+        if overridden.iter().any(|over| {
+            over.owner == property.owner && *over.name == *name && over.params.is_empty()
+        }) || property.kind != crate::libraries::PropKind::Member
+            || property.producer == crate::libraries::PropertyProducer::Field
+            || !crate::symbol_resolver::member_is_inheritable(property.visibility)
+        {
+            continue;
+        }
+        if property.producer != crate::libraries::PropertyProducer::KotlinAccessor
+            || property.context_count != 0
+            || !property.formals.is_empty()
+            || !property.readable()
+            || property.setter.as_ref().is_some_and(|_| {
+                !property.accessor_availability.setter
+                    || property.setter_visibility != property.visibility
+            })
+        {
+            members
+                .unprojected
+                .push((crate::fir::DeclarationKind::Property, name.to_owned()));
+            continue;
+        }
+        members.records.push(crate::fir::InheritedDependencyMember {
+            kind: crate::fir::DeclarationKind::Property,
+            name: name.to_owned(),
+            parameters: Box::default(),
+            result: property.ty,
+            mutable: property.setter.is_some(),
+            operator: false,
+            infix: false,
+            inline: false,
+        });
+    }
+    members
+}
+
+/// The members of one name a dependency classifier's scope holds: those projected into records,
+/// and the kind and name of each one that is there but has a shape a record cannot state.
+#[derive(Default)]
+struct InheritedMembers {
+    records: Vec<crate::fir::InheritedDependencyMember>,
+    unprojected: Vec<(crate::fir::DeclarationKind, String)>,
+}
+
+/// The distinct names of the members declared inside an `expect` classifier's body, nested
+/// classifiers' members included.
+fn expected_member_names(headers: &crate::fir::StreamedHeaderModule) -> Vec<String> {
+    let inside_expect = |declaration: crate::fir::DeclarationId| {
+        let mut owner = headers
+            .declarations
+            .anchor(declaration)
+            .and_then(|anchor| anchor.owner);
+        while let Some(current) = owner {
+            if headers.stubs.iter().any(|stub| {
+                stub.id == current && stub.flags.has(crate::fir::DeclarationFlags::EXPECT)
+            }) {
+                return true;
+            }
+            owner = headers
+                .declarations
+                .anchor(current)
+                .and_then(|anchor| anchor.owner);
+        }
+        false
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for stub in headers.stubs.iter().filter(|stub| {
+        matches!(
+            stub.kind,
+            crate::fir::DeclarationKind::Function | crate::fir::DeclarationKind::Property
+        )
+    }) {
+        if let Some(name) = stub
+            .lookup_name
+            .and_then(|name| headers.lookup_names.get(name))
+        {
+            if inside_expect(stub.id) {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    names.into_iter().collect()
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ mod class_entry_bytes;
 mod class_locations;
 mod class_members;
 pub mod content_snapshot;
-mod ct_sym_index;
+pub(crate) mod ct_sym_index;
 mod declaration_annotations;
 mod entry_class_reads;
 mod external_identities;
@@ -32,6 +32,8 @@ mod inner_class_scopes;
 mod jar_package_census;
 mod jimage_catalog;
 mod jimage_locations;
+mod jimage_modules;
+pub(crate) mod module_descriptor;
 use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
 };
@@ -1424,11 +1426,10 @@ pub struct Classpath {
     /// cache hits. The API version is part of that first key for the same reason as
     /// [`Self::resolved_types`].
     symbols_memo: RefCell<HashMap<(LanguageVersion, SymbolNamespace), SymbolsMemo>>,
-    /// Exact JVM realizations behind the opaque dependency declaration identities carried by FIR.
-    /// This is bounded by the classpath callable working set and shared with the backend through the
-    /// same `Rc<Classpath>` as the symbol provider.
+    /// JVM realizations behind checked identities, shared by the symbol provider and backend.
     external_callables: RefCell<Vec<ExternalCallableRealization>>,
     external_callable_ids: RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
+    declared_java_member_names: RefCell<external_identities::DeclaredJavaMemberNames>,
     /// Physical property realizations keyed by the semantic identity published to common FIR.
     external_properties: RefCell<Vec<ExternalPropertyRealization>>,
     external_property_ids: RefCell<HashMap<ExternalPropertyKey, crate::fir::ExternalPropertyId>>,
@@ -1648,6 +1649,7 @@ impl Classpath {
             symbols_memo: RefCell::new(HashMap::default()),
             external_callables: RefCell::new(Vec::new()),
             external_callable_ids: RefCell::new(HashMap::default()),
+            declared_java_member_names: RefCell::new(HashMap::default()),
             external_properties: RefCell::new(Vec::new()),
             external_property_ids: RefCell::new(HashMap::default()),
             id,
@@ -2669,38 +2671,12 @@ impl Classpath {
         idx
     }
 
-    /// Seek-read a class's bytes from the JDK jimage via the lazily-built index. A "zip"-compressed
-    /// resource (the JetBrains Runtime, or any `jlink --compress` image) is wrapped in a 29-byte
-    /// `CompressedResourceHeader` (little-endian: magic `0xCAFEFAFA`, then `size`/`uncompressed_size`
-    /// i64s, decompressor name/config offsets, an `is_terminal` byte) before a zlib Deflate stream;
-    /// inflate it. The `compressed` flag is set by the indexer ONLY when the decompressor is exactly
-    /// "zip", so a resource compressed by another scheme is left as-is (and fails to parse → unresolved)
-    /// rather than blindly inflated.
+    /// Seek-read a class's bytes from the JDK jimage via the lazily-built index.
     fn jimage_bytes(&self, internal: &str) -> Option<Vec<u8>> {
         self.ensure_jimage_index();
         let guard = self.jimage.borrow();
-        let (path, index) = guard.as_ref()?;
-        let (offset, size, compressed) = index.entry(internal)?;
-        use std::io::{Read, Seek, SeekFrom};
-        let mut f = File::open(path).ok()?;
-        f.seek(SeekFrom::Start(offset)).ok()?;
-        let mut buf = vec![0u8; size];
-        f.read_exact(&mut buf).ok()?;
-        // A compressed resource carries a `CompressedResourceHeader` (magic `0xCAFEFAFA`, little-endian
-        // `[FA FA FE CA]`); inflate its zlib payload past the 29-byte header. The magic confirms the "zip"
-        // decompressor (the build stores `compressed` from the table; this is the content-side check it
-        // used to do eagerly) — a resource without it is returned as-is rather than mis-inflated.
-        if compressed && buf.len() >= 29 && buf[0..4] == [0xFA, 0xFA, 0xFE, 0xCA] {
-            let unc = u64::from_le_bytes(buf[12..20].try_into().ok()?) as usize;
-            // The jimage is a trusted local JDK file, but cap the pre-allocation hint anyway — a real
-            // `.class` is far under this, and `read_to_end` grows past it if ever needed.
-            let mut out = Vec::with_capacity(unc.min(16 * 1024 * 1024));
-            flate2::read::ZlibDecoder::new(&buf[29..])
-                .read_to_end(&mut out)
-                .ok()?;
-            return Some(out);
-        }
-        Some(buf)
+        let (_, index) = guard.as_ref()?;
+        index.read_entry(index.entry(internal)?)
     }
 
     fn ensure_jimage_index(&self) {
@@ -2840,22 +2816,6 @@ impl Classpath {
                 None => false,
             }
         })
-    }
-
-    fn class_entry_indices(&self, tree: &PackageTree, internal: &str) -> Vec<usize> {
-        let mut indices = tree.jars_for_class(internal);
-        indices.extend(tree.incomplete_entries.iter().copied());
-        indices.sort_unstable();
-        indices.dedup();
-        indices
-    }
-
-    fn class_entry_indices_name(&self, tree: &PackageTree, internal: TypeName) -> Vec<usize> {
-        let mut indices = tree.jars_for_class_name(internal);
-        indices.extend(tree.incomplete_entries.iter().copied());
-        indices.sort_unstable();
-        indices.dedup();
-        indices
     }
 
     pub fn find_name(&self, internal: TypeName) -> Option<std::sync::Arc<ClassInfo>> {
@@ -3809,8 +3769,11 @@ impl JarPackages {
     /// Record a class this entry declares, keeping [`Self::classes`] sorted and unique.
     fn add_class(&mut self, class: NameId) {
         match self.classes.last() {
-            Some(last) if last.0 >= class.0 => {
-                if let Err(at) = self.classes.binary_search_by_key(&class.0, |known| known.0) {
+            Some(last) if last.index() >= class.index() => {
+                if let Err(at) = self
+                    .classes
+                    .binary_search_by_key(&class.index(), |known| known.index())
+                {
                     self.classes.insert(at, class);
                 }
             }
@@ -3821,7 +3784,7 @@ impl JarPackages {
     /// Whether this entry declares the class `class` (an id in [`Self::names`]).
     fn declares_class(&self, class: NameId) -> bool {
         self.classes
-            .binary_search_by_key(&class.0, |known| known.0)
+            .binary_search_by_key(&class.index(), |known| known.index())
             .is_ok()
     }
 
@@ -4148,7 +4111,6 @@ fn read_one_type<'a>(s: &mut &'a str) -> &'a str {
 
 #[cfg(test)]
 mod fq_tests {
-    use super::metadata_alignment::function_parameter_erasure_matches;
     use super::test_support::{
         test_temp_dir, write_test_archive_entries, write_test_jar_with_entry,
     };
@@ -4181,30 +4143,6 @@ mod fq_tests {
                 .visibility,
             crate::types::Visibility::Protected
         );
-    }
-
-    #[test]
-    fn suspend_receiver_function_metadata_matches_its_function_interface_erasure() {
-        let TyKind::Fun(metadata) = Ty::fun_with_shape(
-            vec![Ty::obj("kotlin/sequences/SequenceScope")],
-            Ty::Unit,
-            0,
-            true,
-            true,
-        )
-        .kind() else {
-            unreachable!()
-        };
-        let erased = Ty::fun(
-            vec![Ty::obj("kotlin/Any"), Ty::obj("kotlin/Any")],
-            Ty::obj("kotlin/Any"),
-        );
-
-        assert!(function_parameter_erasure_matches(
-            metadata,
-            erased,
-            &|ty| ty.fun_arity().map(usize::from),
-        ));
     }
 
     #[test]

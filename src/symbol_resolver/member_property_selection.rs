@@ -66,7 +66,7 @@ impl SymbolResolver<'_> {
         access: PropertyAccess,
         property_applicable: impl Fn(&crate::libraries::PropertyInfo) -> Option<(bool, usize)>,
     ) -> Option<SelectedMemberProperty> {
-        if recv.is_nullable()
+        if self.can_be_null(recv)
             || (!matches!(recv.non_null().kind(), TyKind::Intersection(_))
                 && recv.kotlin_class_internal().is_none())
         {
@@ -319,6 +319,20 @@ impl SymbolResolver<'_> {
                 .and_then(|selected| selected.property);
         }
         super::member_property_from_callables(callables, PropertyAccess::Read)
+    }
+
+    /// The member property a reference names. Unlike a read it may carry context parameters:
+    /// whether the language binds them is decided where the reference is checked.
+    pub(super) fn declared_member_property_for_reference(
+        &self,
+        receiver: Ty,
+        name: &str,
+        callables: &crate::libraries::Callables,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        if hierarchy_projection::intersection_components(receiver.non_null()).is_some() {
+            return self.declared_member_property(receiver, name, callables);
+        }
+        super::referenced_member_property_from_callables(callables)
     }
 
     pub(super) fn declared_member_property_for_write(

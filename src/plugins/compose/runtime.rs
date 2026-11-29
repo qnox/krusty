@@ -7,14 +7,15 @@ use crate::ir::{
     RetainedAnnotation,
 };
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
+    record_requirements, BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
+    RuntimeRequirement,
 };
 use crate::types::{type_name, Ty};
 
 const RUNTIME: &str = "androidx/compose/runtime";
 const INTERNAL: &str = "androidx/compose/runtime/internal";
 const COMPOSABLE_LAMBDA: &str = "androidx/compose/runtime/internal/ComposableLambda";
-const COMPOSER: &str = "androidx/compose/runtime/Composer";
+pub(super) const COMPOSER: &str = "androidx/compose/runtime/Composer";
 const SCOPE_UPDATE_SCOPE: &str = "androidx/compose/runtime/ScopeUpdateScope";
 const FUNCTION_KEY_META: &str = "androidx/compose/runtime/internal/FunctionKeyMeta";
 const COMPOSABLE_INFERRED_TARGET: &str = "androidx/compose/runtime/ComposableInferredTarget";
@@ -26,7 +27,15 @@ pub(super) fn composer() -> Ty {
 /// The type `ComposerParamTransformer` gives a composable `() -> Unit` value: a function of the
 /// caller's composer and `$changed`.
 pub(super) fn composable_lambda() -> Ty {
-    Ty::fun(vec![composer(), Ty::Int], Ty::Unit)
+    composable_function(&[])
+}
+
+/// The type `ComposerParamTransformer` gives a composable function value that takes `parameters`
+/// (its receiver first): the same function of them, then the caller's composer and `$changed`.
+pub(super) fn composable_function(parameters: &[Ty]) -> Ty {
+    let mut physical = parameters.to_vec();
+    physical.extend([composer(), Ty::Int]);
+    Ty::fun(physical, Ty::Unit)
 }
 
 /// The runtime functions a restartable function calls.
@@ -37,6 +46,10 @@ pub(super) struct ComposeRuntime {
     pub(super) skip_to_group_end: BoundRuntimeFunction,
     pub(super) update_scope: BoundRuntimeFunction,
     pub(super) source_information: BoundRuntimeFunction,
+    /// `sourceInformationMarkerStart(composer, key, information)` and
+    /// `sourceInformationMarkerEnd(composer)`, which bracket a function without a group.
+    pub(super) source_information_marker_start: BoundRuntimeFunction,
+    pub(super) source_information_marker_end: BoundRuntimeFunction,
     pub(super) is_trace_in_progress: BoundRuntimeFunction,
     pub(super) trace_event_start: BoundRuntimeFunction,
     pub(super) trace_event_end: BoundRuntimeFunction,
@@ -52,6 +65,11 @@ pub(super) struct ComposeRuntime {
     /// `rememberComposableLambda`, itself composable: it takes the caller's composer and
     /// `$changed` after its declared parameters.
     pub(super) remember_composable_lambda: BoundRuntimeFunction,
+}
+
+/// Every runtime function [`ComposeRuntime::bind`] selects, which the pass declares up front.
+pub(super) fn requirements() -> Vec<RuntimeRequirement> {
+    record_requirements(|runtime| ComposeRuntime::bind(runtime).map(drop))
 }
 
 impl ComposeRuntime {
@@ -94,6 +112,18 @@ impl ComposeRuntime {
                 package,
                 "sourceInformation",
                 vec![composer, Ty::String],
+                Ty::Unit,
+            )?,
+            source_information_marker_start: function(
+                package,
+                "sourceInformationMarkerStart",
+                vec![composer, Ty::Int, Ty::String],
+                Ty::Unit,
+            )?,
+            source_information_marker_end: function(
+                package,
+                "sourceInformationMarkerEnd",
+                vec![composer],
                 Ty::Unit,
             )?,
             is_trace_in_progress: function(package, "isTraceInProgress", Vec::new(), Ty::Boolean)?,

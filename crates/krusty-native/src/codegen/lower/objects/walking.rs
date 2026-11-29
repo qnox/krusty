@@ -19,6 +19,8 @@ pub(in super::super) struct WalkMembers {
     pub(in super::super) char_at: Option<FuncId>,
     /// Selected Collection.size getter, independent of iterator inheritance.
     pub(in super::super) collection_size: Option<FuncId>,
+    /// The table of `Map` member thunks of a class implementing `kotlin.collections.Map`.
+    pub(in super::super) map_members: Option<DataId>,
 }
 
 /// The same, as the SLOTS the declaration pass reads out of the override edges, before the thunks
@@ -65,6 +67,9 @@ impl FileLowering<'_> {
                 continue;
             }
             let slot = biased - 1;
+            if self.is_unreachable_abstract_entry(class, slot) {
+                continue;
+            }
             // What the SLOT answers, which is not what the thunk does: `next` on an
             // `Iterator<Int>` answers an unboxed machine integer and the runtime reads a
             // reference, so the conversion is the ordinary boundary one. Read from the slot
@@ -96,7 +101,7 @@ impl FileLowering<'_> {
         }
         // The indexed read takes an ARGUMENT, which is the whole of what separates it from the
         // four above: the index crosses unboxed, at the width the declaration states.
-        if slots.char_at != 0 {
+        if slots.char_at != 0 && !self.is_unreachable_abstract_entry(class, slots.char_at - 1) {
             let slot = slots.char_at - 1;
             let declared = self.walk_slot_result(class, slot)?;
             let name = format!("{base}_walk_get");
@@ -122,7 +127,18 @@ impl FileLowering<'_> {
             members.char_at = Some(thunk);
         }
         members.collection_size = self.define_collection_size(class, base)?;
+        members.map_members = self.define_map_members(class, base)?;
         Ok(members)
+    }
+
+    /// Whether the entry in `slot` of an abstract class's table is still abstract: no instance
+    /// of the class reaches it, and a concrete subclass walks its own table's entry instead.
+    fn is_unreachable_abstract_entry(&self, class: ClassId, slot: u32) -> bool {
+        self.ir.classes[class as usize].is_abstract
+            && matches!(
+                self.model.layout(class).vtable.get(slot as usize),
+                Some(Slot::Abstract)
+            )
     }
 
     /// The type the entry in `slot` takes as its ONE parameter, for the thunk that dispatches
@@ -177,6 +193,11 @@ impl FileLowering<'_> {
             // which is what a caller reading the slot gets.
             Slot::Bridge { declared, .. } => Ok(self.ir.functions[declared as usize].ret),
             Slot::DeclaredBridge { result, .. } => Ok(result),
+            // A property backed by its field answers with the field's type, as the getter a
+            // caller dispatches to does.
+            Slot::FieldGetter { class, field } => {
+                Ok(self.ir.classes[class as usize].fields[field as usize].ty)
+            }
             other => Err(declined!("a walk through the vtable entry {other:?}")),
         }
     }
@@ -267,7 +288,7 @@ impl FileLowering<'_> {
         }
         if text {
             slots.length = self.walk_accessor_slot(class, "length");
-            slots.char_at = self.walk_slot_of(class, "get", 1);
+            slots.char_at = self.walk_char_at_slot(class);
             // Both or neither, for the reason the iterator's pair is: text is walked by its
             // length AND its indexed read, and half of that is no walk.
             if slots.length == 0 || slots.char_at == 0 {
@@ -307,6 +328,54 @@ impl FileLowering<'_> {
         0
     }
 
+    /// The slot of the class's `CharSequence.get` implementation, PLUS ONE so that 0 says it has
+    /// none.
+    ///
+    /// The override edge names the selected implementation, so a same-named overload of the same
+    /// arity (`fun get(key: String)` beside `override fun get(index: Int)`) is never mistaken for
+    /// it. Searched up the super chain for the class declaring the edge.
+    fn walk_char_at_slot(&self, class: ClassId) -> u32 {
+        use crate::intrinsics::CollectionShape;
+        let mut at = Some(class);
+        while let Some(owner) = at {
+            for edge in self
+                .ir
+                .function_overrides
+                .get(&self.ir.classes[owner as usize].fq_name)
+                .into_iter()
+                .flatten()
+            {
+                if !matches!(
+                    edge.overridden,
+                    krusty::fir::ResolvedFunctionOverrideTarget::External(_)
+                ) || edge.name != "get"
+                    || self.collection_shape(edge.overridden_owner) != Some(CollectionShape::Text)
+                {
+                    continue;
+                }
+                let Some(function) = edge.implementation_function.or_else(|| {
+                    let krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) =
+                        edge.implementation
+                    else {
+                        return None;
+                    };
+                    self.ir.checked_callable_functions.get(&callable).copied()
+                }) else {
+                    continue;
+                };
+                let Some(implementation_owner) =
+                    self.ir.class_id_by_name(edge.implementation_owner)
+                else {
+                    continue;
+                };
+                let key = crate::classes::function_key(self.ir, implementation_owner, function);
+                return self.model.slot(class, &key).map_or(0, |slot| slot + 1);
+            }
+            at = self.model.layout(owner).superclass;
+        }
+        0
+    }
+
     /// The slot of a class's own nullary `name`, PLUS ONE so that 0 says it has none; see
     /// [`WalkSlots`].
     ///
@@ -314,14 +383,9 @@ impl FileLowering<'_> {
     /// from a base of this file rather than declare it — and a slot number assigned at the
     /// declaring class is valid for every subclass.
     fn walk_slot(&self, class: ClassId, name: &str) -> u32 {
-        self.walk_slot_of(class, name, 0)
-    }
-
-    /// The same for a member of the given ARITY.
-    fn walk_slot_of(&self, class: ClassId, name: &str, arity: usize) -> u32 {
         let mut current = Some(class);
         while let Some(id) = current {
-            if let Some((slot, _, _)) = self.member_slot(id, name, arity) {
+            if let Some((slot, _, _)) = self.member_slot(id, name, 0) {
                 return slot + 1;
             }
             current = self.model.layout(id).superclass;
@@ -332,8 +396,6 @@ impl FileLowering<'_> {
     /// A Collection's selected property identity, never an Iterable shape or a getter spelling.
     /// Lookup stays on the original class's table so inherited getters still dispatch virtually.
     fn collection_size_slot(&self, class: ClassId) -> Result<Option<u32>, Unsupported> {
-        use krusty::types::{ClassifierRole, CollectionKind};
-
         let mut at = Some(class);
         while let Some(owner) = at {
             let mut selected = None;
@@ -348,12 +410,7 @@ impl FileLowering<'_> {
                     edge.overridden,
                     krusty::fir::ResolvedPropertyOverrideTarget::External(_)
                 ) || edge.name != "size"
-                    || !matches!(
-                        self.classifiers.classifier(edge.overridden_owner).and_then(|fact| fact.role),
-                        Some(ClassifierRole::MappedCollection(collection))
-                            if matches!(collection.kind,
-                                CollectionKind::Collection | CollectionKind::List | CollectionKind::Set)
-                    )
+                    || !self.is_sized_collection(edge.overridden_owner)
                 {
                     continue;
                 }
@@ -375,12 +432,70 @@ impl FileLowering<'_> {
                 }
                 selected = Some(slot);
             }
+            // A class lowered from a library's serialized body overrides the property by its
+            // getter function.
+            for edge in self
+                .ir
+                .function_overrides
+                .get(&self.ir.classes[owner as usize].fq_name)
+                .into_iter()
+                .flatten()
+            {
+                let krusty::fir::ResolvedFunctionOverrideTarget::External(overridden) =
+                    edge.overridden
+                else {
+                    continue;
+                };
+                if self
+                    .callables
+                    .callable(overridden)
+                    .and_then(|fact| fact.getter_of())
+                    != Some("size")
+                    || !self.is_sized_collection(edge.overridden_owner)
+                {
+                    continue;
+                }
+                let function = edge.implementation_function.ok_or_else(|| {
+                    declined!("a Collection.size getter override without a function")
+                })?;
+                let declaration = &self.ir.functions[function as usize];
+                if edge.declared_result != Ty::Int
+                    || !declaration.params.is_empty()
+                    || declaration.ret != Ty::Int
+                {
+                    return Err("a Collection.size override with a malformed signature".into());
+                }
+                let implementation_owner = self
+                    .ir
+                    .class_id_by_name(edge.implementation_owner)
+                    .ok_or_else(|| declined!("a Collection.size getter of an unknown class"))?;
+                let key = crate::classes::function_key(self.ir, implementation_owner, function);
+                let slot = self
+                    .model
+                    .slot(class, &key)
+                    .ok_or_else(|| declined!("a selected Collection.size getter without a slot"))?;
+                if selected.is_some_and(|previous| previous != slot) {
+                    return Err("conflicting selected Collection.size getter slots".into());
+                }
+                selected = Some(slot);
+            }
             if selected.is_some() {
                 return Ok(selected);
             }
             at = self.model.layout(owner).superclass;
         }
         Ok(None)
+    }
+
+    /// Whether `owner` is `Collection`, `List` or `Set`, whose `size` the runtime reads.
+    fn is_sized_collection(&self, owner: krusty::types::TypeName) -> bool {
+        use krusty::types::{ClassifierRole, CollectionKind};
+        matches!(
+            self.classifiers.classifier(owner).and_then(|fact| fact.role),
+            Some(ClassifierRole::MappedCollection(collection))
+                if matches!(collection.kind,
+                    CollectionKind::Collection | CollectionKind::List | CollectionKind::Set)
+        )
     }
 
     fn define_collection_size(
@@ -416,10 +531,10 @@ impl FileLowering<'_> {
             Slot::AccessorBridge {
                 declared,
                 implemented,
-                receiver,
+                operands,
                 setter,
                 ..
-            } => *declared == Ty::Int && *implemented == Ty::Int && receiver.is_none() && !setter,
+            } => *declared == Ty::Int && *implemented == Ty::Int && operands.is_empty() && !setter,
             _ => false,
         };
         if !exact {

@@ -192,14 +192,17 @@ function is itself composable, so its `RuntimeFunction` declares the `$composer`
 parameters the transform appends (`appended`), and the target checks them against the compiled
 declaration's tail before it realizes the call. Durable group keys,
 `sourceInformation` strings, trace markers and `@FunctionKeyMeta` (class file only, never Kotlin
-metadata, as kotlinc's IR plugin adds it after FIR serialization) follow kotlinc's formulas. Every
+metadata, as kotlinc's IR plugin adds it after FIR serialization) follow kotlinc's formulas. A function takes a `$changed` (and `$dirty`) int for every ten
+parameters. A parameter whose type kotlinc infers stable is compared with `changed`, an unstable one
+with `changedInstance`, and one decided only when the function runs by the caller's stability bit,
+with a call passing the `$stable` of its class. Every
 other mode is an explicit decline at its declaration or call: a function with a receiver, a default
-argument that is not a constant, a vararg, more than ten parameters, a parameter whose stability kotlinc infers, or another
-result, any other composable function type or use of a composable lambda parameter, recursion
+argument that is not a constant, a vararg, or another
+result, a composable function type that returns a value, takes context receivers, takes ten or more values or is `suspend`, any other use of a composable lambda parameter, recursion
 through lambda parameters, an explicit applier target, a call argument the pass cannot classify as constant, passed on or computed, a grouping annotation (`@NonRestartableComposable`, `@NonSkippableComposable`,
 `@ReadOnlyComposable`, `@ExplicitGroupsComposable`), a call to a composable of another file of
 the module, a call to a library composable that takes a receiver, declares default arguments, a
-function-typed parameter or more than ten parameters, returns a result or is `inline`, a composable
+function-typed parameter that is not a composable function type, returns a result or is `inline`, a composable
 lambda that captures a composable lambda parameter or passes a captured local to a composable call, holds
 another lambda or is empty, a composable
 whose lambda numbering another lambda or overload shares, and a class whose stability its file
@@ -402,7 +405,7 @@ identity krusty names a dependency's declaration by when it hands the host IR th
 
 ### The module's IR
 
-`Host::generate` hands the session the module's own declarations as a `ModuleIr` (from `crates/krusty-plugin-ir`, plain data with no dependencies, so the compiler can build it without depending on the host): each source file
+`Host::generate` hands the session the module's own declarations as a `ModuleIr` (`krusty_plugin_api::ir`, plain data in the plugin API, so the compiler builds it without depending on the host): each source file
 with its path, package and text, and its functions in kotlinc's IR shape, every element with the
 UTF-16 offsets kotlinc gives the same source. The host builds them as fir2ir builds a module's
 sources (every declaration first, so a body can call any function of the module, then every body),
@@ -412,6 +415,14 @@ file and position, and a dependency's function by its `CallableIdentity`. IR the
 yet, such as a type annotation or a module function's type parameters, refuses the request by what
 it is, before anything is added; a session builds one module.
 
+`Host::generate` returns the module the plugins left, as a `ModuleIr` again (`adapter/ModuleOutput.kt`
+frames it): the files krusty sent, each with every declaration it holds now. An element a plugin made
+without a source position keeps kotlinc's `UNDEFINED_OFFSET` or `SYNTHETIC_OFFSET`, which `Span`
+spells as `Span::UNDEFINED` and `Span::SYNTHETIC`. The whole module is written before it is sent, so
+IR the plugin IR does not cover, such as a `when` a plugin made, refuses the module by what it is,
+naming the element, instead of returning the module without it. A test runs a plugin that changes
+constants and adds calls, and requires the exact module it leaves.
+
 The IR covers top-level functions with regular parameters and a block body (an expression body as
 the block kotlinc makes of it), local `val` and `var`, constants, reads and plain assignments of
 parameters and locals, `return`, and calls to module and dependency functions with their type and
@@ -419,7 +430,7 @@ value arguments. A test compiles the same source with kotlinc and an IR plugin t
 with its offsets, then builds krusty's IR for it in the host under the same plugin, and requires the
 two dumps to be identical.
 
-krusty builds that `ModuleIr` from checked FIR: `hosted_plugin_ir::plugin_module_ir` analyzes the
+krusty builds that `ModuleIr` from checked FIR: `plugin_ir::plugin_module_ir` analyzes the
 module and runs Pass 2 with a `CheckedBodyObserver` that sees each checked body before common
 lowering consumes it. Declarations come from the parser's unit and the resolved index, statements
 and expressions from checked FIR, offsets from source spans converted to UTF-16. kotlinc's own
@@ -436,6 +447,22 @@ The adapter builds against every supported compiler. Where kotlinc's IR API chan
 releases (`IrFileImpl` takes its module as a constructor argument from 2.4.20), the version-specific
 source lives under `adapter/compat/<first release>/`, and `adapter.rs` lists the exact releases each
 set builds for; a Kotlin version no set lists has no adapter.
+
+### The session's declarations
+
+An Analysis API host reads the session as an `AnalysisSession` (`krusty_plugin_api::analysis`, plain
+data like the module's IR): every source file of the session in compilation order, each with its
+path and its named declarations in source order. A declaration carries its kind (classifier kinds,
+enum entry, function, property, type alias), its simple name, the range of its name, the range of
+the whole declaration, and the index of the declaration it is declared in, which always precedes it.
+Local and anonymous declarations are not part of a file's structure.
+
+Offsets are kotlinc's, as in the module's IR: UTF-16 code units into the text kotlinc reads, where
+`\r\n` and a lone `\r` are each one `\n`. A host maps a `PsiElement` offset to a declaration with
+`AnalysisFile::declaration_at`, the innermost declaration whose range contains it, and converts
+nothing. krusty builds the session from its parsed files' declaration outline
+(`analysis_round::analysis_round`), the same outline that serves the language server and the KSP
+round, so positions are never recovered by re-reading the source.
 
 ## Drop-in extension management — two layers, like kotlinc
 
@@ -491,7 +518,7 @@ silently dropping a plugin would emit wrong bytecode, each activated plugin gets
 | native reimpl (serialization, all-open, no-arg, sam-with-receiver) | `NativeSubstitution` — krusty runs its own ABI-matched impl; the supplied jar is **not** executed | INFO |
 | hosted (KSP) | `Hosted` — the real jar runs via the sidecar | INFO |
 | hosted (KSP), from a driver with no codegen host (`Activation::codegen_host == false`) | `HostUnavailable` — reporting it hosted would drop its generated sources | **ERROR** (fails the compile) |
-| partly covered native reimpl (Compose) | `PartialSubstitution` — krusty runs its own pass, which rejects every construct it does not cover yet with an error at that construct; `krusty refusals` lists the plugin, so the Gradle integration hands the module to kotlinc | INFO |
+| partly covered native reimpl (Compose) | `PartialSubstitution` — krusty runs its own pass, which rejects every construct it does not cover yet with an error at that construct and exit status 3; the Gradle integration tries krusty and hands only that refused module to kotlinc | INFO |
 | `-Xplugin` jar declaring a registrar no extension answers to (any third-party FIR/IR plugin) | `Unsupported` — krusty can neither run nor substitute it | **ERROR** (fails the compile) |
 | `-Xplugin` entry krusty cannot read (not a zip, not a directory) | `Unsupported` — it cannot be identified, so it cannot be honoured | **ERROR** (fails the compile) |
 | `-P plugin:<id>:…` for an id no extension answers to | `Unsupported` (`plugin id '<id>'`) — the option cannot be honoured | **ERROR** (fails the compile) |

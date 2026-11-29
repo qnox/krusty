@@ -73,6 +73,7 @@ fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
                 ),
             ],
             target,
+            krusty::klib_libraries::KlibSignatureLink::default(),
         )
         .expect("open the cinterop fixture and Native stdlib KLIBs"),
     )
@@ -187,7 +188,7 @@ fn a_real_interop_klib_publishes_and_calls_its_exact_direct_c_target() {
     let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         &mut diags,
     );
     let artifacts =
@@ -258,7 +259,7 @@ fn an_authenticated_direct_c_pointer_declines_its_nullable_boxed_carrier_exactly
     let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         &mut diags,
     );
     let artifacts =
@@ -267,7 +268,7 @@ fn an_authenticated_direct_c_pointer_declines_its_nullable_boxed_carrier_exactly
     assert_eq!(diags.diags.len(), 1, "one selected call declines once");
     assert_eq!(
         diags.render_all(&[("directPointer.kt", POINTER_SOURCE)], krusty::diag::DiagnosticNames::Hidden),
-        "directPointer.kt:5:5: error: krusty: the native backend does not support a call of the C function `krusty_fixture_pointer` passing `kotlinx.cinterop.CValuesRef?`, which has no C representation here yet\n"
+        "directPointer.kt:5:5: error: krusty: the native backend does not support a call of the C function `krusty_fixture_pointer` passing `kotlinx.cinterop.CValuesRef?`, which has no C representation here yet\n    krusty_fixture_pointer(null)\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }
 
@@ -375,6 +376,7 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             ),
         ],
         target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
     )
     .expect("assemble the interop KLIB and Native stdlib KLIB once");
     let libraries = native_inputs.libraries();
@@ -429,7 +431,7 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
     let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         &mut diags,
     );
     let artifacts =

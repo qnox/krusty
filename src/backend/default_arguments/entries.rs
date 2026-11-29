@@ -85,7 +85,7 @@ impl Entries {
 
     /// Build the entry of every checked constructor with defaults that another file may build an
     /// instance through, `constructible` says which, and record it by the constructor's
-    /// declaration. Such a constructor is never private, and its class is neither sealed nor an
+    /// class and ordinal. Such a constructor is never private, and its class is neither sealed nor an
     /// enum, so whoever may call it may call its entry.
     pub(super) fn publish_constructors(
         &mut self,
@@ -99,13 +99,36 @@ impl Entries {
             .map(|(&declaration, body)| (declaration, body.class, body.ordinal))
             .collect::<Vec<_>>();
         published.sort_unstable_by_key(|&(declaration, _, _)| declaration.raw());
-        for (declaration, class, ordinal) in published {
+        for (_, class, ordinal) in published {
             let target = IrConstructorTarget {
                 ordinal,
                 access: crate::ir::IrConstructorAccess::Unrestricted,
             };
             if let Some(entry) = self.constructor_entry(ir, class, target) {
-                ir.constructor_default_entries.insert(declaration, entry);
+                ir.constructor_default_entries
+                    .insert((class, ordinal), entry);
+            }
+        }
+    }
+
+    /// Build the default-argument entry of every constructor `exported` that declares defaults and
+    /// record it by the constructor's class and ordinal, for the entry its export is called through.
+    pub(super) fn publish_exported_constructors(
+        &mut self,
+        ir: &mut IrFile,
+        exported: &[super::super::ExportedConstructor],
+    ) {
+        for constructor in exported {
+            let ordinal = constructor
+                .secondary
+                .map_or(0, |secondary| secondary as u32 + 1);
+            let target = IrConstructorTarget {
+                ordinal,
+                access: crate::ir::IrConstructorAccess::Unrestricted,
+            };
+            if let Some(entry) = self.constructor_entry(ir, constructor.class, target) {
+                ir.constructor_default_entries
+                    .insert((constructor.class, ordinal), entry);
             }
         }
     }
@@ -195,7 +218,9 @@ fn declares_defaults(ir: &IrFile, function: FunId) -> bool {
 /// entry of a top-level or member declaration with defaults, built whether or not this file
 /// calls it.
 pub fn published_entry(ir: &IrFile, declaration: FunId) -> Option<FunId> {
-    is_publishable(ir, declaration)
+    // A constructor's exported construction entry carries no parameter defaults of its own; the
+    // constructor's declaration owns them, and `super::construction_entries` linked its entry.
+    (is_publishable(ir, declaration) || ir.construction_entries.contains_key(&declaration))
         .then(|| ir.default_entries.get(&declaration).copied())
         .flatten()
 }
@@ -249,8 +274,6 @@ fn overrides(ir: &IrFile, declaration: FunId, provider: CallableId) -> bool {
 fn forward(ir: &IrFile, declaration: FunId, form: Option<StaticForm>) -> Option<Forward> {
     if ir.inline_only_fns.contains(&declaration)
         || ir.foreign_inline_templates.contains(&declaration)
-        // An entry is not a suspend function, so it cannot call one.
-        || ir.suspend_funs.contains(&declaration)
         || !declares_defaults(ir, declaration)
     {
         return None;
@@ -357,6 +380,28 @@ fn build(
         dispatch_receiver: None,
         param_checks: Vec::new(),
     });
+    // A parameter the declaration receives as a shared cell is received as the same cell here,
+    // and forwarded to it as one.
+    let cells = ir
+        .shared_capture_parameters
+        .iter()
+        .filter(|((function, _), _)| *function == declaration)
+        .map(|((_, parameter), ty)| (*parameter, *ty))
+        .collect::<Vec<_>>();
+    for (parameter, ty) in cells {
+        ir.shared_capture_parameters.insert(
+            (
+                entry,
+                parameter + u32::try_from(first).expect("too many parameters"),
+            ),
+            ty,
+        );
+    }
+    // The entry of a suspend function is itself one, as kotlinc's suspend `$default` is: it
+    // forwards its caller's continuation to the declaration it calls.
+    if ir.suspend_funs.contains(&declaration) {
+        ir.suspend_funs.push(entry);
+    }
     // Compiler-generated: no source declaration of its own, and no public name.
     ir.synthetic_methods.insert(entry);
     ir.default_entries.insert(declaration, entry);
@@ -391,11 +436,7 @@ pub(super) fn fills(
         let bit = ir.add_expr(IrExpr::Const(IrConst::Int(omission_bit(ordinal))));
         let masked = ir.add_arithmetic(IrBinOp::BitAnd, mask, bit, Ty::Int);
         let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-        let omitted = ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::Ne,
-            lhs: masked,
-            rhs: zero,
-        });
+        let omitted = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Ne, masked, zero));
         let fill = ir.add_expr(IrExpr::SetValue {
             var: u32::try_from(first + ordinal).expect("too many parameters"),
             value,

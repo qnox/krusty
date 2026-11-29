@@ -205,6 +205,7 @@ pub(super) fn specialize(
                 intrinsic,
                 rendered,
             } => {
+                let stub = node.nodes[*instruction].clone();
                 set_type_operand(&mut node.nodes[*instruction], class)?;
                 erase_marker(node, marker);
                 let target = ReifiedTarget {
@@ -213,7 +214,6 @@ pub(super) fn specialize(
                     intrinsic: *intrinsic,
                     rendered,
                 };
-                let stub = node.nodes[*instruction].clone();
                 if let Some(nodes) = reified_type_checks::expand(node, *mode, &stub, &target) {
                     replacements.push((*instruction, nodes));
                 }

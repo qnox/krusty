@@ -28,8 +28,6 @@
 //!     → ERROR. Silently ignoring it would emit wrong bytecode, so a drop-in must fail loudly.
 
 use crate::compilation_target::CompilationTarget;
-use crate::plugins::allopen::AllOpenPlugin;
-use crate::plugins::assignment::AssignmentPlugin;
 use crate::plugins::atomicfu::AtomicfuPlugin;
 use crate::plugins::cli::{
     PluginConfig, PluginOption, ALLOPEN_PLUGIN_ID, ASSIGNMENT_PLUGIN_ID, ATOMICFU_PLUGIN_ID,
@@ -37,11 +35,11 @@ use crate::plugins::cli::{
     SAM_WITH_RECEIVER_PLUGIN_ID, SCRIPTING_PLUGIN_ID, SERIALIZATION_PLUGIN_ID,
 };
 use crate::plugins::compose::{ComposeOptions, ComposePlugin};
-use crate::plugins::noarg::NoArgPlugin;
+use crate::plugins::convention::ConventionInstance;
 use crate::plugins::parcelize::ParcelizePlugin;
-use crate::plugins::sam_with_receiver::SamWithReceiverPlugin;
+use crate::plugins::plugin_order::{self, PluginOrderConstraint, PluginOrderCycle};
 use crate::plugins::serialization::{SerializationAbi, SerializationPlugin};
-use crate::plugins::{IrPlugin, PluginHost, PluginRelease};
+use crate::plugins::{IrPlugin, PluginHost};
 
 /// Per-compilation context handed to a native extension's builder.
 pub struct Activation<'a> {
@@ -52,13 +50,30 @@ pub struct Activation<'a> {
     /// Whether the driver resolving this compilation runs codegen hosts (KSP). One that does not must
     /// refuse a hosted plugin instead of reporting it hosted and dropping its generated sources.
     pub codegen_host: bool,
+    /// Whether the driver resolving this compilation runs a module-IR host: a process that loads a
+    /// compiler-plugin jar krusty does not implement and transforms the module's IR through the
+    /// plugin API. A driver without one refuses such a jar instead of dropping what it generates.
+    pub module_ir_host: bool,
+    /// The Kotlin releases whose bundled compiler plugins krusty reproduces: the driver's supported
+    /// reference versions. A native extension activated by a jar of another release is refused.
+    pub reproduced_releases: &'a [&'a str],
 }
 
-/// Builds the native `IrPlugin` for an extension, configured from the activation context and the
-/// release of the compiler-plugin jar that activated it (see [`declared_release`]), when one did.
-/// The options are the ones configuring that extension, from either syntax.
+/// A plugin jar the driver's module-IR host runs, and the registrars of it the host runs.
+///
+/// The registrars are only those no registered extension answers to. A registrar krusty
+/// substitutes natively is left out, so a bundle jar never runs its substituted plugin twice: the
+/// host must load exactly [`HostedJar::registrars`] from the jar and no other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedJar {
+    pub jar: String,
+    pub registrars: Vec<String>,
+}
+
+/// Builds the native `IrPlugin` for an extension, configured from the activation context. The
+/// options are the ones configuring that extension, from either syntax.
 type NativeBuilder =
-    fn(&Activation, Option<&str>, &[PluginOption], Option<CompilationTarget>) -> Box<dyn IrPlugin>;
+    fn(&Activation, &[PluginOption], Option<CompilationTarget>) -> Box<dyn IrPlugin>;
 
 /// What a registered extension *is* to krusty.
 pub enum ExtensionKind {
@@ -160,9 +175,9 @@ pub fn declared_registrars(entry: &str) -> Option<Vec<String>> {
 }
 
 /// The release a plugin classpath entry declares as its manifest's `Implementation-Version`, e.g.
-/// `2.4.10-release-377` for the serialization plugin kotlinc 2.4.10 ships. A plugin bundled with
-/// kotlinc changes with each kotlinc release, so a native reimplementation follows the jar it was
-/// given rather than the Kotlin version krusty targets.
+/// `2.4.21-release-377` for the serialization plugin kotlinc 2.4.21 ships. A plugin bundled with
+/// kotlinc changes with each kotlinc release, so a native reimplementation reproduces only the
+/// plugins of the releases krusty supports (see [`reproduces_plugin_release`]).
 pub fn declared_release(entry: &str) -> Option<String> {
     use std::io::Read;
     const MANIFEST: &str = "META-INF/MANIFEST.MF";
@@ -182,6 +197,20 @@ pub fn declared_release(entry: &str) -> Option<String> {
     })
 }
 
+/// Whether `release`, a jar's [`declared_release`], is one of the `reproduced` releases. kotlinc's own
+/// build number (`-release-377`) is not part of the release; any other qualifier is.
+fn reproduces_plugin_release(release: &str, reproduced: &[&str]) -> bool {
+    let release = match release.rsplit_once("-release-") {
+        Some((release, build))
+            if !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            release
+        }
+        _ => release,
+    };
+    reproduced.contains(&release)
+}
+
 /// A diagnostic emitted while resolving plugins for a compilation. The driver forwards these to the
 /// normal `DiagSink`; `is_error()` ones must fail the compile.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +222,8 @@ pub enum PluginDiagnostic {
     },
     /// krusty will host the real plugin via the sidecar.
     Hosted { plugin_id: String },
+    /// The jar declares a plugin krusty does not implement, which the driver's module-IR host runs.
+    HostedModuleIr { jar: String },
     /// A codegen-host plugin requested from a driver that runs no codegen host — hard error.
     HostUnavailable { plugin_id: String },
     /// A plugin krusty can neither reimplement nor host — hard error. `plugin` is the offending
@@ -202,9 +233,25 @@ pub enum PluginDiagnostic {
     UnsupportedOption { option: PluginOption },
     /// A declared option setting krusty's native implementation does not honour yet — hard error.
     UnimplementedOption { option: PluginOption },
+    /// `-Xcompiler-plugin-order` constraints that order a plugin set's plugins in a cycle —
+    /// kotlinc's own error.
+    OrderCycle(PluginOrderCycle),
+    /// An `-Xcompiler-plugin-order` value kotlinc cannot parse — its own error, reported before any
+    /// plugin is loaded.
+    UnparsedOrderConstraint { message: String },
+    /// The compiler-plugin jar comes from a Kotlin release krusty does not reproduce — hard error.
+    /// Its checkers and generated code follow that release, so substituting the supported release's
+    /// implementation would silently report and generate what that jar does not.
+    UnsupportedRelease {
+        plugin_id: String,
+        jar: String,
+        release: String,
+        /// The releases krusty does reproduce ([`Activation::reproduced_releases`]).
+        reproduced: Vec<String>,
+    },
     /// krusty substitutes a native pass that covers only part of what the plugin generates. Not an
-    /// error for a compilation, which rejects an uncovered construct itself, but a refusal for a
-    /// build that must choose a compiler before it knows the sources.
+    /// error for a compilation, which rejects an uncovered construct itself as a plugin refusal
+    /// (`DiagnosticKind::PluginRefusal`) that a build can hand to kotlinc.
     PartialSubstitution { plugin_id: String },
 }
 
@@ -213,15 +260,13 @@ impl PluginDiagnostic {
         matches!(
             self,
             PluginDiagnostic::Unsupported { .. }
+                | PluginDiagnostic::UnsupportedRelease { .. }
                 | PluginDiagnostic::HostUnavailable { .. }
                 | PluginDiagnostic::UnsupportedOption { .. }
                 | PluginDiagnostic::UnimplementedOption { .. }
+                | PluginDiagnostic::OrderCycle(_)
+                | PluginDiagnostic::UnparsedOrderConstraint { .. }
         )
-    }
-
-    /// Whether a build asking which compilations krusty takes must give this one to kotlinc.
-    pub fn is_refusal(&self) -> bool {
-        self.is_error() || matches!(self, PluginDiagnostic::PartialSubstitution { .. })
     }
 
     pub fn message(&self) -> String {
@@ -235,6 +280,10 @@ impl PluginDiagnostic {
             PluginDiagnostic::Hosted { plugin_id } => {
                 format!("krusty: hosting '{plugin_id}' via the KSP sidecar (the real plugin runs unmodified).")
             }
+            PluginDiagnostic::HostedModuleIr { jar } => format!(
+                "krusty: '{jar}' declares a compiler plugin krusty does not implement; the module-IR \
+                 host runs it unmodified."
+            ),
             PluginDiagnostic::HostUnavailable { plugin_id } => format!(
                 "krusty: '{plugin_id}' runs only through krusty's codegen host, which this driver \
                  does not start. Ignoring it would silently drop the code it generates, so this is \
@@ -247,10 +296,23 @@ impl PluginDiagnostic {
                  Ignoring it would silently produce wrong output, so this is an error — remove the \
                  plugin or compile this module with kotlinc."
             ),
+            PluginDiagnostic::UnsupportedRelease {
+                plugin_id,
+                jar,
+                release,
+                reproduced,
+            } => format!(
+                "krusty: the '{plugin_id}' compiler-plugin jar '{jar}' is from Kotlin {release}, \
+                 which krusty does not reproduce (supported: {}). Use the plugin jar of a supported \
+                 Kotlin release, or compile this module with kotlinc.",
+                reproduced.join(", ")
+            ),
             PluginDiagnostic::UnsupportedOption { option } => format!(
                 "unsupported plugin option: {}:{}={}",
                 option.id, option.key, option.value
             ),
+            PluginDiagnostic::OrderCycle(cycle) => cycle.message(),
+            PluginDiagnostic::UnparsedOrderConstraint { message } => message.clone(),
             PluginDiagnostic::PartialSubstitution { plugin_id } => format!(
                 "krusty: '{plugin_id}' is only partly implemented by krusty's built-in \
                  implementation; a module that uses what it does not cover yet fails to compile."
@@ -275,9 +337,6 @@ pub struct NativePlugins {
     enabled: Vec<EnabledNative>,
     config: PluginConfig,
     classpath: Vec<String>,
-    /// The reference compiler's release, which is the release of every plugin it bundles. It
-    /// stands in for an extension activated without a jar that declares its own release.
-    reference_release: Option<String>,
     /// The compilation these extensions were stamped for. A plugin reads it when it selects a
     /// target representation.
     compilation_target: Option<CompilationTarget>,
@@ -287,8 +346,6 @@ pub struct NativePlugins {
 struct EnabledNative {
     plugin_id: &'static str,
     build: NativeBuilder,
-    /// The activating jar's [`declared_release`].
-    release: Option<String>,
     /// The options configuring this extension ([`PluginConfig::options_for`]).
     options: Vec<PluginOption>,
 }
@@ -300,7 +357,6 @@ impl NativePlugins {
             enabled: Vec::new(),
             config: PluginConfig::none(),
             classpath: Vec::new(),
-            reference_release: None,
             compilation_target: None,
         }
     }
@@ -314,15 +370,6 @@ impl NativePlugins {
         }
     }
 
-    /// Build every extension as the plugin `release` of the reference compiler bundles, unless the
-    /// jar that activated it declares its own release.
-    pub fn with_reference_release(self, release: String) -> Self {
-        Self {
-            reference_release: Some(release),
-            ..self
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.enabled.is_empty()
     }
@@ -330,6 +377,23 @@ impl NativePlugins {
     /// The kotlinc plugin ids of the enabled extensions, in registration order.
     pub fn plugin_ids(&self) -> Vec<&'static str> {
         self.enabled.iter().map(|native| native.plugin_id).collect()
+    }
+
+    /// Whether an enabled plugin [passes the default mask of a transformed library
+    /// entry](IrPlugin::passes_transformed_entry_defaults).
+    pub fn passes_transformed_entry_defaults(&self, entry: &super::TransformedEntry<'_>) -> bool {
+        !self.enabled.is_empty() && self.host("").passes_transformed_entry_defaults(entry)
+    }
+
+    /// The runtime functions the enabled plugins may call. The module name only mangles a plugin's
+    /// output, so it plays no part in what a plugin requires.
+    pub fn runtime_requirements(
+        &self,
+    ) -> Vec<crate::plugins::runtime_declarations::RuntimeRequirement> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        self.host("").runtime_requirements()
     }
 
     /// Build this compilation's plugin host. `module_name` reaches plugins whose output is
@@ -340,15 +404,13 @@ impl NativePlugins {
             classpath: &self.classpath,
             module_name,
             codegen_host: false,
+            module_ir_host: false,
+            reproduced_releases: &[],
         };
         let mut host = PluginHost::new();
         for native in &self.enabled {
             host.register((native.build)(
                 &activation,
-                native
-                    .release
-                    .as_deref()
-                    .or(self.reference_release.as_deref()),
                 &native.options,
                 self.compilation_target,
             ));
@@ -361,6 +423,9 @@ impl NativePlugins {
 pub struct Resolved {
     pub native: NativePlugins,
     pub ksp_active: bool,
+    /// The plugin jars, in request order, that declare a plugin neither reimplemented nor
+    /// substituted: the driver's module-IR host loads them. Empty where the driver runs no such host.
+    pub hosted_jars: Vec<HostedJar>,
     pub diagnostics: Vec<PluginDiagnostic>,
 }
 
@@ -370,78 +435,73 @@ impl Resolved {
     }
 }
 
-/// Build the native serialization plugin, reading its target ABI from the classpath runtime jar and
-/// its diagnostics' wording from the compiler-plugin jar's release.
 fn build_compose(
     _act: &Activation,
-    _release: Option<&str>,
     options: &[PluginOption],
     _target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
     Box::new(ComposePlugin::new(ComposeOptions::from_options(options)))
 }
 
+/// Build the native serialization plugin, reading its target ABI from the classpath runtime jar.
 fn build_serialization(
     act: &Activation,
-    release: Option<&str>,
     _options: &[PluginOption],
     _target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
     let abi = SerializationAbi::from_classpath(act.classpath).unwrap_or_default();
-    Box::new(
-        SerializationPlugin::new(abi, act.module_name.to_string())
-            .with_compiler_plugin_release(release.and_then(PluginRelease::parse)),
-    )
+    Box::new(SerializationPlugin::new(abi, act.module_name.to_string()))
 }
 
 /// Build the native all-open plugin from the compilation's options for it.
 fn build_allopen(
     _act: &Activation,
-    _release: Option<&str>,
     options: &[PluginOption],
     _target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
-    Box::new(AllOpenPlugin::from_options(options))
+    Box::new(ConventionInstance::new(
+        &krusty_plugin_allopen::PLUGIN,
+        options,
+    ))
 }
 
 /// Build the native no-arg plugin from the compilation's options for it.
 fn build_noarg(
     _act: &Activation,
-    _release: Option<&str>,
     options: &[PluginOption],
     _target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
-    Box::new(NoArgPlugin::from_options(options))
+    Box::new(ConventionInstance::new(
+        &krusty_plugin_noarg::PLUGIN,
+        options,
+    ))
 }
 
 /// Build the native sam-with-receiver plugin from the compilation's options for it.
 fn build_sam_with_receiver(
     _act: &Activation,
-    _release: Option<&str>,
     options: &[PluginOption],
     _target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
-    Box::new(SamWithReceiverPlugin::from_options(options))
+    Box::new(ConventionInstance::new(
+        &krusty_plugin_sam_with_receiver::PLUGIN,
+        options,
+    ))
 }
 
 /// Build the native atomicfu plugin. Its registrar declares no command-line processor, so it has
 /// no options.
 fn build_atomicfu(
     _act: &Activation,
-    release: Option<&str>,
     _options: &[PluginOption],
     target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
-    Box::new(AtomicfuPlugin::new(
-        release.and_then(PluginRelease::parse),
-        target,
-    ))
+    Box::new(AtomicfuPlugin::new(target))
 }
 
 /// Build the native Parcelize plugin from the compilation's options for it.
 fn build_parcelize(
     _act: &Activation,
-    _release: Option<&str>,
     options: &[PluginOption],
     _target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
@@ -451,11 +511,13 @@ fn build_parcelize(
 /// Build the native assignment plugin from the compilation's options for it.
 fn build_assignment(
     _act: &Activation,
-    _release: Option<&str>,
     options: &[PluginOption],
     _target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
-    Box::new(AssignmentPlugin::from_options(options))
+    Box::new(ConventionInstance::new(
+        &krusty_plugin_assignment::PLUGIN,
+        options,
+    ))
 }
 
 /// The set of extensions krusty knows about — independent of any compilation.
@@ -588,7 +650,6 @@ impl PluginRegistry {
                     ExtensionKind::Native(build) => Some(EnabledNative {
                         plugin_id: ext.plugin_id,
                         build,
-                        release: None,
                         options: Vec::new(),
                     }),
                     ExtensionKind::PartialNative(_)
@@ -612,8 +673,19 @@ impl PluginRegistry {
             enabled: Vec::new(),
             config: act.config.clone(),
             classpath: act.classpath.to_vec(),
-            reference_release: None,
             compilation_target: None,
+        };
+        let order_constraints = match plugin_order::parse_constraints(&act.config.order_constraints)
+        {
+            Ok(constraints) => constraints,
+            Err(message) => {
+                return Resolved {
+                    native,
+                    ksp_active: false,
+                    hosted_jars: Vec::new(),
+                    diagnostics: vec![PluginDiagnostic::UnparsedOrderConstraint { message }],
+                };
+            }
         };
         let mut ksp_active = false;
         let mut diagnostics = Vec::new();
@@ -622,6 +694,20 @@ impl PluginRegistry {
             .all_plugin_jars()
             .map(|jar| (jar, declared_registrars(jar)))
             .collect::<Vec<_>>();
+        // kotlinc orders the loaded plugins, and rejects a cycle among them, before it processes any
+        // plugin's options, so a cycle is the compilation's only error.
+        let registration_order =
+            match self.registration_order(act.config, &order_constraints, &jars) {
+                Ok(order) => order,
+                Err(cycle) => {
+                    return Resolved {
+                        native,
+                        ksp_active,
+                        hosted_jars: Vec::new(),
+                        diagnostics: vec![PluginDiagnostic::OrderCycle(cycle)],
+                    };
+                }
+            };
 
         for ext in &self.extensions {
             let jar = jars
@@ -659,12 +745,30 @@ impl PluginRegistry {
                         option: option.clone(),
                     }),
             );
+            if let (ExtensionKind::Native(_) | ExtensionKind::PartialNative(_), Some(jar)) =
+                (&ext.kind, jar.as_deref())
+            {
+                if let Some(release) = declared_release(jar)
+                    .filter(|release| !reproduces_plugin_release(release, act.reproduced_releases))
+                {
+                    diagnostics.push(PluginDiagnostic::UnsupportedRelease {
+                        plugin_id: ext.plugin_id.to_string(),
+                        jar: jar.to_string(),
+                        release,
+                        reproduced: act
+                            .reproduced_releases
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                    });
+                    continue;
+                }
+            }
             match ext.kind {
                 ExtensionKind::Native(build) => {
                     native.enabled.push(EnabledNative {
                         plugin_id: ext.plugin_id,
                         build,
-                        release: jar.as_deref().and_then(declared_release),
                         options,
                     });
                     diagnostics.push(PluginDiagnostic::NativeSubstitution {
@@ -676,7 +780,6 @@ impl PluginRegistry {
                     native.enabled.push(EnabledNative {
                         plugin_id: ext.plugin_id,
                         build,
-                        release: jar.as_deref().and_then(declared_release),
                         options,
                     });
                     diagnostics.push(PluginDiagnostic::PartialSubstitution {
@@ -705,13 +808,34 @@ impl PluginRegistry {
         // A jar that declares a registrar no registered extension answers to is a FIR/IR plugin krusty
         // can neither run nor substitute, and one that cannot be read is a plugin krusty cannot even
         // identify — fail rather than silently mis-compile.
+        let mut hosted_jars = Vec::new();
         for (jar, registrars) in &jars {
-            let understood = registrars.as_ref().is_some_and(|registrars| {
+            let unknown: Option<Vec<String>> = registrars.as_ref().map(|registrars| {
                 registrars
                     .iter()
-                    .all(|registrar| self.extensions.iter().any(|ext| ext.registrar == registrar))
+                    .filter(|registrar| {
+                        !self
+                            .extensions
+                            .iter()
+                            .any(|ext| ext.registrar == registrar.as_str())
+                    })
+                    .cloned()
+                    .collect()
             });
-            if !understood {
+            if unknown.as_ref().is_some_and(|unknown| unknown.is_empty()) {
+                continue;
+            }
+            // A jar the driver's module-IR host can run is one krusty read: it declared a registrar
+            // no extension answers to. One that cannot be read has nothing for a host to load.
+            if let Some(unknown) = unknown.filter(|_| act.module_ir_host) {
+                hosted_jars.push(HostedJar {
+                    jar: jar.to_string(),
+                    registrars: unknown,
+                });
+                diagnostics.push(PluginDiagnostic::HostedModuleIr {
+                    jar: jar.to_string(),
+                });
+            } else {
                 diagnostics.push(PluginDiagnostic::Unsupported {
                     plugin: jar.to_string(),
                 });
@@ -731,11 +855,53 @@ impl PluginRegistry {
             }
         }
 
+        native.enabled.sort_by_key(|enabled| {
+            registration_order
+                .iter()
+                .position(|plugin_id| *plugin_id == enabled.plugin_id)
+                .unwrap_or(usize::MAX)
+        });
+
         Resolved {
             native,
             ksp_active,
+            hosted_jars,
             diagnostics,
         }
+    }
+
+    /// The ids of the registered extensions the requested jars load, in the order kotlinc registers
+    /// them: the `-Xplugin` classpath's registrars, then the `-Xcompiler-plugin` registrations', each
+    /// set in its load order rearranged by the `-Xcompiler-plugin-order` constraints
+    /// ([`plugin_order::registration_order`]). A registrar no extension answers to keeps its place
+    /// with no id; it is refused on its own. An extension activated only by `-P` options has no
+    /// registrar loaded, so it has no place here.
+    fn registration_order(
+        &self,
+        config: &PluginConfig,
+        constraints: &[PluginOrderConstraint],
+        jars: &[(&str, Option<Vec<String>>)],
+    ) -> Result<Vec<&'static str>, PluginOrderCycle> {
+        let (legacy, modern) = jars.split_at(config.plugin_jars.len().min(jars.len()));
+        let mut order = Vec::new();
+        for set in [legacy, modern] {
+            let plugins = set
+                .iter()
+                .flat_map(|(_, registrars)| registrars.iter().flatten())
+                .map(|registrar| {
+                    self.extensions
+                        .iter()
+                        .find(|extension| extension.registrar == registrar)
+                        .map(|extension| extension.plugin_id)
+                })
+                .collect::<Vec<_>>();
+            order.extend(
+                plugin_order::registration_order(&plugins, constraints)?
+                    .into_iter()
+                    .filter_map(|index| plugins[index]),
+            );
+        }
+        Ok(order)
     }
 }
 
@@ -775,6 +941,16 @@ mod tests {
     /// A jar named `file_name` whose `service` file declares `registrars` (after a license comment, as
     /// real plugin jars carry one). Returns its path.
     fn jar_declaring(file_name: &str, service: &str, registrars: &[&str]) -> String {
+        released_jar_declaring(file_name, service, registrars, None)
+    }
+
+    /// The same, whose manifest declares `release` as its `Implementation-Version` when given.
+    fn released_jar_declaring(
+        file_name: &str,
+        service: &str,
+        registrars: &[&str],
+        release: Option<&str>,
+    ) -> String {
         use std::io::Write;
         let path = scratch().join(file_name);
         let mut archive =
@@ -787,6 +963,11 @@ mod tests {
         archive
             .write_all(b"Manifest-Version: 1.0\n")
             .expect("write the manifest");
+        if let Some(release) = release {
+            archive
+                .write_all(format!("Implementation-Version: {release}\n").as_bytes())
+                .expect("write the manifest's release");
+        }
         if !registrars.is_empty() {
             archive
                 .start_file(service, options)
@@ -814,6 +995,8 @@ mod tests {
             classpath,
             module_name: "app",
             codegen_host: true,
+            module_ir_host: false,
+            reproduced_releases: &["2.4.21"],
         }
     }
 
@@ -831,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn atomicfu_runs_natively_but_a_build_is_refused_it_until_coverage_is_complete() {
+    fn atomicfu_runs_natively_and_notes_that_its_coverage_is_partial() {
         let jar = plugin_jar(
             "kotlin-atomicfu-compiler-plugin-embeddable.jar",
             &[registrar_of(ATOMICFU_PLUGIN_ID)],
@@ -845,11 +1028,10 @@ mod tests {
             &resolved.diagnostics[0],
             PluginDiagnostic::PartialSubstitution { plugin_id } if plugin_id == ATOMICFU_PLUGIN_ID
         ));
-        assert!(resolved.diagnostics[0].is_refusal());
     }
 
     #[test]
-    fn compose_runs_natively_but_a_build_is_refused_it_until_coverage_is_complete() {
+    fn compose_runs_natively_and_notes_that_its_coverage_is_partial() {
         let jar = plugin_jar(
             "compose-compiler-plugin.jar",
             &["androidx.compose.compiler.plugins.kotlin.ComposePluginRegistrar"],
@@ -867,7 +1049,6 @@ mod tests {
             &resolved.diagnostics[0],
             PluginDiagnostic::PartialSubstitution { plugin_id } if plugin_id == COMPOSE_PLUGIN_ID
         ));
-        assert!(resolved.diagnostics[0].is_refusal());
     }
 
     #[test]
@@ -943,6 +1124,58 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_plugin_jar_of_a_supported_release_is_substituted() {
+        let jar = released_jar_declaring(
+            "allopen-compiler-plugin-2.4.21.jar",
+            REGISTRAR_SERVICES[0],
+            &[registrar_of(ALLOPEN_PLUGIN_ID)],
+            Some("2.4.21-release-377"),
+        );
+        let c = cfg(&[&format!("-Xplugin={jar}")]);
+        let resolved = PluginRegistry::with_builtins().resolve(&activation(&c, &[]));
+        assert_eq!(resolved.native.plugin_ids(), vec![ALLOPEN_PLUGIN_ID]);
+        assert_eq!(
+            resolved.diagnostics,
+            vec![PluginDiagnostic::NativeSubstitution {
+                plugin_id: ALLOPEN_PLUGIN_ID.to_string(),
+                jar: Some(jar),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_plugin_jar_of_an_unsupported_release_is_rejected() {
+        for release in ["2.4.10-release-377", "2.4.21-dev-123", "2.3.0"] {
+            let jar = released_jar_declaring(
+                "kotlin-serialization-compiler-plugin.jar",
+                REGISTRAR_SERVICES[0],
+                &[registrar_of(SERIALIZATION_PLUGIN_ID)],
+                Some(release),
+            );
+            let c = cfg(&[&format!("-Xplugin={jar}")]);
+            let resolved = PluginRegistry::with_builtins().resolve(&activation(&c, &[]));
+            assert!(resolved.native.is_empty(), "{release}");
+            let diagnostic = PluginDiagnostic::UnsupportedRelease {
+                plugin_id: SERIALIZATION_PLUGIN_ID.to_string(),
+                jar: jar.clone(),
+                release: release.to_string(),
+                reproduced: vec!["2.4.21".to_string()],
+            };
+            assert!(diagnostic.is_error());
+            assert_eq!(
+                diagnostic.message(),
+                format!(
+                    "krusty: the '{SERIALIZATION_PLUGIN_ID}' compiler-plugin jar '{jar}' is from \
+                     Kotlin {release}, which krusty does not reproduce (supported: 2.4.21). Use \
+                     the plugin jar of a supported Kotlin release, or compile this module with \
+                     kotlinc."
+                )
+            );
+            assert_eq!(resolved.diagnostics, vec![diagnostic], "{release}");
+        }
     }
 
     #[test]
@@ -1213,6 +1446,79 @@ mod tests {
         assert!(msg.contains("unsupported"));
     }
 
+    /// A driver that runs a module-IR host hands it the jar of a plugin krusty neither reimplements
+    /// nor substitutes, instead of refusing the compilation. Which jars those are is the registry's
+    /// answer, from the registrars the jars declare; krusty starts nothing itself.
+    #[test]
+    fn a_driver_with_a_module_ir_host_receives_the_jar_of_a_plugin_krusty_does_not_implement() {
+        let jar = plugin_jar("widget-compiler-plugin.jar", &[WIDGET_REGISTRAR]);
+        let c = cfg(&[&format!("-Xplugin={jar}")]);
+        let act = Activation {
+            module_ir_host: true,
+            ..activation(&c, &[])
+        };
+        let resolved = PluginRegistry::with_builtins().resolve(&act);
+        assert!(resolved.native.is_empty());
+        assert_eq!(
+            resolved.hosted_jars,
+            vec![HostedJar {
+                jar: jar.clone(),
+                registrars: vec![WIDGET_REGISTRAR.to_string()],
+            }]
+        );
+        assert_eq!(
+            resolved.diagnostics,
+            vec![PluginDiagnostic::HostedModuleIr { jar }]
+        );
+        assert!(!resolved.has_errors());
+    }
+
+    /// One jar may declare a plugin krusty substitutes beside one it does not implement: the first is
+    /// substituted, and the jar goes to the host for the second only. The hosted entry names just the
+    /// unknown registrar, because the host loads every registrar a jar declares unless told which, and
+    /// the substituted plugin would otherwise run twice.
+    #[test]
+    fn a_jar_declaring_a_substituted_and_an_unknown_registrar_is_both_substituted_and_hosted() {
+        let jar = plugin_jar(
+            "bundle.jar",
+            &[registrar_of(SERIALIZATION_PLUGIN_ID), WIDGET_REGISTRAR],
+        );
+        let c = cfg(&[&format!("-Xplugin={jar}")]);
+        let act = Activation {
+            module_ir_host: true,
+            ..activation(&c, &[])
+        };
+        let resolved = PluginRegistry::with_builtins().resolve(&act);
+        assert_eq!(resolved.native.plugin_ids(), vec![SERIALIZATION_PLUGIN_ID]);
+        assert_eq!(
+            resolved.hosted_jars,
+            vec![HostedJar {
+                jar,
+                registrars: vec![WIDGET_REGISTRAR.to_string()],
+            }]
+        );
+        assert!(!resolved.has_errors());
+    }
+
+    /// A jar krusty cannot even read cannot be handed to a host: it stays an error.
+    #[test]
+    fn an_unreadable_jar_is_an_error_even_where_a_module_ir_host_runs() {
+        let junk = scratch().join("junk-hosted.jar");
+        std::fs::write(&junk, b"not a zip archive").expect("write the junk jar");
+        let junk = junk.to_string_lossy().into_owned();
+        let c = cfg(&[&format!("-Xplugin={junk}")]);
+        let act = Activation {
+            module_ir_host: true,
+            ..activation(&c, &[])
+        };
+        let resolved = PluginRegistry::with_builtins().resolve(&act);
+        assert!(resolved.hosted_jars.is_empty());
+        assert_eq!(
+            resolved.diagnostics,
+            vec![PluginDiagnostic::Unsupported { plugin: junk }]
+        );
+    }
+
     /// kotlinc finds a plugin through the registrar its jar declares, whatever the file is called; so
     /// does krusty. A jar named like the serialization plugin but declaring another registrar is that
     /// other plugin, and the serialization registrar in a jar of any name is serialization.
@@ -1362,13 +1668,13 @@ mod tests {
             )
             .expect("start the manifest");
         archive
-            .write_all(b"Manifest-Version: 1.0\r\nImplementation-Version: 2.4.10-release-377\r\n")
+            .write_all(b"Manifest-Version: 1.0\r\nImplementation-Version: 2.4.21-release-377\r\n")
             .expect("write the manifest");
         archive.finish().expect("finish the test jar");
         let path = path.to_string_lossy();
         assert_eq!(
             declared_release(&path).as_deref(),
-            Some("2.4.10-release-377")
+            Some("2.4.21-release-377")
         );
         let unversioned = plugin_jar("unversioned.jar", &[]);
         assert_eq!(declared_release(&unversioned), None);
@@ -1442,7 +1748,6 @@ mod tests {
         // proving registration is general, not hardcoded to the two builtins.
         fn build_noop(
             _: &Activation,
-            _: Option<&str>,
             _: &[PluginOption],
             _: Option<CompilationTarget>,
         ) -> Box<dyn IrPlugin> {

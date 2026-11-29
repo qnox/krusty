@@ -88,14 +88,19 @@ fn check_active_diagnostic_unit(
                 .map(|span| (declaration, span))
         })
         .collect::<Vec<_>>();
+    // The ordinary Pass 2 groups' roots: each declaration's checker root, so a named nested or
+    // inner classifier is entered from its own root and a local classifier with its declaring body.
     let selected_roots = declarations
         .iter()
-        .filter(|(declaration, _)| {
-            index
-                .declaration_anchor(*declaration)
-                .is_some_and(|anchor| anchor.owner.is_none())
+        .map(|(declaration, _)| {
+            crate::fir::checker_root(
+                index,
+                *declaration,
+                |declaration| index.declaration_anchor(declaration),
+                |declaration| index.local_classifier_lexical_root(declaration),
+            )
         })
-        .map(|(_, span)| *span)
+        .filter_map(|root| active.span(active_file, root))
         .collect::<crate::fx_hash::HashSet<_>>();
     let selected_bodies = declarations
         .iter()

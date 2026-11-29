@@ -58,6 +58,12 @@ fn native_crate_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/krusty-native")
 }
 
+/// The function protocol's stubs, which a program's link writes and a driver, linking no program,
+/// must supply: every driver links them beside the runtime that calls them.
+fn function_protocol_stubs() -> PathBuf {
+    driver_dir().join("support/function_protocol.c")
+}
+
 fn driver_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native_runtime")
 }
@@ -133,6 +139,7 @@ fn runtime_objects() -> &'static Result<Vec<PathBuf>, String> {
             .map(|entry| entry.expect("runtime directory entry").path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
             .collect();
+        sources.push(function_protocol_stubs());
         sources.sort();
         let scratch = common::scratch_dir().expect("scratch directory");
         let compiles: Vec<(PathBuf, std::process::Child)> = sources
@@ -660,6 +667,7 @@ fn foreign_runtime_objects(arch: &str) -> Result<Vec<PathBuf>, String> {
         .map(|entry| entry.expect("runtime directory entry").path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
         .collect();
+    sources.push(function_protocol_stubs());
     sources.sort();
     let mut objects = Vec::new();
     let mut errors = String::new();
@@ -955,6 +963,16 @@ fn a_double_or_float_renders_as_the_jvm_renders_it() {
 #[test]
 fn a_floating_remainder_is_exact_and_a_nan_comes_back_quiet() {
     run_driver("fp_remainder_known_answers");
+}
+
+#[test]
+fn the_adjacent_floating_value_steps_one_representable_value_in_the_asked_direction() {
+    run_driver("fp_neighbour_known_answers");
+}
+
+#[test]
+fn leading_zero_bits_count_down_from_the_whole_width() {
+    run_driver("count_leading_zero_bits_known_answers");
 }
 
 #[test]
@@ -1389,6 +1407,11 @@ fn an_indexed_value_hash_code_wraps() {
 #[test]
 fn an_array_list_of_negative_capacity_raises() {
     run_driver_against_kotlin("array_list_negative_capacity");
+}
+
+#[test]
+fn a_read_only_lists_list_iterator_steps_both_ways_and_checks_its_index() {
+    run_driver_against_kotlin("list_list_iterator");
 }
 
 #[test]
@@ -2308,6 +2331,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
             "cargo:rerun-if-changed=runtime/krusty_rt.c\n\
+cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
              cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
              cargo:rerun-if-changed=runtime/krusty_collections.c\n\
              cargo:rerun-if-changed=runtime/krusty_maps.c\n\
@@ -2315,6 +2339,12 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
              cargo:rerun-if-changed=runtime/krusty_lang.c\n\
              cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
              cargo:rerun-if-changed=runtime/krusty_fp.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
              cargo:rerun-if-changed=runtime/krusty_gc.c\n\
              cargo:rerun-if-changed=runtime/krusty_threads.c\n\
              cargo:rerun-if-changed=runtime/krusty_start.c\n\
@@ -2324,6 +2354,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
              cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
              cargo:rerun-if-changed=runtime/krusty_sys.h\n\
+             cargo:rerun-if-changed=runtime/krusty_math.h\n\
              cargo:rerun-if-changed=runtime/krusty_rt.h\n\
              cargo:rerun-if-changed=runtime/krusty_internal.h\n\
              cargo:rerun-if-changed=runtime/krusty_posix.h\n\
@@ -2348,7 +2379,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
          /// The runtime sources every target's objects were compiled from, in the table's order. Only\n\
          /// the test that checks the table against them reads it.\n\
          #[cfg(test)]\n\
-         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
+         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
     );
 }
 
@@ -2379,6 +2410,7 @@ fn a_failing_runtime_compiler_fails_the_build() {
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
             "cargo:rerun-if-changed=runtime/krusty_rt.c\n\
+cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
              cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
              cargo:rerun-if-changed=runtime/krusty_collections.c\n\
              cargo:rerun-if-changed=runtime/krusty_maps.c\n\
@@ -2386,6 +2418,12 @@ fn a_failing_runtime_compiler_fails_the_build() {
              cargo:rerun-if-changed=runtime/krusty_lang.c\n\
              cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
              cargo:rerun-if-changed=runtime/krusty_fp.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
              cargo:rerun-if-changed=runtime/krusty_gc.c\n\
              cargo:rerun-if-changed=runtime/krusty_threads.c\n\
              cargo:rerun-if-changed=runtime/krusty_start.c\n\
@@ -2395,6 +2433,7 @@ fn a_failing_runtime_compiler_fails_the_build() {
              cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
              cargo:rerun-if-changed=runtime/krusty_sys.h\n\
+             cargo:rerun-if-changed=runtime/krusty_math.h\n\
              cargo:rerun-if-changed=runtime/krusty_rt.h\n\
              cargo:rerun-if-changed=runtime/krusty_internal.h\n\
              cargo:rerun-if-changed=runtime/krusty_posix.h\n\
@@ -2450,6 +2489,7 @@ fn a_runtime_compiler_that_emits_another_machines_code_fails_the_build() {
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
             "cargo:rerun-if-changed=runtime/krusty_rt.c\n\
+cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
              cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
              cargo:rerun-if-changed=runtime/krusty_collections.c\n\
              cargo:rerun-if-changed=runtime/krusty_maps.c\n\
@@ -2457,6 +2497,12 @@ fn a_runtime_compiler_that_emits_another_machines_code_fails_the_build() {
              cargo:rerun-if-changed=runtime/krusty_lang.c\n\
              cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
              cargo:rerun-if-changed=runtime/krusty_fp.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
              cargo:rerun-if-changed=runtime/krusty_gc.c\n\
              cargo:rerun-if-changed=runtime/krusty_threads.c\n\
              cargo:rerun-if-changed=runtime/krusty_start.c\n\
@@ -2466,6 +2512,7 @@ fn a_runtime_compiler_that_emits_another_machines_code_fails_the_build() {
              cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
              cargo:rerun-if-changed=runtime/krusty_sys.h\n\
+             cargo:rerun-if-changed=runtime/krusty_math.h\n\
              cargo:rerun-if-changed=runtime/krusty_rt.h\n\
              cargo:rerun-if-changed=runtime/krusty_internal.h\n\
              cargo:rerun-if-changed=runtime/krusty_posix.h\n\
@@ -2534,6 +2581,7 @@ fn a_runtime_object_aligned_past_the_targets_page_fails_the_build() {
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
             "cargo:rerun-if-changed=runtime/krusty_rt.c\n\
+cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
              cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
              cargo:rerun-if-changed=runtime/krusty_collections.c\n\
              cargo:rerun-if-changed=runtime/krusty_maps.c\n\
@@ -2541,6 +2589,12 @@ fn a_runtime_object_aligned_past_the_targets_page_fails_the_build() {
              cargo:rerun-if-changed=runtime/krusty_lang.c\n\
              cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
              cargo:rerun-if-changed=runtime/krusty_fp.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
+             cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
              cargo:rerun-if-changed=runtime/krusty_gc.c\n\
              cargo:rerun-if-changed=runtime/krusty_threads.c\n\
              cargo:rerun-if-changed=runtime/krusty_start.c\n\
@@ -2550,6 +2604,7 @@ fn a_runtime_object_aligned_past_the_targets_page_fails_the_build() {
              cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
              cargo:rerun-if-changed=runtime/krusty_sys.h\n\
+             cargo:rerun-if-changed=runtime/krusty_math.h\n\
              cargo:rerun-if-changed=runtime/krusty_rt.h\n\
              cargo:rerun-if-changed=runtime/krusty_internal.h\n\
              cargo:rerun-if-changed=runtime/krusty_posix.h\n\

@@ -126,14 +126,43 @@ typedef struct KType {
        implementing no interface of the program has none: nothing dispatches through it here.
        Appended, like the names above, so no existing initializer moves. */
     const kt_fn *itable;
+    /* On a class of the PROGRAM that implements `kotlin.collections.Map`: its members, through
+       typed virtual thunks, for the map entry points below to answer for an object they did not
+       make. NULL for every other type. */
+    const struct KMapMembers *map_members;
+    /* On a CALLABLE REFERENCE's descriptor: the byte offsets of the fields holding the values it
+       bound for the declaration's context parameters, `reference_context_count` of them, in
+       parameter order. Equality and `hashCode` read them as they read the bound receiver, so two
+       references to one declaration with different contexts are different. NULL, and a count of
+       0, for a reference binding none. */
+    const uint32_t *reference_context_offsets;
+    uint32_t reference_context_count;
 } KType;
+
+/* The read-only members of `Map` a program class answers, each a thunk with the fixed signature
+   written here that dispatches to the class's override virtually, so a subclass overriding one is
+   reached through the same thunk. A key or value crosses as a reference, as `Map` declares it. */
+typedef struct KMapMembers {
+    kt_int (*size)(struct KObject *self);
+    kt_boolean (*is_empty)(struct KObject *self);
+    kt_boolean (*contains_key)(struct KObject *self, struct KObject *key);
+    kt_boolean (*contains_value)(struct KObject *self, struct KObject *value);
+    struct KObject *(*get)(struct KObject *self, struct KObject *key);
+    struct KObject *(*keys)(struct KObject *self);
+    struct KObject *(*values)(struct KObject *self);
+    struct KObject *(*entries)(struct KObject *self);
+} KMapMembers;
 
 /* The compiler writes each descriptor field at a fixed offset (`ktype` in
    `codegen/lower/objects.rs`); these pin the C layout to the same numbers. */
 _Static_assert(offsetof(KType, class_names) == 148, "KType.class_names moved");
 _Static_assert(offsetof(KType, collection_size) == 152, "KType.collection_size moved");
 _Static_assert(offsetof(KType, itable) == 160, "KType.itable moved");
-_Static_assert(sizeof(KType) == 168, "KType changed size");
+_Static_assert(offsetof(KType, map_members) == 168, "KType.map_members moved");
+_Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.reference_context_offsets moved");
+_Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
+_Static_assert(sizeof(KType) == 192, "KType changed size");
+_Static_assert(offsetof(KMapMembers, entries) == 56, "KMapMembers.entries moved");
 
 /* What a descriptor publishes about its class's names, in `KType.class_names`.
 
@@ -156,11 +185,6 @@ typedef struct KObjectHeader {
 #define KT_SLOT_EQUALS 0u    /* kt_boolean (*)(KRef self, KRef other) */
 #define KT_SLOT_HASH_CODE 1u /* kt_int (*)(KRef self) */
 #define KT_SLOT_TO_STRING 2u /* KRef (*)(KRef self) — a kotlin.String */
-/* A FUNCTION VALUE's own member, in the one slot it declares beyond kotlin.Any's three. The
-   generator puts a lambda's and a callable reference's `invoke` there; nothing else in this runtime
-   calls through it, and nothing but a function value is ever handed to something that does. */
-#define KT_SLOT_INVOKE 3u /* KRef (*)(KRef self, …) */
-
 /* ---- memory ---------------------------------------------------------------------------------- */
 
 /* Record where the program's stack begins, and attach the calling thread as the first one that
@@ -175,6 +199,8 @@ void *kt_gc_allocate(const KType *type, uint32_t size);
 
 /* Run a collection now. Automatic collections happen inside kt_gc_allocate. */
 void kt_gc_collect(void);
+/* The standard library's `GC.collect`, by the symbol its `@GCUnsafeCall` names. */
+void Kotlin_native_internal_GC_collect(void *receiver);
 
 /* Register a global slot that may hold a reference, so it is treated as a root. Static storage
    is not scanned — a freestanding program has no portable way to find its own data section. The
@@ -194,6 +220,15 @@ size_t kt_gc_global_roots(void);
 /* Every Kotlin reference is one of these. `NULL` is Kotlin's `null`. */
 typedef struct KObject KObject;
 typedef KObject *KRef;
+
+/* A FUNCTION VALUE's `invoke` is no vtable slot: a call through a function type goes to a stub per
+   physical operand count that the final link writes from the function every lambda, callable
+   reference and class implementing a function type records (`native::interface_calls`). The
+   runtime calls function values of up to two operands, and so names those three stubs; nothing but
+   a function value is ever handed to something that does. */
+KRef kt_itf__1_function_0(KRef self);
+KRef kt_itf__1_function_1(KRef self, KRef first);
+KRef kt_itf__1_function_2(KRef self, KRef first, KRef second);
 
 /* ---- classes ----------------------------------------------------------------------------------- */
 
@@ -280,7 +315,8 @@ KRef kt_array_new(const KType *type, kt_int length);
    Ordinary arrays are returned unchanged. */
 KRef kt_array_storage(KRef array);
 
-/* Wrap the selected unsigned array's exact signed carrier without copying or retagging it. */
+/* Wrap the selected unsigned array's exact signed carrier without copying or retagging it.
+   A NULL carrier is preserved as NULL. */
 KRef kt_unsigned_array_wrap(const KType *type, KRef storage);
 
 /* Copy `source`'s elements into `destination` at `at`, answering where the next element goes. What
@@ -401,6 +437,7 @@ extern const KType kt_type_kmutable_property2;
    `KType.interfaces` requires) and a class of the program that implements one names it too. None
    has instances of its own; each lists its own bases. */
 extern const KType kt_type_iterator_interface;
+extern const KType kt_type_list_iterator_interface;
 extern const KType kt_type_iterable_interface;
 extern const KType kt_type_mutable_iterable_interface;
 extern const KType kt_type_collection_interface;
@@ -420,6 +457,11 @@ extern const KType kt_type_mutable_map_interface;
    `listOf(vararg)` answers an anonymous read-only `AbstractList`, which this class stands for. */
 extern const KType kt_type_list;
 extern const KType kt_type_list_iterator;
+/* The view `List.subList` answers: the range of a list, reading the list as it is. A `List`, not a
+   `MutableList`; its size is fixed, and a growable parent that changes shape after it was made
+   makes each read raise `ConcurrentModificationException`. */
+extern const KType kt_type_sub_list;
+extern const KType kt_type_mutable_sub_list;
 
 KRef kt_list_of(KRef elements);
 KRef kt_list_empty(void);
@@ -450,6 +492,11 @@ kt_boolean kt_list_is_empty(KRef list);
 /* `Collection.size`: a list's, a set's or a map view's, decided by the descriptor. */
 kt_int kt_collection_size(KRef collection);
 kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback);
+/* Whether `value` is a collection this runtime made -- a list, a view of one, a list's iterator, a
+   map, a set or a view of a map -- rather than an object of a class of the program, whichever unit laid that
+   class out. A call through a collection interface asks this first: the runtime's entry point
+   answers for what the runtime made, and the interface's own dispatch for everything else. */
+kt_boolean kt_is_runtime_collection(KRef value);
 kt_boolean kt_collection_is_empty(KRef collection);
 kt_boolean kt_collection_contains_all(KRef self, KRef elements);
 /* `MutableCollection`'s members over a growable list or a set (or a map view, which removes and
@@ -458,7 +505,9 @@ kt_boolean kt_mutable_collection_add(KRef self, KRef value);
 kt_boolean kt_mutable_collection_remove(KRef self, KRef value);
 void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
+kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
 KRef kt_list_get(KRef list, kt_int index);
+KRef kt_list_sub_list(KRef list, kt_int from, kt_int to);
 /* `first()` / `last()`; both raise `NoSuchElementException` on an empty list, as Kotlin does. */
 KRef kt_list_first(KRef list);
 KRef kt_list_last(KRef list);
@@ -466,6 +515,8 @@ kt_int kt_list_index_of(KRef list, KRef value);
 kt_int kt_list_last_index_of(KRef list, KRef value);
 kt_boolean kt_list_contains(KRef list, KRef value);
 KRef kt_list_iterator(KRef list);
+KRef kt_list_list_iterator(KRef list, kt_int index);
+KRef kt_list_list_iterator_from_start(KRef list);
 
 /* ---- a growable list -------------------------------------------------------------------------
 
@@ -478,6 +529,8 @@ KRef kt_mutable_list_new(void);
 KRef kt_mutable_list_with_capacity(kt_int capacity);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
+/* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
+KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
 /* Answers the element that was there, as Kotlin's `set` does. */
@@ -492,8 +545,15 @@ void kt_mutable_list_clear(KRef self);
    answers `Unit`. */
 void kt_mutable_list_plus_assign(KRef self, KRef value);
 void kt_mutable_list_add_all(KRef self, KRef elements);
+void kt_mutable_list_add_all_reading_first(KRef self, KRef elements);
 kt_boolean kt_list_iterator_has_next(KRef iterator);
 KRef kt_list_iterator_next(KRef iterator);
+/* `ListIterator`'s members over a list's iterator. `kt_list_iterator_at` is `listIterator(index)`. */
+KRef kt_list_iterator_at(KRef list, kt_int index);
+kt_boolean kt_list_iterator_has_previous(KRef iterator);
+KRef kt_list_iterator_previous(KRef iterator);
+kt_int kt_list_iterator_next_index(KRef iterator);
+kt_int kt_list_iterator_previous_index(KRef iterator);
 
 /* Iteration through a receiver the generator could only type by the INTERFACE, where either of the
    two iterable things this runtime has may turn up. The descriptor decides which, and `next`
@@ -656,6 +716,15 @@ extern const KType kt_type_ulong_range;
 KRef kt_int_range(kt_int first, kt_int last);
 KRef kt_long_range(kt_long first, kt_long last);
 KRef kt_char_range(kt_char first, kt_char last);
+
+/* `IntProgression(first, last, step)` and its kin, with Kotlin's constructor checks: a zero step,
+   or the step type's minimum, is its `IllegalArgumentException`. `last` is normalized to the last
+   element on the step, as `IntProgression.last` is. */
+KRef kt_int_progression(kt_int first, kt_int last, kt_int step);
+KRef kt_long_progression(kt_long first, kt_long last, kt_long step);
+KRef kt_char_progression(kt_char first, kt_char last, kt_int step);
+KRef kt_uint_progression(kt_int first, kt_int last, kt_int step);
+KRef kt_ulong_progression(kt_long first, kt_long last, kt_long step);
 
 /* `first..<last` / `first until last`. Kotlin answers the EMPTY range rather than wrapping when
    `last` is the element type's minimum, so the half-open form is a function and not `last - 1`. */
@@ -845,6 +914,10 @@ kt_char kt_string_get(KRef self, kt_int index);
    on its side of the bound, stored as the three bytes its code unit encodes to, as on the JVM. */
 KRef kt_string_substring(KRef self, kt_int start, kt_int end);
 
+/* Kotlin/Native's `unsafeStringFromCharArray(chars, start, size)`: the string of `size` UTF-16
+   units of the `CharArray` from `start`, whose bounds the caller has proven. */
+KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
@@ -856,6 +929,12 @@ kt_int kt_string_compare_to(KRef a, KRef b);
    both ranges are already within their strings (Kotlin/Native's `unsafeRangeEquals`). */
 kt_boolean kt_string_range_equals(KRef self, kt_int self_offset, KRef other, kt_int other_offset,
                                   kt_int length);
+
+/* Kotlin/Native's `indexOfString` and `indexOfChar`: the first UTF-16 unit offset at or after
+   `from` (a negative start counts from zero) where `other` or `ch` occurs, or -1. */
+kt_int kt_string_index_of_string(KRef self, KRef other, kt_int from);
+kt_int kt_string_index_of_char(KRef self, kt_char ch, kt_int from);
+kt_int kt_string_last_index_of_char(KRef self, kt_char ch, kt_int from);
 
 /* `s.removeSuffix(suffix)`: the receiver without it, cut by UTF-16 unit as `endsWith` and
    `substring` are; either may be a `StringBuilder`. A string that does not end there comes back
@@ -1161,6 +1240,7 @@ KRef kt_class_literal(const KType *type);
    fails loudly and names itself. */
 KRef kt_class_simple_name(KRef self);
 KRef kt_class_qualified_name(KRef self);
+kt_boolean kt_class_is_instance(KRef self, KRef value);
 
 /* `typeOf<T>()`: a `kotlin.reflect.KType`. Each is a static object the generator emits whole
    (see `krusty_rt.c` for its layout) wearing `kt_type_ktype_impl`, which names the `KType` marker
@@ -1234,6 +1314,11 @@ kt_int  kt_div_int(kt_int a, kt_int b);
 kt_int  kt_rem_int(kt_int a, kt_int b);
 kt_long kt_div_long(kt_long a, kt_long b);
 kt_long kt_rem_long(kt_long a, kt_long b);
+/* Generated-code variants require a nonzero divisor. */
+kt_int  kt_div_int_nonzero(kt_int a, kt_int b);
+kt_int  kt_rem_int_nonzero(kt_int a, kt_int b);
+kt_long kt_div_long_nonzero(kt_long a, kt_long b);
+kt_long kt_rem_long_nonzero(kt_long a, kt_long b);
 /* The unsigned pair. Only division by zero is undefined for unsigned operands — there is no
    `MIN_VALUE / -1` to wrap — so these are the signed helpers minus that case. */
 kt_int  kt_div_uint(kt_int a, kt_int b);
@@ -1260,6 +1345,20 @@ kt_long kt_abs_long(kt_long value);
 kt_float kt_abs_float(kt_float value);
 kt_double kt_abs_double(kt_double value);
 
+/* The `kotlin.math` functions Kotlin/Native answers from the platform's libm, which this runtime
+   does not link: `krusty_math_*.c` carries them under the entry names the standard library binds
+   them to with `@GCUnsafeCall`. Each takes and answers its own width. */
+kt_double Kotlin_math_exp(kt_double x);
+kt_float Kotlin_math_expf(kt_float x);
+kt_double Kotlin_math_Double_pow(kt_double x, kt_double y);
+kt_float Kotlin_math_Float_pow(kt_float x, kt_float y);
+kt_double Kotlin_math_atan(kt_double x);
+kt_double Kotlin_math_atan2(kt_double y, kt_double x);
+
+/* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
+kt_int kt_count_leading_zero_bits_int(kt_int value);
+kt_int kt_count_leading_zero_bits_long(kt_long value);
+
 /* `compareTo` on scalars. Separate functions rather than an emitted `a < b ? -1 : ...` so neither
    operand is evaluated twice, and so the floating-point cases can implement Kotlin's TOTAL order
    (NaN above everything, -0.0 below 0.0) rather than C's comparison operators. */
@@ -1278,6 +1377,12 @@ kt_double kt_rem_double(kt_double a, kt_double b);
    so is not the sign bit. */
 kt_float  kt_mod_float(kt_float a, kt_float b);
 kt_double kt_mod_double(kt_double a, kt_double b);
+/* `kotlin.math.nextUp` and `nextDown`: the adjacent representable value toward positive or negative
+   infinity. Defined in `krusty_fp.c`. */
+kt_float  kt_next_up_float(kt_float value);
+kt_float  kt_next_down_float(kt_float value);
+kt_double kt_next_up_double(kt_double value);
+kt_double kt_next_down_double(kt_double value);
 
 kt_int kt_compare_float(kt_float a, kt_float b);
 kt_int kt_compare_double(kt_double a, kt_double b);

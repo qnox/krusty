@@ -100,35 +100,18 @@ pub(super) fn emit_lambda_class(
             None => cw.set_enclosing_class(&owner),
         }
     }
-    let mut replaced_declaration_enclosure = None;
-    let mut regenerated_inline_class = false;
-    if lambda.inline_origin {
-        match regenerated_inline_origin(ir, env.override_results, lambda.invoke, facade) {
-            Some(origin) => {
-                regenerated_inline_class = true;
-                // AnonymousObjectTransformer visits the declaration class before replacing its
-                // call-site enclosure. Those now-unused constants remain at the front of the
-                // regenerated class's pool.
-                replaced_declaration_enclosure = origin.declaration_enclosure;
-                cw.set_source_file(Some(origin.source_file));
-                cw.start_inline_origin_source_map_at(origin.lines, &origin.path);
-            }
-            None => match foreign_declaration_source(ir, c) {
-                // Another file's class, compiled here for a call site that inlines its declaring
-                // function: that file is its source, as it is where that file writes it.
-                Some((source_file, lines)) => {
-                    cw.set_source_file(Some(source_file));
-                    cw.start_inline_origin_source_map(lines);
-                }
-                None => {
-                    let lines = u16::try_from(ir.source_line_count)
-                        .unwrap_or(u16::MAX)
-                        .max(1);
-                    cw.start_inline_origin_source_map(lines);
-                }
-            },
-        }
-    }
+    let origin = lambda.inline_origin.then(|| {
+        super::enclosure::start_inline_class_source_map(
+            ir,
+            env.override_results,
+            c,
+            Some(lambda.invoke),
+            facade,
+            &mut cw,
+        )
+    });
+    let regenerated_inline_class = origin.as_ref().is_some_and(|origin| origin.regenerated);
+    let replaced_declaration_enclosure = origin.and_then(|origin| origin.declaration_enclosure);
     env.inner_classes.register(&mut cw);
     match &lambda.sam {
         Some(target) => cw.add_interface(&target.classifier.render()),
@@ -307,7 +290,7 @@ pub(super) fn emit_lambda_class(
         }
     }
     match &lambda.sam {
-        Some(target) => emit_sam_bridge(ir, &mut cw, &class, lambda, target),
+        Some(target) => emit_sam_bridges(ir, &mut cw, &class, lambda, target),
         None => function_reference_invoke::emit_reference_invoke_bridge(
             ir,
             &mut cw,
@@ -372,68 +355,6 @@ pub(super) fn emit_lambda_class(
     } else {
         finish_local_synthetic_class(cw, env)
     }
-}
-
-struct RegeneratedInlineOrigin {
-    source_file: String,
-    path: String,
-    lines: u16,
-    declaration_enclosure: Option<(String, Option<(String, String)>)>,
-}
-
-/// The declaration source and original enclosure a call-site-specialized lambda class was
-/// regenerated from.
-fn regenerated_inline_origin(
-    ir: &IrFile,
-    override_results: &crate::override_results::OverrideResults,
-    mut function: krusty::ir::FunId,
-    facade: &str,
-) -> Option<RegeneratedInlineOrigin> {
-    let template = crate::lambda_classes::specialization_template(ir, function)?;
-    let declaration_facade = ir
-        .foreign_template_facade(template)
-        .map_or(facade, |facade| {
-            krusty::jvm::names::classfile_internal_name_of(facade)
-        });
-    let declaration_enclosure = super::enclosure::scope_enclosure(
-        ir,
-        override_results,
-        krusty::ir::IrEnclosure::Function(template),
-        declaration_facade,
-    );
-    function = crate::lambda_classes::specialization_source(ir, function);
-    let source = if ir.foreign_inline_templates.contains(&template) {
-        ir.foreign_template_source(template)?.source
-    } else {
-        ir.source_debug.current()?
-    };
-    let debug = ir.source_debug.file(source)?;
-    let source_file = debug
-        .name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(&debug.name)
-        .to_string();
-    let path = ir.lambda_class_names.get(&function)?.render();
-    let lines = u16::try_from(debug.line_count).unwrap_or(u16::MAX).max(1);
-    Some(RegeneratedInlineOrigin {
-        source_file,
-        path,
-        lines,
-        declaration_enclosure,
-    })
-}
-
-/// The source file name and line count of the file whose inline function declares `class`, when
-/// that is another file.
-fn foreign_declaration_source(ir: &IrFile, class: &IrClass) -> Option<(String, u16)> {
-    let template = crate::inner_classes::foreign_declaration(ir, class)?;
-    let debug = ir
-        .source_debug
-        .file(ir.foreign_template_source(template)?.source)?;
-    let source_file = debug.name.rsplit(['/', '\\']).next().unwrap_or(&debug.name);
-    let lines = u16::try_from(debug.line_count).unwrap_or(u16::MAX).max(1);
-    Some((source_file.to_string(), lines))
 }
 
 fn emit_initialization(
@@ -538,6 +459,7 @@ fn sam_class_signature(
             .map(|parameter| krusty::ir::IrTypeParameter {
                 name: krusty::types::type_parameter_source_name(&parameter.name).to_string(),
                 semantic_name: parameter.name.clone(),
+                erased_upper_bound: krusty::ir::erased_upper_bound(&parameter.bounds),
                 bounds: parameter.bounds.clone(),
                 variance: krusty::types::TypeVariance::Invariant,
                 reified: false,
@@ -603,7 +525,7 @@ fn erased_sam_slots(ir: &IrFile, impl_fn: u32, target: &krusty::ir::IrSamTarget)
 /// from the specialized one is cast, or unboxed (a value class through its `unbox-impl`); a result
 /// is boxed back where the erased slot is a reference. Nothing bridges when the specialized
 /// method already is the interface slot.
-fn emit_sam_bridge(
+fn emit_sam_bridges(
     ir: &IrFile,
     cw: &mut ClassWriter,
     class: &str,
@@ -611,23 +533,73 @@ fn emit_sam_bridge(
     target: &krusty::ir::IrSamTarget,
 ) {
     let invoke = lambda.invoke;
+    let function = &ir.functions[invoke as usize];
+    let specialized = method_descriptor(
+        &jvm_function_params(ir, invoke),
+        jvm_declared_ty(&function.ret),
+    );
+    // The interface method's declared slots, then each declaration of its override family the
+    // checker froze (a generic parent's erased member), as kotlinc bridges every overridden
+    // signature the class's method does not already wear.
+    let mut slots = vec![erased_sam_slots(ir, invoke, target)];
+    for frame in &target.dispatch_methods {
+        if !matches!(
+            frame.method,
+            Some(krusty::ir::IrSamMethod::Module(_) | krusty::ir::IrSamMethod::External(_))
+        ) || frame.method == Some(target.method_target)
+            || frame.parameters.len() != target.declared_parameters.len()
+        {
+            continue;
+        }
+        let erased = (
+            krusty::jvm::method_descriptors::jvm_tys(&frame.parameters),
+            jvm_declared_ty(&frame.result),
+        );
+        if !slots.contains(&erased) {
+            slots.push(erased);
+        }
+    }
+    let mut written = Vec::new();
+    for (erased_parameters, erased_result) in slots {
+        let erased = method_descriptor(&erased_parameters, erased_result);
+        if (target.method == function.name && erased == specialized) || written.contains(&erased) {
+            continue;
+        }
+        emit_sam_bridge(
+            ir,
+            cw,
+            class,
+            lambda,
+            target,
+            (&erased_parameters, erased_result),
+        );
+        written.push(erased);
+    }
+}
+
+/// One bridge of [`emit_sam_bridges`], at the erased slots `erased_parameters`/`erased_result`.
+fn emit_sam_bridge(
+    ir: &IrFile,
+    cw: &mut ClassWriter,
+    class: &str,
+    lambda: &krusty::ir::IrLambdaClass,
+    target: &krusty::ir::IrSamTarget,
+    (erased_parameters, erased_result): (&[Ty], Ty),
+) {
+    let invoke = lambda.invoke;
     let bridge = &lambda.bridge;
     let function = &ir.functions[invoke as usize];
     let parameters = jvm_function_params(ir, invoke);
     let result = jvm_declared_ty(&function.ret);
     let specialized = method_descriptor(&parameters, result);
-    let (erased_parameters, erased_result) = erased_sam_slots(ir, invoke, target);
-    let erased = method_descriptor(&erased_parameters, erased_result);
-    if target.method == function.name && erased == specialized {
-        return;
-    }
+    let erased = method_descriptor(erased_parameters, erased_result);
     let erased_words: u16 = erased_parameters.iter().map(|ty| slot_words(*ty)).sum();
     cw.seed_utf8(&target.method);
     cw.seed_utf8(&erased);
     let mut code = CodeBuilder::new(1 + erased_words);
     code.aload(0);
     let mut slot = 1u16;
-    for (index, (&parameter, &slot_ty)) in parameters.iter().zip(&erased_parameters).enumerate() {
+    for (index, (&parameter, &slot_ty)) in parameters.iter().zip(erased_parameters).enumerate() {
         load(slot_ty, slot, &mut code);
         slot += slot_words(slot_ty);
         // A slot the interface declares as the value class itself already carries its carrier.

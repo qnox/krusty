@@ -7,10 +7,28 @@
 //! option's value follows it (`-o app`) or is joined to it by `=` (`-produce=library`). An option
 //! krusty cannot honor is refused by name rather than ignored, since the result would silently
 //! differ.
+//!
+//! The compiler arguments every Kotlin compiler shares (the language settings, opt-ins and a
+//! multiplatform fragment structure) are read with the sources by the same reader `krusty` uses
+//! for kotlinc's, so a source set means one thing whichever target compiles it.
 
 use std::path::PathBuf;
 
-use krusty_native::{NativeCompileOptions, NativeTarget};
+use krusty::kotlin_version::QuirkFixes;
+use krusty_native::{NativeCompileOptions, NativeSource, NativeTarget};
+
+use crate::cli::LanguageArgument;
+
+/// The shared compiler arguments other than the language settings that a native compilation
+/// honors: the multiplatform fragment structure and the opt-ins.
+const SHARED_ARGUMENTS: &[&str] = &[
+    "-Xfragments",
+    "-Xfragment-sources",
+    "-Xfragment-refines",
+    "-Xexpect-actual-classes",
+    "-opt-in",
+    "-Xopt-in",
+];
 
 pub const HELP: &str = "\
 Usage: krusty kotlinc-native <options> <source files>
@@ -21,25 +39,41 @@ Options:
     -target <target> -> native target to compile to (linux_x64, linux_arm64) [host]
     -module-name <name> -> the program's module name [the output's file name]
     -no-default-libs -> don't link the libraries from dist/klib automatically
+    -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, instead of
+        reproducing them (krusty's own)
+    -Xjvm-platform-behavior[=<quirk>,...] -> behave as kotlinc on the JVM where kotlinc-native
+        differs from it, or only in the quirks named (krusty's own)
     -help, -h -> usage info
+The language settings, -opt-in, -Xmulti-platform and the -Xfragments structure are read as
+kotlinc reads them.
 ";
 
 /// What a `kotlinc-native` command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Invocation {
     Help,
-    Compile(NativeCompileOptions),
+    /// A program to compile; its features say whether it reproduces kotlinc's defects.
+    Compile(Box<NativeCompileOptions>),
 }
 
 /// Read the arguments that follow `krusty kotlinc-native`.
 pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
-    let mut sources = Vec::new();
+    // The driver chooses the reproduced release once; its argument table reads every option.
+    let release = crate::cli::configured_reference()?;
+    // The shared compiler arguments and the sources, in command-line order, for kotlinc's reader.
+    let mut shared = Vec::new();
+    let mut has_sources = false;
     let mut libraries = Vec::new();
     let mut output = None;
     let mut target = None;
     let mut module_name = None;
+    let mut fixes = QuirkFixes::NONE;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
+        if let Some(requested) = QuirkFixes::from_argument(argument) {
+            fixes = fixes.union(requested?);
+            continue;
+        }
         let (name, joined) = match argument.split_once('=') {
             Some((name, value)) if name.starts_with('-') => (name, Some(value.to_string())),
             _ => (argument.as_str(), None),
@@ -80,11 +114,28 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             // `-no-default-libs` makes.
             "-no-default-libs" | "-nodefaultlibs" => {}
             other if other.starts_with('-') => {
-                return Err(format!(
-                    "option {other} is not supported by krusty kotlinc-native"
-                ))
+                let occupancy = if SHARED_ARGUMENTS.contains(&other) {
+                    crate::cli::argument_occupancy(release, argument)
+                } else {
+                    crate::cli::language_argument(release, argument)
+                };
+                match occupancy {
+                    Some(LanguageArgument::Alone) => shared.push(argument.clone()),
+                    Some(LanguageArgument::WithValue) => {
+                        shared.push(argument.clone());
+                        shared.push(value()?);
+                    }
+                    None => {
+                        return Err(format!(
+                            "option {other} is not supported by krusty kotlinc-native"
+                        ))
+                    }
+                }
             }
-            source => sources.push(PathBuf::from(source)),
+            source => {
+                has_sources = true;
+                shared.push(source.to_string());
+            }
         }
     }
     let target = match target.as_deref() {
@@ -97,14 +148,41 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             )
         })?,
     };
-    if sources.is_empty() {
+    if !has_sources {
         return Err("no source files".to_string());
     }
+    let read = crate::cli::parse(shared);
+    let problems = read
+        .argument_errors
+        .iter()
+        .map(|error| crate::kotlinc_arguments::render(error))
+        .chain(read.errors.iter().cloned())
+        .chain(
+            read.language_feature_problems
+                .iter()
+                .filter(|problem| problem.is_error)
+                .map(|problem| crate::kotlinc_arguments::render(&problem.message)),
+        )
+        .chain(read.configuration_errors.iter().cloned())
+        .collect::<Vec<_>>();
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    let sources = read
+        .sources
+        .iter()
+        .map(|path| NativeSource {
+            path: PathBuf::from(path),
+            fragment: read.source_fragments.get(path).copied(),
+            common: read.common_sources.contains(path),
+        })
+        .collect();
     let mut options = NativeCompileOptions::new(sources, target);
+    options.features = read.language_settings.features.with_fixes(fixes);
     options.libraries = libraries;
     options.output = output;
     options.module_name = module_name;
-    Ok(Invocation::Compile(options))
+    Ok(Invocation::Compile(Box::new(options)))
 }
 
 #[cfg(test)]
@@ -124,14 +202,82 @@ mod tests {
         .expect("parses") else {
             panic!("not a compilation");
         };
+        assert_eq!(options.features.reference().fixes(), QuirkFixes::NONE);
         let mut expected = NativeCompileOptions::new(
-            vec![PathBuf::from("a.kt"), PathBuf::from("b.kt")],
+            vec![
+                NativeSource::plain(PathBuf::from("a.kt")),
+                NativeSource::plain(PathBuf::from("b.kt")),
+            ],
             NativeTarget::from_konan_name("linux_arm64").expect("a target"),
         );
+        expected.features = crate::cli::language_settings(Vec::<String>::new())
+            .settings
+            .features;
         expected.libraries = vec![PathBuf::from("a.klib"), PathBuf::from("b")];
         expected.output = Some(PathBuf::from("out/app"));
         expected.module_name = Some("app".to_string());
-        assert_eq!(options, expected);
+        assert_eq!(*options, expected);
+    }
+
+    #[test]
+    fn a_shared_flag_stands_alone_and_a_shared_value_follows_its_option() {
+        let Invocation::Compile(options) = parse(&arguments(
+            "-Xexpect-actual-classes a.kt -opt-in kotlin.ExperimentalStdlibApi b.kt",
+        ))
+        .expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(
+            options.sources,
+            vec![
+                NativeSource::plain(PathBuf::from("a.kt")),
+                NativeSource::plain(PathBuf::from("b.kt")),
+            ]
+        );
+        let Invocation::Compile(options) = parse(&arguments(
+            "a.kt -Xexpect-actual-classes -o app -Xexpect-actual-classes",
+        ))
+        .expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(
+            options.sources,
+            vec![NativeSource::plain(PathBuf::from("a.kt"))]
+        );
+        assert_eq!(options.output, Some(PathBuf::from("app")));
+    }
+
+    #[test]
+    fn fixing_kotlinc_quirks_is_asked_by_name() {
+        use krusty::kotlin_version::{Quirk, QuirkKind};
+        let fixes = |line: &str| {
+            let Invocation::Compile(options) = parse(&arguments(line)).expect("parses") else {
+                panic!("not a compilation");
+            };
+            options.features.reference().fixes()
+        };
+        assert_eq!(
+            fixes("-Xfix-kotlinc-defects -target linux_x64 a.kt"),
+            QuirkFixes::all(QuirkKind::Defect)
+        );
+        assert_eq!(
+            fixes("-Xjvm-platform-behavior -Xfix-kotlinc-defects -target linux_x64 a.kt"),
+            QuirkFixes::all(QuirkKind::Defect).union(QuirkFixes::all(QuirkKind::PlatformBehavior))
+        );
+        let named = fixes(
+            "-Xjvm-platform-behavior=ArrayListAddAllGrowsBeforeReadingItsArgument \
+             -target linux_x64 a.kt",
+        );
+        assert!(named.fixes(Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument));
+        let Err(error) = parse(&arguments(
+            "-Xfix-kotlinc-defects=true -target linux_x64 a.kt",
+        )) else {
+            panic!("an unknown quirk is refused");
+        };
+        let refusal = QuirkFixes::from_argument("-Xfix-kotlinc-defects=true")
+            .expect("a fix argument")
+            .expect_err("no quirk is named true");
+        assert_eq!(error, refusal);
     }
 
     #[test]

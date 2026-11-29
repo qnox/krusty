@@ -509,11 +509,9 @@ pub(super) fn synth_value_members(
         let cmp = if custom_equals.is_some() {
             let [left, right] = [a, b].map(|carrier| {
                 ir.add_expr(IrExpr::Call {
-                    callee: Box::new(Callee::Static {
+                    callee: Box::new(Callee::ValueClassAdapter {
+                        adapter: ValueClassAdapter::Box,
                         owner: internal_name,
-                        name: "box-impl".to_string(),
-                        descriptor: format!("({udesc})L{};", internal_name.render()),
-                        inline: InlineKind::None,
                     }),
                     dispatch_receiver: None,
                     args: vec![carrier],
@@ -668,23 +666,19 @@ pub(super) fn synth_value_members(
             // static: v = slot 0, other = slot 1.
             let mut stmts = Vec::new();
             let other = ir.add_expr(IrExpr::GetValue(1));
-            let not_inst = ir.add_expr(IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::NotInstanceOf,
-                arg: other,
-                type_operand: x_ir,
-            });
+            let not_inst = ir.add_expr(IrExpr::type_op(
+                krusty::ir::IrTypeOp::NotInstanceOf,
+                other,
+                x_ir,
+            ));
             stmts.push(guard_false(ir, not_inst));
             let other_v = ir.add_expr(IrExpr::GetValue(1));
-            let ocast = ir.add_expr(IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::Cast,
-                arg: other_v,
-                type_operand: x_ir,
-            });
+            let ocast = ir.add_expr(IrExpr::type_op(krusty::ir::IrTypeOp::Cast, other_v, x_ir));
             // `unbox-impl`'s return is erased to the fully erased carrier before emission. The
             // temporary is declared as the immediate underlying and erased to that same carrier.
             // The call descriptor has to name the carrier now: a nested value class would otherwise
             // return its box into the primitive store.
-            let ounbox = super::unboxing_rewrites::unbox_call(ir, ocast, internal_name, &eu);
+            let ounbox = super::unboxing_rewrites::unbox_call(ir, ocast, internal_name);
             // kotlinc INLINES the underlying comparison here (it does not call `equals-impl0`): the
             // other value is unboxed into a temporary and compared as `arg0 == tmp`, then guarded
             // `if (!eq) return false; return true`. Temporary elimination later keeps a reference
@@ -716,11 +710,7 @@ pub(super) fn synth_value_members(
                     args: vec![v, tmp],
                 });
                 let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
-                ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: krusty::ir::IrBinOp::Eq,
-                    lhs: eq,
-                    rhs: zero,
-                })
+                ir.add_expr(IrExpr::primitive_bin_op(krusty::ir::IrBinOp::Eq, eq, zero))
             } else {
                 vc_underlying_ne(ir, v, tmp, terminal_underlying)
             };
@@ -820,6 +810,9 @@ pub(super) fn synth_value_members(
             {
                 return false;
             }
+            // The delegated constructor's declared parameters, before erasure: the checked vector
+            // the delegation's arguments are adapted against.
+            let declared_target_params = target_params.clone().into_boxed_slice();
             let target_params = target_params
                 .iter()
                 .map(|parameter| erase(parameter, under))
@@ -858,6 +851,7 @@ pub(super) fn synth_value_members(
                 dispatch_receiver: None,
                 args: sc.delegate_args.clone(),
             });
+            ir.call_declared_params.insert(call, declared_target_params);
             // Typed as the value class, like the primary's temporary: `this` is the carrier.
             let delegation = ir.add_expr(IrExpr::Variable {
                 index: delegated_value,
@@ -1058,17 +1052,13 @@ fn vc_underlying_eq(
             args: vec![a, b],
         });
         let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
-        return ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: krusty::ir::IrBinOp::Eq,
-            lhs: call,
-            rhs: zero,
-        });
+        return ir.add_expr(IrExpr::primitive_bin_op(
+            krusty::ir::IrBinOp::Eq,
+            call,
+            zero,
+        ));
     }
-    ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: krusty::ir::IrBinOp::Eq,
-        lhs: a,
-        rhs: b,
-    })
+    ir.add_expr(IrExpr::primitive_bin_op(krusty::ir::IrBinOp::Eq, a, b))
 }
 
 /// `equals-impl0` over a non-null nested value class or unsigned carrier: that class's own
@@ -1124,17 +1114,13 @@ fn vc_underlying_ne(ir: &mut IrFile, a: ExprId, b: ExprId, underlying: Ty) -> Ex
             args: vec![a, b],
         });
         let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
-        return ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: krusty::ir::IrBinOp::Ne,
-            lhs: call,
-            rhs: zero,
-        });
+        return ir.add_expr(IrExpr::primitive_bin_op(
+            krusty::ir::IrBinOp::Ne,
+            call,
+            zero,
+        ));
     }
-    ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: krusty::ir::IrBinOp::Ne,
-        lhs: a,
-        rhs: b,
-    })
+    ir.add_expr(IrExpr::primitive_bin_op(krusty::ir::IrBinOp::Ne, a, b))
 }
 
 fn guard_false(ir: &mut IrFile, cond: ExprId) -> ExprId {
@@ -1189,11 +1175,11 @@ fn nested_value_text(
         // kotlinc's `v == null ? "null" : Nested.toString-impl(v)`, whose second read of `v` the
         // null-check fold keeps on the stack (`dup; ifnonnull; pop`).
         let null = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Null));
-        let is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: krusty::ir::IrBinOp::RefEq,
-            lhs: value,
-            rhs: null,
-        });
+        let is_null = ir.add_expr(IrExpr::primitive_bin_op(
+            krusty::ir::IrBinOp::RefEq,
+            value,
+            null,
+        ));
         let text = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::String("null".into())));
         let present = ir.add_expr(IrExpr::GetValue(slot));
         let named = nested_to_string_impl(ir, nested, underlying.non_null(), under, present);
@@ -1275,11 +1261,11 @@ fn property_hash(ir: &mut IrFile, underlying: Ty) -> ExprId {
     }
     let value = ir.add_expr(IrExpr::GetValue(0));
     let null = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Null));
-    let is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: krusty::ir::IrBinOp::RefEq,
-        lhs: value,
-        rhs: null,
-    });
+    let is_null = ir.add_expr(IrExpr::primitive_bin_op(
+        krusty::ir::IrBinOp::RefEq,
+        value,
+        null,
+    ));
     let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
     let non_null = hash(ir);
     ir.add_when(vec![(Some(is_null), zero), (None, non_null)], Ty::Int)

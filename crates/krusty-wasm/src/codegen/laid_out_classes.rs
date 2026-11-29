@@ -29,14 +29,6 @@ use super::interface_members::Signature;
 /// A function and the signature it is carried as.
 pub(super) type Placed = (u32, Signature);
 
-/// The erased function-interface entry a class table physically carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FunctionBridgeEntry {
-    pub(super) arity: usize,
-    pub(super) function: u32,
-    pub(super) signature: u32,
-}
-
 /// Program-owned operations that adapt one physical signature to another, without provider types.
 #[derive(Clone, Debug)]
 pub(super) struct SignatureAdapters {
@@ -44,7 +36,22 @@ pub(super) struct SignatureAdapters {
     pub(super) parameters: Vec<Option<BoxAdapter>>,
     pub(super) result: Option<ResultAdapter>,
     /// What a collection special bridge answers when its argument is not the override's element.
-    pub(super) rejection: Option<i32>,
+    pub(super) rejection: Option<BridgeRejection>,
+    /// The implementation returns `Nothing`: it never answers, so the bridge's reference result
+    /// follows a call that does not return.
+    pub(super) diverges: bool,
+    /// Indexed like `parameters`: whether the override's type excludes `null`, which the bridge
+    /// then rejects as well.
+    pub(super) rejects_null: Vec<bool>,
+}
+
+/// The neutral answer of a collection special bridge.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BridgeRejection {
+    /// A `Boolean` or an `Int`.
+    Value(i32),
+    /// A nullable reference.
+    Null,
 }
 
 /// Result adaptation selected from the checked logical result while its type is live.
@@ -56,11 +63,18 @@ pub(super) enum ResultAdapter {
 }
 
 impl SignatureAdapters {
+    /// Whether a bridge rejects a `null` operand, so the member needs a thunk of its own.
+    pub(super) fn guards_null(&self) -> bool {
+        self.rejection.is_some() && self.rejects_null.iter().any(|&rejects| rejects)
+    }
+
     pub(super) fn none(parameter_count: usize) -> Self {
         Self {
             parameters: vec![None; parameter_count],
             result: None,
             rejection: None,
+            diverges: false,
+            rejects_null: vec![false; parameter_count],
         }
     }
 }
@@ -81,8 +95,6 @@ pub(super) struct LaidOutClass {
     pub(super) slot_types: Vec<Option<u32>>,
     /// The function each slot of its table holds; `None` for an untyped one.
     pub(super) entries: Vec<Option<u32>>,
-    /// The fixed function slot's defined adapter, if this class is a function value.
-    pub(super) function_bridge: Option<FunctionBridgeEntry>,
     /// Its struct, then every struct it is declared a subtype of, nearest first.
     pub(super) ancestors: Vec<u32>,
     /// Each constructor by ordinal, the primary first: its function and the parameters it takes.
@@ -94,7 +106,8 @@ pub(super) struct LaidOutClass {
     /// Every method of it and its superclasses that has a body, by identity: its function and that
     /// function's type, which a `super` call of a subclass calls directly.
     pub(super) methods: HashMap<CallableId, (u32, u32)>,
-    /// The getters of the companions constructing an instance initializes first, root first.
+    /// The function that initializes the class as constructing an instance does first; empty
+    /// when that initializes nothing.
     pub(super) activation: Vec<u32>,
     /// What the shared class tables read of it.
     pub(super) table: LaidOutSuperclass,
@@ -524,7 +537,6 @@ mod tests {
             base: OwnedBase::None,
             slot_types: Vec::new(),
             entries: Vec::new(),
-            function_bridge: None,
             function_arities: Vec::new(),
             suspend_function_arities: Vec::new(),
             ancestors: Vec::new(),

@@ -5,59 +5,27 @@
 //! projects the declaration interval without lookup or overload reselection.
 
 use super::ProductionSignatureSemantics;
-use crate::resolve::selected_result_publication::CompactSelectedResultPublication;
+use crate::resolve::selected_result_aliases::{rebind_to_published, SelectionInputs};
+use crate::resolve::selected_result_publication::{
+    whole_array_arguments, CompactSelectedResultPublication, SelectedMember,
+};
 use crate::types::{Ty, TyKind};
-
-fn whole_array_arguments(arguments: &[crate::fir::ResolvedSigCallArgument<'_>]) -> Box<[bool]> {
-    arguments
-        .iter()
-        .map(|argument| argument.spread || argument.name.is_some())
-        .collect()
-}
 
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn forget_selected_result_publication(&self, origin: crate::fir::OriginId) {
         self.selected_calls.forget_publication(origin);
+        self.selected_aliases.record(origin, None);
     }
 
     pub(super) fn record_selected_result_publication(
         &self,
         origin: crate::fir::OriginId,
         publication: CompactSelectedResultPublication,
+        inputs: SelectionInputs<'_>,
     ) {
+        self.selected_aliases
+            .record_applied(origin, &publication, inputs, self.table);
         self.selected_calls.record_publication(origin, publication);
-    }
-
-    pub(super) fn selected_callable_publication(
-        &self,
-        callable: &crate::libraries::LibraryCallable,
-        parameter_by_argument: Box<[Option<u32>]>,
-        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
-        explicit_type_arguments: bool,
-    ) -> CompactSelectedResultPublication {
-        CompactSelectedResultPublication::callable(
-            callable,
-            parameter_by_argument,
-            whole_array_arguments(arguments),
-            explicit_type_arguments,
-        )
-    }
-
-    pub(super) fn selected_member_publication(
-        &self,
-        member: &crate::libraries::LibraryMember,
-        receiver: Option<Ty>,
-        parameter_by_argument: Box<[Option<u32>]>,
-        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
-        explicit_type_arguments: bool,
-    ) -> CompactSelectedResultPublication {
-        CompactSelectedResultPublication::member(
-            member,
-            receiver,
-            parameter_by_argument,
-            whole_array_arguments(arguments),
-            explicit_type_arguments,
-        )
     }
 
     pub(super) fn record_selected_constructor_publication(
@@ -67,7 +35,7 @@ impl ProductionSignatureSemantics<'_> {
         selected: Ty,
         parameter_by_argument: Box<[Option<u32>]>,
         arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
-        explicit_type_arguments: bool,
+        explicit_type_arguments: &[Ty],
     ) {
         let Some(owner) = selected.non_null().obj_internal() else {
             return;
@@ -98,9 +66,21 @@ impl ProductionSignatureSemantics<'_> {
                 parameter_by_argument,
                 declaration.declaration.call_sig.vararg_index,
                 whole_array_arguments(arguments),
-                explicit_type_arguments,
+                explicit_type_arguments.into(),
             ),
         );
+    }
+
+    pub(super) fn record_source_selected_publication(
+        &self,
+        origin: crate::fir::OriginId,
+        publication: CompactSelectedResultPublication,
+        signature: &crate::fir::ResolvedSignature,
+        result: crate::fir::ResolvedTy,
+        inputs: SelectionInputs<'_>,
+    ) {
+        let publication = publication.with_result_alias(signature.result_alias());
+        self.record_final_selected_publication(origin, publication, result, inputs);
     }
 
     pub(super) fn record_final_selected_publication(
@@ -108,64 +88,31 @@ impl ProductionSignatureSemantics<'_> {
         origin: crate::fir::OriginId,
         publication: CompactSelectedResultPublication,
         result: crate::fir::ResolvedTy,
+        inputs: SelectionInputs<'_>,
     ) {
-        self.selected_calls
-            .record_publication(origin, publication.with_selected(result.get()));
+        let publication = publication.with_selected(result.get());
+        self.record_selected_result_publication(origin, publication, inputs);
     }
 
     pub(super) fn finish_selected_member_publication(
         &self,
         scope: crate::fir::SignatureScope,
         origin: crate::fir::OriginId,
-        receiver: crate::fir::ResolvedTy,
         type_arguments: &[Ty],
         expected: Option<crate::fir::ResolvedTy>,
-        result: Ty,
-        member: Option<crate::libraries::LibraryMember>,
-        source: Option<(u32, u32)>,
-        source_declaration: Option<crate::fir::DeclarationId>,
-        argument_types: Vec<Ty>,
-        publication: CompactSelectedResultPublication,
-        demand: &mut dyn FnMut(
-            crate::fir::DeclarationId,
-        )
-            -> Result<crate::fir::ResolvedSignature, crate::fir::DiagnosticId>,
+        selected: SelectedMember,
+        demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedMemberCall, crate::fir::DiagnosticId> {
+        let SelectedMember {
+            receiver,
+            result,
+            member,
+            source_declaration,
+            argument_types,
+            publication,
+        } = selected;
+        let inputs = SelectionInputs::new(Some(receiver.get()), &argument_types);
         if let Some(member) = member.as_ref() {
-            if let Some(declaration) = member.stable_declaration {
-                if self
-                    .headers
-                    .stub(declaration)
-                    .is_some_and(|stub| stub.signature_inference.is_some())
-                {
-                    let signature = demand(declaration)?;
-                    let parameters = signature
-                        .parameters
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect::<Vec<_>>();
-                    self.record_scoped_member_constraints(
-                        scope,
-                        receiver.get(),
-                        member,
-                        &parameters,
-                        &argument_types,
-                    );
-                    let ty = self.apply_demanded_member_expecting(
-                        receiver.get(),
-                        member,
-                        &signature,
-                        &argument_types,
-                        type_arguments,
-                        expected.map(crate::fir::ResolvedTy::get),
-                    )?;
-                    self.record_final_selected_publication(origin, publication, ty);
-                    return Ok(crate::fir::ResolvedMemberCall {
-                        ty: Some(ty),
-                        declaration: Some(declaration),
-                    });
-                }
-            }
             if let Some(signature) =
                 self.demanded_member_signature(member.stable_declaration, demand)?
             {
@@ -189,7 +136,13 @@ impl ProductionSignatureSemantics<'_> {
                     type_arguments,
                     expected.map(crate::fir::ResolvedTy::get),
                 )?;
-                self.record_final_selected_publication(origin, publication, ty);
+                self.record_source_selected_publication(
+                    origin,
+                    publication,
+                    &signature,
+                    ty,
+                    inputs,
+                );
                 return Ok(crate::fir::ResolvedMemberCall {
                     ty: Some(ty),
                     declaration: member.stable_declaration,
@@ -208,32 +161,31 @@ impl ProductionSignatureSemantics<'_> {
                 &argument_types,
             );
         }
-        if let Some(source) = source {
-            if let Some(signature) =
-                self.demanded_source_signature(None, source_declaration, demand)?
-            {
-                let ty = self.apply_demanded_source_callable(
-                    source,
-                    Some(receiver.get()),
-                    &signature,
-                    &argument_types,
-                    None,
-                    type_arguments,
-                    expected.map(crate::fir::ResolvedTy::get),
-                )?;
-                self.record_final_selected_publication(origin, publication, ty);
-                return Ok(crate::fir::ResolvedMemberCall {
-                    ty: Some(ty),
-                    declaration: source_declaration,
-                });
-            }
+        if let Some(declaration) = source_declaration {
+            // A selected source extension is typed from its own demanded signature, located by its
+            // stable identity: a member extension imported from an object has no top-level key.
+            let signature = demand(declaration)?;
+            let call = super::demanded_source_call::DemandedSourceCall {
+                receiver: Some(receiver.get()),
+                signature: &signature,
+                arguments: &argument_types,
+                argument_kinds: None,
+                explicit_type_arguments: type_arguments,
+                expected: expected.map(crate::fir::ResolvedTy::get),
+            };
+            let ty = self.apply_demanded_declared_callable(declaration, call)?;
+            self.record_source_selected_publication(origin, publication, &signature, ty, inputs);
+            return Ok(crate::fir::ResolvedMemberCall {
+                ty: Some(ty),
+                declaration: Some(declaration),
+            });
         }
         let declaration = member.and_then(|member| member.stable_declaration);
         let ty = crate::fir::ResolvedTy::new(result).ok();
         if ty.is_none() && declaration.is_none() {
             return Err(Self::failure());
         }
-        self.record_selected_result_publication(origin, publication);
+        self.record_selected_result_publication(origin, publication, inputs);
         Ok(crate::fir::ResolvedMemberCall { ty, declaration })
     }
 }
@@ -243,7 +195,9 @@ impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSeman
         &self,
         origin: crate::fir::OriginId,
     ) -> Option<crate::fir::ResolvedTypeAbbreviation> {
-        self.selected_calls.abbreviation(origin)
+        self.selected_calls
+            .abbreviation(origin)
+            .or_else(|| self.selected_aliases.abbreviation(origin))
     }
 
     fn published_call_result_abbreviation(
@@ -251,24 +205,26 @@ impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSeman
         origin: crate::fir::OriginId,
         published: crate::fir::ResolvedTy,
     ) -> Option<crate::fir::ResolvedTypeAbbreviation> {
-        let abbreviation = self.selected_calls.abbreviation(origin)?;
-        let Some(inferred) = self.selected_calls.inferred_abbreviation(origin) else {
-            return Some(abbreviation);
+        let Some(abbreviation) = self.selected_calls.abbreviation(origin) else {
+            return self.selected_aliases.abbreviation(origin);
         };
-        let mut bindings = crate::symbol_resolver::GSigBinds::default();
-        crate::symbol_resolver::unify_ty(inferred.expansion, published.get(), &mut bindings);
-        // A formal the published expansion leaves unbound keeps the argument ordinary selection
-        // inferred for it.
-        let arguments = inferred
-            .formals
-            .iter()
-            .zip(abbreviation.arguments.iter())
-            .map(|(formal, ordinary)| bindings.get(formal.as_str()).copied().unwrap_or(*ordinary))
-            .collect();
-        Some(crate::fir::ResolvedTypeAbbreviation {
-            arguments,
-            ..abbreviation
-        })
+        let inferred = self.selected_calls.inferred_abbreviation(origin);
+        Some(rebind_to_published(
+            abbreviation,
+            inferred.as_ref(),
+            published.get(),
+        ))
+    }
+
+    fn open_result_expectation(
+        &self,
+        scope: crate::fir::SignatureScope,
+        origin: crate::fir::OriginId,
+        sibling: crate::fir::ResolvedTy,
+    ) -> Option<crate::fir::ResolvedTy> {
+        self.selected_calls
+            .publication(origin)?
+            .open_result_expectation(self.table, scope, sibling)
     }
 
     fn call_result_publication(

@@ -26,6 +26,7 @@ mod call_target_tests;
 mod char_sequence_loops;
 mod checked;
 mod checked_arguments;
+mod class_activation;
 mod classifier_references;
 mod companion_blocks;
 mod constant_evaluation;
@@ -43,6 +44,7 @@ mod erased_parameters;
 mod error;
 mod expect_realization;
 mod expression;
+mod external_delegate_calls;
 mod external_references;
 #[cfg(test)]
 mod fact_completeness_tests;
@@ -313,11 +315,11 @@ pub(crate) fn lower_body_with_context(
             // class implements the parameter interface remains a singleton read followed by an
             // ordinary conversion to the parameter type.
             let value = if source != target {
-                let converted = lowering.ir.add_expr(IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg: value,
-                    type_operand: target,
-                });
+                let converted = lowering.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    value,
+                    target,
+                ));
                 lowering.ir.set_logical_type(converted, target);
                 converted
             } else {
@@ -856,46 +858,6 @@ impl<'a> BodyLowering<'a> {
         self.ir.class_static_local_functions.insert(function, owner);
     }
 
-    /// Build the implementation body of a function-like reference after the frontend has selected
-    /// its target and adaptation. Kotlin `Unit` is `void` only at a declared-call boundary; a
-    /// `FunctionN.invoke` result is a value and therefore returns the `kotlin.Unit` singleton after
-    /// discarding the selected callable's result.
-    fn callable_reference_adapter_body(
-        &mut self,
-        value: ExprId,
-        selected_result: crate::types::Ty,
-        reference_result: crate::types::Ty,
-    ) -> ExprId {
-        let mut statements = Vec::with_capacity(2);
-        // A `Unit` function type discards the selected result, but the invocation still runs.
-        // Publish that call as an effect of the returned value: the splice emits only this value,
-        // so a bare `Unit` singleton would drop the call.
-        let result = if reference_result == crate::types::Ty::Unit {
-            let unit = self.ir.add_expr(crate::ir::IrExpr::UnitInstance);
-            self.ir.add_expr(crate::ir::IrExpr::Block {
-                stmts: vec![value],
-                value: Some(unit),
-            })
-        } else if selected_result == reference_result {
-            value
-        } else {
-            self.ir.add_expr(crate::ir::IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::ImplicitCoercion,
-                arg: value,
-                type_operand: reference_result,
-            })
-        };
-        statements.push(self.ir.add_expr(crate::ir::IrExpr::Return(Some(result))));
-        let body = self.ir.add_expr(crate::ir::IrExpr::Block {
-            stmts: statements,
-            value: None,
-        });
-        self.ir
-            .callable_reference_adapter_results
-            .insert(body, result);
-        body
-    }
-
     fn value_slot(&self, value: crate::fir::LocalValueId) -> u32 {
         let parameter_start = self.capture_count
             + self.class_constructor_capture_count
@@ -1025,6 +987,9 @@ fn lower_captured_receiver(
         }
         crate::fir::FirCapturedReceiver::Lambda(label) => {
             crate::ir::IrCapturedReceiver::Lambda(label.clone())
+        }
+        crate::fir::FirCapturedReceiver::SuspendLambda(label) => {
+            crate::ir::IrCapturedReceiver::SuspendLambda(label.clone())
         }
         crate::fir::FirCapturedReceiver::Context { kind, types, index } => {
             crate::ir::IrCapturedReceiver::Context {

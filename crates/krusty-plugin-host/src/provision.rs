@@ -585,7 +585,7 @@ mod tests {
 
     fn runtime(major: u32) -> HostRuntime {
         HostRuntime {
-            kotlin_version: "2.4.20".into(),
+            kotlin_version: krusty_core::kotlin_version::KotlinVersion::newest().to_string(),
             java: PathBuf::from(format!("/jdks/{major}/bin/java")),
             java_home: PathBuf::from(format!("/jdks/{major}")),
             java_major: major,

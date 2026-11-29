@@ -126,11 +126,79 @@ fn finally_input(
 }
 
 impl Body<'_> {
+    /// Emit the recorded exception for a zero divisor at the top of the stack.
+    pub(super) fn emit_zero_divisor_check(
+        &mut self,
+        operand: ValType,
+        check: krusty::ir::ZeroDivisorCheck,
+    ) -> Result<(), Unsupported> {
+        let identity = check.exception().classifier();
+        if self.classifiers.classifier(identity).is_none() {
+            return Err("the checked divisor exception has no authenticated ArithmeticException representation".into());
+        }
+        let is_zero = match operand {
+            ValType::I64 => EQZ64,
+            ValType::I32 => EQZ32,
+            _ => return Err("a checked divisor with a non-integer carrier".into()),
+        };
+        let structure = self
+            .runtime
+            .exception_class(self.module, self.classifiers, identity)?;
+        let divisor = self.local(operand);
+        self.code.local_tee(divisor);
+        self.code.op(is_zero);
+        self.code.if_(BlockType::Empty);
+        let message = check.message().map(|text| {
+            self.string_constant(text);
+            let local = self.local(STRING);
+            self.code.local_set(local);
+            local
+        });
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            structure,
+            message,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag).end();
+        self.code.local_get(divisor);
+        Ok(())
+    }
+
     /// A reference assertion keeps its precise heap carrier and evaluates its input once. Its
     /// failed edge throws the authenticated Kotlin NPE through the ordinary exception tag.
     pub(super) fn assert_nonnull_reference(
         &mut self,
         operand: u32,
+        reference: ValType,
+    ) -> Result<(), Unsupported> {
+        self.expression(operand)?;
+        self.require_nonnull_reference(reference)
+    }
+
+    /// Consume the type test on the stack, throwing the runtime `ClassCastException` through the
+    /// Kotlin exception tag when it failed, as kotlinc-wasm's checked cast does.
+    pub(super) fn throw_class_cast_unless(&mut self) -> Result<(), Unsupported> {
+        let failure = self.runtime.exception_class(
+            self.module,
+            self.classifiers,
+            krusty::libraries::RuntimeExceptionKind::ClassCast.classifier(),
+        )?;
+        self.code.op(EQZ32).if_(BlockType::Empty);
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            failure,
+            None,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag).end();
+        Ok(())
+    }
+
+    /// Replace the `reference` value on the stack with itself as a non-null reference; a null
+    /// throws the authenticated Kotlin NPE through the ordinary exception tag.
+    pub(super) fn require_nonnull_reference(
+        &mut self,
         reference: ValType,
     ) -> Result<(), Unsupported> {
         let structure = self.runtime.exception_class(
@@ -139,7 +207,6 @@ impl Body<'_> {
             krusty::libraries::RuntimeExceptionKind::NullPointer.classifier(),
         )?;
         let value = self.local(reference);
-        self.expression(operand)?;
         self.code
             .local_set(value)
             .local_get(value)
@@ -159,6 +226,57 @@ impl Body<'_> {
         Ok(())
     }
 
+    /// The guard every read of a `lateinit` property carries, over an operand that produces the
+    /// field's raw value.
+    pub(super) fn lateinit_check(&mut self, operand: u32, name: &str) -> Result<(), Unsupported> {
+        let Some(reference @ ValType::Ref { .. }) = self.carrier_of(operand)? else {
+            return Err("a `lateinit` read without a reference carrier".to_string());
+        };
+        self.expression(operand)?;
+        self.guard_lateinit(reference, name)
+    }
+
+    /// Guard the raw `lateinit` value on the stack: a null one throws the Kotlin
+    /// `UninitializedPropertyAccessException` naming the property, and any other is the read's own
+    /// non-null value.
+    pub(super) fn guard_lateinit(
+        &mut self,
+        reference: ValType,
+        name: &str,
+    ) -> Result<(), Unsupported> {
+        let failure = self.runtime.exception_class(
+            self.module,
+            self.classifiers,
+            krusty::libraries::RuntimeExceptionKind::UninitializedPropertyAccess.classifier(),
+        )?;
+        let value = self.local(reference);
+        let message = self.local(ValType::Ref {
+            nullable: true,
+            heap: HeapType::Concrete(self.runtime.string),
+        });
+        self.code
+            .local_set(value)
+            .local_get(value)
+            .ref_is_null()
+            .if_(BlockType::Empty);
+        self.string_constant(&format!(
+            "lateinit property {name} has not been initialized"
+        ));
+        self.code.local_set(message);
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            failure,
+            Some(message),
+            self.runtime.string,
+        )?;
+        self.code
+            .throw(self.runtime.exceptions.tag)
+            .end()
+            .local_get(value)
+            .ref_as_non_null();
+        Ok(())
+    }
+
     pub(super) fn new_object(
         &mut self,
         site: u32,
@@ -166,12 +284,18 @@ impl Body<'_> {
         args: &[u32],
         params: Option<&[Ty]>,
         external: Option<ExternalCallableId>,
-        defaults: &[u32],
+        omitted: super::dependency_exports::OmittedArguments<'_>,
     ) -> Result<(), Unsupported> {
         // The shared default-argument lowering rewrites every construction with omitted
         // arguments it can realize to construct through its constructor's entry.
-        if !defaults.is_empty() {
-            return Err("a constructor call with omitted arguments".to_string());
+        if !omitted.ordinals.is_empty() {
+            // Only another module's constructor is reached through its own default entry.
+            return match external
+                .and_then(|target| self.dependency_construction(target, internal, args, omitted))
+            {
+                Some(constructed) => constructed,
+                None => Err("a constructor call with omitted arguments".to_string()),
+            };
         }
         let Some((declaration, kind, message)) = external
             .and_then(|target| self.callables.callable(target))
@@ -192,11 +316,8 @@ impl Body<'_> {
             {
                 return self.string_builder_construction(target, args);
             }
-            if let Some(target) = external.filter(|_| super::array_lists::is_array_list(internal)) {
-                return self.array_list_construction(target, args);
-            }
-            if let Some(constructed) =
-                external.and_then(|target| self.dependency_construction(target, internal, args))
+            if let Some(constructed) = external
+                .and_then(|target| self.dependency_construction(target, internal, args, omitted))
             {
                 return constructed;
             }
@@ -291,6 +412,36 @@ impl Body<'_> {
                     describe(Ty::obj_name(identity))
                 )
             })
+    }
+
+    /// A progression's `step` that is not positive: `IllegalArgumentException("Step must be
+    /// positive, was: $step.")`, as the standard library's `step` raises it.
+    pub(super) fn illegal_progression_step(&mut self, step: u32) -> Result<(), Unsupported> {
+        let exception = self.runtime.exception_class(
+            self.module,
+            self.classifiers,
+            krusty::libraries::RuntimeExceptionKind::IllegalArgument.classifier(),
+        )?;
+        let prefix = "Step must be positive, was: "
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        self.runtime
+            .string_constant(self.module, &mut self.code, &prefix);
+        self.string_of(step)?;
+        self.code.call(self.runtime.string_concat);
+        self.runtime
+            .string_constant(self.module, &mut self.code, &[u16::from(b'.')]);
+        self.code.call(self.runtime.string_concat);
+        let message = self.local(STRING);
+        self.code.local_set(message);
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            exception,
+            Some(message),
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag);
+        Ok(())
     }
 
     pub(super) fn throw_value(&mut self, operand: u32) -> Result<(), Unsupported> {

@@ -129,7 +129,7 @@ use super::{
     FirAdaptedReferenceArgument, FirAnnotationConstruction, FirAnnotationDefaultValue,
     FirAnonymousObject, FirArrayElement, FirBinaryOperation, FirBody, FirBuiltinIterableKind,
     FirCall, FirCallArgument, FirCallTarget, FirCallableReferenceBinding,
-    FirCallableReferenceTarget, FirCapture, FirCaptureSource, FirCapturedReceiver,
+    FirCallableReferenceTarget, FirCapture, FirCaptureSource, FirCapturedReceiver, FirCastPlan,
     FirClassifierProperty, FirConstant, FirConstructorCall, FirConstructorCaptureArgument,
     FirConstructorTarget, FirControlTarget, FirControlTargetKind, FirConversion, FirConversionKind,
     FirDefaultValue, FirDelegateCall, FirDelegateDispatchReceiver, FirDestructureEntry, FirExpr,
@@ -596,6 +596,10 @@ struct BodyFirChecker<'a> {
     /// Whether an anonymous-super argument is being evaluated in its enclosing scope.
     hoist_anonymous_super_argument: bool,
     construction_site_receiver_frames: Vec<crate::ast::DeclId>,
+    /// The `in` expression whose range builder is being constructed. Its published type-argument
+    /// record belongs to the `contains` call that shares the expression key, so the range call
+    /// must not read it.
+    range_builder_expression: Option<ExprId>,
 }
 
 impl BodyFirChecker<'_> {
@@ -975,6 +979,7 @@ impl BodyFirChecker<'_> {
             constructor_prefix_capture_access: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: Vec::new(),
+            range_builder_expression: None,
         }
     }
 
@@ -1207,6 +1212,7 @@ impl BodyFirChecker<'_> {
                     ExprLowering::ConstructorCaptures(_)
                     | ExprLowering::BuiltinUnaryCall { .. }
                     | ExprLowering::RuntimeTypeTest { .. }
+                    | ExprLowering::RuntimeCast { .. }
                     | ExprLowering::ExtensionFunctionBinding { .. }
                     | ExprLowering::PluginExpression(_)
                     | ExprLowering::ClassStorageRead(_)
@@ -1585,11 +1591,17 @@ impl BodyFirChecker<'_> {
                     let target = self.info.resolved_type(ty).ok_or_else(|| {
                         self.failure(Some(ty.span), BodyCheckFailureKind::UnresolvedTypeSyntax)
                     })?;
+                    let plan = match self.info.expr_lowers.get(&expression) {
+                        Some(ExprLowering::RuntimeCast { erased }) => {
+                            FirCastPlan { erased: *erased }
+                        }
+                        _ => FirCastPlan::default(),
+                    };
                     FirExprKind::TypeOperation {
                         operation: if *nullable {
-                            FirTypeOperation::SafeCast
+                            FirTypeOperation::SafeCast(plan)
                         } else {
-                            FirTypeOperation::Cast
+                            FirTypeOperation::Cast(plan)
                         },
                         operand: self.expression(*operand)?,
                         target: self.resolved_type(ty.span, target)?,
@@ -1700,7 +1712,7 @@ impl BodyFirChecker<'_> {
                                 declaration: self.selected_range_declaration(expression, operator),
                             }
                         } else {
-                            self.source_member_operator_call(expression, operator, *start, &[*end])?
+                            self.source_range_operator_call(expression, operator, *start, &[*end])?
                         };
                         let range_ty = self
                             .info
@@ -2472,7 +2484,17 @@ impl BodyFirChecker<'_> {
                     Some(StmtLowering::SuperPropertyWrite { target }) => Some(target),
                     _ => None,
                 };
-                let receiver_binding = if super_target.is_none() {
+                // A write the checker selected as receiver-less names its receiver as a package or
+                // classifier qualifier: there is no value to evaluate once for the read and the
+                // write.
+                let receiverless_write = matches!(
+                    self.info.stmt_lowers.get(&statement),
+                    Some(
+                        StmtLowering::TopLevelPropertySet(_)
+                            | StmtLowering::AssociatedPropertyWrite { .. }
+                    )
+                );
+                let receiver_binding = if super_target.is_none() && !receiverless_write {
                     self.bind_compound_member_receiver(*receiver, name, *value, origin)?
                 } else {
                     None

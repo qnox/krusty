@@ -103,6 +103,7 @@ pub(in crate::resolve) fn compact_source_type_annotations(
                 let reference = AnnotationRef {
                     name: String::new(),
                     at: span.lo,
+                    name_end: span.hi,
                     span,
                     property_site: None,
                 };

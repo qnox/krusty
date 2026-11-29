@@ -87,7 +87,10 @@ fn data_property_fields(
                     index: field_index,
                     name: property.name.clone(),
                     ty: field.ty,
-                    generic: field.type_param.is_some(),
+                    nullable_parameter: field
+                        .type_param
+                        .as_deref()
+                        .is_some_and(|parameter| parameter_admits_null(ir, class, parameter)),
                     getter: through_getters.then_some(declared.ty),
                 },
             ))
@@ -108,12 +111,26 @@ fn data_property_fields(
     Ok(properties.into_iter().map(|(_, field)| field).collect())
 }
 
+/// Whether a class type parameter admits `null`: when any of its bounds does (`T : Any?`), or it
+/// has none and is bounded by `Any?`. `T : Any` and `T : Box<J>` exclude it.
+fn parameter_admits_null(ir: &IrFile, class: ClassId, parameter: &str) -> bool {
+    let mut bounds = ir.classes[class as usize]
+        .type_param_bounds
+        .iter()
+        .filter(|(name, _)| name == parameter)
+        .map(|(_, bound)| bound)
+        .peekable();
+    bounds.peek().is_none() || bounds.any(|bound| bound.upper_bound_admits_null())
+}
+
 #[derive(Clone)]
 struct DataField {
     index: u32,
     name: String,
     ty: Ty,
-    generic: bool,
+    /// The property is typed by a class type parameter that admits `null` (see
+    /// [`parameter_admits_null`]), so its generated members guard the value.
+    nullable_parameter: bool,
     /// The property's type when generated members read it through its getter rather than its
     /// field.
     getter: Option<Ty>,
@@ -271,7 +288,9 @@ fn synthesize_components_and_copy(
         ir.functions[copy as usize].param_checks = fields
             .iter()
             .map(|field| {
-                (field.ty.is_reference() && !field.ty.is_nullable())
+                (field.ty.is_reference()
+                    && !field.ty.upper_bound_admits_null()
+                    && !field.nullable_parameter)
                     .then_some(crate::ir::IrParameterCheck::NonNull)
             })
             .collect();
@@ -309,12 +328,18 @@ fn synthesize_to_string(
     ir.record_data_class_member(owner, IrDataClassMemberRole::ToString, function);
     // kotlinc names the class by its own declared name: a nested `C.IC1` prints `IC1(…)`, and a
     // backticked `Cash$Tag` keeps its `$`, which no segment of a member's binary name preserves.
-    // A local class retains no lexical declaration name; its own identity segment is that name.
-    let declared = &ir.classes[class as usize];
-    let simple = match &declared.declaration_name {
-        Some(name) => name.name(),
-        None => declared.fq_name_id().nested_segment_ref(),
+    // A local class has no lexical declaration name; the last segment of its naming provenance is
+    // the name it was declared with, whatever identity its executable scope gives it.
+    let simple = match index.local_class_name_provenance(declaration) {
+        Some(provenance) => provenance.segments.last().map(String::as_str),
+        None => ir.classes[class as usize]
+            .declaration_name
+            .as_ref()
+            .map(|name| name.name()),
     }
+    .ok_or(FirFileLoweringFailure::MissingClassSourceQualifiedName(
+        declaration,
+    ))?
     .to_owned();
     let simple = simple.as_str();
     let singleton = ir.classes[class as usize].is_singleton();
@@ -460,7 +485,7 @@ fn field_hash(class: ClassId, field: &DataField, ir: &mut IrFile) -> ExprId {
         field.read(ir, class, this)
     };
     let value = read(ir);
-    if !field.ty.is_nullable() && !field.generic {
+    if !field.ty.is_nullable() && !field.nullable_parameter {
         return intrinsic(
             ir,
             crate::ir::IrIntrinsic::GeneratedPropertyHash { ty: field.ty },
@@ -469,11 +494,7 @@ fn field_hash(class: ClassId, field: &DataField, ir: &mut IrFile) -> ExprId {
         );
     }
     let null = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
-    let is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::RefEq,
-        lhs: value,
-        rhs: null,
-    });
+    let is_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::RefEq, value, null));
     let zero = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(0)));
     let non_null = read(ir);
     let hash = intrinsic(
@@ -520,11 +541,11 @@ fn synthesize_equals(
 
     const OTHER: u32 = 2;
     let other_value = ir.add_expr(IrExpr::GetValue(1));
-    let cast = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::Cast,
-        arg: other_value,
-        type_operand: Ty::obj_name(classifier),
-    });
+    let cast = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::Cast,
+        other_value,
+        Ty::obj_name(classifier),
+    ));
     if fields.is_empty() {
         // A `data object` has no property to compare, so nothing reads the narrowed value. kotlinc
         // still emits the `checkcast` -- it is the type test's own result -- and DISCARDS it rather
@@ -548,11 +569,7 @@ fn synthesize_equals(
             field.ty,
             Ty::Int | Ty::Short | Ty::Byte | Ty::Char | Ty::Boolean | Ty::Long
         ) {
-            ir.add_expr(IrExpr::PrimitiveBinOp {
-                op: IrBinOp::Eq,
-                lhs: left,
-                rhs: right,
-            })
+            ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, left, right))
         } else {
             intrinsic(
                 ir,

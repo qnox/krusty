@@ -23,8 +23,21 @@ impl Emitter<'_> {
     ) {
         match operation {
             krusty::ir::IrIntrinsic::ArraySize => {
-                self.emit_value(receiver, code);
-                self.coerce_array_dispatch_receiver(self.value_ty(receiver), code);
+                // `size` consumes its receiver at its own dispatch slot: `[Ljava/lang/Object;` for
+                // `Array<T>`, the array itself for a primitive array. A generic result reaches it
+                // in its declaration's erased slot, cast only when that slot is not an array.
+                let value = self.array_operand_ty(receiver);
+                let stack = self.emit_consumed_operand(receiver, code);
+                if type_descriptor(stack).starts_with('[') {
+                    self.coerce_array_dispatch_receiver(stack, code);
+                } else {
+                    let slot = if value.non_null().is_reference_array() {
+                        Ty::array(Ty::nullable(Ty::obj("kotlin/Any")))
+                    } else {
+                        value
+                    };
+                    self.coerce_reference_on_stack(stack, slot, code);
+                }
                 self.mark_intrinsic_instruction(expression, code);
                 code.arraylength();
             }
@@ -43,6 +56,18 @@ impl Emitter<'_> {
                     .expect("checked Enum.ordinal receiver has a JVM classifier")
                     .render();
                 let method = self.cw.methodref(&owner, "ordinal", "()I");
+                code.invokevirtual(method, 0, 1);
+            }
+            krusty::ir::IrIntrinsic::EnumName => {
+                self.emit_value(receiver, code);
+                self.mark_dispatch_line(expression, code);
+                // As for `ordinal`, the Methodref names the receiver's checked static classifier.
+                let owner = self
+                    .value_ty(receiver)
+                    .obj_internal()
+                    .expect("checked Enum.name receiver has a JVM classifier")
+                    .render();
+                let method = self.cw.methodref(&owner, "name", "()Ljava/lang/String;");
                 code.invokevirtual(method, 0, 1);
             }
             krusty::ir::IrIntrinsic::NullableAnyToString => {

@@ -45,8 +45,7 @@ impl Checker<'_> {
             .iter()
             .filter_map(|candidate| {
                 let signature = candidate.semantic_signature();
-                let type_arity_matches =
-                    type_args.is_empty() || signature.formals.len() == type_args.len();
+                let type_arity_matches = signature.admits_explicit_type_arguments(type_args.len());
                 let mut bindings = constraints.bindings(&self.fed_source(), &signature);
                 let initial_params = signature
                     .params
@@ -66,7 +65,7 @@ impl Checker<'_> {
                     Err(missing) => {
                         let context_count = candidate.context_count.min(initial_params.len());
                         let explicitly_named = |parameter: usize| {
-                            self.file.explicit_context_arguments
+                            self.file.language.explicit_context_arguments
                                 && candidate.call_sig.param_names.get(parameter).is_some_and(
                                     |parameter| {
                                         argument_names.is_some_and(|names| {

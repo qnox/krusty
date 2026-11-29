@@ -65,6 +65,7 @@ mod value_parameter_publication;
 mod value_selection;
 mod vararg_constructor_property;
 
+use super::classifier_capture_types::*;
 use bound_local_alias_templates::BoundLocalAliasTemplates;
 use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
@@ -85,7 +86,7 @@ pub(crate) use local_signatures::{
     publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
     publish_checked_local_signatures_in_pass_two_root,
 };
-use postponed_argument_mapping::{typed_argument_evidence, MappedTopLevelSelection};
+use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
 use type_resolution::SelectedTypeSite;
 
@@ -107,6 +108,7 @@ struct ProductionSignatureSemantics<'a> {
     /// What each selected top-level call recorded, by call origin: its contract and the typealias
     /// it constructed through.
     selected_calls: selected_call_facts::SelectedCallFacts,
+    selected_aliases: super::selected_result_aliases::SelectedResultAliases,
     /// Typealias provenance recorded by the compact type-resolution operation that selected it.
     selected_types: selected_type_facts::SelectedTypeFacts,
     bound_local_alias_templates: BoundLocalAliasTemplates,
@@ -139,8 +141,6 @@ struct ExplicitContextCall {
     arguments: Vec<crate::symbol_resolver::CallArgKind>,
     argument_types: Vec<Ty>,
 }
-
-const RECURSIVE_INFERENCE_MESSAGE: &str = "type checking has run into a recursive problem. Easiest workaround: specify the types of your declarations explicitly.";
 
 impl ProductionSignatureSemantics<'_> {
     fn failure() -> crate::fir::DiagnosticId {
@@ -184,10 +184,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
-        demand: &mut dyn FnMut(
-            crate::fir::DeclarationId,
-        )
-            -> Result<crate::fir::ResolvedSignature, crate::fir::DiagnosticId>,
+        demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<Ty>, crate::fir::DiagnosticId> {
         let declaration = match self.headers.declarations.anchor(scope.owner) {
             Some(declaration) if declaration.kind == crate::fir::DeclarationKind::Property => {
@@ -500,37 +497,16 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         declaration: crate::fir::DeclarationId,
     ) -> crate::fir::DiagnosticId {
-        let mut diagnostics = self.diagnostics.borrow_mut();
-        if let Some(index) = diagnostics
-            .iter()
-            .position(|diagnostic| diagnostic.declaration == declaration)
-        {
-            return crate::fir::DiagnosticId::from_raw(index as u32 + 1);
+        let message = super::RECURSIVE_INFERENCE_MESSAGE.to_string();
+        match self.signature_origins.get(&declaration) {
+            Some(origin) => self.record_source_diagnostic(declaration, *origin, message),
+            None => self
+                .headers
+                .stub(declaration)
+                .map_or_else(Self::failure, |stub| {
+                    self.record_source_diagnostic_at(declaration, stub.source, stub.range, message)
+                }),
         }
-        let Some(stub) = self.headers.stub(declaration) else {
-            return Self::failure();
-        };
-        let span = self
-            .signature_origins
-            .get(&declaration)
-            .and_then(|origin| match self.headers.signature_origins.get(*origin) {
-                Some(crate::fir::Origin::Source { span, .. }) => Some(span),
-                Some(crate::fir::Origin::Synthetic { cause, .. }) => {
-                    match self.headers.signature_origins.get(cause) {
-                        Some(crate::fir::Origin::Source { span, .. }) => Some(span),
-                        Some(crate::fir::Origin::Synthetic { .. }) | None => None,
-                    }
-                }
-                None => None,
-            })
-            .unwrap_or(stub.range);
-        diagnostics.push(ProductionSignatureDiagnostic::conditional(
-            declaration,
-            stub.source.raw(),
-            span,
-            RECURSIVE_INFERENCE_MESSAGE.to_string(),
-        ));
-        crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
     }
 
     fn record_missing_signature(
@@ -585,17 +561,8 @@ impl ProductionSignatureSemantics<'_> {
             }
             None => (stub.source.raw(), stub.range),
         };
-        let message = format!("variable '{spelling}' must be initialized.");
-        let mut diagnostics = self.diagnostics.borrow_mut();
-        if let Some(index) = diagnostics.iter().position(|diagnostic| {
-            diagnostic.file == file && diagnostic.span == span && diagnostic.message == message
-        }) {
-            return crate::fir::DiagnosticId::from_raw(index as u32 + 1);
-        }
-        diagnostics.push(ProductionSignatureDiagnostic::conditional(
-            owner, file, span, message,
-        ));
-        crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
+        let report = crate::diagnostic_wording::uninitialized_variable(spelling);
+        self.record_source_finding_at(owner, (file, span), report.into(), None)
     }
 
     fn record_unresolved_reference_at(
@@ -605,12 +572,8 @@ impl ProductionSignatureSemantics<'_> {
         span: Span,
         spelling: &str,
     ) -> crate::fir::DiagnosticId {
-        self.record_source_diagnostic_at(
-            declaration,
-            source,
-            span,
-            format!("unresolved reference '{spelling}'."),
-        )
+        let report = crate::diagnostic_wording::unresolved_reference(spelling);
+        self.record_source_finding_at(declaration, (source.raw(), span), report.into(), None)
     }
 
     fn record_top_level_context_call_failure(
@@ -770,10 +733,9 @@ impl ProductionSignatureSemantics<'_> {
                     return Some(self.record_source_diagnostic(
                         scope.owner,
                         argument_origin,
-                        format!(
-                            "argument type mismatch: actual type is '{}', but '{}' was expected.",
-                            actual.source_name(),
-                            expected.source_name(),
+                        crate::diagnostic_wording::argument_type_mismatch(
+                            &actual.source_name(),
+                            &expected.source_name(),
                         ),
                     ));
                 }
@@ -805,22 +767,9 @@ impl ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,
         span: Span,
-        message: String,
+        finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
-        let file = source.raw();
-        let mut diagnostics = self.diagnostics.borrow_mut();
-        if let Some(index) = diagnostics.iter().position(|diagnostic| {
-            diagnostic.file == file && diagnostic.span == span && diagnostic.message == message
-        }) {
-            return crate::fir::DiagnosticId::from_raw(index as u32 + 1);
-        }
-        diagnostics.push(ProductionSignatureDiagnostic::conditional(
-            declaration,
-            file,
-            span,
-            message,
-        ));
-        crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
+        self.record_source_finding_at(declaration, (source.raw(), span), finding.into(), None)
     }
 
     /// A finding reported on every exit, once per `identity`.
@@ -1633,10 +1582,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         from: Option<crate::fir::SignatureScope>,
         declaration: Option<crate::fir::DeclarationId>,
-        demand: &mut dyn FnMut(
-            crate::fir::DeclarationId,
-        )
-            -> Result<crate::fir::ResolvedSignature, crate::fir::DiagnosticId>,
+        demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedSignature>, crate::fir::DiagnosticId> {
         self.demanded_source_signature_at(from, declaration, None, demand)
     }
@@ -1646,10 +1592,7 @@ impl ProductionSignatureSemantics<'_> {
         from: Option<crate::fir::SignatureScope>,
         declaration: Option<crate::fir::DeclarationId>,
         origin: Option<crate::fir::OriginId>,
-        demand: &mut dyn FnMut(
-            crate::fir::DeclarationId,
-        )
-            -> Result<crate::fir::ResolvedSignature, crate::fir::DiagnosticId>,
+        demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedSignature>, crate::fir::DiagnosticId> {
         let Some(declaration) = declaration else {
             return Ok(None);
@@ -1703,10 +1646,7 @@ impl ProductionSignatureSemantics<'_> {
     fn demanded_member_signature(
         &self,
         declaration: Option<crate::fir::DeclarationId>,
-        demand: &mut dyn FnMut(
-            crate::fir::DeclarationId,
-        )
-            -> Result<crate::fir::ResolvedSignature, crate::fir::DiagnosticId>,
+        demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedSignature>, crate::fir::DiagnosticId> {
         declaration.map_or(Ok(None), |declaration| demand(declaration).map(Some))
     }
@@ -1753,155 +1693,6 @@ impl ProductionSignatureSemantics<'_> {
             "apply dispatch receiver={receiver:?} owner={owner:?} applied={applied:?} result={result:?} bindings={bindings:?} specialized={specialized:?}",
         );
         specialized
-    }
-
-    fn apply_demanded_member(
-        &self,
-        receiver: Ty,
-        member: &crate::libraries::LibraryMember,
-        signature: &crate::fir::ResolvedSignature,
-        arguments: &[Ty],
-        explicit_type_arguments: &[Ty],
-    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        self.apply_demanded_member_expecting(
-            receiver,
-            member,
-            signature,
-            arguments,
-            explicit_type_arguments,
-            None,
-        )
-    }
-
-    /// [`Self::apply_demanded_member`] under the call's expectation: a result-only formal the
-    /// arguments leave open (`any<T>()` filling an `Instant` parameter) binds from the expected
-    /// result, as the source-callable path already does.
-    fn apply_demanded_member_expecting(
-        &self,
-        receiver: Ty,
-        member: &crate::libraries::LibraryMember,
-        signature: &crate::fir::ResolvedSignature,
-        arguments: &[Ty],
-        explicit_type_arguments: &[Ty],
-        expected: Option<Ty>,
-    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        let source_file = member
-            .source_member
-            .map(crate::libraries::SourceMember::file)
-            .or_else(|| {
-                member.stable_declaration.and_then(|declaration| {
-                    self.headers.stub(declaration).map(|stub| stub.source.raw())
-                })
-            })
-            .unwrap_or(0);
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, source_file);
-        let semantic_source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn crate::symbol_source::SymbolSource,
-            &*self.table.libraries as &dyn crate::symbol_source::SymbolSource,
-        ]);
-        let mut bindings = crate::symbol_resolver::GSigBinds::default();
-        if let Some(generic) = member.generic_sig.as_ref() {
-            bindings.extend(
-                generic
-                    .formals
-                    .iter()
-                    .map(crate::types::TyParamName::from)
-                    .zip(explicit_type_arguments.iter().copied()),
-            );
-        }
-        let context_count = member.context_count.min(signature.parameters.len());
-        for (parameter, argument) in signature.parameters[context_count..].iter().zip(arguments) {
-            if *argument == Ty::Error {
-                continue;
-            }
-            let parameter = self.apply_dispatch_receiver(receiver, member, parameter.get());
-            crate::symbol_resolver::unify_inferred_ty_with_source(
-                &semantic_source,
-                parameter,
-                *argument,
-                &mut bindings,
-            );
-        }
-        let result = self.apply_dispatch_receiver(receiver, member, signature.result.get());
-        if let Some(expected) = expected {
-            if result.mentions_ty_param() {
-                let mut from_result = crate::symbol_resolver::GSigBinds::default();
-                crate::symbol_resolver::unify_inferred_ty_with_source(
-                    &semantic_source,
-                    result,
-                    expected,
-                    &mut from_result,
-                );
-                for (formal, actual) in from_result {
-                    bindings.entry(formal).or_insert(actual);
-                }
-            }
-        }
-        crate::trace_compiler!(
-            "signature",
-            "apply demanded member receiver={receiver:?} member_owner={:?} arguments={arguments:?} bindings={bindings:?} signature_result={:?} dispatch_result={result:?}",
-            member.owner,
-            signature.result.get(),
-        );
-        crate::fir::ResolvedTy::new(
-            crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings).projection_read_ty(),
-        )
-        .map_err(|_| Self::failure())
-    }
-
-    fn apply_demanded_source_callable(
-        &self,
-        source: (u32, u32),
-        receiver: Option<Ty>,
-        signature: &crate::fir::ResolvedSignature,
-        arguments: &[Ty],
-        argument_kinds: Option<&[crate::symbol_resolver::CallArgKind]>,
-        explicit_type_arguments: &[Ty],
-        expected: Option<Ty>,
-    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        let declaration = DeclId(source.1);
-        let Some(callable) = self
-            .table
-            .funs
-            .values()
-            .flatten()
-            .chain(
-                self.table
-                    .ext_funs
-                    .values()
-                    .flat_map(HashMap::values)
-                    .flatten(),
-            )
-            .find(|callable| {
-                callable.source_file == Some(source.0) && callable.source_decl == Some(declaration)
-            })
-        else {
-            crate::trace_compiler!(
-                "signature",
-                "demanded source callable missing source={source:?}",
-            );
-            return Err(Self::failure());
-        };
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, source.0);
-        let semantic_source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn crate::symbol_source::SymbolSource,
-            &*self.table.libraries as &dyn crate::symbol_source::SymbolSource,
-        ]);
-        let result = demanded_source_call::demanded_source_result(
-            &semantic_source,
-            callable,
-            signature,
-            receiver,
-            arguments,
-            argument_kinds,
-            explicit_type_arguments,
-            expected,
-        );
-        crate::trace_compiler!(
-            "signature",
-            "apply demanded source callable source={source:?} expected={expected:?} arguments={arguments:?} result={result:?}",
-        );
-        crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure())
     }
 
     fn apply_demanded_source_property(
@@ -2008,10 +1799,7 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         super_spelling: &str,
         member_spelling: &str,
-        demand: &mut dyn FnMut(
-            crate::fir::DeclarationId,
-        )
-            -> Result<crate::fir::ResolvedSignature, crate::fir::DiagnosticId>,
+        demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let (class_super, interface_supers) = self.direct_super_receivers(scope, super_spelling)?;
         if let Some(receiver) = class_super {
@@ -2044,10 +1832,7 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
         type_arguments: &[Ty],
         trailing_lambda: bool,
-        demand: &mut dyn FnMut(
-            crate::fir::DeclarationId,
-        )
-            -> Result<crate::fir::ResolvedSignature, crate::fir::DiagnosticId>,
+        demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let (class_super, interface_supers) = self.direct_super_receivers(scope, super_spelling)?;
         // `super.Inner(args)` is a constructor call on an inner classifier inherited through the
@@ -2282,7 +2067,7 @@ impl ProductionSignatureSemantics<'_> {
                                 .find(|function| {
                                     function.signature().stable_declaration == Some(scope.owner)
                                 })
-                                .map(|function| function.receiver_ty())
+                                .map(stable_function_index::member_extension_receiver)
                             {
                                 receivers.push(SignatureImplicitReceiver::ordinary(extension));
                             }
@@ -2304,24 +2089,11 @@ impl ProductionSignatureSemantics<'_> {
                                 .map(SignatureImplicitReceiver::context_parameter),
                         );
                     }
-                    let arguments = signature
-                        .type_params
-                        .iter()
-                        .enumerate()
-                        .map(|(index, name)| {
-                            let bound = signature
-                                .type_param_bounds
-                                .get(index)
-                                .copied()
-                                .filter(|bound| *bound != Ty::Error)
-                                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                            Ty::ty_param(name, bound)
-                        })
-                        .collect::<Vec<_>>();
-                    receivers.push(SignatureImplicitReceiver::ordinary(Ty::obj_args_name(
-                        signature.internal,
-                        &arguments,
-                    )));
+                    // An inner classifier's receiver carries the outer formals it captures, the
+                    // same self type its members are declared against.
+                    receivers.push(SignatureImplicitReceiver::ordinary(
+                        semantic_classifier_self(signature),
+                    ));
                     if direct_classifier {
                         receivers.extend(
                             self.classifier_context_receivers(owner, scope.source)
@@ -2439,110 +2211,6 @@ impl ProductionSignatureSemantics<'_> {
                 .map(SignatureImplicitReceiver::context_parameter),
         );
         receivers
-    }
-}
-
-fn semantic_classifier_self(signature: &ClassSig) -> Ty {
-    let own = signature
-        .type_params
-        .iter()
-        .enumerate()
-        .map(|(ordinal, parameter)| {
-            Ty::ty_param(
-                parameter,
-                signature
-                    .type_param_bounds
-                    .get(ordinal)
-                    .copied()
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any"))),
-            )
-        });
-    let captured = signature
-        .captured_type_parameters
-        .type_params
-        .iter()
-        .enumerate()
-        .map(|(ordinal, parameter)| {
-            Ty::ty_param(
-                parameter,
-                signature
-                    .captured_type_parameters
-                    .type_param_bounds
-                    .get(ordinal)
-                    .copied()
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any"))),
-            )
-        });
-    let arguments = own.chain(captured).collect::<Vec<_>>();
-    Ty::obj_args_name(signature.internal, &arguments)
-}
-
-/// Complete source classifier applications emitted by the transitional checked-signature table.
-/// Source syntax writes only an inner/local classifier's own arguments; the stable semantic type
-/// carries captured declaration arguments after them. Compact explicit-header resolution will
-/// eventually be the sole producer, but every signature crossing this bridge must already obey the
-/// final representation invariant.
-fn semantic_type_with_classifier_captures(table: &SymbolTable, ty: Ty) -> Ty {
-    match ty.kind() {
-        TyKind::Obj(owner, arguments) => {
-            let mut arguments = arguments
-                .iter()
-                .copied()
-                .map(|argument| semantic_type_with_classifier_captures(table, argument))
-                .collect::<Vec<_>>();
-            if let Some(classifier) = table.class_by_type_name(owner) {
-                let own = classifier.type_params.len();
-                let captured = &classifier.captured_type_parameters;
-                if arguments.len() >= own && arguments.len() < own + captured.type_params.len() {
-                    arguments.extend(
-                        captured
-                            .type_params
-                            .iter()
-                            .enumerate()
-                            .skip(arguments.len().saturating_sub(own))
-                            .map(|(ordinal, parameter)| {
-                                Ty::ty_param(
-                                    parameter,
-                                    captured
-                                        .type_param_bounds
-                                        .get(ordinal)
-                                        .copied()
-                                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any"))),
-                                )
-                            }),
-                    );
-                }
-            }
-            Ty::obj_args_name(owner, &arguments)
-        }
-        TyKind::Fun(function) => Ty::fun_with_shape(
-            function
-                .params
-                .iter()
-                .copied()
-                .map(|parameter| semantic_type_with_classifier_captures(table, parameter))
-                .collect(),
-            semantic_type_with_classifier_captures(table, function.ret),
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
-        ),
-        TyKind::Nullable(inner) => {
-            Ty::nullable(semantic_type_with_classifier_captures(table, inner))
-        }
-        TyKind::PlatformNullable(inner) => {
-            Ty::platform_nullable(semantic_type_with_classifier_captures(table, inner))
-        }
-        TyKind::InProjection(inner) => {
-            Ty::in_projection(semantic_type_with_classifier_captures(table, inner))
-        }
-        TyKind::OutProjection(inner) => {
-            Ty::out_projection(semantic_type_with_classifier_captures(table, inner))
-        }
-        TyKind::StarProjection(inner) => {
-            Ty::star_projection(semantic_type_with_classifier_captures(table, inner))
-        }
-        _ => ty,
     }
 }
 
@@ -3276,6 +2944,7 @@ pub(crate) fn finalized_streamed_signature_index(
         stable_functions: stable_function_index::StableFunctionIndex::default(),
         diagnostics: RefCell::new(Vec::new()),
         selected_calls: selected_call_facts::SelectedCallFacts::default(),
+        selected_aliases: Default::default(),
         selected_types: selected_types.clone(),
         bound_local_alias_templates: bound_local_alias_templates.clone(),
         source_contracts: RefCell::new(HashMap::default()),
@@ -3622,7 +3291,7 @@ pub(crate) fn finalized_streamed_signature_index(
                         result = super::semantic_value_parameter_ty(
                             resolved,
                             constructor_property_vararg,
-                        )
+                        );
                     }
                     Err(_) => header_resolution_failed = true,
                 }
@@ -3864,11 +3533,10 @@ pub(crate) fn finalized_streamed_signature_index(
             deferred_local_headers.insert(stub.id);
             continue;
         }
-        // An ordinary local inferred result is not a module signature root. It is published in
-        // Pass 2 while its real lexical context is active; semantic override plans for its local
-        // classifier are completed immediately after that publication.
+        // Enum-entry methods are published in Pass 1; other local results wait for Pass 2.
         let deferred_local_signature = stub.signature_inference.is_some()
-            && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS);
+            && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+            && !super::enum_entry_method_owner::is_entry_method(headers, stub.id);
         if !deferred_local_signature {
             required.push(stub.id);
         }
@@ -3920,7 +3588,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 backing_field_declarations.push(stub.id);
             }
         } else {
-            let Ok(signature) = crate::fir::ResolvedSignature::new(parameters, result) else {
+            let Ok(mut signature) = crate::fir::ResolvedSignature::new(parameters, result) else {
                 crate::trace_compiler!(
                     "fir",
                     "signature finalization declined {:?}: explicit signature is unpublishable",
@@ -3929,6 +3597,11 @@ pub(crate) fn finalized_streamed_signature_index(
                 failed.push(stub.id);
                 continue;
             };
+            signature.declared_result_alias = result_type.and_then(|syntax| {
+                super::type_spellings::written_alias_application(&headers.syntax, syntax, |ty| {
+                    explicit_type_semantics.selected_types.spelling(ty)
+                })
+            });
             inferred_parameters.insert(stub.id, signature.parameters.clone());
             explicit.push((stub.id, signature));
         }
@@ -4050,6 +3723,7 @@ pub(crate) fn finalized_streamed_signature_index(
         stable_functions: stable_function_index::StableFunctionIndex::default(),
         diagnostics: RefCell::new(Vec::new()),
         selected_calls: selected_call_facts::SelectedCallFacts::default(),
+        selected_aliases: Default::default(),
         selected_types,
         bound_local_alias_templates,
         source_contracts: RefCell::new(HashMap::default()),

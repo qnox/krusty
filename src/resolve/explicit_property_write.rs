@@ -100,8 +100,8 @@ impl Checker<'_> {
     ) -> ExplicitPropertyWrite {
         // A member property the site cannot see yields its member rungs to the member extension
         // or extension property the read's tower selects.
-        let member_rungs =
-            !rt.is_nullable() && !self.invisible_member_property_yields(scope, rt, name);
+        let member_rungs = !crate::assignable::can_be_null(self, rt)
+            && !self.invisible_member_property_yields(scope, rt, name);
         let source_property = if member_rungs {
             rt.obj_internal()
                 .and_then(|_| self.lookup_property_for_write(rt, name))
@@ -224,7 +224,7 @@ impl Checker<'_> {
                 );
             }
             ExplicitPropertyWrite::ReadOnlyMember(_) => {
-                self.report_val_reassignment(target_span, "'val' cannot be reassigned.");
+                self.report_val_reassignment(target_span);
             }
             ExplicitPropertyWrite::MemberExtension(property) => {
                 self.write_member_extension_property(scope, &site, *property);
@@ -242,6 +242,15 @@ impl Checker<'_> {
                 span,
                 format!("overload resolution ambiguity for extension property '{name}'"),
             ),
+            ExplicitPropertyWrite::None
+                if crate::assignable::can_be_null(self, rt)
+                    && !matches!(
+                        self.select_explicit_property_write(scope, rt.definitely_non_null(), name),
+                        ExplicitPropertyWrite::None
+                    ) =>
+            {
+                self.report_nullable_receiver(self.assignment_member_dot_span(s), rt);
+            }
             ExplicitPropertyWrite::None => match rt.kind() {
                 TyKind::Error => {}
                 TyKind::Obj(..) => {
@@ -252,9 +261,13 @@ impl Checker<'_> {
                             name,
                             crate::symbol_resolver::PropertyAccess::Write,
                         );
-                    self.diags.error(
+                    self.diags.report_error(
                         self.assignment_member_name_span(s, name),
-                        unresolved_member_message(name, rt, hidden_deprecated),
+                        super::diagnostic_selection::unresolved_member_message(
+                            name,
+                            rt,
+                            hidden_deprecated,
+                        ),
                     )
                 }
                 _ => self.diags.error(
@@ -287,7 +300,7 @@ impl Checker<'_> {
         let deferred_constructor_write = !is_var
             && self.is_deferred_constructor_property_write(scope, site.receiver, site.name, owner);
         if !is_var && !deferred_constructor_write {
-            self.report_val_reassignment(target_span, "'val' cannot be reassigned.");
+            self.report_val_reassignment(target_span);
         } else if let Some(visibility) = setter_visibility {
             if visibility != Visibility::Public {
                 self.reject_if_inaccessible(visibility, site.name, owner, target_span);
@@ -357,7 +370,7 @@ impl Checker<'_> {
             }
         }
         if !property.is_var {
-            self.report_val_reassignment(target_span, "'val' cannot be reassigned.");
+            self.report_val_reassignment(target_span);
         }
         self.expect_assignable(
             property.ty,
@@ -397,7 +410,7 @@ impl Checker<'_> {
             }
         }
         if property.setter.is_none() {
-            self.report_val_reassignment(target_span, "'val' cannot be reassigned.");
+            self.report_val_reassignment(target_span);
         }
         self.expect_assignable(
             property.ty,

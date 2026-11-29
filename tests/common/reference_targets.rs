@@ -14,11 +14,10 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use krusty::compilation_target::CompilationTarget;
 
-use super::reference_recording_support::recorded;
+use super::reference_recording_support::{recorded, run_program_bounded};
 
 /// What a compiler did with a source set: whether it accepted it, and every error it reported in
 /// emission order. Each error is one complete block, `file:line:column: message`, with any further
@@ -131,22 +130,48 @@ pub fn reference_outcome(
 }
 
 /// What `box()` answers when kotlinc-native builds and runs `source`. `None` when kotlin-native is
-/// not provisioned and no recording exists.
+/// not provisioned and no recording exists. The program must not crash; see
+/// [`kotlin_native_box_run`] for one that may.
 pub fn kotlin_native_box(source: &str) -> Option<String> {
+    kotlin_native_box_run(source).map(|run| match run {
+        NativeBoxRun::Answer(answer) => answer,
+        NativeBoxRun::Signal(signal) => {
+            panic!("the kotlinc-native program died of signal {signal}")
+        }
+    })
+}
+
+/// How a kotlinc-native `box()` program ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeBoxRun {
+    /// It exited normally after printing `box()`'s answer.
+    Answer(String),
+    /// A signal killed it, such as the segmentation fault of a load through address zero.
+    Signal(i32),
+}
+
+/// How the program kotlinc-native builds from `source` ends: `box()`'s answer, or the signal that
+/// killed it. `None` when kotlin-native is not provisioned and no recording exists.
+pub fn kotlin_native_box_run(source: &str) -> Option<NativeBoxRun> {
+    kotlin_native_box_run_with(source, &[])
+}
+
+/// Run the Native box with explicit compiler arguments and preserve its exit signal.
+pub fn kotlin_native_box_run_with(source: &str, args: &[String]) -> Option<NativeBoxRun> {
     let program = format!("{source}\nfun main() {{ print(box()) }}\n");
     let sources = [("box.kt", program.as_str())];
     let files = recorded(
         CompilationTarget::Native,
         "program",
         &sources,
-        &[],
+        args,
         |work| {
             let paths = super::common::write_fixture_sources(work, &sources);
             let built = run_reference(
                 CompilationTarget::Native,
                 work,
                 &paths,
-                &[],
+                args,
                 Output::Program,
             )?;
             assert!(
@@ -154,9 +179,13 @@ pub fn kotlin_native_box(source: &str) -> Option<String> {
                 "kotlinc-native rejected a box program:\n{}",
                 built.stderr
             );
-            let run = Command::new(work.join("program.kexe"))
-                .output()
-                .expect("run the kotlinc-native program");
+            let run = run_program_bounded(&work.join("program.kexe"));
+            if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
+                return Some(BTreeMap::from([(
+                    "signal".to_string(),
+                    signal.to_string().into_bytes(),
+                )]));
+            }
             assert!(
                 run.status.success(),
                 "the kotlinc-native program exited with {}:\n{}",
@@ -166,10 +195,18 @@ pub fn kotlin_native_box(source: &str) -> Option<String> {
             Some(BTreeMap::from([("stdout".to_string(), run.stdout)]))
         },
     )?;
-    let stdout = files
-        .get("stdout")
-        .expect("a box recording holds the program's stdout");
-    Some(String::from_utf8(stdout.clone()).expect("recorded text is UTF-8"))
+    let text = |name: &str| {
+        files
+            .get(name)
+            .map(|bytes| String::from_utf8(bytes.clone()).expect("recorded text is UTF-8"))
+    };
+    Some(match (text("stdout"), text("signal")) {
+        (Some(stdout), None) => NativeBoxRun::Answer(stdout),
+        (None, Some(signal)) => {
+            NativeBoxRun::Signal(signal.parse().expect("a recorded signal number"))
+        }
+        other => panic!("a box recording holds either stdout or a signal: {other:?}"),
+    })
 }
 
 enum Output {
@@ -191,7 +228,8 @@ fn run_reference(
     args: &[String],
     output: Output,
 ) -> Option<Reference> {
-    invocation::run_reference(target, work, paths, args, matches!(output, Output::Program))
+    // The caller records the outcome itself, so the library is not recorded a second time.
+    invocation::run_live(target, work, paths, args, matches!(output, Output::Program))
         .map(|(run, _)| run)
 }
 

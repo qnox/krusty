@@ -43,7 +43,7 @@ impl<'a> SymbolResolver<'a> {
             visibility_suppressed: false,
             type_variables: &[],
             eager_lambda_results: false,
-            member_access: None,
+            callable_access: None,
         }
     }
 
@@ -60,7 +60,7 @@ impl<'a> SymbolResolver<'a> {
             visibility_suppressed: false,
             type_variables: &[],
             eager_lambda_results: false,
-            member_access: None,
+            callable_access: None,
         }
     }
 
@@ -81,7 +81,7 @@ impl<'a> SymbolResolver<'a> {
             visibility_suppressed: false,
             type_variables: &[],
             eager_lambda_results: false,
-            member_access: None,
+            callable_access: None,
         }
     }
 
@@ -101,7 +101,7 @@ impl<'a> SymbolResolver<'a> {
             visibility_suppressed: false,
             type_variables: &[],
             eager_lambda_results: false,
-            member_access: None,
+            callable_access: None,
         }
     }
 
@@ -161,6 +161,16 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
+    fn companion_protected_member_exposure(
+        &self,
+        member: crate::symbol_source::CompanionMember<'_>,
+    ) -> Option<bool> {
+        match self {
+            Self::Direct(source) => source.companion_protected_member_exposure(member),
+            Self::Memoized(source) => source.companion_protected_member_exposure(member),
+        }
+    }
+
     fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
         match self {
             Self::Direct(source) => source.symbols(namespace, name),
@@ -196,6 +206,13 @@ impl SymbolSource for ResolverSource<'_> {
         match self {
             Self::Direct(source) => source.serializable_class_elements(classifier),
             Self::Memoized(source) => source.serializable_class_elements(classifier),
+        }
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        match self {
+            Self::Direct(source) => source.enum_entries(classifier),
+            Self::Memoized(source) => source.enum_entries(classifier),
         }
     }
 

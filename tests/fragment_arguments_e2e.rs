@@ -685,3 +685,270 @@ fn a_common_call_of_an_inline_expect_function_inlines_its_actual_as_kotlinc_does
         (compiled.kotlinc.0, &compiled.kotlinc.2)
     );
 }
+
+/// A dependency, built by kotlinc, whose interface an actual class implements by delegation. Each
+/// member is one the `expect` side can state or one it must not accept.
+const SPEAKING: &str = "package lib\n\
+    interface Source {\n\
+    \x20   val label: String\n\
+    \x20   fun pick(from: String): String\n\
+    \x20   fun <T> answer(): String\n\
+    \x20   fun ping()\n\
+    }\n\
+    class Impl : Source {\n\
+    \x20   override val label: String get() = \"l\"\n\
+    \x20   override fun pick(from: String): String = from\n\
+    \x20   override fun <T> answer(): String = \"a\"\n\
+    \x20   override fun ping() {}\n\
+    }\n";
+
+const SPEAKER_ACTUAL: &str = "package p\nactual class Speaker : lib.Source by lib.Impl()\n";
+
+fn common_and_jvm_over(library: String) -> impl Fn(&str, &str) -> Vec<String> {
+    move |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.extend(["-classpath".to_string(), library.clone()]);
+        arguments
+    }
+}
+
+/// An `expect` member an actual class inherits from a dependency supertype is implemented by it
+/// only when kind, name, inputs, result and mutability all agree.
+#[test]
+fn an_expect_member_is_implemented_by_the_inherited_dependency_member_it_matches() {
+    let library = common::kotlinc_library(SPEAKING).expect("kotlinc builds the dependency");
+    let compiled = compile_sources(
+        "package p\nexpect class Speaker {\n    val label: String\n    fun pick(from: String): String\n    fun ping()\n}\n",
+        SPEAKER_ACTUAL,
+        common_and_jvm_over(library.to_string_lossy().into_owned()),
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "krusty: {}", compiled.krusty.1);
+    // Acceptance is what this pins: the delegating class's bytes are another comparison's concern.
+    let names = |files: &[(String, Vec<u8>)]| {
+        files
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&compiled.krusty.2), names(&compiled.kotlinc.2));
+}
+
+fn rejected_over_dependency(common_source: &str, reference_names_an_incompatible_pair: bool) {
+    let library = common::kotlinc_library(SPEAKING).expect("kotlinc builds the dependency");
+    let compiled = compile_sources(
+        common_source,
+        SPEAKER_ACTUAL,
+        common_and_jvm_over(library.to_string_lossy().into_owned()),
+    );
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, output.len()), (1, 0), "kotlinc: {stderr}");
+    let (krusty_code, krusty_stderr, krusty_output) = &compiled.krusty;
+    assert_eq!(
+        (*krusty_code, krusty_output.len()),
+        (1, 0),
+        "krusty: {krusty_stderr}"
+    );
+    let reference = common::compiler_errors(stderr);
+    let krusty = common::compiler_errors(krusty_stderr);
+    if !reference_names_an_incompatible_pair {
+        assert_eq!(krusty, reference);
+        return;
+    }
+    // kotlinc words a member that exists but disagrees as an incompatible pair; krusty reports an
+    // unmatched `expect` member the one way it always has. Both reject the class at one position,
+    // and the two complete spellings are pinned side by side.
+    let positions = |errors: &[common::CompilerError]| {
+        errors
+            .iter()
+            .map(|error| (error.file.clone(), error.line, error.column))
+            .collect::<Vec<_>>()
+    };
+    let messages = |errors: &[common::CompilerError]| {
+        errors
+            .iter()
+            .map(|error| error.message.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&krusty), positions(&reference));
+    assert_eq!(
+        messages(&reference),
+        ["'actual class Speaker : Source' contains an incompatible pair of 'expect' and 'actual' member declarations."]
+    );
+    assert_eq!(
+        messages(&krusty),
+        ["'actual class Speaker : Source' has no corresponding members for 'expect' class members:"]
+    );
+}
+
+/// A generic dependency member is not the non-generic `expect` member of its name.
+#[test]
+fn a_generic_inherited_dependency_member_does_not_implement_a_non_generic_expect_member() {
+    rejected_over_dependency(
+        "package p\nexpect class Speaker {\n    fun answer(): String\n}\n",
+        false,
+    );
+}
+
+/// An ordinary dependency function is not the `suspend` `expect` function of its name.
+#[test]
+fn an_ordinary_inherited_dependency_function_does_not_implement_a_suspend_expect_function() {
+    rejected_over_dependency(
+        "package p\nexpect class Speaker {\n    suspend fun ping()\n}\n",
+        true,
+    );
+}
+
+const LIBRARY: &str = "package dep\nfun shared(): Int = 41\ninternal fun hidden(): Int = 1\n";
+
+fn dependency_library() -> PathBuf {
+    common::kotlinc_lib_out(&[("Dep.kt", LIBRARY)]).expect("the reference kotlinc is available")
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// Whether the reference release analyzes a common fragment without a standard library when no
+/// fragment dependency is the standard library's common KLIB.
+fn common_session_lacks_the_standard_library() -> bool {
+    krusty::kotlin_version::ReferenceProfile::of_release(
+        krusty::kotlin_version::environment_release(),
+    )
+    .has(krusty::kotlin_version::Quirk::FragmentSessionLacksJvmStandardLibrary)
+}
+
+/// Before 2.5 kotlinc's session for common fragment `common` has no standard library: `Int` and
+/// the ignored dependency are unresolved references there, given as `(file, line, column,
+/// reference)`. krusty refuses that session rather than reproduce it.
+fn expect_common_session_without_the_standard_library(
+    compiled: &Compiled,
+    unresolved: &[(&str, usize, usize, &str)],
+) {
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, output.len()), (1, 0), "kotlinc: {stderr}");
+    assert_eq!(
+        common::compiler_errors(stderr),
+        unresolved
+            .iter()
+            .map(|&(file, line, column, reference)| common::CompilerError {
+                file: file.to_string(),
+                line,
+                column,
+                message: format!("unresolved reference '{reference}'."),
+            })
+            .collect::<Vec<_>>(),
+        "kotlinc: {stderr}"
+    );
+    // Each error is its line, the source line, and the caret line; kotlinc says nothing else.
+    assert_eq!(
+        stderr.lines().count(),
+        unresolved.len() * 3,
+        "kotlinc: {stderr}"
+    );
+    assert_eq!(
+        compiled.krusty,
+        (
+            2,
+            format!(
+                "krusty: error: kotlinc {} analyzes common fragment `common` without a standard \
+                 library unless a fragment dependency is its common KLIB; krusty does not \
+                 reproduce that session\n",
+                krusty::kotlin_version::environment_release()
+            ),
+            Vec::new()
+        )
+    );
+}
+
+/// A class directory a fragment names with `-Xfragment-dependency` is that fragment's JVM
+/// classpath from Kotlin 2.5 and ignored before it; krusty reproduces whichever the release does.
+#[test]
+fn a_fragment_dependency_on_the_common_fragment_compiles_as_kotlinc_does() {
+    let library = dependency_library();
+    let compiled = compile_sources(
+        "package p\nfun fromCommon(): Int = dep.shared()\n",
+        "package p\nfun fromJvm(): Int = dep.shared()\n",
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.push(format!("-Xfragment-dependency=common:{}", text(&library)));
+            arguments.push("-Xseparate-kmp-compilation".to_string());
+            arguments
+        },
+    );
+    if common_session_lacks_the_standard_library() {
+        expect_common_session_without_the_standard_library(
+            &compiled,
+            &[
+                ("First.kt", 2, 19, "Int"),
+                ("First.kt", 2, 25, "dep"),
+                ("Second.kt", 2, 22, "dep"),
+            ],
+        );
+        return;
+    }
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+/// An `internal` declaration of the dependency is visible only when it is named as a friend.
+#[test]
+fn a_friend_dependency_shows_internal_declarations_as_kotlinc_does() {
+    let library = dependency_library();
+    for flag in ["-Xfragment-dependency", "-Xfragment-friend-dependency"] {
+        let compiled = compile_sources(
+            "package p\nfun fromCommon(): Int = dep.hidden()\n",
+            "package p\nfun fromJvm(): Int = 1\n",
+            |first, second| {
+                let mut arguments = common_and_jvm(first, second);
+                arguments.push(format!("{flag}=common:{}", text(&library)));
+                arguments.push("-Xseparate-kmp-compilation".to_string());
+                arguments
+            },
+        );
+        if common_session_lacks_the_standard_library() {
+            expect_common_session_without_the_standard_library(
+                &compiled,
+                &[("First.kt", 2, 19, "Int"), ("First.kt", 2, 25, "dep")],
+            );
+        } else {
+            assert_eq!(compiled.krusty, compiled.kotlinc, "{flag}");
+        }
+    }
+}
+
+/// A dependency of the middle fragment is not visible to the common fragment it refines. krusty
+/// folds the fragments into one compilation, so it refuses rather than let `common` see it.
+#[test]
+fn a_dependency_hidden_from_a_source_fragment_is_rejected_by_both_compilers() {
+    let library = dependency_library();
+    let compiled = compile_sources(
+        "package p\nfun fromCommon(): Int = dep.shared()\n",
+        "package p\nfun fromJvm(): Int = dep.shared()\n",
+        |first, second| {
+            vec![
+                "-Xmulti-platform".to_string(),
+                "-Xseparate-kmp-compilation".to_string(),
+                "-Xfragments=common,middle,jvm".to_string(),
+                format!("-Xfragment-sources=common:{first}"),
+                format!("-Xfragment-sources=jvm:{second}"),
+                "-Xfragment-refines=middle:common".to_string(),
+                "-Xfragment-refines=jvm:middle".to_string(),
+                format!("-Xfragment-dependency=middle:{}", text(&library)),
+            ]
+        },
+    );
+    if common_session_lacks_the_standard_library() {
+        expect_common_session_without_the_standard_library(
+            &compiled,
+            &[
+                ("First.kt", 2, 19, "Int"),
+                ("First.kt", 2, 25, "dep"),
+                ("Second.kt", 2, 22, "dep"),
+            ],
+        );
+        return;
+    }
+    assert_eq!(compiled.kotlinc.0, 1, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}

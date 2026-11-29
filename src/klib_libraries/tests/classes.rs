@@ -10,7 +10,7 @@ use super::*;
 use crate::klib::KlibArchive;
 use crate::libraries::{
     ClassifierAccess, ExternalCallableRealization, LibraryMember, LibraryType, PropKind,
-    PropertyInfo, TypeKind,
+    PropertyInfo, PropertyReadStability, TypeKind,
 };
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrMember};
@@ -621,6 +621,39 @@ fn an_enum_class_realizes_its_implicit_members() {
     );
 }
 
+/// A dependency body links an enum's implicit members by their serialized identity, through the
+/// same provider records source resolution selects.
+#[test]
+fn an_enum_class_links_its_implicit_members_by_identity() {
+    let libraries =
+        KlibLibraries::from_named_packages("signatures", fixture_packages(&fixture_archive()))
+            .expect("the fixture is signable");
+    let shape = classifier(&libraries, "Color");
+    let entries = shape
+        .enum_entries_accessor
+        .as_ref()
+        .expect("the enum was compiled with `entries`");
+    let externals = shape
+        .companion
+        .iter()
+        .chain([entries])
+        .map(|member| member.external_identity.expect("a provider identity"))
+        .collect::<Vec<_>>();
+    assert_eq!(externals.len(), 3);
+    for external in externals {
+        let identity = libraries
+            .external_callable(external)
+            .expect("a provider realization")
+            .dependency_callable
+            .expect("an implicit member keeps its serialized identity");
+        let (linked, realization) = libraries
+            .external_callable_by_dependency(&identity)
+            .expect("the implicit member links by its serialized identity");
+        assert_eq!(linked, external);
+        assert_eq!(realization.dependency_callable, Some(identity));
+    }
+}
+
 /// The actual `Box` of the native fragment is the only `Box` metadata declares; the common
 /// fragment's `expect class Box` is not serialized.
 #[test]
@@ -656,7 +689,7 @@ fn serialized_signatures(
             KlibIrSignature::Accessor(signature) => {
                 accessors.insert(signature.clone());
             }
-            KlibIrSignature::FileLocal { .. } => {}
+            KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {}
         };
         match member {
             KlibIrMember::Function(function) => {
@@ -1073,6 +1106,70 @@ fn a_private_class_and_its_private_members_are_not_published() {
 }
 
 #[test]
+fn a_private_constructor_is_found_only_by_its_exact_identity() {
+    let mut open = in_memory_class(1);
+    open.constructors[0].visibility = Visibility::Private;
+    open.constructors.push(KotlinConstructor {
+        is_primary: false,
+        params: Vec::new(),
+        param_names: Vec::new(),
+        param_defaults: Vec::new(),
+        vararg: None,
+        visibility: Visibility::Public,
+    });
+    let inventory = inventory::PackageInventory::from_package_inputs(vec![(
+        segments(&["p"]),
+        package_with_classes(vec![("p/Open", open)]),
+        false,
+        false,
+        Some("lib".to_string()),
+    )])
+    .expect("a class with a private constructor is signable");
+    let signed = inventory
+        .classifier(type_name("p/Open"))
+        .expect("Open is published");
+    let [public] = signed.constructors.as_slice() else {
+        panic!("only the public constructor is published");
+    };
+    let [private] = signed.private_constructors.as_slice() else {
+        panic!("the private constructor is retained for exact joins");
+    };
+    assert_eq!(
+        signed.primary_constructor.as_ref(),
+        Some(&private.signature),
+        "the primary constructor is the private one"
+    );
+    let signatures = [
+        (private.signature.clone(), "private"),
+        (public.signature.clone(), "public"),
+    ];
+    let libraries = KlibLibraries::over(std::rc::Rc::new(inventory));
+    let published = libraries
+        .classifier(type_name("p/Open"))
+        .expect("Open is published");
+    assert_eq!(
+        published.constructors.len(),
+        1,
+        "source resolution sees only the public constructor"
+    );
+    let platform = &libraries as &dyn crate::libraries::SemanticPlatform;
+    for (signature, kind) in signatures {
+        let identity = crate::libraries::KlibDependencyCallable {
+            module: "lib".to_owned(),
+            declaration: crate::libraries::KlibDeclarationSignature::Public(signature),
+        };
+        let (_, realization) = platform
+            .external_callable_by_dependency(&identity)
+            .unwrap_or_else(|| panic!("the {kind} constructor joins by its exact identity"));
+        assert_eq!(realization.dependency_callable.as_ref(), Some(&identity));
+        assert_eq!(
+            realization.kind,
+            crate::libraries::ExternalCallableKind::Constructor
+        );
+    }
+}
+
+#[test]
 fn an_unsignable_member_rejects_the_library_set() {
     let mut malformed = in_memory_class(1);
     malformed.functions[0].context_count = 2;
@@ -1112,5 +1209,60 @@ fn an_unsignable_member_rejects_the_library_set() {
         error.to_string(),
         "cannot sign KLIB declaration Outer.Nested in package `p`: \
          enclosing class p/Outer is absent from its fragment"
+    );
+}
+
+#[test]
+fn only_a_value_class_component_keeps_its_stability_for_another_module() {
+    let stable = |name: &str| {
+        let mut property = super::implementation_inventory::fixture_property(name, false);
+        property.read_stability = PropertyReadStability::Stable;
+        property
+    };
+    let class_with_value = |is_value: bool, constructor: Visibility| {
+        let mut class = in_memory_class(1);
+        class.constructors[0].visibility = constructor;
+        class.properties = vec![stable("value"), stable("other")];
+        if is_value {
+            class.metadata_flags |= 1 << 13;
+        }
+        class
+    };
+    let libraries = KlibLibraries::from_packages(vec![(
+        segments(&["p"]),
+        package_with_classes(vec![
+            ("p/Wrapper", class_with_value(true, Visibility::Public)),
+            // A private primary constructor is not a published candidate, but it still declares
+            // the components.
+            ("p/Hidden", class_with_value(true, Visibility::Private)),
+            ("p/Plain", class_with_value(false, Visibility::Public)),
+        ]),
+    )])
+    .expect("in-memory classes are signable");
+    let stability = |class: &str, property: &str| {
+        let shape = libraries
+            .classifier(type_name(class))
+            .expect("the class is published");
+        declared_property(&shape, property).read_stability
+    };
+    assert_eq!(
+        stability("p/Wrapper", "value"),
+        PropertyReadStability::ValueClassComponentOfOtherModule
+    );
+    assert_eq!(
+        stability("p/Wrapper", "other"),
+        PropertyReadStability::Unstable
+    );
+    assert_eq!(
+        stability("p/Hidden", "value"),
+        PropertyReadStability::ValueClassComponentOfOtherModule
+    );
+    assert_eq!(
+        stability("p/Hidden", "other"),
+        PropertyReadStability::Unstable
+    );
+    assert_eq!(
+        stability("p/Plain", "value"),
+        PropertyReadStability::Unstable
     );
 }

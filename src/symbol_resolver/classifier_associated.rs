@@ -116,8 +116,9 @@ impl SymbolResolver<'_> {
         self.associated_properties_of(classifier, name, 0)
     }
 
-    /// The associated functions named `name` in `classifier`'s static scope: its own and its
-    /// supertypes', each ranked by the supertype distance of its classifier.
+    /// The functions named `name` in `classifier`'s static scope: the associated functions and the
+    /// classifier statics (a Java static method) of `classifier` and its supertypes, each ranked by
+    /// the supertype distance of its classifier.
     pub(crate) fn static_scope_associated_callables(
         &self,
         classifier: TypeName,
@@ -125,8 +126,60 @@ impl SymbolResolver<'_> {
     ) -> Vec<FunctionInfo> {
         self.static_scope_classifiers(classifier)
             .into_iter()
-            .flat_map(|(owner, rank)| self.associated_functions_of(owner, name, rank))
+            .flat_map(|(owner, rank)| {
+                let mut functions = self.associated_functions_of(owner, name, rank);
+                functions.extend(self.classifier_statics_of(owner, name, rank));
+                functions
+            })
             .collect()
+    }
+
+    /// `owner`'s own classifier statics named `name` that are accessible here. A supertype's
+    /// statics belong to a subclass's static scope only where the provider says they are
+    /// inherited: a Java class's are, a Java interface's are not (`Facet.marker()` stays
+    /// qualified).
+    fn classifier_statics_of(&self, owner: TypeName, name: &str, rank: u32) -> Vec<FunctionInfo> {
+        let Some(classifier) = self
+            .src
+            .classifier(owner)
+            .filter(|_| rank == 0 || self.lib.inherits_classifier_callables(owner))
+        else {
+            return Vec::new();
+        };
+        classifier
+            .classifier_callables(owner)
+            .into_iter()
+            .filter(|member| {
+                member.name == name
+                    && member.associated_classifier.is_none()
+                    && member.is_classifier_static()
+            })
+            .map(|member| {
+                let mut function =
+                    FunctionInfo::classifier_member(super::FnKind::Member, owner, member);
+                function.receiver_rank = rank;
+                function
+            })
+            .filter(|function| self.classifier_static_accessible(function, owner))
+            .collect()
+    }
+
+    fn classifier_static_accessible(&self, function: &FunctionInfo, owner: TypeName) -> bool {
+        if self.visibility_suppressed {
+            return true;
+        }
+        match function.visibility {
+            Visibility::PackagePrivate => self.package_private_member_accessible(owner),
+            Visibility::Protected => self.lexical_classes.iter().copied().any(|enclosing| {
+                is_subtype(
+                    &TyCtx::new(),
+                    &SourceOracle(&self.src),
+                    Ty::obj_name(enclosing),
+                    Ty::obj_name(owner),
+                )
+            }),
+            _ => self.non_member_callable_accessible(function),
+        }
     }
 
     /// The associated properties named `name` in `classifier`'s static scope, nearest classifier

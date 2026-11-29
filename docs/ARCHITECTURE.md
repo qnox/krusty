@@ -182,8 +182,8 @@ Plugin CLI free arguments stay rejected in favour of that structured input. Befo
 runs, a `<task>KrustyCheck` task passes the same compiler arguments and plugin request to
 `krusty refusals`, which prints every kotlinc argument krusty does not implement (such as
 `-Xvalidate-bytecode`) and every plugin the compiler's registry refuses (one it neither
-reimplements nor hosts, such as Compose, Parcelize, assignment, or kapt configured by options) and
-exits 1, or exits 0. kapt's stub task (`KaptGenerateStubs`) is a Kotlin compile that writes Java
+reimplements nor hosts, or kapt configured by options) and exits 1, or exits 0. A plugin krusty
+reimplements only partly (Compose, Parcelize, assignment, atomicfu) is not refused here. kapt's stub task (`KaptGenerateStubs`) is a Kotlin compile that writes Java
 stubs, not classes, so it is never replaced; the compile after annotation processing carries only
 kapt's jar, which acts only once its options configure it, and stays with krusty.
 A refused request leaves that one compile to kotlinc: the check logs
@@ -191,6 +191,24 @@ A refused request leaves that one compile to kotlinc: the check logs
 refusals, the replacement is skipped, and the Kotlin task, which otherwise skips itself, runs. The
 `krustyCompile` aggregate depends on the Kotlin tasks, so it reaches whichever compiler runs.
 Every other compile of the build stays with krusty.
+
+A compile krusty takes never fails the build because of krusty. When krusty does not compile the
+module, the replacement task records why in `build/krusty/<task>/handoff.txt`, logs
+`krusty: task '…' is left to kotlinc: <why>` followed by the report lines that say so, and the Kotlin
+task, which otherwise skips itself, compiles the module with kotlinc. The reason keeps the failure's
+kind, so a report tells guidance for work from krusty bugs:
+
+- `krusty does not implement everything the module uses`: every error krusty reports is a construct
+  of valid source it does not implement yet, such as a native plugin pass's refusal
+  (`DiagnosticKind::PluginRefusal`). krusty exits with status 3 and writes no classes, and
+  `krusty verify-compile` records the compile as unsupported, not failed.
+- `krusty failed with an internal error`: a panic, an internal error, an exit status krusty never
+  chooses, or a classpath fingerprint krusty could not take.
+- `krusty reported errors`: any other compile error. kotlinc then decides: if it compiles the module,
+  krusty reported an error kotlinc does not; otherwise kotlinc fails the build with its own errors.
+
+The support check treats a command line it rejects the same way: the compile is left to kotlinc,
+which reports the command line if it is invalid.
 
 Build correctness rests on these contracts:
 

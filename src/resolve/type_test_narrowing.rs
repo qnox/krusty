@@ -44,6 +44,25 @@ impl Checker<'_> {
         };
         // The target is computed before the stability gate so a DECLINED proof can still name it.
         let stable_ty = self.stable_path_ty(scope, &path, site);
+        // A successful test of an ordinary cast can prove the original operand non-null if
+        // its read is stable. It proves no tested type about that operand, even for an unstable
+        // local. A safe cast is different: its non-null result proves the tested type directly.
+        if matches!(
+            self.file.expr(operand),
+            Expr::As {
+                nullable: false,
+                ..
+            }
+        ) {
+            if !nullable {
+                out.extend(
+                    stable_ty
+                        .and_then(super::safe_call_flow::proven_non_null)
+                        .map(|narrowed| (path, narrowed)),
+                );
+            }
+            return;
+        }
         let tt = self
             .resolved_type_tys
             .get(&(ty.span.lo, ty.span.hi))
@@ -126,5 +145,32 @@ impl Checker<'_> {
             }),
             _ => None,
         }
+    }
+}
+
+impl Checker<'_> {
+    /// The declared constituent a type-test proof keeps beside the proven type, if any. This is
+    /// the single comparability rule for every stable value, `this` included.
+    ///
+    /// kotlinc types a smart cast as the intersection of the declared type and the proof, then
+    /// drops a constituent that is a supertype of another. So `is B` on a value declared `A`
+    /// keeps `A & B` unless one is a subtype of the other: a type-parameter declaration `M : A`
+    /// stays `M & B`, and `Source<T>` proven `IntBox : Source<Int>` stays `Source<T> & IntBox`
+    /// (its `value` is both a `T` and an `Int`). A non-null proof strips the declaration's `?`;
+    /// a nullable test (`is B?`) still admits null, so the declaration keeps it. `Nothing?` is
+    /// the exact null branch, never widened by re-attaching the declared classifier.
+    pub(super) fn declared_constituent_beside_proof(&self, declared: Ty, proof: Ty) -> Option<Ty> {
+        if proof.non_null() == Ty::Nothing {
+            return None;
+        }
+        let declared = if proof.is_nullable() {
+            declared
+        } else {
+            declared.non_null()
+        };
+        let context = crate::assignable::TyCtx::new();
+        let comparable = crate::assignable::is_subtype(&context, self, declared, proof)
+            || crate::assignable::is_subtype(&context, self, proof, declared);
+        (!comparable).then_some(declared)
     }
 }

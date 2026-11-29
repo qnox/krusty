@@ -126,6 +126,13 @@ impl Checker<'_> {
         receiver: ImplicitReceiver,
         name: &str,
     ) -> Result<Option<ImplicitPropertyWriteResolution>, Vec<String>> {
+        // A smart cast that adds no property of this name writes through the declared receiver.
+        let receiver = self
+            .unnarrowed_property_receiver(receiver.declared_ty, receiver.ty, name, true)
+            .map_or(receiver, |declared| ImplicitReceiver {
+                ty: declared,
+                ..receiver
+            });
         if let Some(property) = self.checked_body_local_property_for_write(receiver.ty, name) {
             return Ok(Some(ImplicitPropertyWriteResolution {
                 receiver,
@@ -146,7 +153,7 @@ impl Checker<'_> {
                     .ok()
                     .map(|_| {
                         (
-                            self.receiver_property_accessible(
+                            self.receiver_callable_accessible(
                                 property.visibility,
                                 property.owner,
                                 receiver.ty,
@@ -274,6 +281,25 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// A write through an implicit receiver to a protected companion property of a superclass.
+    pub(super) fn report_companion_protected_property_write(
+        &mut self,
+        resolution: &ImplicitPropertyWriteResolution,
+        span: Span,
+    ) {
+        let Some(setter) = resolution.setter.as_ref() else {
+            return;
+        };
+        self.report_companion_protected_subclass_use(
+            setter.visibility,
+            setter.callable.owner,
+            resolution.stable_declaration,
+            setter.callable.external_identity,
+            false,
+            span,
+        );
     }
 
     pub(super) fn record_implicit_property_write(

@@ -147,7 +147,7 @@ pub(super) fn finalize_interface_delegations(
                 class,
                 ordinal,
             };
-            materialize_delegation(delegate, delegation, &mut parameter_stores, ir)?;
+            materialize_delegation(index, delegate, delegation, &mut parameter_stores, ir)?;
         }
         prepend_initializers(ir, class, parameter_stores);
     }
@@ -163,6 +163,7 @@ struct DelegationSite {
 }
 
 fn materialize_delegation(
+    index: &ResolvedModuleIndex,
     site: DelegationSite,
     delegation: &ResolvedInterfaceDelegation,
     parameter_stores: &mut Vec<u32>,
@@ -272,6 +273,19 @@ fn materialize_delegation(
                     result,
                 );
                 ir.fn_source_names.insert(function, member.name.to_string());
+                // The forwarder's status is the shared override rule over the declarations it
+                // overrides, read from the published index.
+                let status = index.delegated_function_status(&member.overridden);
+                if status.return_value != crate::types::ReturnValueStatus::Unspecified {
+                    ir.fn_return_value_statuses
+                        .insert(function, status.return_value);
+                }
+                if status.operator {
+                    ir.operator_fns.insert(function);
+                }
+                if status.infix {
+                    ir.infix_fns.insert(function);
+                }
                 let parameter_identities = member
                     .parameter_identities
                     .iter()
@@ -364,6 +378,8 @@ fn materialize_delegation(
                     return Err(FirFileLoweringFailure::MissingClassifier(declaration));
                 };
                 let name = property.name.to_string();
+                let return_value_status =
+                    index.delegated_property_return_value_status(&property.overridden);
                 let ty = property.ty.get();
                 let context_params = property
                     .context_parameters
@@ -481,6 +497,9 @@ fn materialize_delegation(
                             implementation_type: ty,
                             declared_receiver: overridden.receiver.map(crate::fir::ResolvedTy::get),
                             implementation_receiver: extension_receiver,
+                            declared_contexts: Vec::new(),
+                            implementation_contexts: Vec::new(),
+                            declared_context_identities: Vec::new(),
                             overridden_setter_value: overridden.setter_value.clone(),
                             implementation_mutable: setter.is_some(),
                             has_kotlin_superclass_override: false,
@@ -516,14 +535,16 @@ fn materialize_delegation(
                             source_order: u32::MAX,
                             receiver,
                             ty,
+                            context_params,
                             is_var: setter.is_some(),
                             is_abstract: false,
-                            modifiers: DELEGATION_PROPERTY_MODIFIERS,
+                            modifiers: delegation_property_modifiers(&property.overridden),
                             delegate_field: None,
                             getter,
                             setter,
                             visibility: crate::types::Visibility::Public,
                             type_params,
+                            return_value_status,
                             accessor_annotations: Default::default(),
                         });
                     continue;
@@ -541,14 +562,14 @@ fn materialize_delegation(
                     ty,
                     type_params,
                     visibility: crate::types::Visibility::Public,
-                    return_value_status: Default::default(),
+                    return_value_status,
                     annotations: Box::new([]),
                     initializer: None,
                     storage_ty: None,
                     backing_field: None,
                     is_var: property.setter.is_some(),
                     is_open: true,
-                    modifiers: DELEGATION_PROPERTY_MODIFIERS,
+                    modifiers: delegation_property_modifiers(&property.overridden),
                     delegate_field: None,
                     has_constant_initializer: false,
                     is_private: false,
@@ -655,11 +676,11 @@ fn delegated_call(
                 .map(|(ordinal, (declared, semantic))| {
                     let value = ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1));
                     if *semantic != declared.get() {
-                        ir.add_expr(IrExpr::TypeOp {
-                            op: IrTypeOp::ImplicitCoercion,
-                            arg: value,
-                            type_operand: declared.get(),
-                        })
+                        ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            value,
+                            declared.get(),
+                        ))
                     } else {
                         value
                     }
@@ -723,6 +744,11 @@ fn delegated_call(
         dispatch_receiver: Some(receiver),
         args: arguments,
     });
+    // The delegate is read from a field of its own static type, which the call dispatches through
+    // as a source call on that value does, whichever declaration it selects.
+    if let Some(class) = call.receiver.get().non_null().obj_internal() {
+        ir.dispatch_classes.insert(expression, class);
+    }
     match &call.target {
         ResolvedDelegatedCallTarget::Module {
             parameters, result, ..
@@ -736,11 +762,6 @@ fn delegated_call(
         ResolvedDelegatedCallTarget::External(_) => {
             ir.ext_call_source_receiver
                 .insert(expression, call.receiver.get());
-            // The delegate is read from a field of its own static type, which the call dispatches
-            // through as a source call on that value does.
-            if let Some(class) = call.receiver.get().non_null().obj_internal() {
-                ir.dispatch_classes.insert(expression, class);
-            }
             if let Some(declared) = call.declared_result {
                 ir.call_declared_ret.insert(expression, declared.get());
             }
@@ -754,11 +775,11 @@ fn delegated_call(
     }
     Ok(if physical_result != call.result.get() {
         // The declaration's result read at the forwarder's substitution, as at a source call.
-        let coercion = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: expression,
-            type_operand: call.result.get(),
-        });
+        let coercion = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            expression,
+            call.result.get(),
+        ));
         ir.declaration_result_coercions.insert(coercion);
         coercion
     } else {
@@ -798,17 +819,21 @@ fn ir_type_parameters(
 ) -> Vec<crate::ir::IrTypeParameter> {
     parameters
         .iter()
-        .map(|parameter| crate::ir::IrTypeParameter {
-            name: parameter.name.to_string(),
-            semantic_name: parameter.semantic_name.to_string(),
-            bounds: parameter
+        .map(|parameter| {
+            let bounds: Vec<(crate::types::Ty, bool)> = parameter
                 .bounds
                 .iter()
                 .map(|bound| (bound.get(), false))
-                .collect(),
-            variance: crate::types::TypeVariance::Invariant,
-            reified: false,
-            captured_from_enclosing: false,
+                .collect();
+            crate::ir::IrTypeParameter {
+                name: parameter.name.to_string(),
+                semantic_name: parameter.semantic_name.to_string(),
+                erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
+                bounds,
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+            }
         })
         .collect()
 }
@@ -879,16 +904,22 @@ fn add_forwarder(
 }
 
 /// A delegated property is an overridable override, whatever the delegating class's modality, and
-/// Kotlin metadata records it as a delegation member rather than a declaration.
-const DELEGATION_PROPERTY_MODIFIERS: crate::ir::IrPropertyModifiers =
+/// Kotlin metadata records it as a delegation member rather than a declaration. The accessors of
+/// the delegated declaration (the first overridden) that have bodies make the forwarder's own
+/// non-default, as kotlinc writes them.
+fn delegation_property_modifiers(
+    overridden: &[crate::fir::ResolvedDelegatedPropertyDeclaration],
+) -> crate::ir::IrPropertyModifiers {
+    let delegated = overridden.first();
     crate::ir::IrPropertyModifiers {
         modality: crate::ir::IrPropertyModality::Open,
-        declared_getter: false,
-        declared_setter: false,
+        declared_getter: delegated.is_some_and(|declaration| declaration.getter_has_body),
+        declared_setter: delegated.is_some_and(|declaration| declaration.setter_has_body),
         delegated: false,
         lateinit: false,
         member_kind: crate::ir::IrMemberKind::Delegation,
-    };
+    }
+}
 
 fn stamp_generated(ir: &mut IrFile, first: usize) {
     let cause = crate::fir::OriginId::from_raw(0);

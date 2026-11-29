@@ -418,7 +418,6 @@ fn realize_expression_dag(
         if !visited.insert(expression) {
             continue;
         }
-        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
         used_parameters.extend(marker_identities[expression as usize].iter().cloned());
         if let IrExpr::NewArray { array_type, .. } | IrExpr::Vararg { array_type, .. } =
             ir.expr(expression)
@@ -428,6 +427,9 @@ fn realize_expression_dag(
             }
         }
         let replacement = match ir.expr(expression).clone() {
+            IrExpr::When { .. } => safe_cast_target(ir, expression).and_then(|(arg, target)| {
+                realize_type_operation(IrTypeOp::SafeCast, arg, target, parameters)
+            }),
             IrExpr::KClassLiteral {
                 classifier: Some(classifier),
                 value: None,
@@ -441,35 +443,94 @@ fn realize_expression_dag(
                 op,
                 arg,
                 type_operand,
-            } => parameter(type_operand, parameters).and_then(|parameter| {
-                let (cast, negated) = match op {
-                    IrTypeOp::InstanceOf => (false, false),
-                    IrTypeOp::NotInstanceOf => (false, true),
-                    IrTypeOp::Cast | IrTypeOp::CastNonNull => (true, false),
-                    IrTypeOp::SafeCast | IrTypeOp::ImplicitCoercion => return None,
-                };
-                // kotlinc's `ReificationArgument.asString`: a marked-nullable operand names `T?`,
-                // which the call site specializes to a test that also accepts `null`.
-                let name = if type_operand.is_nullable() {
-                    format!("{}?", parameter.source_name)
-                } else {
-                    parameter.source_name.clone()
-                };
-                Some(IrExpr::ReifiedTypeOp {
-                    cast,
-                    negated,
-                    arg,
-                    name,
-                    erased: parameter.erased,
-                })
-            }),
+                ..
+            } if op != IrTypeOp::ImplicitCoercion => {
+                realize_type_operation(op, arg, type_operand, parameters)
+            }
             _ => None,
         };
         if let Some(replacement) = replacement {
             ir.exprs[expression as usize] = replacement;
         }
+        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     used_parameters
+}
+
+fn realize_type_operation(
+    op: IrTypeOp,
+    arg: ExprId,
+    target: Ty,
+    parameters: &HashMap<String, ReifiedParameter>,
+) -> Option<IrExpr> {
+    let parameter = parameter(target, parameters)?;
+    // kotlinc's `ReificationArgument.asString` includes the marked nullability of the target.
+    let mut name = parameter.source_name.clone();
+    if target.is_nullable() {
+        name.push('?');
+    }
+    Some(IrExpr::ReifiedTypeOp {
+        op,
+        arg,
+        name,
+        erased: parameter.erased,
+    })
+}
+
+/// Take the original operand and target from the guard of a checked safe-cast group.
+fn safe_cast_target(ir: &IrFile, expression: ExprId) -> Option<(ExprId, Ty)> {
+    let nullable = *ir.whens.safe_casts.get(&expression)?;
+    let IrExpr::When { branches } = ir.expr(expression) else {
+        return None;
+    };
+    let [(Some(guard), _), (None, _)] = branches.as_slice() else {
+        return None;
+    };
+    let IrExpr::TypeOp {
+        op: IrTypeOp::InstanceOf,
+        arg,
+        type_operand,
+        ..
+    } = ir.expr(*guard)
+    else {
+        return None;
+    };
+    let target = if nullable {
+        Ty::nullable(*type_operand)
+    } else {
+        *type_operand
+    };
+    Some((*arg, target))
+}
+
+/// A compiled inline call with a sole return through its reified safe cast has already tested
+/// the substituted result. Its trailing bound cast still gives it the declaration's reference slot.
+pub(super) fn returns_reified_safe_cast(ir: &IrFile, call: ExprId) -> bool {
+    let (Some(function), Some(declared)) = (
+        ir.compiled_inline_call(call),
+        ir.call_declared_ret.get(&call),
+    ) else {
+        return false;
+    };
+    let Some(mut expression) = ir.functions[function as usize].body else {
+        return false;
+    };
+    loop {
+        match ir.expr(expression) {
+            IrExpr::Block { stmts, value } => match (stmts.as_slice(), value) {
+                ([], Some(value)) | ([value], None) => expression = *value,
+                _ => return false,
+            },
+            IrExpr::Return(Some(value)) => expression = *value,
+            IrExpr::ReifiedTypeOp {
+                op: IrTypeOp::SafeCast,
+                ..
+            } => {
+                return ir.logical_type(expression) == Some(*declared);
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// Whether this exact semantic type occurrence carries a declaration-owned reified parameter that
@@ -486,10 +547,14 @@ fn collect_type_reified_parameters(
                 found.insert(identity.to_owned().to_string());
             }
         }
-        TyKind::Obj(_, arguments) | TyKind::Intersection(arguments) => arguments
+        TyKind::Obj(_, arguments) => arguments
             .iter()
             .copied()
             .for_each(|argument| collect_type_reified_parameters(argument, parameters, found)),
+        TyKind::Intersection(parts) => parts
+            .iter()
+            .copied()
+            .for_each(|part| collect_type_reified_parameters(part, parameters, found)),
         TyKind::Fun(signature) => {
             signature.params.iter().copied().for_each(|parameter| {
                 collect_type_reified_parameters(parameter, parameters, found)
@@ -541,6 +606,11 @@ fn expression_reified_parameters(
             type_operand: classifier,
             ..
         } => collect_type_reified_parameters(*classifier, parameters, &mut found),
+        IrExpr::When { .. } => {
+            if let Some((_, target)) = safe_cast_target(ir, expression) {
+                collect_type_reified_parameters(target, parameters, &mut found);
+            }
+        }
         IrExpr::Try { catches, .. } => {
             for catch in catches {
                 collect_type_reified_parameters(catch.ty, parameters, &mut found);
@@ -558,6 +628,7 @@ fn expression_reified_parameters(
             operation:
                 krusty::ir::IrIntrinsic::TypeOf { ty: classifier }
                 | krusty::ir::IrIntrinsic::EnumValueOf { classifier }
+                | krusty::ir::IrIntrinsic::EnumValues { classifier }
                 | krusty::ir::IrIntrinsic::EnumEntries { classifier },
             ..
         } = &**call_callee =>
@@ -678,6 +749,11 @@ pub(super) fn realize(ir: &mut IrFile, lambdas: &super::lambda_classes::LambdaMe
         }
         let roots = class_marker_roots(ir, declaration);
         let mut used_parameters = HashSet::default();
+        // A supertype naming a reified parameter (`object : Inv<X>()`) puts it in the class's
+        // generic signature, which code inlining the body specializes as kotlinc does.
+        for &supertype in &declaration.supertypes {
+            collect_type_reified_parameters(supertype, &parameters, &mut used_parameters);
+        }
         for root in roots {
             used_parameters.extend(realize_expression_dag(
                 ir,
@@ -725,6 +801,10 @@ mod tests {
             type_params: vec![IrTypeParameter {
                 name: "T".to_owned(),
                 semantic_name: identity.to_owned(),
+                erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                    Ty::obj("kotlin/Any"),
+                    false,
+                )]),
                 bounds: vec![(Ty::obj("kotlin/Any"), false)],
                 variance: Default::default(),
                 reified: true,
@@ -970,11 +1050,11 @@ mod tests {
         function(&mut ir, unit, outer_identity);
 
         let own_operand = ir.add_expr(IrExpr::GetValue(0));
-        let own_marker = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::InstanceOf,
-            arg: own_operand,
-            type_operand: Ty::ty_param(own_identity, Ty::obj("kotlin/Any")),
-        });
+        let own_marker = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::InstanceOf,
+            own_operand,
+            Ty::ty_param(own_identity, Ty::obj("kotlin/Any")),
+        ));
         let own_class = krusty::types::type_name("OwnMarker$1");
         let mut own_declaration = krusty::ir::IrClass::synthetic(own_class);
         own_declaration.enclosure = Some(IrEnclosure::Function(0));
@@ -992,11 +1072,11 @@ mod tests {
         ir.signatures.insert(1, reified_signature(own_identity));
 
         let outer_operand = ir.add_expr(IrExpr::GetValue(0));
-        let outer_marker = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::InstanceOf,
-            arg: outer_operand,
-            type_operand: Ty::ty_param(outer_identity, Ty::obj("kotlin/Any")),
-        });
+        let outer_marker = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::InstanceOf,
+            outer_operand,
+            Ty::ty_param(outer_identity, Ty::obj("kotlin/Any")),
+        ));
         let mixed_class = krusty::types::type_name("OuterMarker$1");
         let mut mixed_declaration = krusty::ir::IrClass::synthetic(mixed_class);
         mixed_declaration.enclosure = Some(IrEnclosure::Function(0));
@@ -1085,11 +1165,11 @@ mod tests {
         let identity = "T@useT";
         let mut ir = IrFile::default();
         let operand = ir.add_expr(IrExpr::GetValue(0));
-        let body = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::InstanceOf,
-            arg: operand,
-            type_operand: Ty::ty_param(identity, Ty::obj("kotlin/Any")),
-        });
+        let body = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::InstanceOf,
+            operand,
+            Ty::ty_param(identity, Ty::obj("kotlin/Any")),
+        ));
         function(&mut ir, body, identity);
 
         realize(&mut ir, &Default::default());
@@ -1097,8 +1177,7 @@ mod tests {
         assert!(matches!(
             ir.expr(body),
             IrExpr::ReifiedTypeOp {
-                cast: false,
-                negated: false,
+                op: IrTypeOp::InstanceOf,
                 arg,
                 name,
                 erased,
@@ -1113,26 +1192,22 @@ mod tests {
         let declaration = ir.add_expr(IrExpr::UnitInstance);
         function(&mut ir, declaration, identity);
         let argument = ir.add_expr(IrExpr::GetValue(0));
-        let source = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: argument,
-            type_operand: Ty::ty_param(identity, Ty::obj("kotlin/Any")),
-        });
-        let concrete_copy = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: argument,
-            type_operand: Ty::String,
-        });
-        let ordinary = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: argument,
-            type_operand: Ty::ty_param("T@ordinary", Ty::obj("kotlin/Any")),
-        });
-        let erased_object_member = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: argument,
-            type_operand: Ty::ty_param(identity, Ty::obj("kotlin/Any")),
-        });
+        let source = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::Cast,
+            argument,
+            Ty::ty_param(identity, Ty::obj("kotlin/Any")),
+        ));
+        let concrete_copy = ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, argument, Ty::String));
+        let ordinary = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::Cast,
+            argument,
+            Ty::ty_param("T@ordinary", Ty::obj("kotlin/Any")),
+        ));
+        let erased_object_member = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::Cast,
+            argument,
+            Ty::ty_param(identity, Ty::obj("kotlin/Any")),
+        ));
         for body in [source, concrete_copy, ordinary, erased_object_member] {
             let mut implementation = ir.functions[0].clone();
             implementation.name = "invoke".to_owned();
@@ -1145,7 +1220,7 @@ mod tests {
 
         assert!(matches!(
             ir.expr(source),
-            IrExpr::ReifiedTypeOp { cast: true, name, .. } if name == "T"
+            IrExpr::ReifiedTypeOp { op: IrTypeOp::Cast, name, .. } if name == "T"
         ));
         assert!(matches!(
             ir.expr(concrete_copy),
@@ -1226,6 +1301,10 @@ mod tests {
                 type_params: vec![IrTypeParameter {
                     name: "E".to_owned(),
                     semantic_name: identity.to_owned(),
+                    erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                        Ty::obj("kotlin/Throwable"),
+                        false,
+                    )]),
                     bounds: vec![(Ty::obj("kotlin/Throwable"), false)],
                     variance: Default::default(),
                     reified: true,
@@ -1287,6 +1366,10 @@ mod tests {
                 type_params: vec![IrTypeParameter {
                     name: "E".to_owned(),
                     semantic_name: identity.to_owned(),
+                    erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                        Ty::obj("kotlin/Throwable"),
+                        false,
+                    )]),
                     bounds: vec![(Ty::obj("kotlin/Throwable"), false)],
                     variance: Default::default(),
                     reified: true,
@@ -1315,11 +1398,11 @@ mod tests {
         let mut ir = IrFile::default();
         let body = ir.add_expr(IrExpr::UnitInstance);
         let operand = ir.add_expr(IrExpr::GetValue(0));
-        let type_operation = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: operand,
-            type_operand: Ty::ty_param(identity, Ty::obj("kotlin/Throwable")),
-        });
+        let type_operation = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::Cast,
+            operand,
+            Ty::ty_param(identity, Ty::obj("kotlin/Throwable")),
+        ));
         let class_literal = ir.add_expr(IrExpr::KClassLiteral {
             classifier: Some(Ty::ty_param(identity, Ty::obj("kotlin/Throwable"))),
             value: None,
@@ -1355,6 +1438,10 @@ mod tests {
                 type_params: vec![IrTypeParameter {
                     name: "E".to_owned(),
                     semantic_name: identity.to_owned(),
+                    erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+                        Ty::obj("kotlin/Throwable"),
+                        false,
+                    )]),
                     bounds: vec![(Ty::obj("kotlin/Throwable"), false)],
                     variance: Default::default(),
                     reified: true,
@@ -1384,7 +1471,7 @@ mod tests {
 
         assert!(matches!(
             ir.expr(type_operation),
-            IrExpr::ReifiedTypeOp { cast: true, name, .. } if name == "E"
+            IrExpr::ReifiedTypeOp { op: IrTypeOp::Cast, name, .. } if name == "E"
         ));
         assert!(matches!(
             ir.expr(class_literal),

@@ -255,11 +255,10 @@ impl BodyLowering<'_> {
         } = indices;
         let receiver = self.expression_with_conversion(receiver.value, receiver.conversion)?;
         let receiver = match view {
-            Some(view) => self.ir.add_expr(IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::Cast,
-                arg: receiver,
-                type_operand: *view,
-            }),
+            Some(view) => {
+                self.ir
+                    .add_expr(IrExpr::type_op(crate::ir::IrTypeOp::Cast, receiver, *view))
+            }
             None => receiver,
         };
         self.member_property_read_on(size, receiver)
@@ -282,11 +281,11 @@ impl BodyLowering<'_> {
         let value = if iterable_ty == Some(progression.ty) {
             value
         } else {
-            self.ir.add_expr(IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::Cast,
-                arg: value,
-                type_operand: progression.ty,
-            })
+            self.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::Cast,
+                value,
+                progression.ty,
+            ))
         };
         let (setup, value) =
             if matches!(self.ir.expr(value), IrExpr::GetValue(_) | IrExpr::Const(_)) {
@@ -460,11 +459,9 @@ impl BodyLowering<'_> {
                 });
                 let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
                 let size_read = self.ir.add_expr(IrExpr::GetValue(size_slot));
-                let condition = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: IrBinOp::Lt,
-                    lhs: index_read,
-                    rhs: size_read,
-                });
+                let condition =
+                    self.ir
+                        .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, size_read));
                 let receiver = self.ir.add_expr(self.ir.expr(receiver_leaf).clone());
                 let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
                 let element = self.ir.add_expr(IrExpr::Call {
@@ -642,6 +639,7 @@ impl BodyLowering<'_> {
                         argument.receiver.value,
                         argument.receiver.conversion,
                     )?,
+                    context: Default::default(),
                 })
             })
             .collect::<Result<Vec<_>, FirLoweringFailure>>()?;

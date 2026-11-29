@@ -87,13 +87,13 @@ pub(super) struct MemberExtensionRejections {
 pub(super) enum MemberExtensionLambdaShape {
     Absent,
     Ambiguous,
-    Selected(crate::symbol_resolver::LambdaCallShape),
+    Selected(Box<crate::symbol_resolver::LambdaCallShape>),
 }
 
 impl MemberExtensionLambdaShape {
     pub(super) fn selected(self) -> Option<crate::symbol_resolver::LambdaCallShape> {
         match self {
-            Self::Selected(shape) => Some(shape),
+            Self::Selected(shape) => Some(*shape),
             Self::Absent | Self::Ambiguous => None,
         }
     }
@@ -168,8 +168,8 @@ pub(super) fn mapped_rejected_candidate(
     }
     let candidate = shape.diagnostic_candidate.clone();
     let signature = candidate.semantic_signature();
-    let type_arity_matches = call.explicit_type_args.is_empty()
-        || signature.formals.len() == call.explicit_type_args.len();
+    let type_arity_matches =
+        signature.admits_explicit_type_arguments(call.explicit_type_args.len());
     let visible = match contextual_call_shape_with(
         probes.explicit_context_arguments,
         probes.select_context_arguments,
@@ -700,7 +700,7 @@ pub(super) fn member_extension_lambda_shape_with(
     if best.any(|index| plans[index].2 != plans[selected].2) {
         return MemberExtensionLambdaShape::Ambiguous;
     }
-    MemberExtensionLambdaShape::Selected(plans.swap_remove(selected).2)
+    MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).2))
 }
 
 #[cfg(test)]
@@ -756,6 +756,7 @@ mod tests {
                         class_receiver,
                         current: receiver_depth == 0,
                         receiver_depth,
+                        dsl_shadowed: false,
                     }
                 },
             )

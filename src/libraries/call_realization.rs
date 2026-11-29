@@ -21,24 +21,46 @@ pub struct KlibDependencyCallable {
     pub declaration: KlibDeclarationSignature,
 }
 
-/// A C ABI entry published by an exact Native interop declaration.
+/// A C ABI entry published by an exact Native declaration.
 ///
 /// The symbol is physical provider data. It is never lookup input: source resolution selects the
 /// declaration's opaque identity first, and a Native backend consumes this target only afterward.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DirectCFunction {
     symbol: Box<str>,
+    abi: CFunctionAbi,
+}
+
+/// Which side of the Native boundary defines the C function, and so what may cross it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CFunctionAbi {
+    /// A cinterop declaration's C function: only values whose machine carrier is already a C
+    /// scalar cross, and there is no dispatch receiver.
+    Interop,
+    /// An entry of the Kotlin/Native runtime the standard library declares `external` through
+    /// `@GCUnsafeCall`: a dispatch receiver is the first argument and references cross as the
+    /// pointers they are.
+    Runtime,
 }
 
 impl DirectCFunction {
     pub(crate) fn new(symbol: &str) -> Self {
+        Self::with_abi(symbol, CFunctionAbi::Interop)
+    }
+
+    pub(crate) fn with_abi(symbol: &str, abi: CFunctionAbi) -> Self {
         Self {
             symbol: symbol.into(),
+            abi,
         }
     }
 
     pub fn symbol(&self) -> &str {
         &self.symbol
+    }
+
+    pub fn abi(&self) -> CFunctionAbi {
+        self.abi
     }
 }
 
@@ -116,6 +138,9 @@ pub struct KlibBodyCallable<'a> {
     generic_signature: Option<&'a super::GenericSig>,
     type_parameters: &'a [Ty],
     reified_type_parameter_ordinals: &'a [u32],
+    /// Each value parameter's `noinline`/`crossinline` modifier, context parameters included and
+    /// the extension receiver excluded, in declaration order.
+    inline_modifiers: &'a [crate::types::InlineParameterModifier],
     compiler_intrinsic: Option<CompilerIntrinsic>,
     /// The range operator an exact builtin `rangeTo`/`rangeUntil` member constructs.
     range_construction: Option<crate::fir::FirRangeOperation>,
@@ -151,6 +176,7 @@ pub(crate) struct KlibBodyCallableShape<'a> {
     pub(crate) generic_signature: Option<&'a super::GenericSig>,
     pub(crate) type_parameters: &'a [Ty],
     pub(crate) reified_type_parameter_ordinals: &'a [u32],
+    pub(crate) inline_modifiers: &'a [crate::types::InlineParameterModifier],
     pub(crate) compiler_intrinsic: Option<CompilerIntrinsic>,
     pub(crate) range_construction: Option<crate::fir::FirRangeOperation>,
     pub(crate) declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
@@ -180,6 +206,7 @@ impl<'a> KlibBodyCallable<'a> {
             generic_signature,
             type_parameters,
             reified_type_parameter_ordinals,
+            inline_modifiers,
             compiler_intrinsic,
             range_construction,
             declaration_modifiers,
@@ -200,6 +227,7 @@ impl<'a> KlibBodyCallable<'a> {
             generic_signature,
             type_parameters,
             reified_type_parameter_ordinals,
+            inline_modifiers,
             compiler_intrinsic,
             range_construction,
             declaration_modifiers,
@@ -258,6 +286,10 @@ impl<'a> KlibBodyCallable<'a> {
 
     pub(crate) fn reified_type_parameter_ordinals(self) -> &'a [u32] {
         self.reified_type_parameter_ordinals
+    }
+
+    pub(crate) fn inline_modifiers(self) -> &'a [crate::types::InlineParameterModifier] {
+        self.inline_modifiers
     }
 
     pub(crate) fn parameter_identities(self) -> &'a [crate::fir::ResolvedParameterIdentity] {
@@ -331,6 +363,22 @@ impl<'a> KlibBodyCallable<'a> {
     /// Whether two selected edges describe the same dependency declaration before their
     /// call-site singleton dispatch is applied. A KLIB identity names one declaration, while
     /// inherited object selections may legitimately contribute several receiver variants.
+    /// This edge with its accessor facet as `accessor` numbers its property: every provider
+    /// numbers the properties it declares itself, so one program's support names each property
+    /// in the numbering of the provider it lowers with.
+    pub(crate) fn with_accessor<'b>(
+        self,
+        accessor: &'b super::KlibBodyAccessor,
+    ) -> KlibBodyCallable<'b>
+    where
+        'a: 'b,
+    {
+        KlibBodyCallable {
+            accessor: Some(accessor),
+            ..self
+        }
+    }
+
     pub(crate) fn same_declaration_contract(self, other: Self) -> bool {
         self.accessor == other.accessor
             && self.name == other.name
@@ -409,6 +457,8 @@ pub struct ExternalCallableRealization {
     pub klib_body_parameter_defaults: Option<crate::libraries::ParamFlags>,
     /// Whether a source parameter declares a default value, as the provider's declaration says.
     pub declares_parameter_defaults: bool,
+    /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
+    pub composable_parameters: crate::libraries::ParamFlags,
 }
 
 impl ExternalCallableRealization {
@@ -432,6 +482,7 @@ impl ExternalCallableRealization {
                 generic_signature: self.callable.generic_sig.as_deref(),
                 type_parameters: &self.klib_body_type_parameters,
                 reified_type_parameter_ordinals: &self.callable.reified_type_parameter_ordinals,
+                inline_modifiers: &self.callable.inline_modifiers,
                 compiler_intrinsic: self
                     .callable
                     .compiler_intrinsic
@@ -525,9 +576,11 @@ impl LibraryCallable {
     ) -> Self {
         let parameter_plan = physical_parameter_plan::source_parameter_plan(params.len());
         LibraryCallable {
+            return_value_status: None,
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
+            signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
             declaration_owner: None,
@@ -537,6 +590,7 @@ impl LibraryCallable {
             reflection_name: None,
             compiler_intrinsic: None,
             semantic_role: None,
+            property_accessor_role: None,
             overridden_declarations: Box::new([]),
             collection_barrier: None,
             plugin_expression: None,
@@ -555,6 +609,7 @@ impl LibraryCallable {
             inline: InlineKind::None,
             default_call: false,
             defaults_from_declaration: false,
+            transformed_entry_tail: None,
             vararg_elem: None,
             vararg_index: None,
             signature: None,
@@ -572,9 +627,26 @@ impl LibraryCallable {
             nonvirtual_realization: None,
             overridden_call_realizations: Box::new([]),
             declared_ret: None,
+            result_alias: None,
             overridden_results: Box::new([]),
             enhanced_result: crate::libraries::EnhancedResult::NONE,
         }
+    }
+
+    /// As [`Self::library`], for a callable the provider builds from its Kotlin declaration's own
+    /// parameters, which are therefore its declared parameters. A caller that has only a JVM
+    /// descriptor's parameters uses [`Self::library`], which declares none.
+    pub fn declared(
+        owner: impl Into<TypeName>,
+        name: impl Into<String>,
+        params: Vec<Ty>,
+        ret: Ty,
+        physical_ret: Ty,
+        descriptor: impl Into<String>,
+    ) -> Self {
+        let mut callable = Self::library(owner, name, params, ret, physical_ret, descriptor);
+        callable.declared_params = Some(callable.params.clone().into_boxed_slice());
+        callable
     }
 
     /// Normalize a selected classifier constructor into the provider-owned callable identity consumed

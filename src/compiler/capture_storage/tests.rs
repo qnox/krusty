@@ -191,6 +191,7 @@ fn physical_compaction_preserves_other_fields_and_their_side_effects() {
             source_order: 0,
             receiver: Ty::String,
             ty: Ty::Int,
+            context_params: Vec::new(),
             is_var: false,
             is_abstract: false,
             modifiers: Default::default(),
@@ -199,6 +200,7 @@ fn physical_compaction_preserves_other_fields_and_their_side_effects() {
             setter: None,
             visibility: crate::types::Visibility::Private,
             type_params: Vec::new(),
+            return_value_status: Default::default(),
             accessor_annotations: Default::default(),
         }],
     );

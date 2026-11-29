@@ -88,6 +88,7 @@ impl BodyLowering<'_> {
                     declaration_lambda: self.declaration_lambda,
                     reference,
                     storage_name: plan.storage_name,
+                    storage: None,
                     getter,
                     setter,
                 });
@@ -103,6 +104,27 @@ impl BodyLowering<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Link the plan of the local delegated property whose delegate `value` holds to the
+    /// `variable` declaring it.
+    pub(super) fn record_local_delegate_storage(
+        &mut self,
+        value: crate::fir::LocalValueId,
+        variable: crate::ir::ExprId,
+    ) {
+        let Some(declaration) = self
+            .body
+            .local_delegate_plans()
+            .iter()
+            .find(|plan| plan.storage == value)
+            .map(|plan| plan.declaration)
+        else {
+            return;
+        };
+        if let Some(&plan) = self.ir.local_delegate_plan_ids.get(&declaration) {
+            self.ir.local_delegate_plans[plan as usize].storage = Some(variable);
+        }
     }
 
     fn local_delegate_accessor(
@@ -143,11 +165,9 @@ impl BodyLowering<'_> {
         let mut body =
             self.local_delegate_call(declaration, call, delegate, dispatch, arguments, line)?;
         if result != Ty::Unit && call.result.get() != result {
-            body = self.ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg: body,
-                type_operand: result,
-            });
+            body = self
+                .ir
+                .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, body, result));
         }
         let mut parameters = Vec::new();
         let mut identities = Vec::new();
@@ -277,11 +297,14 @@ impl BodyLowering<'_> {
                 return super::delegated_properties::delegated_call_with_dispatch(
                     self.index,
                     self.ir,
-                    declaration,
-                    call,
-                    delegate,
-                    dispatch,
-                    arguments,
+                    self.dependency_templates,
+                    super::delegated_properties::DelegatedUse {
+                        property: declaration,
+                        call,
+                        receiver: delegate,
+                        selected_dispatch: dispatch,
+                        arguments,
+                    },
                 )
                 .map_err(|_| FirLoweringFailure::InvalidLocalDelegatePlan(self.body.owner()));
             }
@@ -293,6 +316,7 @@ impl BodyLowering<'_> {
                         parameter: u32::try_from(parameter)
                             .map_err(|_| FirLoweringFailure::ValueIdentityOverflow)?,
                         value,
+                        context: Default::default(),
                     })
                 })
                 .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
@@ -319,14 +343,36 @@ impl BodyLowering<'_> {
                 .ok_or(FirLoweringFailure::MissingCallable(target))??;
             return Ok(expression);
         }
+        if matches!(call.target, FirCallTarget::External { .. }) {
+            let arguments = arguments
+                .iter()
+                .map(|&(argument, _)| argument)
+                .collect::<Vec<_>>();
+            return self
+                .external_delegate_call(
+                    call,
+                    super::external_delegate_calls::DelegateOperands {
+                        delegate,
+                        dispatch,
+                        arguments: &arguments,
+                    },
+                    Some(source_line),
+                )
+                .ok_or(FirLoweringFailure::InvalidLocalDelegatePlan(
+                    self.body.owner(),
+                ));
+        }
         super::delegated_properties::delegated_call_with_dispatch(
             self.index,
             self.ir,
-            declaration,
-            call,
-            delegate,
-            dispatch,
-            arguments,
+            self.dependency_templates,
+            super::delegated_properties::DelegatedUse {
+                property: declaration,
+                call,
+                receiver: delegate,
+                selected_dispatch: dispatch,
+                arguments,
+            },
         )
         .map_err(|_| FirLoweringFailure::InvalidLocalDelegatePlan(self.body.owner()))
     }

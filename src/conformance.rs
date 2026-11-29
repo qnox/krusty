@@ -5,17 +5,23 @@
 use std::path::{Path, PathBuf};
 
 mod box_jdk;
+mod box_modern_jdk;
 mod codegen_modes;
 mod compiler_arguments;
 mod coroutine_support;
 mod kotlinc_release_range;
 mod native_box_configuration;
+pub mod plugin_corpus;
 mod reference_jvm;
 mod wasm_options;
 
 pub use wasm_options::WasmCompilerOptions;
 
 pub use box_jdk::{box_jdk_kind, BoxJdk, BoxJdkKind, BoxJdkRoots};
+pub use box_modern_jdk::{
+    is_modern_jdk_case, modern_jdk, needs_preview, with_default_directives, ModernJdk,
+    DIRECTORY as MODERN_JDK_DIRECTORY,
+};
 pub use codegen_modes::{unsupported_codegen_mode_directive, UnitCodegenModes};
 pub use compiler_arguments::{
     case_kotlinc_arguments, platform_compiler_configuration, reference_only_kotlinc_arguments,
@@ -301,7 +307,7 @@ class ResultContinuation : Continuation<Any?> {
 /// and Wasm always expand it to nothing because their `value class` needs no JVM annotation.
 pub fn prepare_test_source(src: &str, target: TestTarget) -> String {
     let full_value_classes =
-        crate::features::LangFeatures::from_source(src).has("FullValueClasses");
+        crate::features::LangFeatures::from_source_in_environment(src).has("FullValueClasses");
     let (value_class_annotation, backend) = match target {
         TestTarget::Jvm if !full_value_classes => ("@JvmInline", "\"JVM_IR\""),
         TestTarget::Jvm => ("", "\"JVM_IR\""),
@@ -637,12 +643,6 @@ pub struct ExtraLibs {
     pub reflect: bool,
     pub stdlib_jdk8: bool,
     pub coroutines: bool,
-    /// `// WITH_COMPOSE`: the Compose runtime, which the case compiles with the Compose compiler
-    /// plugin (see [`compiler_arguments::case_kotlinc_arguments`]).
-    pub compose: bool,
-    /// `// WITH_ATOMICFU`: the atomicfu runtime, which the case compiles with the atomicfu compiler
-    /// plugin.
-    pub atomicfu: bool,
 }
 
 pub fn extra_libs(src: &str) -> ExtraLibs {
@@ -650,8 +650,6 @@ pub fn extra_libs(src: &str) -> ExtraLibs {
         reflect: directive(src, "WITH_REFLECT"),
         stdlib_jdk8: directive(src, "STDLIB_JDK8"),
         coroutines: directive(src, "WITH_COROUTINES"),
-        compose: directive(src, "WITH_COMPOSE"),
-        atomicfu: directive(src, "WITH_ATOMICFU"),
     }
 }
 

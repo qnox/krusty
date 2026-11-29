@@ -46,6 +46,23 @@ impl WasmLane {
         Ok(backend)
     }
 
+    /// The KLIB backend that writes this target's module libraries.
+    fn library_backend(&self, directive_source: &str) -> krusty::klib::backend::KlibBackend {
+        let features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
+        let platform = match self.target {
+            WasmTarget::Js => krusty::klib::write::KlibPlatform::WasmJs,
+            WasmTarget::Wasi => krusty::klib::write::KlibPlatform::WasmWasi,
+        };
+        krusty::klib::backend::KlibBackend::new(
+            platform,
+            krusty::klib::write::KlibStamp::new(
+                krusty::kotlin_version::environment_release(),
+                features.language_version(),
+            ),
+        )
+        .with_annotations_in_metadata(features.has("AnnotationsInMetadata"))
+    }
+
     fn run_artifacts(
         &self,
         scratch: &Path,
@@ -118,6 +135,36 @@ fn node_unavailable() -> Option<String> {
 }
 
 impl Lane for WasmLane {
+    fn compile_klib_modules_and_run(
+        &self,
+        scratch: &Path,
+        stem: &str,
+        modules: &[krusty::conformance::ModuleUnit],
+        directive_source: &str,
+    ) -> Outcome {
+        let backend = match self.backend(directive_source) {
+            Ok(backend) => backend,
+            Err(outcome) => return outcome,
+        };
+        let library = self.library_backend(directive_source);
+        let program = match box_lane::compile_modules_from_klibs(
+            ModuleCase {
+                scratch,
+                stem,
+                modules,
+            },
+            directive_source,
+            self.test_target(),
+            &backend,
+            &library,
+            DECLINE_PREFIX,
+        ) {
+            Ok(program) => program,
+            Err(outcome) => return outcome,
+        };
+        self.run_artifacts(scratch, stem, "klib-modules", directive_source, program)
+    }
+
     fn platform(&self) -> Platform {
         match self.target {
             WasmTarget::Js => Platform::WasmJs,
@@ -203,19 +250,7 @@ impl Lane for WasmLane {
             Ok(backend) => backend.with_entry_module(entry_module.name.clone()),
             Err(outcome) => return outcome,
         };
-        let features = krusty::features::LangFeatures::from_source(directive_source);
-        let platform = match self.target {
-            WasmTarget::Js => krusty::klib::write::KlibPlatform::WasmJs,
-            WasmTarget::Wasi => krusty::klib::write::KlibPlatform::WasmWasi,
-        };
-        let metadata = krusty::klib::backend::KlibBackend::new(
-            platform,
-            krusty::klib::write::KlibStamp::new(
-                krusty::kotlin_version::target(),
-                features.language_version(),
-            ),
-        )
-        .with_annotations_in_metadata(features.has("AnnotationsInMetadata"));
+        let metadata = self.library_backend(directive_source);
         let program = match box_lane::compile_modules(
             ModuleCase {
                 scratch,
@@ -251,7 +286,7 @@ fn wasm_applicability_reads_both_the_family_and_the_exact_target() {
             TestTarget::WasmWasi,
             format!(
                 "kotlin-stdlib-wasm-wasi-{}.klib",
-                krusty::kotlin_version::target()
+                krusty::kotlin_version::environment_release()
             ),
         ),
     ] {
@@ -532,6 +567,140 @@ fun box(): String {
     );
 }
 
+/// How kotlinc-wasm names the object a lambda converted to a `fun interface` is, which
+/// `kotlin.Any.toString` prints before the identity hash: the qualified name of the classifier
+/// whose member holds the conversion, or else of the file's package, then `sam$`, the interface's
+/// qualified name with `_` for `.`, and `$0`. Inlined code stands in its caller, and a captured
+/// value does not change the name. `String.CASE_INSENSITIVE_ORDER` is converted in the standard
+/// library's `kotlin.text` file. The expected names are kotlinc-wasm's for this program (2.4.21 and
+/// 2.5.0-RC agree), taken by running it there. The JVM and Native name these classes otherwise, so
+/// this is target-owned; `librarySamLambdaComparator.kt` is the portable regression.
+#[test]
+fn wasm_sam_conversions_print_their_class_names() {
+    expect_wasm_box(
+        r##"fun interface F { fun go(x: Int): Int }
+fun interface Runnable2 { fun run() }
+
+class C {
+    fun m(): Any = F { it }
+    inner class I { fun n(): Any = Runnable2 { } }
+    class N { fun k(): Any = F { it } }
+    val v: Any = run { F { it + 1 } }
+}
+
+object O { fun o(): Any = Runnable2 { } }
+
+inline fun inl(): Any = F { it + 2 }
+
+fun name(value: Any): String {
+    val text = "$value"
+    var name = ""
+    var digits = -1
+    for (c in text) {
+        if (digits >= 0) {
+            if (c !in '0'..'9') return "bad hash: $text"
+            digits++
+        } else if (c == '@') {
+            digits = 0
+        } else {
+            name += c
+        }
+    }
+    return if (digits > 0) name else "no hash: $text"
+}
+
+fun box(): String {
+    val i = 3
+    val f: (String, String) -> Int = { _, _ -> 0 }
+    val names = arrayOf(
+        name(F { it }),
+        name(F { it + i }),
+        name(run { F { it } }),
+        name(inl()),
+        name(C().m()),
+        name(C().I().n()),
+        name(C.N().k()),
+        name(C().v),
+        name(O.o()),
+        name(Comparator<String> { _, _ -> 1 }),
+        name(Comparator(f)),
+        name(String.CASE_INSENSITIVE_ORDER),
+    )
+    var result = ""
+    for (name in names) result += if (result.isEmpty()) name else " $name"
+    val expected = "sam\$F$0 sam\$F$0 sam\$F$0 sam\$F$0 C.sam\$F$0 C.I.sam\$Runnable2$0 C.N.sam\$F$0 " +
+        "C.sam\$F$0 O.sam\$Runnable2$0 sam\$kotlin_Comparator$0 sam\$kotlin_Comparator$0 " +
+        "kotlin.text.sam\$kotlin_Comparator$0"
+    return if (result == expected) "OK" else result
+}
+"##,
+        "wasmSamConversionNames",
+    );
+}
+
+/// A lambda another file converts to its own `fun interface` at its top level, one the box
+/// converts, and a `var` erased to `Any` holding one print kotlinc-wasm's class names, whichever
+/// file comes first.
+/// The expected names are kotlinc-wasm's for these two files (2.4.21 and 2.5.0-RC agree), taken by
+/// running them there.
+#[test]
+fn wasm_sam_conversions_reached_from_another_file_print_their_class_names() {
+    let show = r##"fun interface Supplier { fun get(): Int }
+
+fun show(value: Any?): String = value.toString()
+
+fun name(text: String): String {
+    var name = ""
+    var digits = -1
+    for (c in text) {
+        if (digits >= 0) {
+            if (c !in '0'..'9') return "bad hash: $text"
+            digits++
+        } else if (c == '@') {
+            digits = 0
+        } else {
+            name += c
+        }
+    }
+    return if (digits > 0) name else "no hash: $text"
+}
+
+fun box(): String {
+    val supplier = Supplier { 1 }
+    var message: Any = "O"
+    if (supplier.get() == 1) message = supplier
+    val names = name(converted()) + " " + name("$supplier") + " " + name("$message")
+    return if (names == "sam\$Producer$0 sam\$Supplier$0 sam\$Supplier$0") "OK" else names
+}
+"##;
+    let other = r##"fun interface Producer { fun get(): Int }
+
+fun converted(): String = show(Producer { 1 })
+"##;
+    let stem = "wasmSamConversionNamesAcrossFiles";
+    let show_file = (format!("{stem}Show.kt"), show.to_string());
+    let other_file = (format!("{stem}Other.kt"), other.to_string());
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        if !focused_wasm_lane_available(&lane, stem) {
+            return;
+        }
+        for files in [
+            [show_file.clone(), other_file.clone()],
+            [other_file.clone(), show_file.clone()],
+        ] {
+            let outcome = lane.compile_and_run(&std::env::temp_dir(), stem, &files, show);
+            assert_eq!(
+                outcome,
+                Outcome::Pass,
+                "{stem} on {} with {} first",
+                target.name(),
+                files[0].0
+            );
+        }
+    }
+}
+
 /// How kotlinc-wasm codes a captured value class, a nullable value and a shared `var` in a function
 /// value's class name: a value class over a primitive or an unsigned number by `V` and its qualified
 /// name, and a value class over a reference or over another value class, a nullable value and a
@@ -695,32 +864,43 @@ fun box(): String {
 }
 
 #[test]
-fn wasm_declines_an_instruction_wrapper_whose_body_lowering_does_not_model() {
-    // PLATFORM-SPECIFIC: pin the Wasm intrinsic-support decline, including its category ownership.
-    // `pow` reaches fdlibm's `__ieee754_pow`, whose locals have no initializer: the wrapper is not
-    // support code, so its call declines instead of failing compilation.
-    expect_wasm_decline(
+fn wasm_lowers_the_library_body_of_pow_over_unsigned_locals() {
+    // PLATFORM-SPECIFIC: pin that Wasm lowers fdlibm's library body of `pow`; Native declares it
+    // `external` libm and the JVM calls `Math.pow`.
+    // `pow` reaches fdlibm's `__ieee754_pow`, whose locals have no initializer and whose bit tests
+    // compare unsigned values: the library body lowers with the unsigned storage getter, the
+    // unsigned comparison, and a deferred unsigned local starting at its carrier's zero.
+    expect_wasm_box(
         r#"
 import kotlin.math.pow
 
 fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
 "#,
-        "wasmUnmodelledInstructionWrapper",
-        concat!(
-            r#"a dependency callable whose target code was not emitted: `pow`; "#,
-            r#"selected declaration KlibDependencyCallable { module: "kotlin", declaration: Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "math"] }, declaration: KlibNamePath { segments: ["pow"] }, member_id: Some(15712335000106601333), mask: 0 }) }; "#,
-            r#"owner Some(Package(TypeName("kotlin/math"))); "#,
-            r#"kind Extension; "#,
-            r#"realization Dispatch; "#,
-            r#"checked parameters [Obj(TypeName("kotlin/Double"), [])]; "#,
-            r#"checked result Obj(TypeName("kotlin/Double"), []); "#,
-            r#"provider parameters [Obj(TypeName("kotlin/Double"), []), Obj(TypeName("kotlin/Double"), [])]; "#,
-            r#"provider result Obj(TypeName("kotlin/Double"), []); "#,
-            r#"declared parameters Some([Obj(TypeName("kotlin/Double"), []), Obj(TypeName("kotlin/Double"), [])]); "#,
-            r#"declared result None; "#,
-            r#"compiler operation None"#,
-        ),
+        "wasmLibraryPow",
     );
+}
+
+/// A discarded value-class result is popped as the generic slot holds it. The program builds
+/// that slot with `arrayListOf`, whose private collection overrides `Collection.size`.
+#[test]
+fn wasm_discarded_value_class_result_runs() {
+    let source = include_str!("box_regressions/valueClassDiscardedGenericResult.kt");
+    let stem = "valueClassDiscardedGenericResult";
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its Wasm lane"
+        );
+        let sources = box_lane::prepare_sources(source, stem, lane.test_target())
+            .expect("the owned regression prepares");
+        assert_eq!(
+            lane.compile_and_run(&std::env::temp_dir(), stem, &sources, source),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name()
+        );
+    }
 }
 
 /// A discarded `if` over sealed value classes lowers `toString` of the underlying interface.
@@ -791,10 +971,10 @@ fn wasm_a_declined_required_inline_body_rejects_the_caller() {
         }
         let outcome =
             lane.compile_modules_and_run(&std::env::temp_dir(), &stem, &units, case.source);
-        assert!(
-            matches!(&outcome, Outcome::Frontend(message)
-                if super::dependency_template_rejections::required_inline_rejection(message).is_some()),
-            "{stem}: {outcome:?}"
+        super::dependency_template_rejections::assert_required_inline_rejection(
+            &stem,
+            &outcome,
+            &super::dependency_template_rejections::declined_count_of(),
         );
     }
 }
@@ -817,10 +997,10 @@ fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
             &[(format!("{stem}.kt"), src.to_string())],
             src,
         );
-        assert!(
-            matches!(&outcome, Outcome::Frontend(message)
-                if super::dependency_template_rejections::required_inline_rejection(message).is_some()),
-            "{stem}: {outcome:?}"
+        super::dependency_template_rejections::assert_required_inline_rejection(
+            &stem,
+            &outcome,
+            &super::dependency_template_rejections::declined_compare_by("kotlin"),
         );
     }
 }
@@ -833,6 +1013,14 @@ fn unsigned_factory_references_compile_with_the_whole_content_to_string_branch()
     const SOURCE: &str = include_str!("box_regressions/unsignedArrayFactoryReferences.kt");
     expect_reference_box(SOURCE, "unsignedArrayFactoryReferences");
     expect_wasm_box(SOURCE, "unsignedArrayFactoryReferences");
+}
+
+#[test]
+fn wasm_library_suspend_coroutine_runs() {
+    expect_wasm_box(
+        include_str!("box_regressions/librarySuspendCoroutine.kt"),
+        "wasmLibrarySuspendCoroutine",
+    );
 }
 
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
@@ -850,28 +1038,6 @@ fn expect_wasm_box(src: &str, stem: &str) {
             src,
         );
         assert_eq!(outcome, Outcome::Pass, "{stem} on {}", target.name());
-    }
-}
-
-/// Require both Wasm targets to decline `src` with exactly `reason`.
-fn expect_wasm_decline(src: &str, stem: &str, reason: &str) {
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        if !focused_wasm_lane_available(&lane, stem) {
-            return;
-        }
-        let outcome = lane.compile_and_run(
-            &std::env::temp_dir(),
-            stem,
-            &[(format!("{stem}.kt"), src.to_string())],
-            src,
-        );
-        assert_eq!(
-            outcome,
-            Outcome::Declined(reason.to_string()),
-            "{stem} on {}",
-            target.name()
-        );
     }
 }
 
@@ -1111,6 +1277,61 @@ fn explicit_array_checks_share_metadata_with_the_reference_compiler() {
     }
 }
 
+/// A reference library recorded once is replayed with its status, diagnostics and complete entry
+/// layout into a different work directory: the recording's identity is the source name and text,
+/// never the scratch directory. The entry bytes are not compared: the compiler writes the source
+/// file's absolute path into the library, so two live runs in different directories differ there
+/// while a replay repeats the first run's bytes.
+#[test]
+fn a_recorded_reference_library_replays_into_another_work_directory() {
+    use krusty::backend::Backend;
+    fn files(dir: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("list a reference library") {
+            let path = entry.expect("read a reference library entry").path();
+            if path.is_dir() {
+                files(&path, root, found);
+            } else {
+                found.push(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(
+            &lane,
+            "recordedReferenceLibrary"
+        ));
+        let compilation_target = WasmBackend::new(target).compilation_target();
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            let work = super::common::scratch_dir().expect("reference library directory");
+            let path = work.join("recordedReferenceLibrary.kt");
+            std::fs::write(&path, "fun answer(): Int = 42\n").expect("write the reference source");
+            let (reference, library) = crate::reference_invocation_support::run_reference(
+                compilation_target,
+                &work,
+                &[path],
+                &[],
+                false,
+            )
+            .expect("the exact Wasm reference compiler");
+            let mut found = Vec::new();
+            files(&library, &library, &mut found);
+            found.sort();
+            runs.push((reference.status, reference.stderr, found));
+            std::fs::remove_dir_all(work).expect("remove the reference library directory");
+        }
+        assert_eq!(runs[0].0, 0, "{}", runs[0].1);
+        assert!(!runs[0].2.is_empty(), "the reference library has entries");
+        assert_eq!(runs[0], runs[1], "{target:?}");
+    }
+}
+
 // PLATFORM-SPECIFIC: both the Kotlin exception and the unchecked host trap are observable here.
 #[test]
 fn wasm_reference_array_bounds_preserve_reference_defaults_and_explicit_options() {
@@ -1128,13 +1349,10 @@ fn wasm_reference_array_store_bounds_follow_the_value_under_every_bounds_policy(
 /// must run `box()` to `OK`, and an unchecked one must stop at the exact host trap.
 fn expect_reference_array_bounds(source: &str, name: &str) {
     use krusty::kotlin_version::{KotlinVersion, ReleaseRecords};
-    const DEFAULTS: ReleaseRecords<bool> = ReleaseRecords::new(&[
-        (KotlinVersion::V2_4_0, false),
-        (KotlinVersion::V2_4_20, true),
-    ]);
+    const DEFAULTS: ReleaseRecords<bool> = ReleaseRecords::new(&[(KotlinVersion::V2_4_21, true)]);
     assert_eq!(DEFAULTS.check(), Ok(()));
     let default = *DEFAULTS
-        .get(krusty::kotlin_version::target())
+        .get(krusty::kotlin_version::environment_release())
         .expect("supported release");
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
@@ -1166,14 +1384,17 @@ fn expect_reference_array_bounds(source: &str, name: &str) {
                     .find(|(name, _)| name == "box.mjs")
                     .expect("generated loader");
                 loader.0 = "bounds-program.mjs".to_owned();
-                program.artifacts.push(("box.mjs".to_owned(), br#"try {
+                // The module frames its answer after `box()` returns, which a trap never reaches:
+                // the observed trap is framed here instead.
+                let frame = krusty::backend::BOX_RESULT_FRAME.replace('\0', "\\u0000");
+                program.artifacts.push(("box.mjs".to_owned(), format!(r#"try {{
     await import('./bounds-program.mjs');
     throw new Error('unchecked array access unexpectedly completed');
-} catch (failure) {
+}} catch (failure) {{
     if (!(failure instanceof WebAssembly.RuntimeError) || failure.message !== 'array element access out of bounds') throw failure;
-    process.stdout.write('OK');
-}
-"#.to_vec()));
+    process.stdout.write('{frame}OK');
+}}
+"#).into_bytes()));
             }
             assert_eq!(
                 lane.run_artifacts(&std::env::temp_dir(), &stem, "bounds", source, program),
@@ -1232,6 +1453,14 @@ fn wasm_suspend_function_values_are_function_values() {
     let src = "fun take(f: suspend () -> Int): Int = 1\nfun box(): String = if (take { 2 } == 1) \"OK\" else \"fail\"";
     expect_reference_box(src, "suspendFunctionValue");
     expect_wasm_box(src, "suspendFunctionValue");
+}
+
+/// The shared receiver-reuse program, including its non-suspending suspend lambda.
+#[test]
+fn wasm_apply_receiver_single_store_runs() {
+    let src = include_str!("box_regressions/applyReceiverSingleStore.kt");
+    expect_reference_box(src, "applyReceiverSingleStore");
+    expect_wasm_box(src, "applyReceiverSingleStore");
 }
 
 // A lambda or callable reference converted to a `fun interface` becomes an object of that
@@ -1629,6 +1858,9 @@ mod type_of;
 #[path = "wasm_char_sequence_appends.rs"]
 mod char_sequence_appends;
 
+#[path = "wasm_kotlinc_defects.rs"]
+mod kotlinc_defects;
+
 #[test]
 fn wasm_finally_preserves_values_original_exceptions_and_cleanup_precedence() {
     expect_wasm_box(
@@ -1645,8 +1877,45 @@ fn wasm_data_class_unit_property_uses_units_fixed_hash() {
     );
 }
 
+// PLATFORM-SPECIFIC: the Wasm runtime lays out its own `ArrayList` iterator as a struct that no
+// declared class stands for, so its interface membership is recorded by the backend. Native
+// lowers the stdlib's `ArrayList` instead and does not yet lower `listIterator`; that gap is
+// reported, not excused, and the shared `arrayListIteratorInterfaces.kt` covers `iterator()` on
+// every lane.
+#[test]
+fn wasm_runtime_list_iterator_is_a_list_iterator() {
+    expect_wasm_box(
+        include_str!("wasm_regressions/arrayListListIteratorInterfaces.kt"),
+        "wasmArrayListListIteratorInterfaces",
+    );
+}
+
+// PLATFORM-SPECIFIC: kotlinc's Wasm analyzer services import `kotlin.js.*` on both Wasm targets,
+// but only the wasm-js stdlib declares `JsAny` there, so this program runs on wasm-js alone.
+#[test]
+fn wasm_js_kotlin_js_declarations_resolve_without_an_import() {
+    let stem = "wasmUnqualifiedJsAny";
+    let src = include_str!("wasm_regressions/unqualifiedJsAny.kt");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, stem) {
+        return;
+    }
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), src.to_string())],
+        src,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.target.name());
+}
+
 #[path = "wasm_unsigned_decimal.rs"]
 mod unsigned_decimal;
+
+#[path = "wasm_console_output.rs"]
+mod console_output;
 
 #[path = "wasm_enclosing_instances.rs"]
 mod enclosing_instances;
@@ -1668,6 +1937,70 @@ fn wasm_generic_elvis_preserves_its_non_null_type_parameter() {
             "{stem} on {}",
             target.name()
         );
+    }
+}
+
+// PLATFORM-SPECIFIC: Kotlin/Wasm's order of class initialization (`class_initialization_order`).
+#[test]
+fn wasm_class_initialization_follows_kotlin_wasm() {
+    use krusty::compilation_target::CompilationTarget;
+
+    let stem = "classInitializationOrder";
+    let source =
+        super::class_initialization_order::program(super::class_initialization_order::WASM);
+    let modules = krusty::conformance::split_modules(&source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let [unit] = units.as_slice() else {
+        panic!("the common fragment folds into the main unit: {units:?}");
+    };
+    for (target, compilation_target) in [
+        (WasmTarget::Js, CompilationTarget::WasmJs),
+        (WasmTarget::Wasi, CompilationTarget::WasmWasi),
+    ] {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let work = crate::common::scratch_dir().expect("allocate the Wasm reference directory");
+        let mut paths = Vec::new();
+        for (name, text) in &unit.files {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).expect("write a reference source");
+            paths.push(path);
+        }
+        let entry = work.join("ReferenceMain.kt");
+        std::fs::write(&entry, "fun main() {\n    println(box())\n}\n")
+            .expect("write the reference entry point");
+        let common_sources = paths[..unit.common_file_count]
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        paths.push(entry);
+        let arguments = [
+            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
+            "-Xmulti-platform".to_string(),
+            format!("-Xcommon-sources={common_sources}"),
+        ];
+        let reference = super::reference_wasm_program::run_wasm_reference_program_with(
+            compilation_target,
+            &work,
+            &paths,
+            &arguments,
+        )
+        .expect("the exact Kotlin/Wasm reference compiler is provisioned")
+        .unwrap_or_else(|error| panic!("{} reference: {error}", target.name()));
+        assert_eq!(
+            reference.trim_end(),
+            "OK",
+            "kotlinc-wasm's trace on {}",
+            target.name()
+        );
+        assert_eq!(
+            lane.compile_modules_and_run(&work, stem, &units, &source),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name()
+        );
+        std::fs::remove_dir_all(work).expect("remove the reference directory");
     }
 }
 
@@ -1733,4 +2066,143 @@ fn wasm_library_abstract_members_dispatch_to_their_overrides() {
     let src = include_str!("box_regressions/libraryAbstractMemberCalls.kt");
     expect_reference_box(src, "libraryAbstractMemberCalls");
     expect_wasm_box(src, "libraryAbstractMemberCalls");
+}
+
+#[test]
+fn wasm_links_a_library_s_class_bodies_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
+        "wasmLibraryClassBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryClassForms.kt"),
+        "wasmLibraryClassForms",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_function_typed_property_s_class_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryFunctionTypedProperty.kt"),
+        "wasmLibraryFunctionTypedProperty",
+    );
+}
+
+/// The KLIB writer does not record a local call's type arguments yet, so a body calling a generic
+/// function of its own file stays metadata-only rather than holding a call kotlinc cannot read.
+#[test]
+fn wasm_keeps_a_generic_call_s_caller_out_of_its_klib_s_bodies() {
+    let source = include_str!("box_regressions/multimodule/libraryGenericFunctionCalls.kt");
+    let stem = "wasmLibraryGenericFunctionCalls";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("the exact Kotlin compiler must run the generic-call program");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Declined(
+                concat!(
+                    "a dependency callable whose target code was not emitted: `callsAnswer`; ",
+                    r#"selected declaration KlibDependencyCallable { module: "lib", declaration: Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["fixture"] }, declaration: KlibNamePath { segments: ["callsAnswer"] }, member_id: Some(4112838969493605911), mask: 0 }) }; "#,
+                    r#"owner Some(Package(TypeName("fixture"))); "#,
+                    "kind TopLevel; ",
+                    "realization Dispatch; ",
+                    "checked parameters []; ",
+                    r#"checked result Obj(TypeName("kotlin/Int"), []); "#,
+                    "provider parameters []; ",
+                    r#"provider result Obj(TypeName("kotlin/Int"), []); "#,
+                    "declared parameters Some([]); ",
+                    "declared result None; ",
+                    "compiler operation None",
+                )
+                .to_owned()
+            ),
+            "{stem} on {}",
+            target.name(),
+        );
+    }
+}
+
+/// Every Wasm target runs `source`'s main module linked against the KLIB krusty writes for its
+/// library module, after the exact Kotlin compiler runs the whole program.
+fn expect_wasm_klib_route(source: &str, stem: &str) {
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("the exact Kotlin compiler must run the whole library-bodies program");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name(),
+        );
+    }
+}
+
+#[test]
+fn wasm_links_a_library_s_top_level_function_bodies_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryTopLevelFunctionBodies.kt"),
+        "wasmLibraryTopLevelFunctionBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_loops_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryLoopBodies.kt"),
+        "wasmLibraryLoopBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_try_and_throw_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryTryBodies.kt"),
+        "wasmLibraryTryBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_varargs_and_arrays_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryVarargBodies.kt"),
+        "wasmLibraryVarargBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_lambdas_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryLambdaBodies.kt"),
+        "wasmLibraryLambdaBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_inline_function_bodies_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt"),
+        "wasmLibraryInlineFunctionBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_public_inline_members_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!(
+            "box_regressions/multimodule/publicInlineMemberNonLocalReturnAcrossModules.kt"
+        ),
+        "wasmPublicInlineMemberNonLocalReturn",
+    );
 }

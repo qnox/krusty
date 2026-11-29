@@ -13,8 +13,8 @@ use super::type_argument_serializers::declared_type_spelling;
 use super::type_parameter_serializers::TypeParameterSerializers;
 use super::value_class_types::inline_prim_methods;
 use super::{
-    class_ty, complete_generated_body, declared_serializer_of, property_is_contextual,
-    synthesized_accessor, ty_descriptor, virtual_iface,
+    class_ty, complete_generated_body, declare_runtime_call, declared_serializer_of,
+    property_is_contextual, synthesized_accessor, ty_descriptor, virtual_iface,
 };
 use crate::ir::{ClassId, ExprId, IrConst, IrExpr, IrFile};
 use crate::plugins::PluginContext;
@@ -137,6 +137,13 @@ impl ValueClassBody<'_> {
             dispatch_receiver: Some(encoder),
             args: vec![descriptor],
         });
+        declare_runtime_call(
+            ir,
+            inline_encoder,
+            &[class_ty(
+                "kotlinx/serialization/descriptors/SerialDescriptor",
+            )],
+        );
         let coding = self.coding(ir, ctx);
         let value = ir.add_expr(IrExpr::GetValue(2));
         let owner = ir.classes[self.serialized_class as usize].fq_name_id();
@@ -159,17 +166,17 @@ impl ValueClassBody<'_> {
         });
         let tested = ir.add_expr(IrExpr::GetValue(temporary));
         let null = ir.add_expr(IrExpr::Const(IrConst::Null));
-        let absent = ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: crate::ir::IrBinOp::Eq,
-            lhs: tested,
-            rhs: null,
-        });
+        let absent = ir.add_expr(IrExpr::primitive_bin_op(
+            crate::ir::IrBinOp::Eq,
+            tested,
+            null,
+        ));
         let receiver = ir.add_expr(IrExpr::GetValue(temporary));
-        let (method, method_descriptor, args) = match coding {
+        let (method, method_descriptor, args, encoded_parameters) = match coding {
             Coding::Direct {
                 encode: (method, method_descriptor),
                 ..
-            } => (method, method_descriptor, vec![value]),
+            } => (method, method_descriptor, vec![value], vec![*ty]),
             Coding::Serializer {
                 serializer,
                 nullable,
@@ -188,6 +195,10 @@ impl ValueClassBody<'_> {
                     method,
                     "(Lkotlinx/serialization/SerializationStrategy;Ljava/lang/Object;)V",
                     vec![serializer, value],
+                    vec![
+                        class_ty("kotlinx/serialization/SerializationStrategy"),
+                        Ty::nullable(class_ty("kotlin/Any")),
+                    ],
                 )
             }
         };
@@ -200,6 +211,8 @@ impl ValueClassBody<'_> {
             dispatch_receiver: Some(receiver),
             args,
         });
+        ir.call_declared_params
+            .insert(encode, encoded_parameters.into_boxed_slice());
         let null_result = ir.add_expr(IrExpr::UnitInstance);
         let guarded = ir.add_expr(IrExpr::When {
             branches: vec![(Some(absent), null_result), (None, encode)],
@@ -238,6 +251,13 @@ impl ValueClassBody<'_> {
             dispatch_receiver: Some(decoder),
             args: vec![descriptor],
         });
+        declare_runtime_call(
+            ir,
+            inline_decoder,
+            &[class_ty(
+                "kotlinx/serialization/descriptors/SerialDescriptor",
+            )],
+        );
         let underlying = match self.coding(ir, ctx) {
             Coding::Direct {
                 decode: (method, method_descriptor),
@@ -274,17 +294,22 @@ impl ValueClassBody<'_> {
                     dispatch_receiver: Some(inline_decoder),
                     args: vec![serializer],
                 });
+                declare_runtime_call(
+                    ir,
+                    decoded,
+                    &[class_ty("kotlinx/serialization/DeserializationStrategy")],
+                );
                 // A scalar underlying value (`UInt`) is decoded as its box.
                 let decoded_ty = if ty.is_jvm_scalar() {
                     Ty::nullable(*ty)
                 } else {
                     *ty
                 };
-                ir.add_expr(IrExpr::TypeOp {
-                    op: crate::ir::IrTypeOp::Cast,
-                    arg: decoded,
-                    type_operand: decoded_ty,
-                })
+                ir.add_expr(IrExpr::type_op(
+                    crate::ir::IrTypeOp::Cast,
+                    decoded,
+                    decoded_ty,
+                ))
             }
         };
         let internal = ir.classes[self.serialized_class as usize].fq_name_id();
@@ -292,7 +317,7 @@ impl ValueClassBody<'_> {
             internal,
             args: vec![underlying],
             ctor_params: None,
-            declared_params: None,
+            declared_params: Some(Box::new([*ty])),
             ctor_desc: None,
             external_target: None,
             defaults: Box::new([]),

@@ -59,7 +59,7 @@ fn unit_codegen_modes<'a>(case: &str, unit: impl IntoIterator<Item = &'a str>) -
 }
 
 fn case_compiler_configuration(src: &str) -> Result<UnitCompilerConfiguration, String> {
-    case_compiler_configuration_for_release(src, crate::kotlin_version::target())
+    case_compiler_configuration_for_release(src, crate::kotlin_version::environment_release())
 }
 
 fn case_compiler_configuration_for_release(
@@ -74,7 +74,11 @@ pub fn platform_compiler_configuration(
     src: &str,
     target: super::TestTarget,
 ) -> Result<UnitCompilerConfiguration, String> {
-    platform_compiler_configuration_for_release(src, target, crate::kotlin_version::target())
+    platform_compiler_configuration_for_release(
+        src,
+        target,
+        crate::kotlin_version::environment_release(),
+    )
 }
 
 fn platform_compiler_configuration_for_release(
@@ -112,11 +116,12 @@ fn platform_compiler_configuration_for_release(
 /// | `// EXPLICIT_API_MODE: STRICT` | `-Xexplicit-api=strict` |
 /// | `// ALLOW_KOTLIN_PACKAGE`, or a `package kotlin…` declaration | `-Xallow-kotlin-package` |
 /// | `// JVM_TARGET: X` | `-jvm-target X` |
+/// | `// JDK_RELEASE: X` | `-Xjdk-release=X` |
+/// | `// ENABLE_JVM_PREVIEW` | `-Xjvm-enable-preview` |
 /// | `// STRING_CONCAT: X` | `-Xstring-concat=X` |
 /// | `// ASSERTIONS_MODE: X` | `-Xassertions=X` |
 /// | `// WHEN_EXPRESSIONS: X` | `-Xwhen-expressions=x` |
-/// | `// WITH_COMPOSE` | `-Xplugin=<the distribution's Compose plugin>`, with source information |
-/// | `// WITH_ATOMICFU` | `-Xplugin=<the atomicfu plugin of the distribution's Kotlin version>` |
+/// | a plugin corpus's directive (`// WITH_COMPOSE`, `// WITH_ATOMICFU`, …) | `-Xplugin=<its plugin jar>` and its `-P` options, from its descriptor (see [`super::plugin_corpus`]) |
 ///
 /// The per-unit `// LAMBDAS:`, `// SAM_CONVERSIONS:` and `// JVM_DEFAULT_MODE:` directives belong
 /// to [`unit_kotlinc_arguments`]; a value of one that names no mode fails closed here, so no unit
@@ -148,6 +153,11 @@ pub fn case_kotlinc_arguments(src: &str) -> Result<Vec<String>, String> {
         ));
     }
     Ok(configuration.arguments)
+}
+
+/// Whether kotlinc's `-Xjdk-release=<release>` is only valid with `-jvm-target 1.8`.
+fn release_requires_jvm_target_1_8(release: &str) -> bool {
+    matches!(release, "6" | "1.6" | "7" | "1.7")
 }
 
 fn case_cli_arguments(
@@ -186,6 +196,7 @@ fn case_cli_arguments(
     if directive(src, "ALLOW_KOTLIN_PACKAGE") || declares_reserved_kotlin_package(src) {
         arguments.push("-Xallow-kotlin-package".to_string());
     }
+    arguments.extend(return_value_checker_argument(src)?);
     if target == super::TestTarget::Native {
         arguments.extend(
             values(src, "FREE_COMPILER_ARGS")
@@ -194,8 +205,23 @@ fn case_cli_arguments(
         );
     }
     if target == super::TestTarget::Jvm {
-        if let Some(target) = last_value(src, "JVM_TARGET") {
+        let release = last_value(src, "JDK_RELEASE");
+        // kotlinc refuses a release below 8 unless the target is named, and names only 1.8 valid:
+        // JetBrains' test infrastructure sets the two settings directly, so the command line
+        // spells the one target those releases accept.
+        let target = last_value(src, "JVM_TARGET").or_else(|| {
+            release
+                .filter(|release| release_requires_jvm_target_1_8(release))
+                .map(|_| "1.8")
+        });
+        if let Some(target) = target {
             arguments.extend(["-jvm-target".to_string(), target.to_string()]);
+        }
+        if let Some(release) = release {
+            arguments.push(format!("-Xjdk-release={release}"));
+        }
+        if directive(src, "ENABLE_JVM_PREVIEW") {
+            arguments.push("-Xjvm-enable-preview".to_string());
         }
         if let Some(mode) = last_value(src, "STRING_CONCAT") {
             arguments.push(format!("-Xstring-concat={mode}"));
@@ -207,43 +233,14 @@ fn case_cli_arguments(
             arguments.push(format!("-Xwhen-expressions={}", mode.to_ascii_lowercase()));
         }
     }
-    if directive(src, "WITH_COMPOSE") {
-        // The reference distribution's own plugin jar, with source information on so a case
-        // covers its encoding; every other option keeps the plugin's default.
-        let plugin =
-            crate::toolchain::dist_jar("compose-compiler-plugin.jar").ok_or_else(|| {
-                "box directive `// WITH_COMPOSE` needs the reference distribution's Compose plugin"
-                    .to_string()
-            })?;
-        arguments.push(format!("-Xplugin={}", plugin.display()));
-        arguments.extend([
-            "-P".to_string(),
-            format!(
-                "plugin:{}:sourceInformation=true",
-                crate::plugins::cli::COMPOSE_PLUGIN_ID
-            ),
-        ]);
-    }
-    if directive(src, "WITH_ATOMICFU") {
-        let plugin = crate::toolchain::atomicfu_compiler_plugin_jar().ok_or_else(|| {
-            "box directive `// WITH_ATOMICFU` needs the atomicfu compiler plugin of the reference \
-             Kotlin version"
-                .to_string()
-        })?;
-        arguments.push(format!("-Xplugin={}", plugin.display()));
+    // A plugin corpus's directive loads that plugin, with the options its descriptor names.
+    for corpus in super::plugin_corpus::enabled_by(src) {
+        arguments.extend(corpus.compiler_arguments(compiler)?);
     }
     Ok(arguments)
 }
 
-/// The kotlinc arguments only the reference compile of a case receives: `// RETURN_VALUE_CHECKER_MODE:
-/// FULL|CHECKER|DISABLED` selects `-Xreturn-value-checker=full|check|disable`, so kotlinc accepts the
-/// case's `@MustUseReturnValues`/`@IgnorableReturnValue` annotations.
-///
-/// krusty does not model the return-value checker and refuses the argument, yet the checker only
-/// reports unused results and never changes the case's runtime `box()`. Keeping the argument off
-/// krusty's command line keeps such a case applicable; it moves to [`case_kotlinc_arguments`] once
-/// krusty applies the argument. An unknown mode fails closed rather than reference-compiling under
-/// a guessed default.
+/// The kotlinc arguments only the reference compile of a case receives.
 ///
 /// `// USE_INLINE_SCOPES_NUMBERS` selects `-Xuse-inline-scopes-numbers`, which krusty's compile
 /// receives as [`UnitCompilerConfiguration::inline_scopes_numbers`] instead.
@@ -260,8 +257,15 @@ pub fn reference_only_kotlinc_arguments_for_target(
     if target == super::TestTarget::Jvm && super::directive(src, "USE_INLINE_SCOPES_NUMBERS") {
         arguments.push("-Xuse-inline-scopes-numbers".to_string());
     }
+    Ok(arguments)
+}
+
+/// `// RETURN_VALUE_CHECKER_MODE: FULL|CHECKER|DISABLED` selects `-Xreturn-value-checker=full|check|
+/// disable`, which both compilers receive. An unknown mode fails closed rather than compiling under
+/// a guessed default.
+fn return_value_checker_argument(src: &str) -> Result<Option<String>, String> {
     let Some(mode) = last_value(src, "RETURN_VALUE_CHECKER_MODE") else {
-        return Ok(arguments);
+        return Ok(None);
     };
     // The directive spells kotlinc's `ReturnValueCheckerMode` enum constants.
     let value = match mode {
@@ -274,8 +278,7 @@ pub fn reference_only_kotlinc_arguments_for_target(
             ))
         }
     };
-    arguments.push(format!("-Xreturn-value-checker={value}"));
-    Ok(arguments)
+    Ok(Some(format!("-Xreturn-value-checker={value}")))
 }
 
 /// The trimmed payload of every `// <name>:` directive line, in source order.
@@ -346,10 +349,8 @@ mod tests {
 
     #[test]
     fn symbolic_api_levels_use_the_selected_release_and_raise_the_implicit_language_level() {
-        for (compiler, latest) in [
-            (KotlinVersion::V2_4_10, LanguageVersion::V2_5),
-            (KotlinVersion::V2_4_20, LanguageVersion::V2_6),
-        ] {
+        let (compiler, latest) = (KotlinVersion::V2_4_21, LanguageVersion::V2_6);
+        {
             let configure = |src: &str| case_compiler_configuration_for_release(src, compiler);
             let levels = |api: LanguageVersion, language: LanguageVersion| {
                 vec![
@@ -404,10 +405,14 @@ mod tests {
             let arguments = if target == super::super::TestTarget::Native {
                 vec![
                     "-opt-in=demo.Marker".into(),
+                    "-Xreturn-value-checker=full".into(),
                     "-Xbinary=genericSafeCasts=true".into(),
                 ]
             } else {
-                vec!["-opt-in=demo.Marker".into()]
+                vec![
+                    "-opt-in=demo.Marker".into(),
+                    "-Xreturn-value-checker=full".into(),
+                ]
             };
             assert_eq!(
                 platform_compiler_configuration(source, target),
@@ -420,7 +425,7 @@ mod tests {
             );
             assert_eq!(
                 reference_only_kotlinc_arguments_for_target(source, target),
-                Ok(vec!["-Xreturn-value-checker=full".into()])
+                Ok(Vec::new())
             );
         }
     }
@@ -440,6 +445,8 @@ mod tests {
                    // ALLOW_KOTLIN_PACKAGE\n\
                    // RETURN_VALUE_CHECKER_MODE: CHECKER\n\
                    // JVM_TARGET: 1.8\n\
+                   // JDK_RELEASE: 11\n\
+                   // ENABLE_JVM_PREVIEW\n\
                    // STRING_CONCAT: inline\n\
                    // ASSERTIONS_MODE: always-enable\n\
                    // WHEN_EXPRESSIONS: INDY\n\
@@ -456,8 +463,11 @@ mod tests {
                 "-opt-in=kotlin.contracts.ExperimentalContracts",
                 "-Xexplicit-api=strict",
                 "-Xallow-kotlin-package",
+                "-Xreturn-value-checker=check",
                 "-jvm-target",
                 "1.8",
+                "-Xjdk-release=11",
+                "-Xjvm-enable-preview",
                 "-Xstring-concat=inline",
                 "-Xassertions=always-enable",
                 "-Xwhen-expressions=indy",
@@ -466,25 +476,33 @@ mod tests {
     }
 
     #[test]
-    fn the_return_value_checker_mode_reaches_only_the_reference_compile() {
-        let src = "// RETURN_VALUE_CHECKER_MODE: CHECKER\nfun box() = \"OK\"\n";
-        assert_eq!(arguments(src), Vec::<String>::new());
+    fn a_release_below_8_names_the_only_target_kotlinc_accepts_with_it() {
+        for (release, own_target) in [("6", None), ("7", None), ("6", Some("1.8"))] {
+            let target = own_target.map_or(String::new(), |t| format!("// JVM_TARGET: {t}\n"));
+            let src = format!("// JDK_RELEASE: {release}\n{target}fun box() = \"OK\"\n");
+            assert_eq!(
+                arguments(&src),
+                ["-jvm-target", "1.8", &format!("-Xjdk-release={release}")]
+            );
+        }
+        assert_eq!(
+            arguments("// JDK_RELEASE: 8\nfun box() = \"OK\"\n"),
+            ["-Xjdk-release=8"]
+        );
+    }
+
+    #[test]
+    fn the_return_value_checker_mode_reaches_both_compilers() {
         for (mode, argument) in [
             ("FULL", "-Xreturn-value-checker=full"),
             ("CHECKER", "-Xreturn-value-checker=check"),
             ("DISABLED", "-Xreturn-value-checker=disable"),
         ] {
-            assert_eq!(
-                reference_only_kotlinc_arguments(&format!(
-                    "// RETURN_VALUE_CHECKER_MODE: {mode}\nfun box() = \"OK\"\n"
-                )),
-                Ok(vec![argument.to_string()])
-            );
+            let src = format!("// RETURN_VALUE_CHECKER_MODE: {mode}\nfun box() = \"OK\"\n");
+            assert_eq!(arguments(&src), [argument]);
+            assert_eq!(reference_only_kotlinc_arguments(&src), Ok(Vec::new()));
         }
-        assert_eq!(
-            reference_only_kotlinc_arguments("fun box() = \"OK\"\n"),
-            Ok(Vec::new())
-        );
+        assert_eq!(arguments("fun box() = \"OK\"\n"), Vec::<String>::new());
     }
 
     #[test]
@@ -572,7 +590,7 @@ mod tests {
     #[test]
     fn an_unknown_mode_fails_closed() {
         assert_eq!(
-            reference_only_kotlinc_arguments("// RETURN_VALUE_CHECKER_MODE: SOMETIMES\n"),
+            case_kotlinc_arguments("// RETURN_VALUE_CHECKER_MODE: SOMETIMES\n"),
             Err(
                 "box directive `// RETURN_VALUE_CHECKER_MODE: SOMETIMES` names no mode".to_string()
             )

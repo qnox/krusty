@@ -57,6 +57,29 @@ pub trait BackendClassifierSource {
         is_subclassifier(self, classifier, ancestor)
     }
 
+    /// Every interface `classifier` is a proper subclassifier of, through the supertypes its facts
+    /// publish, transitively: the interfaces an instance of `classifier` is an instance of.
+    fn inherited_interfaces(&self, classifier: TypeName) -> Vec<TypeName> {
+        let mut interfaces = Vec::new();
+        let mut pending = self
+            .classifier(classifier)
+            .map(|fact| fact.supertypes.to_vec())
+            .unwrap_or_default();
+        let mut seen = crate::fx_hash::HashSet::default();
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if let Some(fact) = self.classifier(next) {
+                if fact.is_interface() {
+                    interfaces.push(next);
+                }
+                pending.extend(fact.supertypes.iter().copied());
+            }
+        }
+        interfaces
+    }
+
     /// Every builtin class (`String`, a primitive, an unsigned integer) whose classifier is a
     /// proper subtype of `classifier`, through the supertypes the classifier facts publish: the
     /// builtin values a target carrying them in representations of its own must count as
@@ -172,6 +195,8 @@ struct SourceDeclaration {
     serialization_companion_accessor: Option<(Box<str>, TypeName, usize)>,
     /// The serial elements the serialization plugin committed to for the class.
     serializable_elements: Option<crate::types::SerializableClassElements>,
+    /// The entries of an enum with the annotations each entry declaration states.
+    enum_entries: Option<Vec<crate::types::EnumEntryFacts>>,
 }
 
 impl BackendClassifierFact {
@@ -241,6 +266,8 @@ pub struct BackendModuleFacts {
     /// only the identity prevents an accidental lookup of a same-named dependency classifier.
     body_local_classifiers: HashSet<TypeName>,
     source_value_classes: HashMap<TypeName, Ty>,
+    /// The property each source value class declares as its underlying storage.
+    source_value_storage: HashSet<crate::fir::ResolvedPropertyOverrideTarget>,
     metadata_readable_value_classes: HashSet<TypeName>,
     /// Finalized inherited-interface defaults of named source classifiers. These records retain
     /// the exact selected declaration identities and applied types, so every Pass-2 file can make
@@ -255,9 +282,9 @@ pub struct BackendModuleFacts {
     /// declares it: exactly the classifiers of [`Self::classifiers`].
     source_class_members: HashMap<TypeName, super::source_class_members::SourceClassMembers>,
     source_member_annotations: super::source_class_members::SourceMemberAnnotations,
-    /// Each dependency classifier the module's own classes stand behind, with the file of every
-    /// source class that can be an instance of it, body-local ones included.
-    dependency_implementors: HashMap<TypeName, Box<[crate::fir::SourceFileId]>>,
+    /// Each dependency classifier the module's own classes stand behind, with every source class
+    /// that can be an instance of it, body-local ones included.
+    dependency_implementors: HashMap<TypeName, Box<[DependencyImplementor]>>,
     /// The constants of every enum class this module declares, in declaration order. Another file
     /// of the module reads one through the entry its declaring file publishes, and links that read
     /// by this fact before the declaring file is lowered (see `super::module_links`).
@@ -299,6 +326,7 @@ impl BackendModuleFacts {
         let mut declaration_names = HashMap::default();
         let mut body_local_classifiers = HashSet::default();
         let mut source_value_classes = HashMap::default();
+        let mut source_value_storage = HashSet::default();
         let mut metadata_readable_value_classes = HashSet::default();
         let mut inherited_defaults = HashMap::default();
         let mut source_declarations = HashMap::default();
@@ -481,6 +509,10 @@ impl BackendModuleFacts {
                     {
                         continue;
                     }
+                    if let Some(property) = index.property_for_declaration(child) {
+                        source_value_storage
+                            .insert(crate::fir::ResolvedPropertyOverrideTarget::Module(property));
+                    }
                     let signature =
                         index
                             .signature(child)
@@ -545,6 +577,25 @@ impl BackendModuleFacts {
                         .serialization_companion_accessor(declaration)
                         .map(|(field, companion, arity)| (Box::from(field), companion, arity)),
                     serializable_elements: index.serializable_class_elements(declaration).cloned(),
+                    enum_entries: (kind == crate::libraries::TypeKind::Enum).then(|| {
+                        index
+                            .owned_declarations(declaration)
+                            .iter()
+                            .filter(|&&child| {
+                                index.declaration_header(child).is_some_and(|header| {
+                                    header.kind == crate::fir::DeclarationKind::EnumEntry
+                                })
+                            })
+                            .filter_map(|&child| {
+                                Some(crate::types::EnumEntryFacts {
+                                    name: index.declaration_name(child)?.to_string(),
+                                    annotations: index
+                                        .declaration_applied_annotations(child)
+                                        .to_vec(),
+                                })
+                            })
+                            .collect()
+                    }),
                 },
             );
             if let Some(underlying) = value_underlying {
@@ -586,6 +637,7 @@ impl BackendModuleFacts {
                 .serialization_generated_member_statuses(),
             body_local_classifiers,
             source_value_classes,
+            source_value_storage,
             metadata_readable_value_classes,
             inherited_defaults,
             source_declarations,
@@ -642,6 +694,7 @@ impl BackendModuleFacts {
             serialization_generated_member_statuses: None,
             body_local_classifiers: body_local_classifiers.into_iter().collect(),
             source_value_classes,
+            source_value_storage: HashSet::default(),
             metadata_readable_value_classes,
             inherited_defaults: HashMap::default(),
             source_declarations: HashMap::default(),
@@ -662,7 +715,7 @@ impl BackendModuleFacts {
     }
 
     /// Whether a file of this module declares `instance`: an object, a constant of an enum or one
-    /// of its `values()` and `valueOf`, or a constructor another file may build through.
+    /// of its `values()`, `valueOf` and `entries`, or a constructor another file may build through.
     pub fn declares_instance(&self, instance: &super::instance_links::InstanceEntry) -> bool {
         match instance {
             super::instance_links::InstanceEntry::Object(classifier) => self
@@ -680,6 +733,10 @@ impl BackendModuleFacts {
             | super::instance_links::InstanceEntry::ConstructorDefaults { declaration, .. } => {
                 self.source_constructors.contains(declaration)
             }
+            super::instance_links::InstanceEntry::TypeTest(classifier) => self
+                .classifiers
+                .get(classifier)
+                .is_some_and(|fact| fact.source && !fact.is_interface()),
         }
     }
 
@@ -736,6 +793,11 @@ impl BackendModuleFacts {
         &self.source_value_classes
     }
 
+    /// The properties source value classes declare as their underlying storage.
+    pub fn source_value_storage(&self) -> &HashSet<crate::fir::ResolvedPropertyOverrideTarget> {
+        &self.source_value_storage
+    }
+
     pub fn source_member_annotations(
         &self,
     ) -> &super::source_class_members::SourceMemberAnnotations {
@@ -755,12 +817,24 @@ impl BackendModuleFacts {
         self.inherited_defaults.get(&classifier).map(Box::as_ref)
     }
 
-    /// The declaring file of each source class of the module, whichever file declares it, that
-    /// can be an instance of the dependency classifier `dependency`.
-    pub fn dependency_implementors(&self, dependency: TypeName) -> &[crate::fir::SourceFileId] {
+    /// Each instantiable source class of the module, whichever file declares it, that can be an
+    /// instance of the dependency classifier `dependency` by a supertype written in the module.
+    pub fn dependency_implementors(&self, dependency: TypeName) -> &[DependencyImplementor] {
         self.dependency_implementors
             .get(&dependency)
             .map_or(&[], |implementors| &implementors[..])
+    }
+
+    /// Every dependency classifier a supertype written in the module names, with the source
+    /// classes that stand behind it. A dependency classifier those name only through another
+    /// dependency classifier is not a key of its own; a caller asking about it walks the
+    /// dependency hierarchy from these keys.
+    pub fn dependency_implementor_roots(
+        &self,
+    ) -> impl Iterator<Item = (TypeName, &[DependencyImplementor])> {
+        self.dependency_implementors
+            .iter()
+            .map(|(dependency, implementors)| (*dependency, &implementors[..]))
     }
 
     /// `source`'s checked file-annotation applications, empty when it declares none.
@@ -774,12 +848,19 @@ impl BackendModuleFacts {
     }
 }
 
+/// An instantiable source class that stands behind a dependency classifier, and its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DependencyImplementor {
+    pub file: crate::fir::SourceFileId,
+    pub class: TypeName,
+}
+
 /// For each dependency classifier a source class reaches through its own and its source
-/// supertypes' declarations, the file of each instantiable source class that reaches it.
+/// supertypes' declarations, each instantiable source class that reaches it.
 fn dependency_implementors(
     source_supertypes: &HashMap<TypeName, (Option<crate::fir::SourceFileId>, Box<[TypeName]>)>,
-) -> HashMap<TypeName, Box<[crate::fir::SourceFileId]>> {
-    let mut implementors: HashMap<TypeName, Vec<crate::fir::SourceFileId>> = HashMap::default();
+) -> HashMap<TypeName, Box<[DependencyImplementor]>> {
+    let mut implementors: HashMap<TypeName, Vec<DependencyImplementor>> = HashMap::default();
     for (&class, (instantiable, _)) in source_supertypes {
         let Some(file) = *instantiable else {
             continue;
@@ -792,7 +873,10 @@ fn dependency_implementors(
             }
             match source_supertypes.get(&current) {
                 Some((_, supertypes)) => pending.extend(supertypes.iter().copied()),
-                None => implementors.entry(current).or_default().push(file),
+                None => implementors
+                    .entry(current)
+                    .or_default()
+                    .push(DependencyImplementor { file, class }),
             }
         }
     }
@@ -968,6 +1052,16 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
             return None;
         }
         self.dependencies.serializable_class_elements(classifier)
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        if let Some(source) = self.module.source_declarations.get(&classifier) {
+            return source.enum_entries.clone();
+        }
+        if self.module.classifier(classifier).is_some() || self.module.is_body_local(classifier) {
+            return None;
+        }
+        self.dependencies.enum_entries(classifier)
     }
 
     fn has_serialization_serializer_accessor(
@@ -1309,6 +1403,7 @@ fn constructible_from_another_file(
 mod tests {
     use super::*;
     use crate::symbol_source::SymbolSource;
+    use crate::types::ClassifierFactSource;
 
     fn classifier_name_snapshot(source: &str) -> BackendModuleFacts {
         let mut diagnostics = crate::diag::DiagSink::new();
@@ -1340,6 +1435,42 @@ mod tests {
     }
 
     #[test]
+    fn a_source_enum_publishes_each_entry_with_its_declared_annotations() {
+        let facts = classifier_name_snapshot(
+            "package ownership.entries\n\
+             annotation class Mark\n\
+             enum class Mode { @Mark First, Second }\n\
+             class Plain\n",
+        );
+        let classifiers =
+            CheckedBackendClassifiers::new(&facts, &crate::libraries::EmptySymbolSource);
+        let name = |name| {
+            crate::types::type_name_child(crate::types::type_name("ownership/entries"), name)
+        };
+        let entries = classifiers
+            .enum_entries(name("Mode"))
+            .expect("enum entries");
+        let described: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry
+                        .annotations
+                        .iter()
+                        .map(|annotation| annotation.annotation)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            described,
+            [("First", vec![name("Mark")]), ("Second", Vec::new())]
+        );
+        assert!(classifiers.enum_entries(name("Plain")).is_none());
+    }
+
+    #[test]
     fn frozen_function_supertypes_keep_their_checked_classifier() {
         let facts = classifier_name_snapshot(
             "package ownership.functions\n\
@@ -1360,6 +1491,36 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn inherited_interfaces_follow_published_supertypes_through_superclasses() {
+        let facts = classifier_name_snapshot(
+            "package ownership.inherited\n\
+             interface Root\n\
+             interface Middle : Root\n\
+             interface Side\n\
+             abstract class Base : Middle\n\
+             open class Leaf : Base(), Side\n\
+             class Plain\n",
+        );
+        let name = |name| {
+            crate::types::type_name_child(crate::types::type_name("ownership/inherited"), name)
+        };
+        let classifiers =
+            CheckedBackendClassifiers::new(&facts, &crate::libraries::EmptySymbolSource);
+        let interfaces = |classifier| {
+            let mut found = classifiers.inherited_interfaces(name(classifier));
+            found.sort_by_key(|interface| interface.render());
+            found
+        };
+        assert_eq!(
+            interfaces("Leaf"),
+            [name("Middle"), name("Root"), name("Side")]
+        );
+        assert_eq!(interfaces("Base"), [name("Middle"), name("Root")]);
+        assert_eq!(interfaces("Middle"), [name("Root")]);
+        assert_eq!(interfaces("Plain"), Vec::<crate::types::TypeName>::new());
     }
 
     #[test]

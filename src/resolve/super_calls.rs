@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Whether a receiver spelling is a `super` qualifier: `super`, `super<T>` or `super@label`.
+pub(super) fn is_super_qualifier(spelling: &str) -> bool {
+    spelling == "super" || spelling.starts_with("super<") || spelling.starts_with("super@")
+}
+
 #[derive(Clone, Debug)]
 pub struct ResolvedSuperCall {
     /// Exact dispatch receiver selected by `super` / `super@Label`. A labeled super may target an
@@ -20,6 +25,10 @@ pub struct ResolvedSuperCall {
     /// the substituted one, names the method: `super.foo(r)` through `B : A<String>` calls
     /// `A.foo(T)`.
     pub physical_params: Vec<Ty>,
+    /// The selected declaration's semantic parameters, unsubstituted, as its provider declares
+    /// them: they tell a generic `T` parameter from a value-class one where both erase alike. A
+    /// provider that publishes none leaves this unset.
+    pub declared_params: Option<Box<[Ty]>>,
     pub ret: Ty,
     pub physical_ret: Ty,
     /// Empty for a source signature whose descriptor is derived from the semantic parameter types.
@@ -91,6 +100,7 @@ impl ResolvedSuperCall {
             params: member.params,
             vararg_index,
             physical_params: member.physical_params,
+            declared_params: member.declared_params,
             ret: member.ret,
             physical_ret: member.physical_ret,
             descriptor: member.descriptor,
@@ -135,6 +145,7 @@ impl ResolvedSuperCall {
             params: callable.params,
             vararg_index: None,
             physical_params: callable.physical_params,
+            declared_params: callable.declared_params,
             ret: callable.ret,
             physical_ret: callable.physical_ret,
             descriptor: callable.descriptor,
@@ -195,6 +206,7 @@ impl Checker<'_> {
             class_receiver: true,
             current,
             receiver_depth,
+            dsl_shadowed: false,
         }))
     }
 
@@ -277,7 +289,7 @@ impl Checker<'_> {
                     property.visibility
                 };
                 (property.context_count == 0).then_some((
-                    self.receiver_property_accessible(
+                    self.receiver_callable_accessible(
                         visibility,
                         property.owner,
                         access_receiver,
@@ -316,7 +328,7 @@ impl Checker<'_> {
             } else {
                 selected.visibility
             };
-            if !self.receiver_property_accessible(
+            if !self.receiver_callable_accessible(
                 access_visibility,
                 selected.owner,
                 access_receiver,

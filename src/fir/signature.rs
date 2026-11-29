@@ -13,11 +13,14 @@ use super::header::{
 };
 use super::{DefaultArgumentStore, InlineBodyStore, ResolvedCallableHeader};
 use super::{ResolvedInterfaceDelegation, ResolvedParameterIdentity};
+use demand_resolution::resolve_signature;
 
 mod arena_ranges;
 mod call_arguments;
 mod call_result_constraints;
+mod cycle_decision;
 mod declaration_type_sites;
+mod demand_resolution;
 mod expressions;
 mod local_type_aliases;
 mod postponed_argument_transaction;
@@ -60,6 +63,7 @@ pub use serialization_records::{
     ResolvedCustomSerializerConstructorTarget, ResolvedTypeUseSerializerConstruction,
 };
 mod file_annotations;
+mod property_lookup;
 pub(crate) use file_annotations::FileAnnotationFacts;
 mod result_expectation;
 mod source_inventory;
@@ -541,6 +545,10 @@ pub trait ExplicitHeaderSemantics {
     ) -> Result<(), DiagnosticId>;
 }
 
+/// Demand for a declaration's signature while an expression that needs it is evaluated.
+pub type SignatureDemand<'demand> =
+    dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId> + 'demand;
+
 /// Semantic adapter for signature-constraint evaluation.
 ///
 /// The implementation belongs beside the normal resolver/checker and must route calls, members,
@@ -553,7 +561,7 @@ pub trait SignatureConstraintEvaluator {
         declaration: DeclarationId,
         result: SigExprId,
         graph: &SignatureGraph,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedSignature, DiagnosticId>;
 
     /// Create the declaration-local diagnostic emitted for an unanchored inference cycle.
@@ -663,7 +671,7 @@ pub trait SignatureSemantics:
         spelling: &str,
         origin: OriginId,
         expected: Option<ResolvedTy>,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     /// A call argument's materialized type with the formals its own inputs left unfixed named as
@@ -692,7 +700,7 @@ pub trait SignatureSemantics:
         // Final selection must not retry that root as a value.
         qualified_namespace: bool,
         expected: Option<ResolvedTy>,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     fn call_argument_expectations(
@@ -710,7 +718,7 @@ pub trait SignatureSemantics:
         // Keep all-typed contextual shaping alive for an active sibling-refinement fixed point.
         refresh_typed_postponed: bool,
         expected: Option<ResolvedTy>,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId>;
 
     fn select_callable_reference(
@@ -719,7 +727,7 @@ pub trait SignatureSemantics:
         spelling: &str,
         origin: OriginId,
         expected: Option<ResolvedTy>,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     fn select_bound_callable_reference(
@@ -730,7 +738,7 @@ pub trait SignatureSemantics:
         receiver: ResolvedTy,
         unbound: bool,
         expected: Option<ResolvedTy>,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     /// Select the declaration behind the compiler-defined `::property.isInitialized` operation.
@@ -745,7 +753,7 @@ pub trait SignatureSemantics:
         origin: OriginId,
         receiver: Option<ResolvedTy>,
         unbound: bool,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     /// Decide whether a syntactically qualified class-literal receiver starts with a value at the
@@ -801,7 +809,7 @@ pub trait SignatureSemantics:
         origin: OriginId,
         receiver: ResolvedTy,
         expected: Option<ResolvedTy>,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     fn select_member_call(
@@ -814,7 +822,7 @@ pub trait SignatureSemantics:
         type_arguments: &[ResolvedTy],
         trailing_lambda: bool,
         result_constraint: Option<SignatureCallResultConstraint>,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedMemberCall, DiagnosticId>;
     fn member_call_argument_expectations(
         &self,
@@ -827,7 +835,7 @@ pub trait SignatureSemantics:
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
         result_constraint: Option<SignatureCallResultConstraint>,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId>;
 
     fn select_binary(
@@ -837,7 +845,7 @@ pub trait SignatureSemantics:
         origin: OriginId,
         lhs: ResolvedTy,
         rhs: ResolvedTy,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     /// Select the `opAssign` convention for a simple-name augmented assignment without emitting a
@@ -851,7 +859,7 @@ pub trait SignatureSemantics:
         _receiver: ResolvedTy,
         _argument: ResolvedTy,
         _local_operator: Option<ResolvedTy>,
-        _demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        _demand: &mut SignatureDemand<'_>,
     ) -> bool {
         false
     }
@@ -891,7 +899,7 @@ pub trait SignatureSemantics:
         origin: OriginId,
         callee: ResolvedTy,
         arguments: &[ResolvedSigCallArgument<'_>],
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<InvokeSelection, DiagnosticId>;
 
     fn invoke_argument_expectations(
@@ -946,7 +954,7 @@ pub trait SignatureSemantics:
         delegate: ResolvedTy,
         expected: Option<ResolvedTy>,
         site: ResolvedSignatureDelegateSite,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     fn least_upper_bound(
@@ -1298,87 +1306,6 @@ impl SignatureSolver {
     }
 }
 
-fn resolve_signature(
-    graph: &SignatureGraph,
-    states: &mut HashMap<DeclarationId, SignatureState>,
-    computing: &mut Vec<DeclarationId>,
-    declaration: DeclarationId,
-    evaluator: &impl SignatureConstraintEvaluator,
-) -> Result<ResolvedSignature, DiagnosticId> {
-    match states.get(&declaration) {
-        Some(SignatureState::Resolved(signature)) => return Ok(signature.clone()),
-        Some(SignatureState::Failed(diagnostic)) => return Err(*diagnostic),
-        Some(SignatureState::Computing) => {
-            crate::trace_compiler!(
-                "fir",
-                "signature cycle: re-entered {declaration:?} with stack {computing:?}",
-            );
-            let cycle_start = computing
-                .iter()
-                .position(|candidate| *candidate == declaration)
-                .unwrap_or(computing.len());
-            let cycle = computing[cycle_start..].to_vec();
-            let mut requested = None;
-            for member in cycle {
-                let diagnostic = evaluator.recursive_inference_diagnostic(member);
-                if member == declaration {
-                    requested = Some(diagnostic);
-                }
-                states.insert(member, SignatureState::Failed(diagnostic));
-            }
-            let diagnostic =
-                requested.unwrap_or_else(|| evaluator.recursive_inference_diagnostic(declaration));
-            return Err(diagnostic);
-        }
-        Some(SignatureState::Uncomputed) | None => {}
-    }
-
-    let Some(constraint) = graph.constraint(declaration) else {
-        crate::trace_compiler!(
-            "fir",
-            "signature solve: {declaration:?} has no extracted constraint",
-        );
-        let diagnostic = evaluator.missing_signature_diagnostic(declaration);
-        states.insert(declaration, SignatureState::Failed(diagnostic));
-        return Err(diagnostic);
-    };
-    states.insert(declaration, SignatureState::Computing);
-    computing.push(declaration);
-    let evaluated = evaluator.evaluate(declaration, constraint.result, graph, &mut |dependency| {
-        resolve_signature(graph, states, computing, dependency, evaluator)
-    });
-    let popped = computing.pop();
-    debug_assert_eq!(popped, Some(declaration));
-
-    // Re-entry may already have marked this declaration as a cycle member. Never overwrite that
-    // diagnostic with a value computed on top of the recursive failure.
-    if let Some(SignatureState::Failed(diagnostic)) = states.get(&declaration) {
-        return Err(*diagnostic);
-    }
-    match evaluated {
-        Ok(signature) => {
-            crate::trace_compiler!(
-                "fir",
-                "signature resolved declaration={declaration:?} parameters={:?} result={:?}",
-                signature.parameters,
-                signature.result,
-            );
-            states.insert(declaration, SignatureState::Resolved(signature.clone()));
-            Ok(signature)
-        }
-        Err(diagnostic) => {
-            crate::trace_compiler!(
-                "fir",
-                "signature evaluation failed for {declaration:?} (constraint result {:?} = {:?})",
-                constraint.result,
-                graph.expr(constraint.result),
-            );
-            states.insert(declaration, SignatureState::Failed(diagnostic));
-            Err(diagnostic)
-        }
-    }
-}
-
 #[derive(Debug, Default, PartialEq)]
 pub struct ResolvedModuleIndex {
     declarations: DeclarationIds,
@@ -1485,7 +1412,7 @@ pub struct ResolvedModuleIndex {
         HashMap<DeclarationId, Box<[super::ResolvedFunctionSlotFamily]>>,
     /// Non-default return-value statuses of module declarations, derived from the frozen edges.
     pub(super) callable_inherited_statuses: HashMap<CallableId, super::InheritedCallableStatus>,
-    pub(super) property_return_value_statuses: HashMap<PropertyId, crate::types::ReturnValueStatus>,
+    pub(super) return_value: super::return_value_facts::ReturnValueFacts,
     /// Callables with a function-typed value parameter or extension receiver (checker-classified).
     pub(super) function_typed_parameter_callables: crate::fx_hash::HashSet<CallableId>,
     type_aliases: HashMap<DeclarationId, ResolvedTypeAliasHeader>,
@@ -1537,6 +1464,7 @@ pub struct ResolvedModuleIndex {
     top_level_declarations_by_name: HashMap<DeclarationNameId, Vec<DeclarationId>>,
     properties: HashMap<PropertyId, ResolvedPropertyHeader>,
     property_by_declaration: HashMap<DeclarationId, PropertyId>,
+    companion_block_properties: property_lookup::CompanionBlockProperties,
     /// Source identities and typed roles parallel to a property's resolved context-parameter
     /// prefix. The property owns these facts even when an implicit/bodyless accessor has no
     /// independent stable declaration.
@@ -1763,9 +1691,13 @@ impl ResolvedModuleIndex {
         declaration: DeclarationId,
         contract: crate::contracts::ResolvedContract,
     ) {
+        // A failed explicit result publishes no semantic signature. Its diagnostic callable is
+        // still the contract's owner, so the contract is not dropped and the result is not
+        // replaced with a type the source never declared.
         assert!(
-            self.signatures.contains_key(&declaration),
-            "a contract requires a published callable signature"
+            self.signatures.contains_key(&declaration)
+                || self.callable_by_declaration.contains_key(&declaration),
+            "a contract requires a published callable"
         );
         assert!(
             self.contracts.insert(declaration, contract).is_none(),
@@ -2510,7 +2442,7 @@ impl ResolvedModuleIndex {
             && self.callable_inherited_statuses.is_empty()
             && self.override_relations.is_empty()
             && self.dependency_superclasses.is_empty()
-            && self.property_return_value_statuses.is_empty()
+            && self.return_value.is_empty()
             && self.function_typed_parameter_callables.is_empty()
             && self.properties.is_empty()
             && self.declaration_type_parameter_counts.is_empty()
@@ -2737,18 +2669,6 @@ impl ResolvedModuleIndex {
         )
     }
 
-    pub fn property_declaration(&self, property: PropertyId) -> Option<DeclarationId> {
-        self.property(property).map(|property| property.declaration)
-    }
-
-    pub fn property(&self, property: PropertyId) -> Option<ResolvedPropertyHeader> {
-        self.properties.get(&property).copied()
-    }
-
-    pub fn property_for_declaration(&self, declaration: DeclarationId) -> Option<PropertyId> {
-        self.property_by_declaration.get(&declaration).copied()
-    }
-
     pub fn publish_property_shape(
         &mut self,
         id: PropertyId,
@@ -2790,6 +2710,7 @@ impl ResolvedModuleIndex {
                 .is_none(),
             "a resolved property identity may be published only once"
         );
+        self.record_companion_block_property(declaration, extension_receiver);
         id
     }
 

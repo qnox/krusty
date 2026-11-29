@@ -8,7 +8,8 @@
 
 use super::{mismatch, unsupported, BodyLowering, Lowered};
 use crate::ir::{ExprId, IrExpr, IrTypeOp};
-use crate::metadata::klib_ir::tree::{KlibIrExprId, KlibIrTypeId, KlibIrTypeOperator};
+use crate::metadata::klib_ir::tree::{KlibIrExprId, KlibIrType, KlibIrTypeId, KlibIrTypeOperator};
+use crate::metadata::klib_ir::KlibIrSymbolKind;
 use crate::types::{Ty, TyKind};
 
 use super::super::decline::KlibBodyDeclineReason;
@@ -24,8 +25,10 @@ impl BodyLowering<'_> {
         argument: KlibIrExprId,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        self.install_operand_interface(operand)?;
         let target = self.semantic(operand)?;
         let op = match operator {
+            KlibIrTypeOperator::SamConversion => return self.sam_conversion(operand, argument, ty),
             KlibIrTypeOperator::ImplicitCast => return self.implicit_cast(target, argument, ty),
             KlibIrTypeOperator::SafeCast => return self.safe_cast(target, argument, ty),
             KlibIrTypeOperator::InstanceOf | KlibIrTypeOperator::NotInstanceOf => {
@@ -52,12 +55,7 @@ impl BodyLowering<'_> {
                 if ty != target {
                     return Err(mismatch("a cast is typed apart from its target"));
                 }
-                // A cast to a non-null type also rejects `null`.
-                if target.is_nullable() {
-                    IrTypeOp::Cast
-                } else {
-                    IrTypeOp::CastNonNull
-                }
+                IrTypeOp::cast_to(target)
             }
             other => return unsupported(type_operator_name(other)),
         };
@@ -66,15 +64,52 @@ impl BodyLowering<'_> {
             // Checked FIR lowering first gives a `Unit` operand a value of its own.
             return unsupported("a type operator on a `Unit` value");
         }
-        let lowered = self.ir.add_expr(IrExpr::TypeOp {
-            op,
-            arg,
-            type_operand: target,
-        });
+        let lowered = self
+            .ir
+            .add_expr(IrExpr::type_op(op, arg, target).with_erased(
+                if op != IrTypeOp::InstanceOf && op != IrTypeOp::NotInstanceOf {
+                    self.cast_erasure(target, false)?
+                } else {
+                    None
+                },
+            ));
         if operator == KlibIrTypeOperator::Cast {
             self.ir.written_casts.insert(lowered);
         }
         Ok(self.typed(lowered, ty))
+    }
+
+    /// What a cast to `target` checks when `target` is a type parameter, from the bounds this
+    /// header declares for it ([`crate::ir::cast_erasure`]).
+    fn cast_erasure(&self, target: Ty, safe_cast: bool) -> Lowered<Option<Ty>> {
+        let parameters = self.header.type_parameters();
+        crate::ir::cast_erasure(
+            target,
+            safe_cast,
+            |ty| self.header.is_reified(ty),
+            |name, _| {
+                parameters
+                    .declared_bounds(name.as_str())
+                    .map(<[Ty]>::to_vec)
+            },
+            |owner| self.linker.is_interface(owner),
+        )
+    }
+
+    /// Install the non-public interface `operand` names, if it names one, so the test or cast of
+    /// it has a class to name and its supertypes are known to the narrowing it permits.
+    fn install_operand_interface(&mut self, operand: KlibIrTypeId) -> Lowered<()> {
+        let KlibIrType::Simple { classifier, .. } = self.arena.ty(operand) else {
+            return Ok(());
+        };
+        if classifier.kind != KlibIrSymbolKind::Class
+            || self.linker.local_class(&classifier.signature)?.is_none()
+            || !self.linker.is_local_interface(&classifier.signature)
+        {
+            return Ok(());
+        }
+        self.linker
+            .link_local_interface(self.ir, &classifier.signature)
     }
 
     /// `argument is target` (or `!is`) for a nullable `target`, through the test checked FIR
@@ -113,10 +148,11 @@ impl BodyLowering<'_> {
         }
         let arg = self.expression(argument)?;
         let actual = self.lowered_type(arg);
+        let erased = self.cast_erasure(target, true)?;
         let locals = &mut self.locals;
         let cast = self
             .ir
-            .safe_cast(arg, actual, target, || locals.anonymous_slot());
+            .safe_cast(arg, actual, target, erased, || locals.anonymous_slot());
         Ok(self.typed(cast, ty))
     }
 
@@ -128,7 +164,9 @@ impl BodyLowering<'_> {
     /// smart cast the declaring compilation proved, which checked FIR lowering lowers as a cast
     /// to a non-null reference type and as a coercion to a nullable or primitive one: a counted
     /// loop's inlined `Any?` element read back as `Int` is such a coercion. One of a primitive
-    /// value from its nullable type is a coercion. Any other implicit cast declines.
+    /// value from its nullable type is a coercion. One of a value to another application of a
+    /// supertype classifier of it is the upcast to the classifier. Any other implicit cast
+    /// declines.
     fn implicit_cast(&mut self, target: Ty, argument: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
         if target != ty {
             return Err(mismatch("an implicit cast is typed apart from its target"));
@@ -137,6 +175,11 @@ impl BodyLowering<'_> {
             return Ok(proven);
         }
         let arg = self.expression(argument)?;
+        self.implicit_cast_of(arg, target, ty)
+    }
+
+    /// The lowered `arg` implicitly cast to `target`, typed `ty`; see [`Self::implicit_cast`].
+    pub(super) fn implicit_cast_of(&mut self, arg: ExprId, target: Ty, ty: Ty) -> Lowered<ExprId> {
         let actual = self.lowered_type(arg);
         if super::is_value_of(actual, target) {
             return Ok(arg);
@@ -161,13 +204,11 @@ impl BodyLowering<'_> {
                 IrTypeOp::ImplicitCoercion
             }
         } else {
-            return Err(KlibBodyDeclineReason::ImplicitConversion);
+            return self
+                .retyped_supertype_arguments(arg, actual, target)
+                .ok_or(KlibBodyDeclineReason::ImplicitConversion);
         };
-        let cast = self.ir.add_expr(IrExpr::TypeOp {
-            op,
-            arg,
-            type_operand: target,
-        });
+        let cast = self.ir.add_expr(IrExpr::type_op(op, arg, target));
         Ok(self.typed(cast, ty))
     }
 }
@@ -209,6 +250,26 @@ impl BodyLowering<'_> {
                     .iter()
                     .any(|supertype| self.narrows(*supertype, target))
             })
+    }
+
+    /// `arg`, of the type `actual`, as a value of `target`, a type of one of its supertype
+    /// classifiers that applies other type arguments than `actual`'s hierarchy does: the cast
+    /// the declaring compilation proved (`Int` as `Comparable<Any?>`, a use of the contravariant
+    /// `Comparable` through a wider argument). The cast keeps the target's checked type even
+    /// when the applied arguments use the same runtime carrier. The representation coercion also
+    /// accounts for boxing or unboxing if the carrier changes.
+    fn retyped_supertype_arguments(
+        &mut self,
+        arg: ExprId,
+        actual: Ty,
+        target: Ty,
+    ) -> Option<ExprId> {
+        let supertype = Self::star_projected(target);
+        if !self.is_supertype_of(supertype, actual) {
+            return None;
+        }
+        let coerced = self.coercion(arg, target);
+        Some(self.typed(coerced, target))
     }
 
     /// `ty`'s classifier with every type argument a star projection.

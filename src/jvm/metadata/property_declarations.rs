@@ -18,6 +18,8 @@ pub struct MetaProp {
     /// Whether the Kotlin property return is nullable (`T?`). JVM getter descriptors/signatures erase
     /// this flag, so generic extension-property specialization must restore it from metadata.
     pub ret_nullable: bool,
+    /// The typealias the declared type was spelled through (`val names: Names`).
+    pub ret_alias: Option<crate::libraries::DeclaredResultAlias>,
     /// Metadata-primary generic relation between an extension receiver and its return.
     pub generic_sig: Option<GenericSig>,
     /// Context parameters declared by this property. Legacy unnamed context receivers use an empty
@@ -303,7 +305,7 @@ pub(super) fn decode_properties(
             },
         );
         let is_var = setter_signature.is_some() || flags & is_var_bit != 0;
-        let generic_sig = build_property_generic_sig(
+        let (generic_sig, ret_alias) = build_property_generic_sig(
             ParsedPropertySignature {
                 inherited: class_tparams,
                 inherited_bounds: class_tparam_bounds,
@@ -319,7 +321,8 @@ pub(super) fn decode_properties(
             records,
             d2,
             type_table,
-        );
+        )
+        .map_or((None, None), |(signature, alias)| (Some(signature), alias));
         if let Some(signature) = &generic_sig {
             ret = signature.ret.non_null().obj_internal();
             ret_nullable = signature.ret.is_nullable();
@@ -450,6 +453,7 @@ pub(super) fn decode_properties(
             name,
             ret_class: ret,
             ret_nullable,
+            ret_alias,
             generic_sig,
             context_params: decoded_context_params,
             context_parameter_kinds,
@@ -472,15 +476,20 @@ pub(super) fn decode_properties(
             is_const: flags & is_const_bit != 0,
             // An absent flag word is the default public final `val`; only the legacy word lacks
             // the getter facts.
-            read_stability: if modern_flags.is_none() && legacy_flags.is_some() {
-                crate::libraries::PropertyReadStability::Unstable
-            } else {
-                declared_read_stability(flags, getter_flags, has_context_parameters)
-            },
+            read_stability: crate::metadata::property_read_stability::declared_read_stability(
+                modern_flags,
+                legacy_flags.is_some(),
+                getter_flags,
+                has_context_parameters,
+            ),
             is_abstract: (flags >> 4) & 0x3 == 2,
             is_final: (flags >> 4) & 0x3 == 0,
             is_var,
-            is_inline_underlying: inline_underlying_property_name_id == Some(name_id),
+            // The storage property names no context parameter or receiver: a member that shares its
+            // name but takes one is an ordinary property of the class.
+            is_inline_underlying: inline_underlying_property_name_id == Some(name_id)
+                && !has_context_parameters
+                && receiver_body.is_none(),
             is_value_class_component: false,
             getter_inline: accessor_is_inline(getter_flags),
             setter_inline: accessor_is_inline(setter_flags),
@@ -498,34 +507,98 @@ fn accessor_is_inline(flags: Option<u64>) -> bool {
     flags.is_some_and(|flags| flags & crate::metadata::property_flags::ACCESSOR_IS_INLINE != 0)
 }
 
-/// Whether repeated reads of a decoded property observe one value, from its modern flag word and
-/// its getter's flag word. kotlinc omits the getter word when it equals the property's default, so
-/// an absent word is a default getter.
-fn declared_read_stability(
-    flags: u64,
-    getter_flags: Option<u64>,
-    has_context_parameters: bool,
-) -> crate::libraries::PropertyReadStability {
-    use crate::metadata::property_flags::{
-        ACCESSOR_IS_NOT_DEFAULT, IS_DELEGATED, IS_VAR, MODALITY_MASK,
+struct ParsedPropertySignature<'a> {
+    inherited: &'a [(u64, String)],
+    inherited_bounds: &'a [Vec<Ty>],
+    type_params: &'a [ParsedTypeParam],
+    context_params: &'a [ParsedValueParam],
+    context_receiver_bodies: &'a [Vec<u8>],
+    context_receiver_type_ids: &'a [u64],
+    return_body: Option<&'a [u8]>,
+    return_nullable: bool,
+    receiver_body: Option<&'a [u8]>,
+    receiver_nullable: bool,
+}
+
+fn build_property_generic_sig(
+    property: ParsedPropertySignature<'_>,
+    records: &[Rec],
+    d2: &[String],
+    type_table: Option<&[u8]>,
+) -> Option<(GenericSig, Option<crate::libraries::DeclaredResultAlias>)> {
+    let context = type_parameter_context(
+        property.inherited,
+        property.inherited_bounds,
+        property.type_params,
+        records,
+        d2,
+        type_table,
+    )?;
+    let source = super::MetadataTypeSource {
+        type_table,
+        records,
+        d2,
+        tparams: &context.names,
+        bounds: &context.erasure_bounds,
     };
-    let custom_getter = getter_flags.is_some_and(|getter| getter & ACCESSOR_IS_NOT_DEFAULT != 0);
-    crate::libraries::PropertyReadStability::from_declaration(
-        flags & IS_VAR != 0,
-        custom_getter || flags & IS_DELEGATED != 0,
-        // Open, abstract, or sealed: an override may replace the default getter.
-        flags & MODALITY_MASK != 0,
-        has_context_parameters,
-    )
+    let receiver = match property.receiver_body {
+        Some(body) => Some(decode_metadata_type(
+            body,
+            &source,
+            property.receiver_nullable,
+            0,
+        )?),
+        None => None,
+    };
+    let ret = decode_metadata_type(property.return_body?, &source, property.return_nullable, 0)?;
+    let params = if !property.context_params.is_empty() {
+        property
+            .context_params
+            .iter()
+            .map(|parameter| {
+                let (body, table_nullable) = value_parameter_type(parameter, type_table)?;
+                decode_metadata_type(body, &source, table_nullable, 0)
+            })
+            .collect::<Option<Vec<_>>>()?
+    } else {
+        property
+            .context_receiver_bodies
+            .iter()
+            .map(|body| (Some(body.as_slice()), None))
+            .chain(
+                property
+                    .context_receiver_type_ids
+                    .iter()
+                    .map(|&id| (None, Some(id))),
+            )
+            .map(|(body, id)| {
+                let (body, table_nullable) = metadata_type_ref(body, id, type_table)?;
+                decode_metadata_type(body, &source, table_nullable, 0)
+            })
+            .collect::<Option<Vec<_>>>()?
+    };
+    let alias = super::result_alias::declared(
+        property.return_body.map(|body| (body, false)),
+        type_table,
+        records,
+        d2,
+        Some(&context),
+    );
+    let signature = GenericSig {
+        formals: crate::types::TyParamName::all(&context.formals[property.inherited.len()..]),
+        formal_bounds: context.formal_bounds[property.inherited.len()..].to_vec(),
+        receiver,
+        params,
+        ret,
+        return_policy: Default::default(),
+    };
+    Some((signature, alias))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{accessor_is_inline, declared_read_stability};
-    use crate::libraries::PropertyReadStability;
-    use crate::metadata::property_flags::{
-        ACCESSOR_IS_INLINE, ACCESSOR_IS_NOT_DEFAULT, IS_DELEGATED, IS_VAR,
-    };
+    use super::accessor_is_inline;
+    use crate::metadata::property_flags::{ACCESSOR_IS_INLINE, ACCESSOR_IS_NOT_DEFAULT};
 
     #[test]
     fn only_an_accessor_word_with_the_inline_bit_is_inline() {
@@ -535,33 +608,5 @@ mod tests {
         assert!(accessor_is_inline(Some(
             ACCESSOR_IS_NOT_DEFAULT | ACCESSOR_IS_INLINE
         )));
-    }
-
-    #[test]
-    fn declaration_facts_define_property_read_stability() {
-        assert_eq!(
-            declared_read_stability(0, None, false),
-            PropertyReadStability::Stable
-        );
-        assert_eq!(
-            declared_read_stability(1 << 4, None, false),
-            PropertyReadStability::StableOnFinalReceiver
-        );
-        assert_eq!(
-            declared_read_stability(IS_VAR, None, false),
-            PropertyReadStability::Unstable
-        );
-        assert_eq!(
-            declared_read_stability(IS_DELEGATED, None, false),
-            PropertyReadStability::Unstable
-        );
-        assert_eq!(
-            declared_read_stability(0, Some(ACCESSOR_IS_NOT_DEFAULT), false),
-            PropertyReadStability::Unstable
-        );
-        assert_eq!(
-            declared_read_stability(0, None, true),
-            PropertyReadStability::Unstable
-        );
     }
 }

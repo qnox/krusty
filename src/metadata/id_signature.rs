@@ -12,7 +12,8 @@ mod mangling;
 mod metadata_declarations;
 
 pub use mangling::{
-    accessor_signature, callable_signature, class_signature, enum_entry_signature,
+    accessor_mangled, accessor_signature, callable_mangled, callable_signature, class_signature,
+    enclosing_callable_mangled, enum_entry_signature, mangled_id, property_mangled,
     property_signature, Accessor, CallableShape, ClassScope, DeclarationContainer, ManglingError,
     Placement, PropertyShape, SignatureType, TypeParameterShape, TypeView,
 };
@@ -112,6 +113,22 @@ impl KlibPublicIdSignature {
             member_id: self.member_id,
             mask: self.mask,
         })
+    }
+
+    /// The function `name` that this class declares, identified by its mangled signature as
+    /// kotlinc writes it (`invoke(1:0;1:1){}`). The mask is that of a declaration that is not
+    /// `expect`.
+    pub(crate) fn member_function(&self, name: &str, mangled: &str) -> Self {
+        let mut declaration = self.declaration.segments.to_vec();
+        declaration.push(name.to_owned());
+        Self {
+            package: self.package.clone(),
+            declaration: KlibNamePath {
+                segments: declaration.into_boxed_slice(),
+            },
+            member_id: Some(city_hash::city_hash64(mangled.as_bytes())),
+            mask: 0,
+        }
     }
 
     /// The package and declaration paths of this signature, without its member id and mask.
@@ -221,6 +238,17 @@ impl KlibAccessorIdSignature {
 
     pub fn property(&self) -> &KlibPublicIdSignature {
         &self.property
+    }
+
+    /// This accessor's exact identity as a member of `class`, whose property keeps its member id:
+    /// see [`KlibPublicIdSignature::as_member_of`].
+    pub(crate) fn as_member_of(&self, class: &KlibPublicIdSignature) -> Option<Self> {
+        Some(Self {
+            property: self.property.as_member_of(class)?,
+            name: self.name.clone(),
+            member_id: self.member_id,
+            mask: self.mask,
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -370,6 +398,19 @@ fn path(
     })
 }
 
+/// kotlinc writes a package path as its qualified name split at the dots, so the root package is
+/// one empty segment. Every other boundary names the root package by the empty path, and its
+/// deserializer joins the segments back into the same empty name, so both spellings are one
+/// package.
+fn root_package_as_empty(package: KlibNamePath) -> KlibNamePath {
+    match &*package.segments {
+        [segment] if segment.is_empty() => KlibNamePath {
+            segments: Box::new([]),
+        },
+        _ => package,
+    }
+}
+
 fn decode_common_signature(
     bytes: &[u8],
     base: usize,
@@ -428,7 +469,7 @@ fn decode_common_signature(
     // field 6 is absent.
     let member_id = member_id.or(old_member_id);
     Ok(KlibPublicIdSignature {
-        package: path(package, strings, "package path")?,
+        package: root_package_as_empty(path(package, strings, "package path")?),
         declaration: path(declaration, strings, "declaration path")?,
         member_id,
         mask: mask.unwrap_or(0),
@@ -549,6 +590,20 @@ mod tests {
         assert_eq!(signature.declaration().segments(), ["Widget", "evaluate"]);
         assert_eq!(signature.member_id(), Some(0xfedc_ba98_7654_3210));
         assert_eq!(signature.mask(), 5);
+    }
+
+    #[test]
+    fn root_package_single_empty_segment_is_the_empty_package_path() {
+        let strings = ["", "chained"].map(str::to_string).to_vec();
+        let written = decode_public_id_signature(&public_signature(&[0], &[1], 0x55, 0), &strings)
+            .expect("valid root-package signature")
+            .expect("public root-package signature");
+        let empty = decode_public_id_signature(&public_signature(&[], &[1], 0x55, 0), &strings)
+            .expect("valid empty-package signature")
+            .expect("public empty-package signature");
+
+        assert_eq!(written.package().segments(), [] as [String; 0]);
+        assert_eq!(written, empty);
     }
 
     #[test]

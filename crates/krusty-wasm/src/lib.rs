@@ -12,7 +12,6 @@
 //! once, when the backend is finalized.
 
 mod array_access;
-mod array_lists;
 mod array_objects;
 mod boxes;
 mod builtin_instances;
@@ -30,6 +29,7 @@ mod hashing;
 mod host;
 mod identity;
 mod interface_dispatch;
+mod js_code;
 mod numeric_conversions;
 mod objects;
 mod runtime;

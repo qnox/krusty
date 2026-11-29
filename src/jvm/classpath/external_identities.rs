@@ -8,6 +8,7 @@
 use super::{
     Classpath, ExternalCallableKind, ExternalCallableRealization, ExternalPropertyRealization,
 };
+use crate::fx_hash::HashMap;
 use crate::libraries::LibraryCallable;
 use crate::types::{SemanticCallableOwner, Ty, TypeName};
 
@@ -29,7 +30,59 @@ pub(super) struct ExternalCallableKey {
     declaration_owner: Option<SemanticCallableOwner>,
 }
 
+pub(super) type DeclaredJavaMemberNames = HashMap<TypeName, Vec<JavaMemberParameterNames>>;
+
+pub(super) struct JavaMemberParameterNames {
+    method: String,
+    descriptor: String,
+    names: Vec<String>,
+}
+
 impl Classpath {
+    /// Record provider-normalized names for one exact JVM method.
+    pub(in crate::jvm) fn publish_java_member_parameter_names(
+        &self,
+        owner: TypeName,
+        method: &str,
+        descriptor: &str,
+        names: &[String],
+    ) {
+        let mut declarations = self.declared_java_member_names.borrow_mut();
+        let members = declarations.entry(owner).or_default();
+        if let Some(previous) = members
+            .iter()
+            .find(|member| member.method == method && member.descriptor == descriptor)
+        {
+            assert_eq!(
+                previous.names.as_slice(),
+                names,
+                "one method has one declaration"
+            );
+            return;
+        }
+        members.push(JavaMemberParameterNames {
+            method: method.to_owned(),
+            descriptor: descriptor.to_owned(),
+            names: names.to_vec(),
+        });
+    }
+
+    /// Parameter names previously published for a selected physical declaration. Reading this
+    /// record never loads or normalizes a declaration.
+    pub fn java_member_parameter_names(
+        &self,
+        owner: TypeName,
+        method: &str,
+        descriptor: &str,
+    ) -> Option<Vec<String>> {
+        self.declared_java_member_names
+            .borrow()
+            .get(&owner)?
+            .iter()
+            .find(|member| member.method == method && member.descriptor == descriptor)
+            .map(|member| member.names.clone())
+    }
+
     /// Intern one provider-normalized callable and return the stable identity passed through FIR.
     /// The key joins the exact physical realization with the semantic declaration owner; neither
     /// component is a source lookup key. One JVM method can realize distinct Kotlin declarations.
@@ -79,6 +132,7 @@ impl Classpath {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            composable_parameters: Default::default(),
         });
         self.external_callable_ids
             .borrow_mut()
@@ -126,6 +180,30 @@ impl Classpath {
             .borrow_mut()
             .insert(key, identity);
         identity
+    }
+
+    /// Forget the identities of declarations whose physical owner is one of `owners`. A reused
+    /// classpath whose overlay replaces a class must intern that class's declarations afresh: the
+    /// next request's class can carry another constant, accessor, or signature under the same
+    /// physical key. Retired realizations stay addressable by the ids already handed out.
+    pub(super) fn forget_external_identities(&self, owners: &crate::fx_hash::HashSet<TypeName>) {
+        {
+            let callables = self.external_callables.borrow();
+            let retired = |identity: crate::fir::ExternalCallableId| {
+                callables
+                    .get(identity.raw() as usize)
+                    .is_some_and(|realization| owners.contains(&realization.callable.owner))
+            };
+            self.external_property_ids
+                .borrow_mut()
+                .retain(|key, _| !retired(key.getter) && !key.setter.is_some_and(retired));
+        }
+        self.external_callable_ids
+            .borrow_mut()
+            .retain(|key, _| !owners.contains(&key.owner));
+        self.declared_java_member_names
+            .borrow_mut()
+            .retain(|owner, _| !owners.contains(owner));
     }
 
     pub fn external_property(
@@ -185,6 +263,7 @@ impl Classpath {
         }
         if stored.callable.declared_ret.is_none() {
             stored.callable.declared_ret = callable.declared_ret;
+            stored.callable.result_alias = callable.result_alias;
         }
         if stored.callable.generic_sig.is_none() {
             stored.callable.generic_sig = callable.generic_sig.clone();
@@ -231,6 +310,20 @@ impl Classpath {
             .get_mut(identity.raw() as usize)
             .expect("parameter defaults name an interned external callable")
             .declares_parameter_defaults = true;
+    }
+
+    /// Record which logical parameters of the interned callable `identity` are `@Composable`
+    /// function types.
+    pub(crate) fn publish_external_callable_composable_parameters(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+        composable: crate::libraries::ParamFlags,
+    ) {
+        self.external_callables
+            .borrow_mut()
+            .get_mut(identity.raw() as usize)
+            .expect("composable parameters name an interned external callable")
+            .composable_parameters = composable;
     }
 
     pub(crate) fn publish_external_callable_parameter_identities(
@@ -351,6 +444,41 @@ mod tests {
                 .generic_sig
                 .as_deref(),
             Some(&signature)
+        );
+    }
+
+    /// A partial view built from a descriptor's parameters declares none; the declaration that
+    /// reaches the same identity later supplies its Kotlin parameters, which a generic `T` slot
+    /// needs where it erases like a value-class one.
+    #[test]
+    fn reinterning_a_physical_callable_takes_the_later_declared_parameters() {
+        let cp = Classpath::new(vec![]);
+        let partial = LibraryCallable::library(
+            type_name("review/Holder"),
+            "put",
+            vec![Ty::obj("java/lang/Object")],
+            Ty::Unit,
+            Ty::Unit,
+            "(Ljava/lang/Object;)V",
+        );
+        assert_eq!(partial.declared_params, None);
+        let identity = cp.intern_external_callable(&partial, ExternalCallableKind::Member, None);
+
+        let mut declared = partial.clone();
+        let parameter = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        declared.declared_params = Some(Box::new([parameter]));
+
+        assert_eq!(
+            cp.intern_external_callable(&declared, ExternalCallableKind::Member, None),
+            identity
+        );
+        assert_eq!(
+            cp.external_callable(identity)
+                .expect("the enriched callable")
+                .callable
+                .declared_params
+                .as_deref(),
+            Some(&[parameter][..])
         );
     }
 

@@ -45,11 +45,48 @@ pub enum IrClassDeclarationContext {
     ClassInitializer { owner: TypeName },
 }
 
+/// What starts a local classifier's name when no classifier lexically owns it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IrLocalClassNameRoot {
+    /// A source file of this module: its facade on a target with facade classes, its package on
+    /// one without. An inline payload classifier keeps its declaring source's root, not the file
+    /// that realizes the payload.
+    Source(super::IrModuleSource),
+    /// A dependency's file in `package`, whose body a dependency lowering realizes. It is no
+    /// source file of this module and has no facade here: the name starts in its package.
+    Dependency { package: TypeName },
+}
+
+impl IrLocalClassNameRoot {
+    /// The package the name is declared in.
+    pub fn package(&self) -> TypeName {
+        match self {
+            Self::Source(source) => source.package,
+            Self::Dependency { package } => *package,
+        }
+    }
+
+    fn package_mut(&mut self) -> &mut TypeName {
+        match self {
+            Self::Source(source) => &mut source.package,
+            Self::Dependency { package } => package,
+        }
+    }
+
+    /// The classifier the name starts in on a target with facade classes: `facade` of a source
+    /// file, and a dependency file's package, which has none.
+    pub fn facade(&self, facade: impl Fn(super::IrModuleSource) -> TypeName) -> TypeName {
+        match self {
+            Self::Source(source) => facade(*source),
+            Self::Dependency { package } => *package,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IrLocalClassNameProvenance {
-    /// Source file whose facade roots the name when there is no lexical owner. An inline payload
-    /// classifier keeps its declaring source's facade, not the file that realizes the payload.
-    pub source: super::IrModuleSource,
+    /// What roots the name when there is no lexical owner.
+    pub source: IrLocalClassNameRoot,
     /// Exact source classifier that lexically owns this executable context, or the file facade.
     pub lexical_owner: Option<IrLocalClassOwner>,
     /// Source declaration identities below the owner (callable/property/local/class names).
@@ -119,7 +156,9 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     match receiver {
         super::IrCapturedReceiver::Enclosing { classifier, .. } => name(classifier, names),
         super::IrCapturedReceiver::Context { types, .. } => tys(types, names),
-        super::IrCapturedReceiver::Callable { .. } | super::IrCapturedReceiver::Lambda(_) => {}
+        super::IrCapturedReceiver::Callable { .. }
+        | super::IrCapturedReceiver::Lambda(_)
+        | super::IrCapturedReceiver::SuspendLambda(_) => {}
     }
 }
 
@@ -435,6 +474,8 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         }
         IrCheckedOperation::IllegalProgressionStep { .. }
         | IrCheckedOperation::AtomicField { .. }
+        | IrCheckedOperation::FieldDesignation { .. }
+        | IrCheckedOperation::AtomicFieldThrough { .. }
         | IrCheckedOperation::AtomicArrayElement { .. }
         | IrCheckedOperation::ComparableRangeContains { .. } => return,
         IrCheckedOperation::PropertyReference {
@@ -470,11 +511,13 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
         | Callee::ClassStaticWithDefaults { owner, .. }
         | Callee::ClassStaticDefault { owner, .. }
         | Callee::Static { owner, .. }
+        | Callee::ValueClassAdapter { owner, .. }
         | Callee::Special { owner, .. } => name(owner, names),
         Callee::Intrinsic { operation, ret } => {
             *ret = ty(*ret, names);
             match operation {
                 super::IrIntrinsic::EnumValueOf { classifier }
+                | super::IrIntrinsic::EnumValues { classifier }
                 | super::IrIntrinsic::EnumEntries { classifier }
                 | super::IrIntrinsic::PrimitiveCompare {
                     operand: classifier,
@@ -501,6 +544,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 | super::IrIntrinsic::StringGet
                 | super::IrIntrinsic::StringLength
                 | super::IrIntrinsic::EnumOrdinal
+                | super::IrIntrinsic::EnumName
                 | super::IrIntrinsic::NullableAnyToString
                 | super::IrIntrinsic::CoroutineContext => {}
             }
@@ -593,6 +637,14 @@ fn sam_target(sam: &mut crate::ir::IrSamTarget, names: &IdentityRemap<'_>) {
     tys(&mut sam.declared_parameters, names);
     sam.declared_result = ty(sam.declared_result, names);
     tys(&mut sam.overridden_results, names);
+    for frame in sam
+        .dispatch_methods
+        .iter_mut()
+        .chain(&mut sam.default_methods)
+    {
+        tys(&mut frame.parameters, names);
+        frame.result = ty(frame.result, names);
+    }
     for parameter in &mut sam.type_parameters {
         for (bound, _) in &mut parameter.bounds {
             *bound = ty(*bound, names);
@@ -677,10 +729,6 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             classifier: Some(classifier),
             ..
         }
-        | IrExpr::TypeOp {
-            type_operand: classifier,
-            ..
-        }
         | IrExpr::Variable { ty: classifier, .. }
         | IrExpr::AbsentArgument { ty: classifier }
         | IrExpr::PrimitiveNeg { ty: classifier, .. }
@@ -701,6 +749,14 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             array_type: classifier,
             ..
         } => *classifier = ty(*classifier, names),
+        IrExpr::TypeOp {
+            type_operand,
+            erased,
+            ..
+        } => {
+            *type_operand = ty(*type_operand, names);
+            *erased = erased.map(|erasure| ty(erasure, names));
+        }
         IrExpr::Call { callee: target, .. } => callee(target, names),
         IrExpr::PluginPlaceholder { data, types, .. } => {
             data.iter_mut().for_each(|value| name(value, names));
@@ -978,7 +1034,7 @@ fn local_class_name_provenance(
     provenance: &mut IrLocalClassNameProvenance,
     names: &IdentityRemap<'_>,
 ) {
-    name(&mut provenance.source.package, names);
+    name(provenance.source.package_mut(), names);
     if let Some(IrLocalClassOwner::External(owner)) = &mut provenance.lexical_owner {
         name(owner, names);
     }
@@ -1122,6 +1178,11 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
             .staticbound_recv_unbox
             .iter_mut()
             .for_each(|value| name(value, names));
+        reference
+            .bound_context_unbox
+            .iter_mut()
+            .flatten()
+            .for_each(|value| name(&mut value.value_class, names));
     }
     for bridge in &mut class.bridges {
         bridge
@@ -1280,6 +1341,10 @@ impl super::IrFile {
             remap_class(class, names);
         }
         remap_keyed(&mut self.class_declarations, names);
+        self.rename_declared_class_self_types(
+            |class| remapped_name(class, names),
+            |value| ty(value, names),
+        );
         for record in self.class_declarations.values_mut().flatten() {
             record.rename_classifiers(&RecordRenaming(names));
         }
@@ -1445,6 +1510,9 @@ impl super::IrFile {
             for property in properties {
                 property.receiver = ty(property.receiver, names);
                 property.ty = ty(property.ty, names);
+                for (_, _, parameter) in &mut property.context_params {
+                    *parameter = ty(*parameter, names);
+                }
                 type_parameters(&mut property.type_params, names);
             }
         }
@@ -1656,6 +1724,7 @@ impl super::IrFile {
         remap_keyed(&mut self.ctor_close_lines, names);
         remap_keyed(&mut self.ctor_open_lines, names);
         remap_keyed(&mut self.ctor_visibilities, names);
+        remap_keyed(&mut self.ctor_return_value_statuses, names);
         remap_keyed(&mut self.declared_class_statics, names);
         remap_keyed(&mut self.super_constructor_default_arguments, names);
         remap_keyed(&mut self.external_super_constructors, names);
@@ -1822,7 +1891,7 @@ impl super::IrFile {
     /// (`box$Local`).
     pub(crate) fn realize_local_class_names(
         &mut self,
-        root: impl Fn(super::IrModuleSource, &str) -> TypeName,
+        root: impl Fn(IrLocalClassNameRoot, &str) -> TypeName,
     ) {
         let classes = self
             .local_class_name_provenance
@@ -1845,14 +1914,14 @@ impl super::IrFile {
     /// local to a top-level `box` is `box$Local` and its first anonymous object `box$1`.
     pub fn realize_local_class_names_in_packages(&mut self) {
         self.realize_local_class_names(|source, first| {
-            crate::types::type_name_child(source.package, first)
+            crate::types::type_name_child(source.package(), first)
         });
     }
 }
 
 fn physical_name(
     class: ClassId,
-    root: &impl Fn(super::IrModuleSource, &str) -> TypeName,
+    root: &impl Fn(IrLocalClassNameRoot, &str) -> TypeName,
     ir: &super::IrFile,
     cache: &mut HashMap<ClassId, TypeName>,
 ) -> TypeName {
@@ -1895,6 +1964,13 @@ fn property_override(edge: &mut super::IrPropertyOverride, names: &IdentityRemap
     edge.implementation_type = ty(edge.implementation_type, names);
     edge.declared_receiver = edge.declared_receiver.map(|value| ty(value, names));
     edge.implementation_receiver = edge.implementation_receiver.map(|value| ty(value, names));
+    for context in edge
+        .declared_contexts
+        .iter_mut()
+        .chain(&mut edge.implementation_contexts)
+    {
+        *context = ty(*context, names);
+    }
 }
 
 fn function_override(edge: &mut super::IrFunctionOverride, names: &IdentityRemap<'_>) {
@@ -1939,6 +2015,29 @@ mod tests {
             ),
             Ty::obj_name(terminal)
         );
+    }
+
+    #[test]
+    fn a_cast_erasure_follows_the_classifier_remap_with_its_operand() {
+        let mut ir = crate::ir::IrFile::default();
+        let before = crate::types::type_name("sample/Local");
+        let after = crate::types::type_name("sample/Renamed");
+        let value = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let cast = ir.add_expr(
+            IrExpr::type_op(
+                crate::ir::IrTypeOp::Cast,
+                value,
+                Ty::ty_param("T", Ty::obj_name(before)),
+            )
+            .with_erased(Some(Ty::obj_name(before))),
+        );
+
+        ir.remap_classifier_identities(&HashMap::from_iter([(before, after)]));
+
+        let IrExpr::TypeOp { erased, .. } = ir.expr(cast) else {
+            panic!("a cast stays a type operation");
+        };
+        assert_eq!(*erased, Some(Ty::obj_name(after)));
     }
 
     #[test]
@@ -2034,13 +2133,27 @@ mod tests {
                 has_receiver: false,
                 suspend: false,
                 source_suspend: false,
+                requires_object_dispatch: true,
                 overridden_results: vec![source_ty],
+                dispatch_methods: vec![crate::ir::IrSamMethodFrame {
+                    method: Some(IrSamMethod::External(
+                        crate::fir::ExternalCallableId::from_raw(71),
+                    )),
+                    parameters: vec![source_ty],
+                    result: source_ty,
+                }],
+                default_methods: vec![crate::ir::IrSamMethodFrame {
+                    method: None,
+                    parameters: vec![source_ty],
+                    result: source_ty,
+                }],
                 function_adapter: false,
                 wraps_function_value: false,
                 nullable: false,
                 kotlin_interface: true,
                 parameter_identities: Vec::new(),
                 type_parameters: Vec::new(),
+                placement: crate::ir::IrSamPlacement::ThisFile,
             })),
             inline_body: None,
         };
@@ -2049,7 +2162,18 @@ mod tests {
             unreachable!()
         };
         assert_eq!(sam.classifier, target);
+        assert!(sam.requires_object_dispatch);
         assert_eq!(sam.overridden_results, vec![target_ty]);
+        assert_eq!(
+            sam.dispatch_methods[0].method,
+            Some(IrSamMethod::External(
+                crate::fir::ExternalCallableId::from_raw(71)
+            ))
+        );
+        for frame in sam.dispatch_methods.iter().chain(&sam.default_methods) {
+            assert_eq!(frame.parameters, vec![target_ty]);
+            assert_eq!(frame.result, target_ty);
+        }
 
         let runtime = || IrRuntimeFunction {
             function: crate::fir::ExternalCallableId::from_raw(1),

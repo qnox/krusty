@@ -165,7 +165,7 @@ fn primitive_int_arithmetic(
         .map(ResolvedCall::compiler_intrinsic)
     {
         None => true,
-        Some(Some(CompilerIntrinsic::PrimitiveBinary(intrinsic))) => intrinsic == expected,
+        Some(Some(CompilerIntrinsic::PrimitiveBinary(intrinsic, _))) => intrinsic == expected,
         Some(Some(_)) | Some(None) => false,
     }
 }
@@ -476,7 +476,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             messages,
-            vec!["initializer type mismatch: expected 'Long', actual 'Int'.".to_string()]
+            vec!["Initializer type mismatch: expected 'Long', actual 'Int'.".to_string()]
         );
         let sums = file
             .expr_arena
@@ -539,8 +539,8 @@ mod tests {
             messages,
             vec![
                 "const 'val' initializer must be a constant value.".to_string(),
-                "initializer type mismatch: expected 'Long', actual 'Int'.".to_string(),
-                "initializer type mismatch: expected 'Byte', actual 'Int'.".to_string(),
+                "Initializer type mismatch: expected 'Long', actual 'Int'.".to_string(),
+                "Initializer type mismatch: expected 'Byte', actual 'Int'.".to_string(),
             ]
         );
         let context = CheckedConstantExpression {

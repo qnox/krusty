@@ -120,12 +120,12 @@ fn retain_conflict_diagnostic(
         existing.include_cross_file_public |= include_cross_file_public;
         return;
     }
-    if reserved_bytes.saturating_add(CONFLICTING_OVERLOAD_PREFIX.len())
+    if reserved_bytes.saturating_add(crate::diagnostic_wording::CONFLICTING_OVERLOADS_HEADER.len())
         > MAX_CONFLICTING_OVERLOAD_DIAGNOSTIC_BYTES
     {
         return;
     }
-    *reserved_bytes += CONFLICTING_OVERLOAD_PREFIX.len();
+    *reserved_bytes += crate::diagnostic_wording::CONFLICTING_OVERLOADS_HEADER.len();
     pending.insert(
         declaration,
         PendingTopLevelFunctionConflict {

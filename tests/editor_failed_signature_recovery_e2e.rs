@@ -25,10 +25,15 @@ fn editor_diagnostics(source: &str) -> Vec<String> {
         1,
         1,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         &mut diags,
     );
-    diags.diags.iter().map(|d| d.msg.clone()).collect()
+    let names = krusty::diag::DiagnosticNames::Hidden;
+    diags
+        .diags
+        .iter()
+        .map(|d| d.message(names).into_owned())
+        .collect()
 }
 
 const INFERRED_PROPERTIES: &str = r#"

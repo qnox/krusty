@@ -65,10 +65,49 @@ pub(super) fn specialize_property(
     property
 }
 
+/// Reduce equal receiver-MRO extension-property candidates to the most specific ones. Generic
+/// bounds decide first; the receiver, the property's only specificity position, then goes through
+/// the shared declaration specificity, whose tie goes to a non-generic declaration over a generic
+/// one as for every other callable family: `PipelineContext<*, PipelineCall>.call` beats
+/// `<C> PipelineContext<*, C>.call`.
+pub(super) fn retain_most_specific_properties<R>(
+    source: &dyn SymbolSource,
+    candidates: &mut Vec<(R, PropertyInfo)>,
+) {
+    if candidates.len() > 1 {
+        let dominated = (0..candidates.len())
+            .filter(|&candidate| {
+                (0..candidates.len()).any(|other| {
+                    candidate != other
+                        && generic_property_more_specific(
+                            source,
+                            &candidates[other].1,
+                            &candidates[candidate].1,
+                        )
+                })
+            })
+            .collect::<crate::fx_hash::HashSet<_>>();
+        let mut index = 0;
+        candidates.retain(|_| {
+            let keep = !dominated.contains(&index);
+            index += 1;
+            keep
+        });
+    }
+    retain_most_specific_declarations(source, None, candidates, |(_, property)| {
+        (
+            property.receiver,
+            &[][..],
+            !property.formals.is_empty(),
+            None,
+        )
+    });
+}
+
 /// Declaration-site specificity for equal receiver-MRO extension-property candidates. Receiver
 /// inference establishes applicability first; this comparison then prefers the declaration whose
 /// generic bounds form a strict subtype of the other's after alpha-renaming its formals.
-pub(super) fn generic_property_more_specific(
+fn generic_property_more_specific(
     source: &dyn SymbolSource,
     left: &PropertyInfo,
     right: &PropertyInfo,
@@ -160,4 +199,63 @@ pub(super) fn source_property_visible(
             && platform
                 .dependency_access_policy()
                 .internal_callable_accessible(property.getter.external_identity, property.owner))
+}
+
+impl SymbolResolver<'_> {
+    /// The extension property `name` a family of candidates selects for `receiver`: the nearest
+    /// receiver rank among the visible, readable or writable candidates, then the most specific.
+    pub(super) fn select_extension_property_from_callables<'p>(
+        &self,
+        receiver: Ty,
+        name: &str,
+        access: PropertyAccess,
+        properties: impl IntoIterator<Item = &'p PropertyInfo>,
+    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
+        let mut properties = properties.into_iter().peekable();
+        if properties.peek().is_none() {
+            return Ok(None);
+        }
+        let receiver_mro = self.receiver_mro(receiver);
+        let mut candidates = properties
+            .filter(|property| property.kind == PropKind::Extension)
+            .filter(|property| match access {
+                PropertyAccess::Read => property.readable(),
+                PropertyAccess::Write => property.write_selectable(),
+            })
+            .filter(|property| self.property_visible(property))
+            .filter(|property| {
+                generic_bounds_admit(
+                    &self.src,
+                    property.getter.generic_sig.as_deref(),
+                    receiver,
+                    &[],
+                    &[],
+                )
+            })
+            .filter_map(|property| {
+                let declared = property.receiver?;
+                let rank = receiver_mro.rank(&self.src, declared);
+                crate::trace_compiler!(
+                    "resolve",
+                    "extension property candidate name={name} receiver={receiver:?} declared={declared:?} setter={} source={:?} rank={rank:?}",
+                    property.setter.is_some(),
+                    property.source_key,
+                );
+                rank.map(|rank| (rank, property.clone()))
+            })
+            .collect::<Vec<_>>();
+        let Some(nearest) = candidates.iter().map(|(rank, _)| *rank).min() else {
+            return Ok(None);
+        };
+        candidates.retain(|(rank, _)| *rank == nearest);
+        retain_most_specific_properties(&self.src, &mut candidates);
+        match candidates.as_mut_slice() {
+            [(_, property)] => Ok(Some(specialize_property(
+                &self.src,
+                property.clone(),
+                receiver,
+            ))),
+            _ => Err(AmbiguousExtensionProperty),
+        }
+    }
 }

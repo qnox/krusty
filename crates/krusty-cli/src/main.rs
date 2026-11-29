@@ -8,6 +8,7 @@ use krusty::diag::DiagSink;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
 use krusty_cli::staged_output::StagedOutput;
+use krusty_cli::worker::{FailureKind, WorkFailure};
 use krusty_cli::{cli, kotlinc_arguments, verify};
 
 /// The compiler's allocation pattern (many short-lived vectors and strings) runs markedly faster on
@@ -103,7 +104,7 @@ fn main() {
         .iter()
         .any(|argument| argument == "--persistent_worker")
     {
-        run_persistent_worker();
+        run_persistent_worker(&argv);
         return;
     }
     let opts = cli::parse(argv);
@@ -123,10 +124,10 @@ fn main() {
     }
     if let Some(report) = error_report(&opts) {
         eprint!("{report}");
-        std::process::exit(2);
+        std::process::exit(if fails_kotlinc_too(&opts) { 1 } else { 2 });
     }
     eprint!("{}", parse_report(&opts));
-    if opts.sources.is_empty() {
+    if opts.sources.is_empty() && !opts.allow_no_source_files {
         eprintln!("krusty: no source files. Use -help for usage.");
         std::process::exit(2);
     }
@@ -138,8 +139,40 @@ fn main() {
         ),
         Err(error) => {
             eprint!("{error}");
-            std::process::exit(1);
+            std::process::exit(if error.plugin_refusal {
+                EXIT_PLUGIN_REFUSAL
+            } else {
+                1
+            });
         }
+    }
+}
+
+/// The exit status of a compilation that failed only because a native compiler plugin does not
+/// implement a construct of valid source yet. Any other failure exits 1, so a build can hand just
+/// this one to kotlinc without reading the report.
+pub const EXIT_PLUGIN_REFUSAL: i32 = 3;
+
+/// Why [`compile`] failed: the rendered report, and whether every error in it is a native plugin's
+/// refusal of source kotlinc compiles.
+#[derive(Debug)]
+pub struct CompileError {
+    pub report: String,
+    pub plugin_refusal: bool,
+}
+
+impl From<String> for CompileError {
+    fn from(report: String) -> Self {
+        Self {
+            report,
+            plugin_refusal: false,
+        }
+    }
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.report)
     }
 }
 
@@ -157,9 +190,7 @@ fn run_kotlinc_native(arguments: &[String]) {
             std::process::exit(1);
         }
     };
-    if let Err(error) =
-        krusty::kotlin_version::configured_target().and_then(krusty::kotlin_version::set_target)
-    {
+    if let Err(error) = krusty::kotlin_version::validate_release(options.features.release()) {
         eprintln!("error: {error}");
         std::process::exit(1);
     }
@@ -215,9 +246,7 @@ fn run_refusals(argv: Vec<String>) {
 fn refusals(opts: &cli::Options) -> Result<Vec<String>, String> {
     let invalid = argument_error_report(opts)
         .or_else(|| {
-            opts.errors
-                .iter()
-                .any(|error| !opts.refusals.contains(error))
+            fails_kotlinc_too(opts)
                 .then(|| error_report(opts))
                 .flatten()
         })
@@ -235,7 +264,6 @@ fn refusals(opts: &cli::Options) -> Result<Vec<String>, String> {
         .iter()
         .cloned()
         .chain(plugins.errors)
-        .chain(plugins.partial)
         .collect())
 }
 
@@ -299,16 +327,19 @@ fn run_verify_compile(argv: &[String]) {
                 let compiled =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&opts)))
                         .unwrap_or_else(|payload| {
-                            Err(format!(
+                            Err(CompileError::from(format!(
                                 "error: internal compiler panic: {}\n",
                                 panic_text(&*payload)
-                            ))
+                            )))
                         });
                 record.krusty_millis = Some(started.elapsed().as_millis() as u64);
                 record.krusty_peak_rss_bytes = verify::peak_rss_bytes();
                 match compiled {
-                    Err(report) => verify::Outcome::Failed {
-                        errors: error_lines(&report),
+                    Err(error) if error.plugin_refusal => verify::Outcome::Unsupported {
+                        reasons: error_lines(&error.report),
+                    },
+                    Err(error) => verify::Outcome::Failed {
+                        errors: error_lines(&error.report),
                     },
                     Ok(_) => match verify::compare_outputs(
                         &arguments.reference,
@@ -450,8 +481,16 @@ fn run_verify_report(argv: &[String]) {
 /// Serve Bazel work requests until stdin closes.
 ///
 /// The process is REUSED across requests, which is the point of a worker: the classpath decoding a
-/// compilation pays for is still warm for the next target that shares those jars.
-fn run_persistent_worker() {
+/// compilation pays for is still warm for the next target that shares those jars. `startup` is the
+/// worker's own command line, which configures every request (`krusty_cli::worker::WorkerSetup`).
+fn run_persistent_worker(startup: &[String]) {
+    let setup = match krusty_cli::worker::WorkerSetup::from_startup(startup) {
+        Ok(setup) => setup,
+        Err(error) => {
+            eprintln!("krusty: worker: {error}");
+            std::process::exit(2);
+        }
+    };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut input = stdin.lock();
@@ -467,18 +506,22 @@ fn run_persistent_worker() {
                     .map(|s| s.to_string())
                     .or_else(|| payload.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "panic".to_string());
-                Err(format!("krusty: internal compiler panic: {detail}\n"))
+                Err(WorkFailure::new(
+                    FailureKind::Internal,
+                    format!("krusty: internal compiler panic: {detail}\n"),
+                ))
             })
     };
-    if let Err(error) = krusty_cli::worker::run(&mut input, &mut output, &serve) {
+    if let Err(error) = krusty_cli::worker::run(&mut input, &mut output, &setup, &serve) {
         eprintln!("krusty: worker: {error}");
         std::process::exit(1);
     }
 }
 
 /// Run one translated work request: compile, then satisfy the outputs bazel declared for the action.
-fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), String> {
+fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailure> {
     let argv = unit.compiler_arguments();
+    let failed = |report: String| WorkFailure::new(FailureKind::Errors, report);
 
     // A module with no Kotlin sources (an export wrapper, or a jar that only carries resources)
     // still has a declared output. Running the compiler would also demand a Kotlin distribution
@@ -487,10 +530,10 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), String> {
         StagedOutput::new(&unit.output_jar)
             .commit()
             .map_err(|error| {
-                format!(
+                failed(format!(
                     "krusty: cannot write output to {}: {error}\n",
                     unit.output_jar.display()
-                )
+                ))
             })?;
     } else {
         let opts = cli::parse(argv);
@@ -501,22 +544,55 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), String> {
             .map(String::as_str)
             .collect();
         if !errors.is_empty() {
-            return Err(format!("krusty: {}\n", errors.join("; ")));
+            return Err(WorkFailure::new(
+                FailureKind::CommandLine,
+                format!("krusty: {}\n", errors.join("; ")),
+            ));
         }
-        compile(&opts)?;
+        compile(&opts).map_err(|error| {
+            let kind = if error.plugin_refusal {
+                FailureKind::Unimplemented
+            } else {
+                FailureKind::Errors
+            };
+            WorkFailure::new(kind, error.report)
+        })?;
+    }
+    // A mixed target's Java compiles against the Kotlin classes just written, into the same jar.
+    if !unit.java.sources.is_empty() {
+        let java_home = std::env::var_os("JAVA_HOME")
+            .filter(|home| !home.is_empty())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| {
+                failed(
+                    "krusty: the target has Java sources, and compiling them needs JAVA_HOME\n"
+                        .to_string(),
+                )
+            })?;
+        unit.java
+            .compile_into(&java_home, &unit.classpath, &unit.output_jar)
+            .map_err(|error| failed(format!("krusty: {error}\n")))?;
     }
     krusty_cli::worker::package_resources(&unit.output_jar, &unit.resources)
-        .map_err(|error| format!("krusty: {error}\n"))?;
+        .map_err(|error| failed(format!("krusty: {error}\n")))?;
 
     // Bazel fails an action whose DECLARED outputs are missing, so both must exist even though
     // krusty has nothing distinct to put in them.
     if let Some(abi_jar) = &unit.abi_jar {
-        std::fs::copy(&unit.output_jar, abi_jar)
-            .map_err(|error| format!("krusty: cannot write {}: {error}\n", abi_jar.display()))?;
+        std::fs::copy(&unit.output_jar, abi_jar).map_err(|error| {
+            failed(format!(
+                "krusty: cannot write {}: {error}\n",
+                abi_jar.display()
+            ))
+        })?;
     }
     if let Some(cri_file) = &unit.cri_file {
-        std::fs::write(cri_file, b"")
-            .map_err(|error| format!("krusty: cannot write {}: {error}\n", cri_file.display()))?;
+        std::fs::write(cri_file, b"").map_err(|error| {
+            failed(format!(
+                "krusty: cannot write {}: {error}\n",
+                cri_file.display()
+            ))
+        })?;
     }
     Ok(())
 }
@@ -537,7 +613,17 @@ fn argument_error_report(opts: &cli::Options) -> Option<String> {
     Some(report)
 }
 
-/// The options krusty reports and exits on before compiling: invalid ones, and ones it refuses.
+/// Whether an option error is kotlinc's own rather than a refusal of something kotlinc compiles.
+/// kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any error, so such a
+/// command line exits 1 here too; one whose every error is a refusal exits 2.
+fn fails_kotlinc_too(opts: &cli::Options) -> bool {
+    opts.errors
+        .iter()
+        .any(|error| !opts.refusals.contains(error))
+}
+
+/// The options krusty reports and exits on before compiling: invalid ones, as kotlinc's `error:`
+/// lines, and ones krusty refuses, as `krusty: error:` lines.
 fn error_report(opts: &cli::Options) -> Option<String> {
     if opts.errors.is_empty() {
         return None;
@@ -545,7 +631,13 @@ fn error_report(opts: &cli::Options) -> Option<String> {
     Some(
         opts.errors
             .iter()
-            .map(|error| format!("krusty: error: {error}\n"))
+            .map(|error| {
+                if opts.refusals.contains(error) {
+                    format!("krusty: error: {error}\n")
+                } else {
+                    format!("error: {error}\n")
+                }
+            })
             .collect(),
     )
 }
@@ -622,16 +714,20 @@ fn configuration_report(opts: &cli::Options) -> Result<String, String> {
 /// Extracted from `main` so the Bazel persistent worker can run a compilation and REPORT its failure
 /// instead of terminating: a worker that exits on a broken source takes the whole build's worker
 /// process down with it.
-pub fn compile(opts: &cli::Options) -> Result<usize, String> {
+pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     let report = configuration_report(opts)?;
     eprint!("{report}");
+    for note in &opts.fragment_library_notes {
+        eprintln!("info: {note}");
+    }
 
     let version = match opts.kotlin_reference_version {
         Some(version) => version,
         None => krusty::kotlin_version::configured_target()
             .map_err(|error| format!("krusty: {error}\n"))?,
     };
-    krusty::kotlin_version::set_target(version).map_err(|error| format!("krusty: {error}\n"))?;
+    krusty::kotlin_version::validate_release(version)
+        .map_err(|error| format!("krusty: {error}\n"))?;
     let mut diags = DiagSink::new();
     let mut sources = Vec::new();
     let mut stems = Vec::new();
@@ -647,25 +743,36 @@ pub fn compile(opts: &cli::Options) -> Result<usize, String> {
     for problem in cli::classpath_entry_problems(&opts.classpath) {
         eprintln!("{problem}");
     }
-    opts.check_jdk_release()
-        .map_err(|error| format!("krusty: error: {error}\n"))?;
-    let effective_classpath = opts
-        .effective_classpath()
+    opts.check_jdk_release().map_err(|errors| {
+        errors
+            .iter()
+            .map(krusty::jvm::compilation_inputs::JdkReleaseError::report_line)
+            .collect::<String>()
+    })?;
+    let inputs = opts
+        .compilation_inputs()
         .map_err(|error| format!("krusty: {error}\n"))?;
+    let effective_classpath = inputs.effective_classpath().to_vec();
     let plugins = opts.resolve_plugins(&effective_classpath);
     for note in &plugins.notes {
         eprintln!("info: {note}");
+    }
+    // kotlinc announces the argument before it compiles anything.
+    if opts.jvm_enable_preview {
+        eprintln!("info: using preview Java language features");
     }
     if !plugins.errors.is_empty() {
         return Err(plugins
             .errors
             .iter()
             .map(|error| format!("error: {error}\n"))
-            .collect());
+            .collect::<String>()
+            .into());
     }
-    let cp = std::rc::Rc::new(Classpath::new_with_friend_paths(
+    let cp = std::rc::Rc::new(Classpath::new_with_friend_paths_and_jdk_release(
         effective_classpath,
         opts.friend_paths.clone(),
+        inputs.ct_sym_release(),
     ));
     // Construction is fallible: a corrupt selected dependency remains a terminal frontend
     // diagnostic and never becomes a queryable provider with an empty symbol index.
@@ -729,8 +836,12 @@ pub fn compile(opts: &cli::Options) -> Result<usize, String> {
 
     // Render each diagnostic against ITS OWN source file (by `Diagnostic::file`), once — not the
     // whole list against every file, which mis-attributed multi-file errors to the wrong source.
-    let rendered: Vec<(&str, &str)> = opts
+    let display_paths: Vec<String> = opts
         .sources
+        .iter()
+        .map(|path| cli::diagnostic_path(path))
+        .collect();
+    let rendered: Vec<(&str, &str)> = display_paths
         .iter()
         .zip(&sources)
         .map(|(p, s)| (p.as_str(), s.as_str()))
@@ -764,6 +875,7 @@ pub fn compile(opts: &cli::Options) -> Result<usize, String> {
         .retain_mut(|diagnostic| keep(Some(diagnostic.name), &mut diagnostic.severity));
 
     if diags.has_errors() {
+        let plugin_refusal = diags.failed_only_on_plugin_refusals();
         // Like kotlinc, a failed compilation reports its errors only, unless
         // `-Xreport-all-warnings` keeps its warnings too. `-Werror` adds no summary then: the
         // compilation has already failed on its errors.
@@ -776,10 +888,13 @@ pub fn compile(opts: &cli::Options) -> Result<usize, String> {
                 .retain(|diagnostic| diagnostic.severity == krusty::diag::Severity::Error);
         }
         let errors = diags.error_count();
-        return Err(format!(
-            "{}krusty: {errors} error(s)\n",
-            diags.render_all(&rendered, opts.diagnostic_names)
-        ));
+        return Err(CompileError {
+            report: format!(
+                "{}krusty: {errors} error(s)\n",
+                diags.render_all(&rendered, opts.diagnostic_names)
+            ),
+            plugin_refusal,
+        });
     }
     // The same typed policy owns ordinary compiler and module warnings. Unlike command-line
     // configuration warnings, these are suppressed by `-nowarn`; `-Werror` reports them and fails
@@ -798,7 +913,7 @@ pub fn compile(opts: &cli::Options) -> Result<usize, String> {
         }
         report.push_str("error: warnings found and -Werror specified\n");
         report.push_str(&diags.render_all(&rendered, opts.diagnostic_names));
-        return Err(report);
+        return Err(report.into());
     }
     eprint!("{}", diags.render_all(&rendered, opts.diagnostic_names));
 

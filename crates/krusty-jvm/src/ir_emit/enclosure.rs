@@ -4,6 +4,10 @@
 use krusty::ir::IrFile;
 use krusty::types::{Ty, TypeName};
 
+mod inline_source_origin;
+
+pub(super) use inline_source_origin::{start_inline_class_source_map, InlineClassOrigin};
+
 use super::{
     class_ctor_jvm_tys, function_descriptor, is_jvm_interface, jvm_tys, method_descriptor,
     secondary_prefix_jvm_tys, static_storage,
@@ -93,21 +97,60 @@ pub(crate) fn realized_property_accessor(
 }
 
 /// Start the identity source map kotlinc writes for a class whose nearest enclosing function is
-/// `inline` (`visitSMAP(…, intoInline = true)`): code inlining that function copies the class and
-/// maps its lines through it. A class one function further in carries none.
+/// `inline` (`visitSMAP(…, intoInline = true)`), or which is a call-site copy of such a class:
+/// code inlining that function copies the class and maps its lines through it. A class one
+/// function further in carries none, and neither does one declared in another class's
+/// constructor, initializer or body, whose code is that class's.
 pub(super) fn start_inline_body_source_map(
     ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
     class: &krusty::ir::IrClass,
+    facade: &str,
     writer: &mut krusty::jvm::classfile::ClassWriter,
+) -> Option<InlineClassOrigin> {
+    let specialized = class
+        .methods
+        .iter()
+        .copied()
+        .find(|method| ir.specialized_functions.contains_key(method));
+    let declared_in_class_code = matches!(
+        class.enclosure,
+        Some(
+            krusty::ir::IrEnclosure::Constructor { .. }
+                | krusty::ir::IrEnclosure::ClassInitializer(_)
+                | krusty::ir::IrEnclosure::Classifier(_)
+        )
+    );
+    let in_inline_body = !declared_in_class_code
+        && enclosing_functions(ir, class.enclosure)
+            .next()
+            .is_some_and(|(function, _)| ir.inline_fns.contains(&function));
+    (specialized.is_some() || in_inline_body).then(|| {
+        start_inline_class_source_map(ir, override_results, class, specialized, facade, writer)
+    })
+}
+
+/// Write a generated continuation's enclosing method and, for an inline body, identity source map.
+pub(super) fn write_continuation_enclosure(
+    ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
+    class: &krusty::ir::IrClass,
+    facade: &str,
+    writer: &mut krusty::jvm::classfile::ClassWriter,
+    metadata: Option<&crate::suspend::ContinuationMetadata>,
 ) {
-    let in_inline_body = enclosing_functions(ir, class.enclosure)
-        .next()
-        .is_some_and(|(function, _)| ir.inline_fns.contains(&function));
-    if in_inline_body {
-        let lines = u16::try_from(ir.source_line_count)
-            .unwrap_or(u16::MAX)
-            .max(1);
-        writer.start_inline_origin_source_map(lines);
+    let Some(metadata) = metadata else { return };
+    writer.set_enclosing_method(
+        &metadata.enclosing_class,
+        &metadata.enclosing_method,
+        &metadata.enclosing_descriptor,
+    );
+    // Inlining copies a continuation of an inline function and maps its lines through this class.
+    if metadata
+        .enclosing_function
+        .is_some_and(|function| ir.inline_fns.contains(&function))
+    {
+        start_inline_class_source_map(ir, override_results, class, None, facade, writer);
     }
 }
 

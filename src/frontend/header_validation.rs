@@ -35,6 +35,10 @@ pub(super) fn validate(file: &File, diagnostics: &mut DiagSink) {
                         );
                     }
                 }
+                for diagnostic in crate::declaration_validation::enum_constructor_diagnostics(class)
+                {
+                    diagnostics.error(diagnostic.span, diagnostic.message.to_string());
+                }
                 for function in &class.methods {
                     validate_function(function, true, diagnostics);
                 }
@@ -63,7 +67,12 @@ pub(super) fn validate(file: &File, diagnostics: &mut DiagSink) {
 
 /// These semantic errors do not invalidate the parsed declaration inventory or suppress body
 /// checking. Report them only after the caller records its parser-failure state.
-pub(super) fn validate_after_parsing(file: &File, parser_error: bool, diags: &mut DiagSink) {
+pub(super) fn validate_after_parsing(
+    file: &File,
+    features: &crate::features::LangFeatures,
+    parser_error: bool,
+    diags: &mut DiagSink,
+) {
     // The brackets were parsed. Report the language gate only after `parse_error` is captured,
     // so the file's declarations still join the module for every other file.
     for span in file
@@ -73,36 +82,73 @@ pub(super) fn validate_after_parsing(file: &File, parser_error: bool, diags: &mu
         .copied()
         .chain(file.destructuring.ungated_full_form_spans.iter().copied())
     {
+        if let Some(report) = crate::diag::unsupported_feature(features, "NameBasedDestructuring") {
+            diags.report_error(span, report);
+        }
+    }
+    for span in file.destructuring.ungated_unnamed_locals.iter().copied() {
         diags.error(
             span,
-            "the feature \"name based destructuring\" is only available since language version 2.5",
+            "the feature \"unnamed local variables\" is experimental and should be enabled \
+             explicitly. This can be done by supplying the compiler argument \
+             '-XXLanguage:+UnnamedLocalVariables', but note that no stability guarantees are \
+             provided.",
         );
     }
     for span in file.destructuring.ungated_short_form_spans.iter().copied() {
-        diags.error(
-            span,
-            "the feature \"enable name based destructuring short form\" is experimental and \
-             should be enabled explicitly. This can be done by supplying the compiler \
-             argument '-Xname-based-destructuring=complete', but note that no stability \
-             guarantees are provided.",
-        );
+        if let Some(report) =
+            crate::diag::unsupported_feature(features, "EnableNameBasedDestructuringShortForm")
+        {
+            diags.report_error(span, report);
+        }
     }
-    if parser_error || file.is_script {
-        return;
+    // The body check does not run for a syntax-error file. Members still owe the same body
+    // requirement as a top-level function; only the sentence differs. The top-level sentence is
+    // reported for a syntax-error file too — `fun broken(` at EOF is still a function without a
+    // body. A script keeps its previous exemption.
+    if parser_error {
+        report_member_functions_without_bodies(file, diags);
     }
+    if !file.is_script {
+        report_top_level_functions_without_bodies(file, diags);
+    }
+}
+
+fn function_body_status(
+    function: &crate::ast::FunDecl,
+    is_abstract: bool,
+    is_expect: bool,
+) -> crate::declaration_validation::FunctionBodyStatus {
+    crate::declaration_validation::FunctionBodyStatus {
+        has_body: !matches!(function.body, crate::ast::FunBody::None),
+        is_abstract,
+        is_external: function.is_external(),
+        is_expect,
+        is_companion_block_member: function.is_companion_block_member(),
+    }
+}
+
+fn declaration_is_expect(file: &File, declaration: crate::ast::DeclId) -> bool {
+    file.expect_decls
+        .iter()
+        .any(|expected| expected.declaration == declaration)
+}
+
+fn report_top_level_functions_without_bodies(file: &File, diags: &mut DiagSink) {
     for &declaration in &file.decls {
         let Decl::Fun(function) = file.decl(declaration) else {
             continue;
         };
-        if !matches!(function.body, crate::ast::FunBody::None)
-            || function.is_abstract()
-            || function.is_external()
-            || function.is_companion_block_member()
-            || file
-                .expect_decls
-                .iter()
-                .any(|expected| expected.declaration == declaration)
-        {
+        // A failed name parse (`fun` with nothing after it) is not a function this requirement
+        // reports. That file's diagnostics stay the three syntax errors the recovery test pins.
+        if function.name == "<error>" {
+            continue;
+        }
+        if !crate::declaration_validation::function_requires_body(function_body_status(
+            function,
+            function.is_abstract(),
+            declaration_is_expect(file, declaration),
+        )) {
             continue;
         }
         diags.error_named(
@@ -110,6 +156,37 @@ pub(super) fn validate_after_parsing(file: &File, parser_error: bool, diags: &mu
             crate::diag::names::NON_MEMBER_FUNCTION_NO_BODY,
             format!("function '{}' must have a body.", function.name),
         );
+    }
+}
+
+fn report_member_functions_without_bodies(file: &File, diagnostics: &mut DiagSink) {
+    for &declaration in &file.decls {
+        let Decl::Class(class) = file.decl(declaration) else {
+            continue;
+        };
+        let owner_is_expect = declaration_is_expect(file, declaration);
+        for function in &class.methods {
+            if function.name == "<error>" {
+                continue;
+            }
+            // Interface members are abstract by the classifier's kind. An expect classifier's
+            // members are expect declarations even though each one is not marked abstract.
+            if !crate::declaration_validation::function_requires_body(function_body_status(
+                function,
+                function.is_abstract() || class.is_interface(),
+                owner_is_expect,
+            )) {
+                continue;
+            }
+            diagnostics.error_named(
+                function.span,
+                crate::diag::names::NON_ABSTRACT_FUNCTION_WITH_NO_BODY,
+                format!(
+                    "function '{}' without a body must be abstract.",
+                    function.name
+                ),
+            );
+        }
     }
 }
 
@@ -292,7 +369,7 @@ mod tests {
                 messages,
                 [
                     "function 'missing' must have a body.",
-                    "initializer type mismatch: expected 'String', actual 'Int'.",
+                    "Initializer type mismatch: expected 'String', actual 'Int'.",
                 ]
             );
         }

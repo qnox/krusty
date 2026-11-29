@@ -304,6 +304,9 @@ pub(super) struct MappedBuiltinMember {
     pub(super) physical_name: String,
     pub(super) descriptor: String,
     pub(super) kind: MappedBuiltinMemberKind,
+    /// The builtin declaration's value-parameter names. A Java method renamed to the builtin
+    /// takes them, as kotlinc's renamed copy does: the Java method's own may be absent.
+    pub(super) parameter_names: Box<[String]>,
 }
 
 impl MappedBuiltinMember {
@@ -449,6 +452,11 @@ pub(super) fn overridden_call_realizations_for_declaration(
             descriptor: realization.descriptor.to_string(),
         })
         .collect()
+}
+
+/// Whether two JVM method descriptors take the same parameters, whatever their results.
+pub(super) fn same_descriptor_parameters(left: &str, right: &str) -> bool {
+    descriptor_parameters(left) == descriptor_parameters(right)
 }
 
 /// The `(…)` parameter half of a JVM method descriptor, including both parens.

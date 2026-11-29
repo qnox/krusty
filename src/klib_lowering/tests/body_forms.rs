@@ -120,8 +120,7 @@ fn a_generic_local_call_publishes_its_declared_result() {
             crate::ir::IrExpr::TypeOp {
                 op: crate::ir::IrTypeOp::ImplicitCoercion,
                 arg,
-                type_operand,
-            } if *arg == call && *type_operand == Ty::String
+                type_operand, .. } if *arg == call && *type_operand == Ty::String
         )
     }));
 }
@@ -679,6 +678,36 @@ fn an_equality_the_checker_would_classify_otherwise_declines() {
 }
 
 #[test]
+fn a_not_in_of_a_membership_call_negates_the_call() {
+    const SHAPES: [Shape; 2] = [("has", &[T::Int], T::Boolean), ("f", &[T::Int], T::Boolean)];
+    let lowered = |origin: Option<&'static str>| {
+        let demo = demo(&SHAPES, move |name, body| {
+            let a = body.param(0);
+            let value = match name {
+                "f" => {
+                    let signature = body.signatures["has"].clone();
+                    let has = body.call_signature(signature, vec![a], origin, T::Boolean);
+                    body.builtin(not(), vec![has], origin)
+                }
+                _ => body.boolean(true),
+            };
+            Some(vec![body.ret(value)])
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let f = demo.lower(&mut unit, "f", &["f", "has"]).expect("lowers");
+        validated(unit.ir());
+        lowered_body(&unit, f)
+    };
+    // `x !in c` is `!c.contains(x)`, as the bare negation of the same call lowers.
+    assert_eq!(lowered(Some("NOT_IN")), lowered(None));
+    assert_eq!(
+        lowered(Some("NOT_IN")),
+        "scope {scope {return@Some(0) negation Eq(call has(v0!: Int): Boolean, \
+         Boolean(false)): Boolean: Nothing}: Nothing}"
+    );
+}
+
+#[test]
 fn a_negation_of_another_source_form_declines() {
     let not_in = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
         let a = body.param(0);
@@ -687,7 +716,8 @@ fn a_negation_of_another_source_form_declines() {
     });
     assert_eq!(
         not_in.declined("f", &[]),
-        "the KLIB body of `demo.f` (it uses a `!in` of another form than a membership in a range literal)"
+        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: \
+         a `!in` negates no membership call)"
     );
     let bare = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
         let a = body.param(0);
@@ -753,7 +783,7 @@ fn unmodelled_local_variables_decline_by_form() {
             "it uses a compiler-introduced variable",
         ),
         (
-            0b10,
+            0b1,
             "IR_TEMPORARY_VARIABLE",
             true,
             "it uses a mutable or annotated compiler temporary",
@@ -792,6 +822,59 @@ fn a_compiler_temporary_lowers_as_an_unnamed_local() {
     assert_eq!(
         lowered_body(&unit, function),
         "scope {scope {temp v1: Int = v0!: Int; return@Some(0) v1!: Int: Nothing}: Nothing}"
+    );
+}
+
+/// An inlined loop's induction counter is a compiler `var`: an unnamed reassignable local.
+#[test]
+fn a_mutable_compiler_temporary_lowers_as_an_unnamed_reassignable_local() {
+    let demo = demo(&[("f", &[T::Int], T::Int)], |_, body| {
+        let a = body.param(0);
+        let (declaration, x) = body.variable_with(T::Int, Some(a), 0b10, "IR_TEMPORARY_VARIABLE");
+        let value = body.param(0);
+        let assign = body.set(&x, value);
+        let read = body.get(&x, T::Int);
+        Some(vec![declaration, assign, body.ret(read)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let function = demo
+        .lower(&mut unit, "f", &[])
+        .unwrap_or_else(|decline| panic!("{decline}"));
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        "scope {scope {temp v1: Int = v0!: Int; v1 = v0!: Int: Unit; return@Some(0) v1~: Int: Nothing}: Nothing}"
+    );
+}
+
+/// An unsigned constant is serialized as its signed value of the same width, typed unsigned: the
+/// bits are the unsigned value's, and a constant of any other mismatched type still declines.
+#[test]
+fn an_unsigned_constant_keeps_the_bits_its_signed_serialization_carries() {
+    use crate::ir::IrConst;
+    use crate::klib_lowering::body_lowering::constant_value;
+    use crate::metadata::klib_ir::KlibIrConstant;
+    assert_eq!(
+        constant_value(&KlibIrConstant::Int(-1), Ty::UInt).unwrap(),
+        (IrConst::UInt(u32::MAX), Ty::UInt)
+    );
+    assert_eq!(
+        constant_value(&KlibIrConstant::Long(-1), Ty::ULong).unwrap(),
+        (IrConst::ULong(u64::MAX), Ty::ULong)
+    );
+    assert_eq!(
+        constant_value(&KlibIrConstant::Byte(-1), Ty::UByte).unwrap(),
+        (IrConst::UByte(u8::MAX), Ty::UByte)
+    );
+    assert_eq!(
+        constant_value(&KlibIrConstant::Short(-1), Ty::UShort).unwrap(),
+        (IrConst::UShort(u16::MAX), Ty::UShort)
+    );
+    assert_eq!(
+        constant_value(&KlibIrConstant::Long(-1), Ty::UInt),
+        Err(KlibBodyDeclineReason::UnsupportedOperation(
+            "a constant of another type than its value's"
+        ))
     );
 }
 
@@ -1005,6 +1088,126 @@ fn klib_primitive_upcast_retains_the_common_representation_coercion() {
         lowered_body(&unit, function),
         source_body("fun f(a: Int): Any { return a }", "f", 1)
     );
+}
+
+/// The cast the declaring compilation proved of a primitive to a supertype classifier that applies
+/// other type arguments than the primitive's hierarchy does (`Int` as `Comparable<Any?>`, which the
+/// stdlib's `CodePoint.compareTo` states) is the coercion that boxes it, as the upcast to the
+/// classifier is.
+#[test]
+fn an_implicit_cast_of_a_primitive_to_another_application_of_its_supertype_boxes_it() {
+    struct IntIsComparable;
+    impl crate::assignable::TypeOracle for IntIsComparable {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            if ty == Ty::Int {
+                vec![Ty::obj_args("kotlin/Comparable", &[Ty::Int])]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+    let demo = demo(&[("f", &[T::Int], T::ComparableNullableAny)], |_, body| {
+        let value = body.param(0);
+        let cast = body.type_operator(
+            KlibIrTypeOperator::ImplicitCast,
+            value,
+            T::ComparableNullableAny,
+        );
+        Some(vec![body.ret(cast)])
+    });
+    let classes = IntIsComparable;
+    let facts = KlibCalleeFacts::default().with_type_oracle(&classes);
+    let mut unit = DependencyBodyUnit::default();
+    let function = unit
+        .lower_function(demo.callable("f"), &demo.bodies, &facts)
+        .unwrap();
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        "scope {scope {return@Some(0) ImplicitCoercion<Obj(TypeName(\"kotlin/Comparable\"), \
+         [Nullable(Obj(TypeName(\"kotlin/Any\"), []))])>(v0!: Int): Obj(TypeName(\"kotlin/Comparable\"), \
+         [Nullable(Obj(TypeName(\"kotlin/Any\"), []))]): Nothing}: Nothing}"
+    );
+}
+
+#[test]
+fn only_an_explicit_retyping_supplies_the_applied_supertype_at_a_return() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    struct ArrayListIsList;
+    impl crate::assignable::TypeOracle for ArrayListIsList {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            if ty == array_list() {
+                vec![Ty::obj_args("kotlin/collections/List", ty.type_args())]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn array_list() -> Ty {
+        Ty::obj_args(
+            "kotlin/collections/ArrayList",
+            &[Ty::nullable(Ty::obj("kotlin/Any"))],
+        )
+    }
+
+    let demo = demo(
+        &[
+            ("cast", &[T::ArrayListNullableAny], T::ListP),
+            ("uncast", &[T::ArrayListNullableAny], T::ListP),
+        ],
+        |name, body| {
+            let value = body.param(0);
+            let returned = if name == "cast" {
+                body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::ListP)
+            } else {
+                value
+            };
+            Some(vec![body.ret(returned)])
+        },
+    );
+    let classes = ArrayListIsList;
+    let facts = KlibCalleeFacts::default().with_type_oracle(&classes);
+    let mut uncast = DependencyBodyUnit::default();
+    let decline = uncast
+        .lower_function(demo.callable("uncast"), &demo.bodies, &facts)
+        .unwrap_err();
+    assert_eq!(decline.reason(), &KlibBodyDeclineReason::ImplicitConversion);
+    assert_unit_is_empty(&uncast);
+
+    let mut cast = DependencyBodyUnit::default();
+    cast.lower_function(demo.callable("cast"), &demo.bodies, &facts)
+        .expect("the serialized cast supplies the logical return type");
+    let ir = cast.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns its explicitly retyped value");
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.expr(returned)
+    else {
+        panic!(
+            "expected a representation coercion, got {:?}",
+            ir.expr(returned)
+        );
+    };
+    assert_eq!(
+        type_operand.obj_internal(),
+        Some(crate::types::type_name("kotlin/collections/List"))
+    );
+    assert!(matches!(type_operand.type_args(), [argument] if argument.is_ty_param()));
+    assert_eq!(ir.checked_type(returned), Some(*type_operand));
+    assert_eq!(ir.checked_type(*arg), Some(array_list()));
 }
 
 #[test]
@@ -1255,6 +1458,9 @@ fn stdlib_built_in_calls_have_the_signed_operands() {
                 super::super::ir_builtins::BuiltinOperator::CheckNotNull => {
                     ("CHECK_NOT_NULL", None)
                 }
+                super::super::ir_builtins::BuiltinOperator::NoWhenBranchMatched => {
+                    ("noWhenBranchMatchedException", None)
+                }
                 super::super::ir_builtins::BuiltinOperator::DataClassArrayMember(_) => {
                     // Lowering calls the array's content extension; the prewalk must reach it.
                     let call = arena.expr(expr_id(arena, index));
@@ -1300,8 +1506,10 @@ fn wasm_stdlib_data_class_array_member_calls_are_the_operator() {
         crate::compilation_target::CompilationTarget::WasmJs,
         crate::compilation_target::CompilationTarget::WasmWasi,
     ] {
-        let path = crate::toolchain::kotlin_stdlib_klib(target)
-            .expect("the exact target stdlib must be provisioned");
+        let path =
+            crate::toolchain::kotlin_stdlib_klib_or_reason(target).unwrap_or_else(|reason| {
+                panic!("the exact target stdlib must be provisioned: {reason}")
+            });
         let archive = crate::klib::KlibArchive::open(&path).expect("the stdlib opens");
         let trees = read_declaration_trees(&archive).expect("the stdlib IR decodes");
         let builtins = super::super::ir_builtins::IrBuiltinOperators::new();

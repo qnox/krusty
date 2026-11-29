@@ -69,10 +69,12 @@ fn semantic_constant(
     let mut float = None;
     let mut double = None;
     let mut string = None;
+    let mut flags = 0;
     while !cursor.at_end() {
         let (number, wire) = field(&mut cursor, "constant value")?;
         match (number, wire) {
             (1, 0) => kind = Some(cursor.varint("constant value kind")?),
+            (10, 0) => flags = cursor.varint("constant value flags")?,
             (2, 0) => {
                 let raw = cursor.varint("constant integral value")?;
                 integral = Some(((raw >> 1) as i64) ^ -((raw & 1) as i64));
@@ -87,7 +89,13 @@ fn semantic_constant(
         }
     }
     use crate::libraries::LibConst;
+    // `IS_UNSIGNED`: the value is an unsigned number of the kind's width. The producer writes it
+    // widened either way (`UInt` 2147483648 as itself, `UInt.MAX_VALUE` as -1), so only its bits
+    // of that width are the value, which `Int` carries as the JVM's constant pool would.
+    const IS_UNSIGNED: u64 = 1;
+    let unsigned = flags & IS_UNSIGNED != 0;
     Ok(match kind {
+        Some(0 | 2 | 3) if unsigned => integral.map(|value| LibConst::Int(value as i32)),
         Some(0 | 1 | 2 | 3 | 7) => integral
             .and_then(|value| i32::try_from(value).ok())
             .map(LibConst::Int),
@@ -1778,6 +1786,7 @@ fn semantic_property(
         annotation_applications,
         contract: None,
     };
+    let has_context_parameters = !context_params.is_empty();
     let property = metadata::KotlinProperty {
         name,
         receiver,
@@ -1800,6 +1809,12 @@ fn semantic_property(
         constant,
         annotations,
         return_value_status: member.return_value_status,
+        read_stability: crate::metadata::property_read_stability::declared_read_stability(
+            modern_flags,
+            compatibility_flags.is_some(),
+            getter_flags,
+            has_context_parameters,
+        ),
     };
     Ok((member, property))
 }

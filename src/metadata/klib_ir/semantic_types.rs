@@ -13,7 +13,7 @@
 //! A `kotlin.coroutines.SuspendFunctionN` type is the suspend function type it denotes. Dynamic,
 //! error and context function types decline by form.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 use crate::libraries::function_classifiers;
 use crate::metadata::id_signature::KlibPublicIdSignature;
@@ -36,8 +36,13 @@ pub(crate) enum KlibTypeError {
 pub(crate) struct KlibTypeParameters {
     bindings: HashMap<KlibIrSymbol, Ty>,
     bounds: HashMap<String, Vec<Ty>>,
+    /// The function formals declared `reified`, which are specialized at their inline site.
+    reified: HashSet<Ty>,
     /// Each class formal's declared variance. A function formal is always invariant.
     variances: HashMap<String, crate::types::TypeVariance>,
+    /// The non-public classes of the declaring library its signature names, each by the identity
+    /// that library's bodies give it.
+    classifiers: HashMap<KlibIrSignature, TypeName>,
 }
 
 impl KlibTypeParameters {
@@ -45,6 +50,16 @@ impl KlibTypeParameters {
     /// declaration.
     pub(crate) fn bind(&mut self, symbol: &KlibIrSymbol, semantic: Ty) -> bool {
         self.bindings.insert(symbol.clone(), semantic).is_none()
+    }
+
+    /// Record the bound formal `semantic` as declared `reified`.
+    pub(crate) fn mark_reified(&mut self, semantic: Ty) {
+        self.reified.insert(semantic);
+    }
+
+    /// Whether `semantic` is a formal declared `reified`.
+    pub(crate) fn is_reified(&self, semantic: Ty) -> bool {
+        self.reified.contains(&semantic)
     }
 
     /// Whether the serialized type parameter `symbol` is bound.
@@ -59,6 +74,11 @@ impl KlibTypeParameters {
         self.bounds
             .insert(identity.as_str().to_owned(), bounds)
             .is_none()
+    }
+
+    /// The semantic type parameter the serialized `symbol` is bound to.
+    pub(crate) fn bound(&self, symbol: &KlibIrSymbol) -> Option<Ty> {
+        self.bindings.get(symbol).copied()
     }
 
     pub(crate) fn declared_bounds(&self, name: &str) -> Option<&[Ty]> {
@@ -77,6 +97,12 @@ impl KlibTypeParameters {
         self.variances
             .insert(identity.as_str().to_owned(), variance)
             .is_none()
+    }
+
+    /// Name the non-public classifier `signature` as `name`. A repeated signature is a malformed
+    /// declaration.
+    pub(crate) fn bind_classifier(&mut self, signature: &KlibIrSignature, name: TypeName) -> bool {
+        self.classifiers.insert(signature.clone(), name).is_none()
     }
 
     /// The declared variance of the formal `name`: a class formal's recorded one, otherwise the
@@ -98,7 +124,7 @@ fn class_type<E: From<KlibTypeError>>(
     annotations: &[KlibIrAnnotation],
     local_class: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, E>,
 ) -> Result<Ty, E> {
-    let (name, receiver) = class_head(classifier, annotations, local_class)?;
+    let (name, receiver) = class_head(parameters, classifier, annotations, local_class)?;
     let mut arguments = arguments
         .iter()
         .map(|argument| type_argument(arena, parameters, *argument, local_class))
@@ -191,16 +217,13 @@ pub(crate) fn semantic_type_in<E: From<KlibTypeError>>(
         // A class type the serializer marks definitely non-null is its ordinary non-null type; on
         // a type parameter whose bound admits null the mark is the intersection `T & Any`. A
         // parameter bounded by a non-null type is already non-null, and `T & Any` is `T` itself.
-        KlibIrNullability::DefinitelyNotNull
-            if semantic.is_ty_param() && semantic.upper_bound_admits_null() =>
-        {
-            Ty::from(TyKind::DefinitelyNotNull(semantic))
-        }
-        KlibIrNullability::NotSpecified | KlibIrNullability::DefinitelyNotNull => semantic,
+        KlibIrNullability::DefinitelyNotNull => semantic.marked_definitely_not_null(),
+        KlibIrNullability::NotSpecified => semantic,
     })
 }
 
 fn class_head<E: From<KlibTypeError>>(
+    parameters: &KlibTypeParameters,
     classifier: &KlibIrSymbol,
     annotations: &[KlibIrAnnotation],
     local_class: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, E>,
@@ -212,9 +235,12 @@ fn class_head<E: From<KlibTypeError>>(
             }
             classifier_name(signature)?
         }
-        signature => {
-            local_class(signature)?.ok_or(unsupported::<E>("a type of a non-public class"))?
-        }
+        signature => match parameters.classifiers.get(signature) {
+            Some(&name) => name,
+            None => {
+                local_class(signature)?.ok_or(unsupported::<E>("a type of a non-public class"))?
+            }
+        },
     };
     let mut receiver = false;
     for annotation in annotations {
@@ -265,7 +291,13 @@ pub(crate) fn closure_type_arity(arena: &KlibIrArena, id: KlibIrTypeId) -> Optio
     {
         return None;
     }
-    let (name, _) = class_head(classifier, annotations, &|_| Ok::<_, KlibTypeError>(None)).ok()?;
+    let (name, _) = class_head(
+        &KlibTypeParameters::default(),
+        classifier,
+        annotations,
+        &|_| Ok::<_, KlibTypeError>(None),
+    )
+    .ok()?;
     let function = function_shape(name, arguments.len()).ok()??;
     (!function.is_reflective()).then(|| (function.arity(), function.is_suspend()))
 }
@@ -321,6 +353,17 @@ pub(crate) fn suspend_function_invocation_arity(member: &KlibPublicIdSignature) 
 /// declaration as its ordinary function supertype. This grants no reflection-operation support.
 pub(crate) fn reference_invocation_arity(member: &KlibPublicIdSignature) -> Option<usize> {
     invocation_arity(member, true, false)
+}
+
+/// Whether `member` is declared by a builtin function classifier (`FunctionN`, `KFunctionN`,
+/// `SuspendFunctionN` and their reflective forms). Such a reference is a function value, never a
+/// lambda converted to a functional interface.
+pub(crate) fn is_function_classifier_member(member: &KlibPublicIdSignature) -> bool {
+    let Some((_, class)) = member.declaration().segments().split_last() else {
+        return false;
+    };
+    declaration_name(member.package().segments(), class)
+        .is_ok_and(|owner| function_classifiers::classifier(owner).is_some())
 }
 
 fn invocation_arity(

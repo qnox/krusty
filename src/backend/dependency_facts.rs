@@ -116,9 +116,14 @@ pub struct BackendCallableFact {
     pub klib_body_parameter_defaults: Option<crate::libraries::ParamFlags>,
     /// Whether a source parameter declares a default value, as the provider's declaration says.
     pub declares_parameter_defaults: bool,
+    /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
+    pub composable_parameters: crate::libraries::ParamFlags,
     /// Qualified identities of the annotations the provider recorded on this declaration. A
     /// compiler plugin keys its own calling convention on them (Compose's `@Composable`).
     pub annotations: Box<[TypeName]>,
+    /// The JVM resolves a call to this declaration against the call site's descriptor
+    /// (`MethodHandle.invoke`), as the provider recorded from the declaration.
+    pub signature_polymorphic: bool,
 }
 
 impl BackendCallableFact {
@@ -133,6 +138,15 @@ impl BackendCallableFact {
             ),
             None => Some(super::interface_identity::member_identity(identity)),
         }
+    }
+
+    /// The name of the property whose getter this serialized accessor is, as its provider
+    /// decoded it.
+    pub fn getter_of(&self) -> Option<&str> {
+        self.klib_body_accessor
+            .as_ref()
+            .filter(|accessor| accessor.role == crate::libraries::KlibAccessorRole::Getter)
+            .map(|accessor| &*accessor.name)
     }
 
     /// The selected operation shared by declaration and member realization views.
@@ -297,6 +311,7 @@ impl BackendCallableFact {
                 generic_signature: self.generic_sig.as_deref(),
                 type_parameters: &self.klib_body_type_parameters,
                 reified_type_parameter_ordinals: &self.reified_type_parameter_ordinals,
+                inline_modifiers: &self.inline_modifiers,
                 compiler_intrinsic: self.compiler_operation(),
                 range_construction: self.member_realization.range_construction(),
                 declaration_modifiers: self.klib_body_declaration_modifiers,
@@ -370,7 +385,9 @@ mod tests {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            composable_parameters: Default::default(),
             annotations: Box::new([]),
+            signature_polymorphic: false,
         }
     }
 
@@ -831,7 +848,9 @@ mod tests {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            composable_parameters: Default::default(),
             annotations: Box::new([]),
+            signature_polymorphic: false,
         };
         assert!(fact.matches_dependency_body_call(&[Ty::Int], None, true));
         assert!(!fact.matches_dependency_body_call(&[Ty::Int], None, false));
@@ -901,6 +920,8 @@ impl DependencyMemberHeader {
 #[derive(Debug, Default)]
 pub struct CheckedBackendCallables {
     callables: HashMap<ExternalCallableId, BackendCallableFact>,
+    /// SAM slot headers never grant executable dependency or export obligations.
+    sam_declarations: HashMap<ExternalCallableId, BackendCallableFact>,
     /// Header-only declaration identities never participate in executable dependency closure.
     member_declarations: HashMap<ExternalCallableId, KlibDependencyCallable>,
     /// The method headers of dependency members a target compares by signature only (a member
@@ -1156,7 +1177,11 @@ impl CheckedBackendCallables {
     ) -> Option<&KlibDependencyCallable> {
         match self.callables.get(&identity) {
             Some(callable) => callable.dependency_callable.as_ref(),
-            None => self.member_declarations.get(&identity),
+            None => self
+                .sam_declarations
+                .get(&identity)
+                .and_then(|fact| fact.dependency_callable.as_ref())
+                .or_else(|| self.member_declarations.get(&identity)),
         }
     }
 
@@ -1170,8 +1195,13 @@ impl CheckedBackendCallables {
         for property in referenced.properties {
             facts.freeze_property(property, provider)?;
         }
-        let callable = |identity| provider.external_callable(identity);
-        facts.freeze_callables(referenced.callables, callable)?;
+        let mut callable = |identity| provider.external_callable(identity);
+        facts.freeze_callables(referenced.callables, &mut callable)?;
+        for identity in referenced.sam_declarations {
+            if !facts.callables.contains_key(&identity) {
+                Self::freeze_callable_in(&mut facts.sam_declarations, identity, &mut callable)?;
+            }
+        }
         let mut singleton_dispatches = ir
             .external_singleton_dispatches
             .iter()
@@ -1257,7 +1287,7 @@ impl CheckedBackendCallables {
 
     /// Freeze the `CharSequence` members resolution selected for a target whose `StringBuilder`
     /// reads an appended sequence through them
-    /// ([`crate::backend::Backend::appends_char_sequences_by_index`]); no source call need name
+    /// ([`crate::backend::Backend::reads_char_sequence_members`]); no source call need name
     /// them.
     pub(crate) fn freeze_char_sequence_protocol(
         &mut self,
@@ -1370,7 +1400,17 @@ impl CheckedBackendCallables {
             ExternalCallableId,
         ) -> Option<crate::libraries::ExternalCallableRealization>,
     ) -> Result<&BackendCallableFact, DependencyFactError> {
-        let fact = match self.callables.entry(identity) {
+        Self::freeze_callable_in(&mut self.callables, identity, provider)
+    }
+
+    fn freeze_callable_in<'a>(
+        declarations: &'a mut HashMap<ExternalCallableId, BackendCallableFact>,
+        identity: ExternalCallableId,
+        provider: &mut impl FnMut(
+            ExternalCallableId,
+        ) -> Option<crate::libraries::ExternalCallableRealization>,
+    ) -> Result<&'a BackendCallableFact, DependencyFactError> {
+        let fact = match declarations.entry(identity) {
             Entry::Occupied(fact) => fact.into_mut(),
             Entry::Vacant(slot) => {
                 let realization =
@@ -1387,7 +1427,9 @@ impl CheckedBackendCallables {
                 let klib_body_vararg_index = realization.klib_body_vararg_index;
                 let klib_body_parameter_defaults = realization.klib_body_parameter_defaults;
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
+                let composable_parameters = realization.composable_parameters;
                 let callable = realization.callable;
+                let signature_polymorphic = callable.signature_polymorphic;
                 let annotations = callable.annotations.into_boxed_slice();
                 slot.insert(BackendCallableFact {
                     name: callable.name,
@@ -1433,17 +1475,51 @@ impl CheckedBackendCallables {
                     klib_body_vararg_index,
                     klib_body_parameter_defaults,
                     declares_parameter_defaults,
+                    composable_parameters,
                     annotations,
+                    signature_polymorphic,
                 })
             }
         };
         Ok(fact)
     }
 
+    pub(crate) fn apply_zero_divisor_message(&mut self, message: Option<&'static str>) {
+        use BackendCompilerIntrinsic::PrimitiveBinary;
+        for fact in self.callables.values_mut() {
+            if let Some(PrimitiveBinary(_, Some(check))) = &mut fact.compiler_intrinsic {
+                *check = check.with_message(message);
+            }
+            if let MemberRealization::Intrinsic(PrimitiveBinary(_, Some(check))) =
+                &mut fact.member_realization
+            {
+                *check = check.with_message(message);
+            }
+        }
+    }
+
     /// The fact for a dependency callable identity this file's IR holds. `None` means the identity
     /// is not one of this file's.
     pub fn callable(&self, identity: ExternalCallableId) -> Option<&BackendCallableFact> {
         self.callables.get(&identity)
+    }
+
+    /// A SAM declaration's frozen header, without selecting an executable dependency body.
+    pub fn sam_declaration(&self, identity: ExternalCallableId) -> Option<&BackendCallableFact> {
+        self.callables
+            .get(&identity)
+            .or_else(|| self.sam_declarations.get(&identity))
+    }
+
+    /// The dependency properties that store their value class's underlying value, by their
+    /// getters' identity, as their providers normalized them.
+    pub fn value_class_storage_properties(
+        &self,
+    ) -> impl Iterator<Item = crate::fir::ResolvedPropertyOverrideTarget> + '_ {
+        self.properties
+            .values()
+            .filter(|property| property.declares_value_class_storage)
+            .map(|property| crate::fir::ResolvedPropertyOverrideTarget::External(property.getter))
     }
 
     /// The fact for a dependency property identity this file's IR holds. `None` means the identity

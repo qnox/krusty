@@ -6,6 +6,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use krusty_core::kotlin_version::{KotlinVersion, ReleaseRecords};
 use sha2::{Digest, Sha256};
 
 use crate::environment::Environment;
@@ -14,9 +15,13 @@ use crate::install;
 use crate::provision::{HostRuntime, COMPILER_MIN_JAVA};
 
 /// The adapter's sources every compiler builds, by file name.
-const SOURCES: [(&str, &str); 5] = [
+const SOURCES: [(&str, &str); 6] = [
     ("Host.kt", include_str!("../adapter/Host.kt")),
     ("ModuleIr.kt", include_str!("../adapter/ModuleIr.kt")),
+    (
+        "ModuleOutput.kt",
+        include_str!("../adapter/ModuleOutput.kt"),
+    ),
     (
         "ScriptDefinitions.kt",
         include_str!("../adapter/ScriptDefinitions.kt"),
@@ -25,38 +30,23 @@ const SOURCES: [(&str, &str); 5] = [
     ("Wire.kt", include_str!("../adapter/Wire.kt")),
 ];
 
-/// The adapter's sources for compiler API that changed between Kotlin releases, under
-/// `adapter/compat/<first release>/`.
-struct Compat {
-    /// The releases these sources build for, each exactly.
-    versions: &'static [&'static str],
-    sources: &'static [(&'static str, &'static str)],
-}
+/// The adapter's sources for compiler API that changed between Kotlin releases, recorded under
+/// `adapter/compat/<first release>/` at the release where that API changes. A supported release
+/// builds the newest set at or below it, so a release whose compiler API is unchanged needs no
+/// entry of its own.
+const COMPAT: ReleaseRecords<&[(&str, &str)]> = ReleaseRecords::new(&[(
+    KotlinVersion::V2_4_21,
+    &[(
+        "IrFiles.kt",
+        include_str!("../adapter/compat/2.4.21/IrFiles.kt"),
+    )],
+)]);
 
-/// Every supported Kotlin version is listed in exactly one.
-const COMPAT: [Compat; 2] = [
-    Compat {
-        versions: &["2.4.0", "2.4.10"],
-        sources: &[(
-            "IrFiles.kt",
-            include_str!("../adapter/compat/2.4.0/IrFiles.kt"),
-        )],
-    },
-    Compat {
-        versions: &["2.4.20", "2.4.21"],
-        sources: &[(
-            "IrFiles.kt",
-            include_str!("../adapter/compat/2.4.20/IrFiles.kt"),
-        )],
-    },
-];
-
-/// Every source of the adapter for `kotlin_version`, or `None` when no compat set lists it.
+/// Every source of the adapter for `kotlin_version`, or `None` for a release the manifest does not
+/// list. A version is an exact identity: `2.4.21-RC` is not `2.4.21`.
 fn sources(kotlin_version: &str) -> Option<Vec<(&'static str, &'static str)>> {
-    let compat = COMPAT
-        .iter()
-        .find(|compat| compat.versions.contains(&kotlin_version))?;
-    Some(SOURCES.iter().chain(compat.sources).copied().collect())
+    let compat = COMPAT.get(KotlinVersion::parse(kotlin_version)?)?;
+    Some(SOURCES.iter().chain(compat.iter()).copied().collect())
 }
 
 const JAR: &str = "krusty-plugin-host.jar";
@@ -211,19 +201,10 @@ mod tests {
 
     #[test]
     fn every_supported_kotlin_version_has_the_adapter_sources_for_its_compiler() {
-        let versions = include_str!("../../../kotlin-versions");
-        let supported: Vec<&str> = versions
-            .lines()
-            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
-            .map(|line| line.split_whitespace().next().unwrap())
-            .collect();
-        let listed: Vec<&str> = COMPAT
-            .iter()
-            .flat_map(|compat| compat.versions.iter().copied())
-            .collect();
-        assert_eq!(listed, supported);
+        assert_eq!(COMPAT.check(), Ok(()));
+        let supported = KotlinVersion::supported();
         for version in supported {
-            let names: Vec<&str> = sources(version)
+            let names: Vec<&str> = sources(&version.to_string())
                 .unwrap()
                 .iter()
                 .map(|(name, _)| *name)
@@ -233,6 +214,7 @@ mod tests {
                 [
                     "Host.kt",
                     "ModuleIr.kt",
+                    "ModuleOutput.kt",
                     "ScriptDefinitions.kt",
                     "Session.kt",
                     "Wire.kt",
@@ -245,6 +227,6 @@ mod tests {
 
     #[test]
     fn a_kotlin_version_no_compat_set_lists_has_no_adapter() {
-        assert_eq!(sources("2.4.20-RC"), None);
+        assert_eq!(sources("2.4.21-RC"), None);
     }
 }

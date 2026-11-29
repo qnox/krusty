@@ -5,28 +5,55 @@ name: attribution
 # and a pull request synchronize. This workflow is only the title and body: `edited` does not
 # start ci, and queueing a second runner for an 18-second check on every push was filling the
 # same runner cap as the conformance jobs.
+#
+# The comments job removes the footer an integration appends to the comments, review comments and
+# reviews it posts. Its own account cannot remove it: an edit through the integration appends it
+# again. A comment event runs master's copy of this workflow; a review event runs the pull request's
+# copy, which a stack on an older base lacks, and a fork's gets a read-only token. The hourly sweep
+# covers those, and a manual run with an earlier `since` cleans comments posted before this job.
 on:
   pull_request:
     types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted, edited]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      since:
+        description: Clean every issue and review comment updated since this ISO 8601 time
+        required: true
 
+# Writing pull requests and issues lets the check remove the footer an integration appends to the
+# body and to comments. A fork's pull request gets a read-only token whatever this asks for.
 permissions:
   contents: read
-  pull-requests: read
+  issues: write
+  pull-requests: write
 
 # A new edit replaces the queued run. Repeated title or body updates were leaving several copies
 # of this check waiting on a runner.
+# Comment runs all share master's ref, so each gets its own group.
 concurrency:
-  group: attribution-${{ github.ref }}
+  group: attribution-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   attribution:
+    if: github.event_name == 'pull_request'
     # Fork PRs run on ubuntu-latest: self-hosted runners never take fork PR jobs.
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "helper-1c-1gb"]') }}
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "utility"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Read the current title and body rather than the event payload: an integration may append a
       # footer at creation that is removed right after, and a re-run must see the edited text.
+      # That footer is removed here instead of failing the check: the body is written back without
+      # it, and the rest of the text is checked as usual. An edit made with this token starts no
+      # new run.
       # Dependabot's text is quoted upstream release notes, which may name an assistant that
       # contributed upstream; it says nothing about who wrote this change.
       - name: title and body
@@ -35,7 +62,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title,body --jq '.title + "\n\n" + .body' > "$RUNNER_TEMP/pr.txt"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          jq -r '.body // ""' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/body.txt"
+          scripts/check-attribution.sh --strip-footer "$RUNNER_TEMP/body.txt" > "$RUNNER_TEMP/clean.txt"
+          if ! cmp -s "$RUNNER_TEMP/body.txt" "$RUNNER_TEMP/clean.txt"; then
+            if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -F "body=@$RUNNER_TEMP/clean.txt" > /dev/null; then
+              echo "::error title=attribution::could not remove the footer from the pull request body; remove it by hand"
+              exit 1
+            fi
+            echo "::notice title=attribution::removed the footer from the pull request body"
+          fi
+          { jq -r .title "$RUNNER_TEMP/pr.json"; echo; cat "$RUNNER_TEMP/clean.txt"; } > "$RUNNER_TEMP/pr.txt"
           scripts/check-attribution.sh --text "$RUNNER_TEMP/pr.txt" "pull request text"
       # A squash merge is authored by whoever opened the pull request, so a squash-merged PR opened
       # by an assistant's app account lands on master under that account. Warn so it is merged with
@@ -47,3 +84,35 @@ jobs:
           if printf '%s\n' "$PR_AUTHOR" | grep -qiE 'claude|codex|copilot|openai|anthropic'; then
             echo "::warning title=attribution::opened by $PR_AUTHOR; merge with Rebase and merge, not squash, so master keeps the maintainer as author"
           fi
+
+  comments:
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    # A few API calls: GitHub-hosted, so it never waits behind the self-hosted runner cap.
+    runs-on: ubuntu-latest
+    steps:
+      # A review event runs the pull request's own copy of the script, as the title-and-body job
+      # does; the others run master's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: remove comment footers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          COMMENT_URL: ${{ github.event.comment.url }}
+          PR: ${{ github.event.pull_request.number }}
+          REVIEW: ${{ github.event.review.id }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          case "$EVENT" in
+            issue_comment | pull_request_review_comment)
+              scripts/strip-comment-footers.sh --comment "$COMMENT_URL" ;;
+            pull_request_review)
+              scripts/strip-comment-footers.sh --comment "repos/$GH_REPO/pulls/$PR/reviews/$REVIEW" ;;
+            workflow_dispatch)
+              scripts/strip-comment-footers.sh --since "$SINCE" ;;
+            schedule)
+              # Two hours back: an hourly run that starts late still overlaps the previous one.
+              scripts/strip-comment-footers.sh --since "$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)" ;;
+          esac

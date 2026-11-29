@@ -29,6 +29,9 @@
 
 mod support;
 
+#[path = "support/repository.rs"]
+mod repository;
+
 #[path = "support/compiling.rs"]
 mod compiling;
 
@@ -78,12 +81,7 @@ fn files_below(directory: &Path, prefix: &str, files: &mut Files) {
 }
 
 fn compile_cases() -> Vec<CompileCase> {
-    let mut shared = Vec::new();
-    files_below(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/dependencies/repository"),
-        "",
-        &mut shared,
-    );
+    let shared = repository::shared();
     support::cases("compile")
         .into_iter()
         .map(|case| {
@@ -322,7 +320,7 @@ fn ledger(problems: &[ExpectedDiagnostic]) -> String {
 fn every_compile_case_is_exact() {
     compiling::recorder();
     let cases = compile_cases();
-    assert_eq!(cases.len(), 19, "the cases are missing");
+    assert_eq!(cases.len(), 20, "the cases are missing");
     let mut failures = Vec::new();
     for case in &cases {
         let ran = krusty_toolchain(
@@ -662,16 +660,16 @@ fn a_failing_ksp_run_stops_the_task_before_its_module_compiles() {
     );
 }
 
-/// krusty-toolchain does not compile the sources KSP generates: a module KSP generates a source for
-/// fails before it compiles.
+/// krusty-toolchain compiles no Java sources: a module KSP generates a Java source for fails before
+/// it compiles.
 #[test]
-fn a_ksp_run_that_generates_sources_fails_its_module() {
+fn a_ksp_run_that_generates_java_sources_fails_its_module() {
     compiling::recorder();
     let case = ksp_case(&[(
-        "app/ksp-generates/src/ksp/kotlin/generated/Registry.kt",
-        "package generated\n\nobject Registry\n",
+        "app/ksp-generates/src/ksp/java/generated/Registry.java",
+        "package generated;\n\npublic class Registry {}\n",
     )]);
-    let ran = krusty_toolchain("ksp-sources", &case, &[":consumer:compileJvm"], |_| {});
+    let ran = krusty_toolchain("ksp-java-sources", &case, &[":consumer:compileJvm"], |_| {});
     assert_eq!(
         (
             ran.output.code,
@@ -683,7 +681,37 @@ fn a_ksp_run_that_generates_sources_fails_its_module() {
         (
             1,
             String::new(),
-            "\nERROR: KSP generated sources for module `app` (<directory>/project/build/generated/app/main/src/ksp/kotlin/generated/Registry.kt first), and krusty-toolchain does not compile generated sources yet\n"
+            "\nERROR: KSP generated Java sources for module `app` (<directory>/project/build/generated/app/main/src/ksp/java/generated/Registry.java first), and krusty-toolchain compiles Kotlin sources only\n"
+                .to_string(),
+            vec![true],
+            String::new(),
+        )
+    );
+}
+
+/// krusty-toolchain compiles a module only when it has Kotlin sources of its own: KSP generating
+/// the only Kotlin sources of a module fails it.
+#[test]
+fn a_ksp_run_generating_a_modules_only_kotlin_sources_fails_it() {
+    compiling::recorder();
+    let mut case = ksp_case(&[(
+        "app/ksp-generates/src/ksp/kotlin/generated/Registry.kt",
+        "package generated\n\nobject Registry\n",
+    )]);
+    case.project.retain(|(file, _)| file != "app/src/Model.kt");
+    let ran = krusty_toolchain("ksp-only-sources", &case, &[":consumer:compileJvm"], |_| {});
+    assert_eq!(
+        (
+            ran.output.code,
+            placed(&ran.output.root, &ran.output.stdout),
+            placed(&ran.output.root, &ran.output.stderr),
+            runs_ksp(&ran.record),
+            ran.outputs,
+        ),
+        (
+            1,
+            String::new(),
+            "\nERROR: KSP generated Kotlin sources for module `app`, which has none of its own, and krusty-toolchain compiles a module only when it has Kotlin sources of its own\n"
                 .to_string(),
             vec![true],
             String::new(),
@@ -953,8 +981,9 @@ fn the_real_krusty_compiles_a_library_and_the_application_that_uses_it() {
         return;
     };
     let settings = format!(
-        "settings:\n  jvm:\n    jdk:\n      version: {}\n",
-        real.jdk_major
+        "settings:\n  jvm:\n    jdk:\n      version: {}\n  kotlin:\n    version: {}\n",
+        real.jdk_major,
+        support::kotlin_version()
     );
     let project: Files = vec![
         ("project.yaml".into(), "modules:\n  - app\n  - lib\n".into()),
@@ -977,18 +1006,16 @@ fn the_real_krusty_compiles_a_library_and_the_application_that_uses_it() {
                 .into(),
         ),
     ];
-    let mut repository = Vec::new();
-    files_below(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/dependencies/repository"),
-        "",
-        &mut repository,
-    );
+    let repository = repository::shared();
     let temp = support::TempDir::new("compile-real-krusty");
     let directory = temp.0.clone();
     let root = support::materialize(&temp, &project);
     Resolving::write_repository(&directory, &repository);
     let local = directory.join(Resolving::HOME).join(".m2/repository");
-    let stdlib = local.join("org/jetbrains/kotlin/kotlin-stdlib/2.4.20/kotlin-stdlib-2.4.20.jar");
+    let version = support::kotlin_version();
+    let stdlib = local.join(format!(
+        "org/jetbrains/kotlin/kotlin-stdlib/{version}/kotlin-stdlib-{version}.jar"
+    ));
     let annotations = local.join("org/jetbrains/annotations/13.0/annotations-13.0.jar");
     std::fs::copy(real.kotlin_lib.join("kotlin-stdlib.jar"), &stdlib).unwrap();
     std::fs::copy(real.kotlin_lib.join("annotations-13.0.jar"), &annotations).unwrap();
@@ -1116,6 +1143,10 @@ fn diamond() -> CompileCase {
                 text.push_str(&format!("  - ../{dependency}\n"));
             }
         }
+        text.push_str(&format!(
+            "settings:\n  kotlin:\n    version: {}\n",
+            support::kotlin_version()
+        ));
         text
     };
     let mut project = vec![(
@@ -1134,12 +1165,7 @@ fn diamond() -> CompileCase {
             format!("fun {name}() = 1\n"),
         ));
     }
-    let mut repository = Vec::new();
-    files_below(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/dependencies/repository"),
-        "",
-        &mut repository,
-    );
+    let repository = repository::shared();
     CompileCase {
         name: "diamond".to_string(),
         project,

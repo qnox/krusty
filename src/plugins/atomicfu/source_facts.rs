@@ -12,9 +12,9 @@ use crate::diag::Span;
 use crate::fx_hash::HashMap;
 use crate::ir::{for_each_child, Callee, ClassId, ExprId, IrCheckedOperation, IrExpr, IrFile};
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
+    BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
 };
-use crate::plugins::{PluginRejection, PluginRelease, PluginSourceView};
+use crate::plugins::{PluginRejection, PluginSourceView};
 use crate::types::{type_name, wk, Ty, TypeName, Visibility};
 
 const PACKAGE: &str = "kotlinx/atomicfu";
@@ -112,13 +112,36 @@ pub(super) struct UpdaterOperation {
 pub(super) enum AtomicValue {
     Int,
     Long,
+    /// An `AtomicRef<T>`'s value, of the type argument `T`.
+    Reference(Ty),
 }
 
 impl AtomicValue {
+    /// The type of the atomic's value, as the source reads and writes it.
     pub(super) fn ty(self) -> Ty {
         match self {
             Self::Int => Ty::Int,
             Self::Long => Ty::Long,
+            Self::Reference(value) => value,
+        }
+    }
+
+    /// The type of the field that stores the value: a reference is stored as the `Any?` it is
+    /// whatever its type argument, boxed when that is a primitive, as the atomicfu runtimes store
+    /// it, and an updater's reads return it.
+    pub(super) fn storage(self) -> Ty {
+        match self {
+            Self::Int | Self::Long => self.ty(),
+            Self::Reference(_) => Ty::nullable(Ty::obj("kotlin/Any")),
+        }
+    }
+
+    /// The type a field updater's functions take and return the value as: a reference updater's
+    /// are generic Java functions, whose value is a platform `Any`.
+    fn updater_operand(self) -> Ty {
+        match self {
+            Self::Int | Self::Long => self.ty(),
+            Self::Reference(_) => Ty::platform_nullable(Ty::obj("kotlin/Any")),
         }
     }
 
@@ -129,8 +152,32 @@ impl AtomicValue {
             match self {
                 Self::Int => "AtomicIntegerFieldUpdater",
                 Self::Long => "AtomicLongFieldUpdater",
+                Self::Reference(_) => "AtomicReferenceFieldUpdater",
             }
         ))
+    }
+
+    /// `value` as the field stores it: a reference atomic's value widened to the `Any?` it is
+    /// stored as, which boxes a primitive type argument.
+    pub(super) fn stored(self, ir: &mut IrFile, value: ExprId) -> ExprId {
+        if !self.is_reference() {
+            return value;
+        }
+        ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            value,
+            self.storage(),
+        ))
+    }
+
+    /// Whether the value is a number the arithmetic operations apply to.
+    fn is_numeric(self) -> bool {
+        !self.is_reference()
+    }
+
+    /// Whether this is an `AtomicRef<T>`, whose updater stores an erased `Any?`.
+    pub(super) fn is_reference(self) -> bool {
+        matches!(self, Self::Reference(_))
     }
 }
 
@@ -139,6 +186,24 @@ enum AtomicType {
     Lowered(AtomicValue),
     /// An atomic this implementation does not lower yet.
     Unsupported(&'static str),
+}
+
+/// The atomic classes of `kotlinx.atomicfu`.
+const ATOMIC_CLASSES: [&str; 8] = [
+    "AtomicInt",
+    "AtomicLong",
+    "AtomicBoolean",
+    "AtomicRef",
+    "AtomicIntArray",
+    "AtomicLongArray",
+    "AtomicBooleanArray",
+    "AtomicArray",
+];
+
+fn is_atomic_class(classifier: TypeName) -> bool {
+    ATOMIC_CLASSES
+        .into_iter()
+        .any(|name| classifier == type_name(&format!("{PACKAGE}/{name}")))
 }
 
 fn atomic_type(ty: Ty) -> Option<AtomicType> {
@@ -151,7 +216,10 @@ fn atomic_type(ty: Ty) -> Option<AtomicType> {
     } else if atomic("AtomicBoolean") {
         AtomicType::Unsupported("an AtomicBoolean")
     } else if atomic("AtomicRef") {
-        AtomicType::Unsupported("an AtomicRef")
+        match ty.type_args() {
+            [value] => AtomicType::Lowered(AtomicValue::Reference(*value)),
+            _ => return None,
+        }
     } else if [
         "AtomicIntArray",
         "AtomicLongArray",
@@ -207,6 +275,88 @@ fn updater_function(
     })
 }
 
+/// The operations an atomic's surface names, by name and argument count.
+const SURFACE_OPERATIONS: [(&str, usize); 11] = [
+    ("value", 0),
+    ("value", 1),
+    ("lazySet", 1),
+    ("compareAndSet", 2),
+    ("getAndSet", 1),
+    ("getAndIncrement", 0),
+    ("getAndDecrement", 0),
+    ("incrementAndGet", 0),
+    ("decrementAndGet", 0),
+    ("getAndAdd", 1),
+    ("addAndGet", 1),
+];
+
+/// The operations of an `AtomicRef`, which has no arithmetic.
+const REFERENCE_OPERATIONS: [(&str, usize); 5] = [
+    ("value", 0),
+    ("value", 1),
+    ("lazySet", 1),
+    ("compareAndSet", 2),
+    ("getAndSet", 1),
+];
+
+/// `newUpdater(Class, String)` of the updater class for `value`, or a reference updater's
+/// `newUpdater(Class, Class, String)`, whose second class is the field's.
+fn new_updater_function(value: AtomicValue) -> RuntimeFunction {
+    let updater = value.updater();
+    let class = Ty::platform_nullable(Ty::obj("java/lang/Class"));
+    let classes = if value.is_numeric() { 1 } else { 2 };
+    RuntimeFunction {
+        declaration: RuntimeDeclaration::Static(updater),
+        name: "newUpdater",
+        params: std::iter::repeat_n(class, classes)
+            .chain([Ty::platform_nullable(Ty::String)])
+            .collect(),
+        ret: Ty::platform_nullable(Ty::obj_name(updater)),
+        appended: Vec::new(),
+    }
+}
+
+/// The updater function an atomic operation of `value` calls, with the instance it applies to.
+fn updater_member_function(
+    value: AtomicValue,
+    name: &str,
+    arguments: usize,
+) -> Option<RuntimeFunction> {
+    if !value.is_numeric() && !REFERENCE_OPERATIONS.contains(&(name, arguments)) {
+        return None;
+    }
+    let (function, params, ret) = updater_function(name, arguments, value.updater_operand())?;
+    Some(RuntimeFunction {
+        declaration: RuntimeDeclaration::Member(value.updater()),
+        name: function,
+        params: std::iter::once(Ty::platform_nullable(Ty::obj("kotlin/Any")))
+            .chain(params)
+            .collect(),
+        ret,
+        appended: Vec::new(),
+    })
+}
+
+/// Every runtime function the lowering through field updaters may call.
+pub(super) fn requirements() -> Vec<RuntimeRequirement> {
+    let mut required = Vec::new();
+    // A reference updater's functions take and return `Any?`, whatever the atomic's type argument.
+    let reference = AtomicValue::Reference(Ty::nullable(Ty::obj("kotlin/Any")));
+    for value in [AtomicValue::Int, AtomicValue::Long, reference] {
+        required.push(new_updater_function(value).requirement());
+        for (name, arguments) in SURFACE_OPERATIONS {
+            let Some(function) = updater_member_function(value, name, arguments) else {
+                continue;
+            };
+            let requirement = function.requirement();
+            if !required.contains(&requirement) {
+                required.push(requirement);
+            }
+        }
+    }
+    required
+}
+
 fn unsupported(what: &str) -> String {
     format!(
         "krusty's atomicfu compiler plugin does not support {what} yet; compile this module with \
@@ -219,7 +369,6 @@ pub(super) fn record(
     source: &PluginSourceView<'_>,
     runtime: &mut dyn PluginRuntime,
     rejections: &mut Vec<PluginRejection>,
-    release: Option<PluginRelease>,
     target: Option<CompilationTarget>,
 ) {
     let mut recorder = Recorder {
@@ -227,7 +376,6 @@ pub(super) fn record(
         source,
         runtime,
         rejections,
-        release,
         target,
         updaters: Vec::new(),
         directs: Vec::new(),
@@ -248,10 +396,10 @@ pub(super) fn record(
     if updaters.is_empty() {
         return;
     }
-    ir.atomicfu = Some(Box::new(AtomicfuFileFacts {
+    ir.plugin_facts.record(AtomicfuFileFacts {
         updaters,
         operations,
-    }));
+    });
 }
 
 struct Recorder<'a, 'b> {
@@ -259,7 +407,6 @@ struct Recorder<'a, 'b> {
     source: &'a PluginSourceView<'b>,
     runtime: &'a mut dyn PluginRuntime,
     rejections: &'a mut Vec<PluginRejection>,
-    release: Option<PluginRelease>,
     target: Option<CompilationTarget>,
     updaters: Vec<FieldUpdater>,
     directs: Vec<DirectAtomic>,
@@ -290,6 +437,7 @@ impl Recorder<'_, '_> {
 
     fn reject(&mut self, span: Option<Span>, what: &str) {
         self.rejections.push(PluginRejection {
+            refusal: true,
             span: span.unwrap_or(Span::new(0, 0)),
             message: unsupported(what),
         });
@@ -339,23 +487,17 @@ impl Recorder<'_, '_> {
             .get(source.declaration.lo as usize..source.declaration.hi as usize)
             .expect("checked declaration coordinates belong to the handoff source");
         self.rejections.push(PluginRejection {
+            refusal: false,
             span: source.visibility_modifier.unwrap_or(source.name),
-            message: publication_error(declaration, self.release),
+            message: publication_error(declaration),
         });
         // The official checker reports mutability independently, after publication.
         if property.is_mutable() {
-            let consider = if self
-                .release
-                .is_some_and(|release| release < PluginRelease::V2_4_20)
-            {
-                "Please consider"
-            } else {
-                "Consider"
-            };
             self.rejections.push(PluginRejection {
+refusal: false,
                 span: source.keyword,
                 message: format!(
-                    "{consider} declaring `'{declaration}'` as a private val or internal val.\n\
+                    "Consider declaring `'{declaration}'` as a private val or internal val.\n\
                      If you need to declare a variable with accessors delegated to the atomic \
                      property value, you can use a delegated property declared within the same scope, e.g:\n\
                      ```\n\
@@ -452,17 +594,7 @@ impl Recorder<'_, '_> {
                 });
                 continue;
             }
-            let updater = value.updater();
-            let Some(new_updater) = self.bind(
-                RuntimeDeclaration::Static(updater),
-                "newUpdater",
-                vec![
-                    Ty::platform_nullable(Ty::obj("java/lang/Class")),
-                    Ty::platform_nullable(Ty::String),
-                ],
-                Ty::platform_nullable(Ty::obj_name(updater)),
-                span,
-            ) else {
+            let Some(new_updater) = self.bind(new_updater_function(value), span) else {
                 continue;
             };
             self.by_property.insert(id, self.updaters.len());
@@ -512,36 +644,27 @@ impl Recorder<'_, '_> {
 
     fn bind(
         &mut self,
-        declaration: RuntimeDeclaration,
-        name: &'static str,
-        params: Vec<Ty>,
-        ret: Ty,
+        function: RuntimeFunction,
         span: Option<Span>,
     ) -> Option<BoundRuntimeFunction> {
-        let owner = match declaration {
+        let owner = match function.declaration {
             RuntimeDeclaration::Package(owner)
             | RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::Static(owner) => owner,
         };
-        if let Some(bound) = self.bound.get(&(owner, name)) {
-            if bound.params == params {
+        if let Some(bound) = self.bound.get(&(owner, function.name)) {
+            if bound.params == function.params {
                 return Some(bound.clone());
             }
         }
-        let function = RuntimeFunction {
-            declaration,
-            name,
-            params,
-            ret,
-            appended: Vec::new(),
-        };
         match self.runtime.function(&function) {
             Ok(bound) => {
-                self.bound.insert((owner, name), bound.clone());
+                self.bound.insert((owner, function.name), bound.clone());
                 Some(bound)
             }
             Err(error) => {
                 self.rejections.push(PluginRejection {
+                    refusal: true,
                     span: span.unwrap_or(Span::new(0, 0)),
                     message: format!("atomicfu cannot call `{}`: {error}", function.described()),
                 });
@@ -570,6 +693,12 @@ impl Recorder<'_, '_> {
                 }
             }
         }
+        let mut parents = HashMap::default();
+        for parent in 0..ir.exprs.len() as ExprId {
+            for_each_child(&ir.exprs, parent, &mut |child| {
+                parents.insert(child, parent);
+            });
+        }
         let mut operations = Vec::new();
         let mut receivers = Vec::new();
         for expression in 0..self.ir.exprs.len() as ExprId {
@@ -577,7 +706,12 @@ impl Recorder<'_, '_> {
                 continue;
             };
             let span = self.source.expression_span(self.ir, expression);
-            let Some((updater, instance)) = self.atomic_read(receiver) else {
+            let bound = self.bound_atomic_read(&parents, expression, receiver);
+            if let Some((_, _, read)) = bound {
+                receivers.push(read);
+            }
+            let bound = bound.map(|(slot, instance, _)| (slot, instance));
+            let Some((updater, instance)) = bound.or_else(|| self.atomic_read(receiver)) else {
                 // An atomic property this implementation does not lower is rejected where it is
                 // declared.
                 if !self.atomic_read_of_any(receiver) {
@@ -589,12 +723,10 @@ impl Recorder<'_, '_> {
                 continue;
             };
             receivers.push(receiver);
-            let (class, value_ty) = if self.direct_representation.is_some() {
-                let slot = self.directs[updater];
-                (slot.class, slot.value.ty())
+            let class = if self.direct_representation.is_some() {
+                self.directs[updater].class
             } else {
-                let slot = &self.updaters[updater];
-                (slot.class, slot.value.ty())
+                self.updaters[updater].class
             };
             if owner_of[expression as usize] != Some(class) {
                 self.reject(
@@ -620,25 +752,17 @@ impl Recorder<'_, '_> {
                 });
                 continue;
             }
-            let Some((function, params, ret)) = updater_function(&name, arguments.len(), value_ty)
+            let updater_value = self.updaters[updater].value;
+            let Some(function) = updater_member_function(updater_value, &name, arguments.len())
             else {
                 self.reject(span, &format!("the atomic operation `{name}`"));
                 continue;
             };
-            if params.len() != arguments.len() {
+            if function.params.len() != arguments.len() + 1 {
                 self.reject(span, &format!("the atomic operation `{name}`"));
                 continue;
             }
-            let updater_class = self.updaters[updater].value.updater();
-            let Some(bound) = self.bind(
-                RuntimeDeclaration::Member(updater_class),
-                function,
-                std::iter::once(Ty::platform_nullable(Ty::obj("kotlin/Any")))
-                    .chain(params)
-                    .collect(),
-                ret,
-                span,
-            ) else {
+            let Some(bound) = self.bind(function, span) else {
                 continue;
             };
             operations.push(UpdaterOperation {
@@ -693,6 +817,56 @@ impl Recorder<'_, '_> {
         operations
     }
 
+    /// The atomic an operation's receiver temporary holds, when the call evaluates its operands
+    /// into temporaries first: `{ val t = this.n; val u = next; t.compareAndSet(null, u) }`. The
+    /// temporary then holds the instance instead, which the operation reads in the atomic's place.
+    /// Answers the atomic, the read of the instance, and the atomic's read the binding held.
+    fn bound_atomic_read(
+        &mut self,
+        parents: &HashMap<ExprId, ExprId>,
+        expression: ExprId,
+        receiver: ExprId,
+    ) -> Option<(usize, ExprId, ExprId)> {
+        let IrExpr::GetValue(temporary) = self.ir.exprs[receiver as usize] else {
+            return None;
+        };
+        let block = *parents.get(&expression)?;
+        let IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } = &self.ir.exprs[block as usize]
+        else {
+            return None;
+        };
+        if *value != expression {
+            return None;
+        }
+        let binding = stmts.iter().copied().find(|&statement| {
+            matches!(
+                self.ir.exprs[statement as usize],
+                IrExpr::Variable { index, named: false, .. } if index == temporary
+            )
+        })?;
+        let IrExpr::Variable {
+            init: Some(read), ..
+        } = self.ir.exprs[binding as usize]
+        else {
+            return None;
+        };
+        let (slot, instance) = self.atomic_read(read)?;
+        let class = if self.direct_representation.is_some() {
+            self.directs[slot].class
+        } else {
+            self.updaters[slot].class
+        };
+        let owner = Ty::obj_name(self.ir.classes[class as usize].fq_name);
+        if let IrExpr::Variable { ty, init, .. } = &mut self.ir.exprs[binding as usize] {
+            *ty = owner;
+            *init = Some(instance);
+        }
+        Some((slot, self.ir.add_expr(IrExpr::GetValue(temporary)), read))
+    }
+
     /// A call of an atomic class's member, or an access of its `value`: the member's name, its
     /// receiver and its arguments.
     fn atomic_member(&self, expression: ExprId) -> Option<(String, ExprId, Vec<ExprId>)> {
@@ -733,7 +907,7 @@ impl Recorder<'_, '_> {
             _ => return None,
         };
         let owner = declaration.owner;
-        (owner.parent() == Some(type_name(PACKAGE)) && atomic_type(Ty::obj_name(owner)).is_some())
+        (owner.parent() == Some(type_name(PACKAGE)) && is_atomic_class(owner))
             .then(|| (declaration.name.to_string(), receiver, arguments))
     }
 
@@ -769,19 +943,13 @@ impl Recorder<'_, '_> {
 }
 
 /// The official atomicfu publication diagnostic renders the complete written declaration.
-fn publication_error(declaration: &str, release: Option<PluginRelease>) -> String {
-    let (requirement, consider) = if release.is_some_and(|release| release < PluginRelease::V2_4_20)
-    {
-        ("should", "Please consider")
-    } else {
-        ("must", "Consider")
-    };
+fn publication_error(declaration: &str) -> String {
     format!(
         "\nTo prevent atomic properties from being referenced outside the current Kotlin module, \
-         they {requirement} be declared as either private or internal. Note, that `@kotlin.PublishedApi` \
+         they must be declared as either private or internal. Note, that `@kotlin.PublishedApi` \
          annotation, when applied to a class or a member with internal visibility, makes it \
          effectively public.\n\
-         {consider} setting the visibility of the property `'{declaration}'` to private or internal \
+         Consider setting the visibility of the property `'{declaration}'` to private or internal \
          or limit the scope of the containing class. \n\
          Alternatively, if you need to expose the atomic property value to the public, you can \
          use a delegated property declared within the same scope, e.g:\n\
@@ -790,4 +958,36 @@ fn publication_error(declaration: &str, release: Option<PluginRelease>) -> Strin
          public val a: T by _a \n\
          ```\n"
     )
+}
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::*;
+
+    #[test]
+    fn the_requirements_are_every_updater_function_the_lowering_binds() {
+        let required = requirements();
+        // `newUpdater` plus the ten distinct updater functions the surface operations name, for
+        // each of the two numeric value types, and a reference updater's `newUpdater` with its
+        // `get`, `set`, `compareAndSet` and `getAndSet`.
+        assert_eq!(required.len(), 2 * (1 + 10) + (1 + 4));
+        let reference = AtomicValue::Reference(Ty::String);
+        for value in [AtomicValue::Int, AtomicValue::Long, reference] {
+            assert!(required.contains(&new_updater_function(value).requirement()));
+            for (name, arguments) in SURFACE_OPERATIONS {
+                let Some(function) = updater_member_function(value, name, arguments) else {
+                    assert!(
+                        !value.is_numeric(),
+                        "{name}/{arguments} has no updater function"
+                    );
+                    continue;
+                };
+                assert!(
+                    required.contains(&function.requirement()),
+                    "undeclared: {}",
+                    function.described()
+                );
+            }
+        }
+    }
 }

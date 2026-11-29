@@ -1,6 +1,8 @@
 //! JVM-default compatibility-holder forwarding.
 
+use super::inherited_member_target::InheritedMemberTarget;
 use super::*;
+use crate::declared_type_nullability::declared_annotation;
 
 /// Under `enable`, an interface REPUBLISHES the compatibility surface for every non-abstract,
 /// non-private member it inherits and does not redeclare (override resolution selects them as the
@@ -17,9 +19,18 @@ pub(super) fn emit_inherited_default_surface(
     c: &krusty::ir::IrClass,
     cw: &mut ClassWriter,
     default_impls: &mut Option<ClassWriter>,
-    callables: &krusty::backend::CheckedBackendCallables,
+    env: &EmitEnv,
     opts: &EmitOptions,
 ) {
+    let callables = env.dependency_callables;
+    let formatter = JvmSignatureFormatter::new(ir, env);
+    // The interface's own type parameters, which its republished members are written in.
+    let interface_type_params = ir
+        .class_signature_name(c.fq_name)
+        .into_iter()
+        .flat_map(|signature| &signature.type_params)
+        .map(|parameter| parameter.semantic_name.clone())
+        .collect::<Vec<_>>();
     let fq_name = c.fq_name();
     let disable =
         crate::declared_jvm_default::of_class(c, opts.jvm_default) == JvmDefaultMode::Disable;
@@ -30,12 +41,15 @@ pub(super) fn emit_inherited_default_surface(
             // default method has no holder to republish under `disable`.
             krusty::fir::InheritedDefaultBody::JavaDefaultMethod => continue,
             krusty::fir::InheritedDefaultBody::DependencyInterfaceMethod(_) if disable => continue,
-            _ => crate::value_classes::forwarded_member_types(ir, callables, default),
+            _ => republished_member_types(ir, callables, default),
         };
+        let declared = crate::value_classes::forwarded_member_types(ir, callables, default);
         let name =
             crate::inherited_default_realization::inherited_member_jvm_name(ir, callables, default);
         let mut param_tys = jvm_tys(&types.physical_params);
         let mut physical_ret = jvm_declared_ty(&types.physical_ret);
+        let mut target_params = jvm_tys(&declared.physical_params);
+        let mut target_ret = jvm_declared_ty(&declared.physical_ret);
         let mut semantic_params = types.semantic_params;
         let mut local_variable_names = crate::parameter_names::resolved_local_variables(
             &default.parameter_identities,
@@ -53,6 +67,17 @@ pub(super) fn emit_inherited_default_surface(
             &name,
         );
         let mut semantic_ret = types.semantic_ret;
+        // The member as this interface sees it, with the interface's type parameters promoted
+        // ahead of it and its receiver first, as an own member's holder declares itself.
+        let member_signature = super::inherited_default_forwarders::forwarder_signature(
+            &formatter,
+            &interface_type_params,
+            &default.type_parameters,
+            (&semantic_params, semantic_ret),
+            (&param_tys, physical_ret),
+            default.suspend,
+        )
+        .map(|signature| signature.render(None));
         assert_eq!(
             local_variable_names.len(),
             semantic_params.len(),
@@ -71,7 +96,9 @@ pub(super) fn emit_inherited_default_surface(
         // forwarders.
         if default.suspend {
             param_tys.push(Ty::obj("kotlin/coroutines/Continuation"));
+            target_params.push(Ty::obj("kotlin/coroutines/Continuation"));
             physical_ret = Ty::obj("java/lang/Object");
+            target_ret = physical_ret;
             local_variable_names.push(Some("$completion".to_string()));
             method_parameter_names.push(Some("$completion".to_string()));
             assertion_names.push(Some("$completion".to_string()));
@@ -105,8 +132,8 @@ pub(super) fn emit_inherited_default_surface(
             // Under `disable` this module's ancestor keeps the body on its own holder.
             krusty::fir::InheritedDefaultBody::Module if disable => {
                 let mut with_receiver = vec![Ty::obj_name(interface)];
-                with_receiver.extend_from_slice(&param_tys);
-                module_holder_descriptor = method_descriptor(&with_receiver, physical_ret);
+                with_receiver.extend_from_slice(&target_params);
+                module_holder_descriptor = method_descriptor(&with_receiver, target_ret);
                 JdHolderTarget::DependencyHolder {
                     declaring: interface,
                     holder: krusty::types::type_name_nested_child(interface, "DefaultImpls"),
@@ -114,17 +141,25 @@ pub(super) fn emit_inherited_default_surface(
                 }
             }
             // A Kotlin default method somewhere above: bridge through this interface itself.
-            _ => JdHolderTarget::AccessBridge,
+            _ => JdHolderTarget::AccessBridge {
+                result: physical_ret,
+            },
         };
         // A suspend member's trailing continuation, not its vararg array, is the last physical
         // parameter, so only a non-suspend vararg member keeps ACC_VARARGS on this surface.
+        let erased = InheritedMemberTarget {
+            params: &target_params,
+            ret: target_ret,
+            value_class_params: &types.value_class_params,
+            value_class_ret: types.value_class_ret,
+        };
         let varargs = if default.vararg && !default.suspend {
             krusty::jvm::classfile::ACC_VARARGS
         } else {
             0
         };
-        if matches!(target, JdHolderTarget::AccessBridge) {
-            access_bridges::emit_jd_access_bridge(
+        if matches!(target, JdHolderTarget::AccessBridge { .. }) {
+            access_bridges::emit_specialized_jd_access_bridge(
                 cw,
                 c.fq_name,
                 super::static_accessors::class_declaration_line(c),
@@ -136,6 +171,7 @@ pub(super) fn emit_inherited_default_surface(
                     varargs,
                     suspend: default.suspend,
                 },
+                erased,
             );
         }
         let di = default_impls.get_or_insert_with(|| {
@@ -162,10 +198,11 @@ pub(super) fn emit_inherited_default_surface(
         let guards: Vec<Option<String>> = if opts.param_assertions {
             semantic_params
                 .iter()
+                .zip(&param_tys)
                 .zip(&identities)
                 .enumerate()
-                .map(|(index, (parameter, identity))| {
-                    (jd_nullability_annotation(parameter)
+                .map(|(index, ((parameter, physical), identity))| {
+                    (declared_annotation(*parameter, *physical)
                         == Some("Lorg/jetbrains/annotations/NotNull;")
                         && !matches!(
                             identity,
@@ -181,6 +218,13 @@ pub(super) fn emit_inherited_default_surface(
         } else {
             Vec::new()
         };
+        let holder_signature = super::default_impls::holder_method_signature(
+            &formatter,
+            ir,
+            c.fq_name,
+            member_signature.as_deref(),
+            &method_descriptor(&param_tys, physical_ret),
+        );
         emit_holder_forward(
             di,
             HolderForward {
@@ -193,10 +237,8 @@ pub(super) fn emit_inherited_default_surface(
                 guards: &guards,
                 ret: physical_ret,
                 semantic_ret,
-                // The promoted generic signature of an inherited member is not reconstructed here
-                // (the declaring classifier's formals are not this interface's); a generic
-                // inherited surface keeps descriptor-only shape.
-                signature: None,
+                erased,
+                signature: holder_signature.as_deref(),
                 // kotlinc gives an inherited member's holder forwarder no line: it has no source in
                 // this interface.
                 lines: ForwardLines::default(),
@@ -207,6 +249,38 @@ pub(super) fn emit_inherited_default_surface(
             },
         );
     }
+}
+
+/// The shape an interface republishes an inherited member under: the member as the interface's
+/// applied supertype substitutes it (`J$DefaultImpls.foo(J, String)` for `interface J : I<String>`),
+/// which an implementing class's holder forwarder also calls. A `suspend` member keeps its declared
+/// CPS shape.
+pub(super) fn republished_member_types(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+    default: &krusty::fir::ResolvedInheritedDefault,
+) -> crate::value_classes::ForwardedMemberTypes {
+    if default.suspend {
+        crate::value_classes::forwarded_member_types(ir, callables, default)
+    } else {
+        crate::value_classes::specialized_member_types(ir, callables, default)
+    }
+}
+
+/// The record of the member `default` stands for among those `interface` inherits and republishes.
+pub(super) fn republished_member<'a>(
+    ir: &'a IrFile,
+    interface: krusty::types::TypeName,
+    default: &krusty::fir::ResolvedInheritedDefault,
+) -> Option<&'a krusty::fir::ResolvedInheritedDefault> {
+    ir.inherited_defaults
+        .get(&interface)?
+        .iter()
+        .find(|record| {
+            record.name == default.name
+                && record.function == default.function
+                && record.accessor == default.accessor
+        })
 }
 
 /// Emit the `$DefaultImpls` forward kotlinc keeps under `enable` for the interface's own bodied
@@ -275,6 +349,8 @@ pub(super) fn emit_own_member_forward(
     } else {
         Vec::new()
     };
+    let ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
+    let bridge_result = jvm_declared_ty(&f.ret);
     emit_holder_forward(
         di,
         HolderForward {
@@ -285,8 +361,14 @@ pub(super) fn emit_own_member_forward(
             local_variable_names: &parameter_names,
             reflected: &reflected,
             guards: &guards,
-            ret: jvm_declared_ty(&env.override_results.physical_result(ir, fid)),
+            ret,
             semantic_ret,
+            erased: InheritedMemberTarget {
+                params: &physical_params,
+                ret,
+                value_class_params: &[],
+                value_class_ret: None,
+            },
             signature: signature.as_deref(),
             lines: ForwardLines {
                 // The forward spans the declaration it stands for: kotlinc calls on the
@@ -307,7 +389,9 @@ pub(super) fn emit_own_member_forward(
                 end: ir.function_position(fid).end_line.unwrap_or(0),
             },
             varargs: method_access::varargs_access(ir, fid),
-            target: JdHolderTarget::AccessBridge,
+            target: JdHolderTarget::AccessBridge {
+                result: bridge_result,
+            },
             annotations: ForwardAnnotations {
                 declared: ir.function_annotations.get(&fid),
                 parameters: &ir.declared_parameters(fid).annotations,
@@ -329,6 +413,9 @@ struct HolderForward<'a> {
     guards: &'a [Option<String>],
     ret: Ty,
     semantic_ret: Ty,
+    /// The member a holder target holds, as it declares itself; an access bridge already takes
+    /// this forward's own shape.
+    erased: InheritedMemberTarget<'a>,
     signature: Option<&'a str>,
     lines: ForwardLines,
     /// The member's own `ACC_VARARGS` when its last physical parameter is the declared vararg.
@@ -365,6 +452,7 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
         guards,
         ret,
         semantic_ret,
+        erased,
         signature,
         lines,
         varargs,
@@ -406,13 +494,18 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
         &retained_where(true),
         reflected,
     );
-    let deprecated = matches!(target, JdHolderTarget::AccessBridge);
+    let deprecated = matches!(target, JdHolderTarget::AccessBridge { .. });
     if deprecated {
         cw.seed_utf8("Ljava/lang/Deprecated;");
     }
-    let ret_ann = jd_nullability_annotation(&semantic_ret);
+    let ret_ann = declared_annotation(semantic_ret, ret);
     let mut parameter_annotations = vec![Some("Lorg/jetbrains/annotations/NotNull;")];
-    parameter_annotations.extend(semantic_params.iter().map(jd_nullability_annotation));
+    parameter_annotations.extend(
+        semantic_params
+            .iter()
+            .zip(param_tys)
+            .map(|(declared, physical)| declared_annotation(*declared, *physical)),
+    );
     let mut user_parameter_annotations = vec![krusty::ir::DeclarationAnnotations::default()];
     user_parameter_annotations.extend(annotations.parameters.iter().cloned());
     cw.reserve_method_pool_with_annotations(
@@ -454,21 +547,31 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
         let declaring_class = cw.class_ref(&declaring.render());
         code.checkcast(declaring_class);
     }
-    let mut slot = 1u16;
-    for ty in param_tys {
-        load(*ty, slot, &mut code);
-        slot += slot_words(*ty);
-    }
     match target {
-        JdHolderTarget::AccessBridge => {
-            let bridge = cw.interface_methodref(&fq, &format!("access${member_name}$jd"), &desc);
-            code.invokestatic(bridge, argument_words as i32, slot_words(ret) as i32);
+        JdHolderTarget::AccessBridge { result } => {
+            let mut slot = 1u16;
+            for ty in param_tys {
+                load(*ty, slot, &mut code);
+                slot += slot_words(*ty);
+            }
+            let bridge_desc = method_descriptor(&with_receiver, result);
+            let bridge =
+                cw.interface_methodref(&fq, &format!("access${member_name}$jd"), &bridge_desc);
+            code.invokestatic(bridge, argument_words as i32, slot_words(result) as i32);
+            // kotlinc boxes the bridge's declared scalar back into the boxed result an override
+            // of a generic member is declared with on the JVM.
+            if result.is_jvm_scalar() && ret.is_reference() {
+                box_prim_free(cw, &mut code, result);
+            }
         }
         JdHolderTarget::DependencyHolder {
             holder, descriptor, ..
         } => {
+            erased.load_arguments(cw, &mut code, 1, param_tys);
+            let target_words = 1 + erased.params.iter().map(|ty| slot_words(*ty)).sum::<u16>();
             let target = cw.methodref(&holder.render(), member_name, descriptor);
-            code.invokestatic(target, argument_words as i32, slot_words(ret) as i32);
+            code.invokestatic(target, target_words as i32, slot_words(erased.ret) as i32);
+            erased.cast_result(cw, &mut code, ret);
         }
     }
     if lines.end != 0 {
@@ -502,19 +605,6 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
     }
 }
 
-/// `@NotNull`/`@Nullable` for one semantic type in the `-jvm-default` compatibility surface, the
-/// same selection the implementing-class forwarders use: reference types only, and never a bare
-/// type variable (kotlinc leaves `T`-typed positions unannotated).
-fn jd_nullability_annotation(ty: &Ty) -> Option<&'static str> {
-    if ty.non_null().is_ty_param() || !ir_ty_to_jvm(ty).is_reference() {
-        None
-    } else if ty.is_nullable() {
-        Some("Lorg/jetbrains/annotations/Nullable;")
-    } else {
-        Some("Lorg/jetbrains/annotations/NotNull;")
-    }
-}
-
 /// A declared member's parameter types with the side-table declared nullability applied, so the
 /// compatibility surface annotates `x: T?` parameters `@Nullable` exactly as the abstract
 /// declaration path does.
@@ -536,8 +626,10 @@ fn jd_declared_param_tys(ir: &IrFile, fid: u32) -> Vec<Ty> {
 
 /// Where an `enable`-mode holder forward sends its call.
 enum JdHolderTarget<'a> {
-    /// The interface's own `access$<name>$jd` bridge (the member is a default method here).
-    AccessBridge,
+    /// The interface's own `access$<name>$jd` bridge (the member is a default method here),
+    /// declared with `result`: the member's Kotlin result, even where an override of a generic
+    /// member boxes it on the JVM.
+    AccessBridge { result: Ty },
     /// The `$DefaultImpls` static holding the inherited body: a `disable`-compiled dependency's,
     /// or under `disable` an ancestor's of this module. There is no default method to bridge to.
     DependencyHolder {

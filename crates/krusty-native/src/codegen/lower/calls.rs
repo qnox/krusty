@@ -121,10 +121,7 @@ impl BodyLowering<'_, '_, '_> {
         } else {
             any()
         };
-        let mut params = Vec::with_capacity(record.parameters.len() + 1);
-        params.push(receiver_ty);
-        params.extend(record.parameters.iter().copied());
-        let ret = record.result;
+        let (params, ret) = Self::module_member_abi(record, Some(receiver_ty));
         let symbol =
             super::super::super::symbols::module_function_symbol(self.file.module_name, target);
         let id = self.file.import(&symbol, &params, ret)?;
@@ -138,6 +135,23 @@ impl BodyLowering<'_, '_, '_> {
         let func_ref = self.func_ref(id);
         let call = self.emit_call(func_ref, &arguments)?;
         Ok(self.builder.inst_results(call).first().copied())
+    }
+
+    /// The parameters and result a module member's symbol crosses with. The record keeps the
+    /// declared signature; a `suspend` member's symbol also takes its caller's continuation and
+    /// answers `Any?`, as every file realizes it.
+    fn module_member_abi(
+        record: &krusty::ir::IrModuleCallable,
+        receiver: Option<Ty>,
+    ) -> (Vec<Ty>, Ty) {
+        let mut params = Vec::with_capacity(record.parameters.len() + 2);
+        params.extend(receiver);
+        params.extend(record.parameters.iter().copied());
+        if record.is_suspend() {
+            params.push(any());
+            return (params, any());
+        }
+        (params, record.result)
     }
 
     /// A call dispatched through the table of `owner`, a class another file of the module
@@ -180,8 +194,7 @@ impl BodyLowering<'_, '_, '_> {
             model::Dispatch::Class(self.planned_class_slot(owner, target)?)
         };
         let record = &self.file.ir.referenced_module_callables[&target];
-        let params = record.parameters.to_vec();
-        let ret = record.result;
+        let (params, ret) = Self::module_member_abi(record, None);
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
@@ -378,6 +391,23 @@ impl BodyLowering<'_, '_, '_> {
                 };
                 self.direct_call(target, receiver, args)
             }
+            // Only a reified declaration's own template reads the constants of its unsubstituted
+            // parameter. It keeps the arguments' effects, then raises Kotlin's direct-call failure.
+            Callee::Intrinsic { operation, .. }
+                if operation
+                    .enum_reflection_classifier()
+                    .is_some_and(|classifier| {
+                        self.is_unresolved_reified_operation(site, classifier)
+                    }) =>
+            {
+                for argument in args {
+                    let _ = self.expression(*argument)?;
+                    if self.terminated {
+                        return Ok(None);
+                    }
+                }
+                self.reified_direct_call_failure()
+            }
             Callee::Intrinsic { operation, ret } => {
                 self.intrinsic(*operation, *ret, dispatch_receiver, args)
             }
@@ -411,73 +441,6 @@ impl BodyLowering<'_, '_, '_> {
                     })
                 {
                     return result;
-                }
-                let symbols = self.file.dependency_symbols;
-                let export_of = |realization: &krusty::backend::BackendCallableFact| {
-                    realization
-                        .dependency_callable
-                        .as_ref()
-                        .and_then(|identity| symbols.get(identity))
-                };
-                let export = export_of(realization);
-                let provider = match default_provider {
-                    Some(provider) if !defaults.is_empty() => self
-                        .file
-                        .callables
-                        .callable(*provider)
-                        .and_then(|provider| {
-                            Some(ExportedDeclaration {
-                                realization: provider,
-                                export: export_of(provider)?,
-                            })
-                        }),
-                    _ => export.map(|export| ExportedDeclaration {
-                        realization,
-                        export,
-                    }),
-                };
-                if let Some(export) =
-                    direct_dependency_export(export, provider.map(|p| p.export), defaults)?
-                {
-                    let provider = provider.unwrap_or(ExportedDeclaration {
-                        realization,
-                        export,
-                    });
-                    return self.emitted_dependency_call(
-                        site,
-                        ExportedDeclaration {
-                            realization,
-                            export,
-                        },
-                        provider,
-                        callee,
-                        dispatch_receiver,
-                        args,
-                    );
-                }
-                if let Some(function) = &realization.direct_c_function {
-                    return self.direct_c_call(
-                        function.symbol(),
-                        params,
-                        *ret,
-                        defaults,
-                        dispatch_receiver,
-                        args,
-                    );
-                }
-                // A callable reference reaches this ordinary dependency-call path, while retaining
-                // the exact compiler intrinsic the source-form operation uses.
-                // A member's operation travels as its realization; a package function's as its
-                // intrinsic. Either is the same exact provider fact.
-                if let Some(realized) = self.realized_operation_call(
-                    site,
-                    realization,
-                    dispatch_receiver,
-                    args,
-                    *extension_receiver_parameter,
-                    *ret,
-                ) {
-                    return realized;
                 }
                 let owner = super::super::super::intrinsics::DeclarationOwner::callable(
                     realization.physical_owner,
@@ -529,6 +492,107 @@ impl BodyLowering<'_, '_, '_> {
                 .with_receiver(declared_receiver)
                 .with_context_count(realization.context_count)
                 .with_overridden(&realization.overridden_declarations);
+                // The runtime owns `lazy { … }`: the exported body of the library's own `lazy` is
+                // an intrinsic stub that throws, so the export must not win over the construction.
+                if dispatch_receiver.is_none() {
+                    if let Some(realized) = self.lazy_construction(signature, args) {
+                        return realized;
+                    }
+                }
+                if let Some(realized) =
+                    self.floating_range_construction(signature, dispatch_receiver, args, *ret)
+                {
+                    return realized;
+                }
+                let symbols = self.file.dependency_symbols;
+                let export_of = |realization: &krusty::backend::BackendCallableFact| {
+                    realization
+                        .dependency_callable
+                        .as_ref()
+                        .and_then(|identity| symbols.get(identity))
+                };
+                // A call through a dependency interface's member is virtual: the receiver's class
+                // may override it. The exported default body is what a class that inherits the
+                // default reaches from its dispatch record, so a call never enters it directly.
+                let virtual_interface_member = dispatch_receiver.is_some()
+                    && realization.owner_is_interface
+                    && realization.is_member_function()
+                    && realization.member_realization
+                        == krusty::libraries::MemberRealization::Dispatch;
+                let export = if virtual_interface_member {
+                    None
+                } else {
+                    export_of(realization)
+                };
+                let provider = match default_provider {
+                    Some(provider) if !defaults.is_empty() => self
+                        .file
+                        .callables
+                        .callable(*provider)
+                        .and_then(|provider| {
+                            Some(ExportedDeclaration {
+                                realization: provider,
+                                export: export_of(provider)?,
+                            })
+                        }),
+                    _ => export.map(|export| ExportedDeclaration {
+                        realization,
+                        export,
+                    }),
+                };
+                if let Some(export) =
+                    direct_dependency_export(export, provider.map(|p| p.export), defaults)?
+                {
+                    let provider = provider.unwrap_or(ExportedDeclaration {
+                        realization,
+                        export,
+                    });
+                    return self.emitted_dependency_call(
+                        site,
+                        ExportedDeclaration {
+                            realization,
+                            export,
+                        },
+                        provider,
+                        callee,
+                        dispatch_receiver,
+                        args,
+                    );
+                }
+                // A runtime entry the linked runtime defines is called as it is bound. One it does
+                // not define falls through to the realizations below that name the declaration by
+                // its owner. That second realization is transitional: it shrinks as the runtime
+                // defines more entries, and goes once it defines every one the library binds.
+                if let Some(function) = realization.direct_c_function.as_ref().filter(|function| {
+                    function.abi() == krusty::libraries::CFunctionAbi::Interop
+                        || self.file.runtime_symbols.contains(function.symbol())
+                }) {
+                    return self.direct_c_call(
+                        function,
+                        params,
+                        *ret,
+                        defaults,
+                        dispatch_receiver.map(|value| c_calls::CCallReceiver {
+                            value,
+                            declared: declared_receiver,
+                        }),
+                        args,
+                    );
+                }
+                // A callable reference reaches this ordinary dependency-call path, while retaining
+                // the exact compiler intrinsic the source-form operation uses.
+                // A member's operation travels as its realization; a package function's as its
+                // intrinsic. Either is the same exact provider fact.
+                if let Some(realized) = self.realized_operation_call(
+                    site,
+                    realization,
+                    dispatch_receiver,
+                    args,
+                    *extension_receiver_parameter,
+                    *ret,
+                ) {
+                    return realized;
+                }
                 match dispatch_receiver {
                     // A member: the receiver is the runtime function's first argument, and
                     // everything crosses as a reference.
@@ -639,9 +703,24 @@ impl BodyLowering<'_, '_, '_> {
                         {
                             return realized;
                         }
-                        if let Some(realized) =
-                            self.reference_delegate(realization.semantic_role, receiver, args, *ret)
-                        {
+                        // A collection interface member on an object any unit may have made:
+                        // the runtime's own collections answer through its entry point, and
+                        // every other object through the member's interface stub.
+                        if let Some(realized) = self.collection_interface_member(
+                            *target,
+                            signature,
+                            super::implementor_dispatch::InterfaceMemberCall {
+                                receiver,
+                                args,
+                                ret: *ret,
+                                physical: &realization.physical_params,
+                            },
+                            realization
+                                .owner_is_interface
+                                .then(|| realization.member_slot_identity())
+                                .flatten()
+                                .map(|identity| (identity, params.as_slice())),
+                        ) {
                             return realized;
                         }
                         if let Some(realized) =
@@ -878,8 +957,13 @@ impl BodyLowering<'_, '_, '_> {
                             };
                             return self.convert(produced, Some(answer), *ret);
                         }
-                        let Some(symbol) =
-                            super::super::super::intrinsics::runtime_member(signature)
+                        // `k.isInstance(value)`: the class descriptor tested against the value, the
+                        // test an `is` makes. The provider authenticated the declaration.
+                        let authenticated = (realization.compiler_operation()
+                            == Some(krusty::libraries::CompilerIntrinsic::ClassIsInstance))
+                        .then_some("kt_class_is_instance");
+                        let Some(symbol) = authenticated
+                            .or_else(|| super::super::super::intrinsics::runtime_member(signature))
                         else {
                             if realization.owner_is_interface {
                                 if let Some(identity) = realization.member_slot_identity() {

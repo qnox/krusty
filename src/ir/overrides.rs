@@ -23,6 +23,11 @@ pub struct IrPropertyOverride {
     /// Member-extension receivers, as on `ResolvedPropertyOverride`.
     pub declared_receiver: Option<Ty>,
     pub implementation_receiver: Option<Ty>,
+    /// Context parameters on each side, as on `ResolvedPropertyOverride`.
+    pub declared_contexts: Vec<Ty>,
+    pub implementation_contexts: Vec<Ty>,
+    /// How the overridden property spells its context parameters, as on `ResolvedPropertyOverride`.
+    pub declared_context_identities: Vec<crate::fir::ResolvedParameterIdentity>,
     /// As on `ResolvedPropertyOverride`: `None` when the overridden property is a `val`.
     pub overridden_setter_value: Option<crate::fir::ResolvedParameterIdentity>,
     pub implementation_mutable: bool,
@@ -73,26 +78,6 @@ impl IrFile {
             .values()
             .flatten()
             .any(|edge| edge.implementation_function == Some(function))
-    }
-
-    /// Whether `function`, a member of `owner`, overrides a function classifier's `invoke` by the
-    /// exact checked edge, whichever way the edge names its implementation.
-    pub fn overrides_function_invoke(&self, owner: TypeName, function: FunId) -> bool {
-        self.function_overrides
-            .get(&owner)
-            .into_iter()
-            .flatten()
-            .any(|edge| {
-                edge.overridden_semantic_role
-                    == Some(crate::types::SemanticCallRole::KotlinFunctionInvoke)
-                    && (edge.implementation_function == Some(function)
-                        || match &edge.implementation {
-                            crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
-                                self.checked_callable_functions.get(callable) == Some(&function)
-                            }
-                            crate::fir::ResolvedFunctionOverrideTarget::External(_) => false,
-                        })
-            })
     }
 
     /// The source member functions of `owner` that override one of `Any`'s

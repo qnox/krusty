@@ -9,7 +9,7 @@ use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::type_descriptor;
 use krusty::types::Ty;
 
-use super::{box_prim_free, boxed_prim_of, unbox_prim_from_descriptor, Emitter};
+use super::{box_prim_free, boxed_prim_of, ir_ty_to_jvm, unbox_prim_from_descriptor, Emitter};
 
 /// Semantic scalar adapter for a JVM reference-array element. Unsigned values share a primitive
 /// carrier with signed values but their array stores must call the Kotlin value-class box adapter.
@@ -35,6 +35,27 @@ pub(super) fn box_reference_scalar(
 }
 
 impl Emitter<'_> {
+    /// The element `Ty` of an array-typed IR expression.
+    pub(super) fn array_elem(&self, e: u32) -> Ty {
+        self.array_operand_ty(e).array_elem().unwrap_or(Ty::Error)
+    }
+
+    /// The JVM array an array operand holds. A read of an erased slot, such as a library inline
+    /// function's `T` receiver returned by `also`, still holds the checked array: kotlinc's
+    /// inliner leaves that array on the stack and loads its elements without a cast, so the
+    /// operand's checked type names the array.
+    pub(super) fn array_operand_ty(&self, e: u32) -> Ty {
+        let physical = self.value_ty(e);
+        if physical.array_elem().is_some() {
+            return physical;
+        }
+        self.ir
+            .logical_type(e)
+            .map(|checked| ir_ty_to_jvm(&checked))
+            .filter(|checked| checked.array_elem().is_some())
+            .unwrap_or(physical)
+    }
+
     pub(super) fn emit_array_get(
         &mut self,
         array: u32,
@@ -43,7 +64,7 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let element = self.array_elem(array);
-        let reference_array = self.value_ty(array).is_reference_array();
+        let reference_array = self.array_operand_ty(array).is_reference_array();
         if self.must_spill_across(index) {
             self.emit_operands(&[array, index], code);
         } else {
@@ -78,7 +99,7 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let element = self.array_elem(array);
-        let reference_array = self.value_ty(array).is_reference_array();
+        let reference_array = self.array_operand_ty(array).is_reference_array();
         if self.must_spill_across(index) || self.must_spill_across(value) {
             self.emit_operands(&[array, index, value], code);
         } else {

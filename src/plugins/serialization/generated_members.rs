@@ -79,21 +79,23 @@ pub(super) fn publish_write_self(
 /// `GeneratedSerializer` declaration it overrides. The runtime decides it: a core that marks its
 /// serializer API must-use makes every generated override must-use, and an older core leaves them
 /// unspecified.
-impl SerializationGeneratedMemberStatuses {
-    /// Record the inherited statuses on the members [`add_serializer_members`] declared.
-    pub(super) fn record(self, ir: &mut IrFile, members: GeneratedSerializerMembers) {
-        for (function, status) in [
-            (members.serialize, self.serialize),
-            (members.deserialize, self.deserialize),
-            (members.child_serializers, self.child_serializers),
-            (
-                members.type_parameter_serializers,
-                self.type_parameter_serializers,
-            ),
-        ] {
-            if status != ReturnValueStatus::Unspecified {
-                ir.fn_return_value_statuses.insert(function, status);
-            }
+/// Record the inherited statuses on the members [`add_serializer_members`] declared.
+pub(super) fn record_inherited_statuses(
+    statuses: SerializationGeneratedMemberStatuses,
+    ir: &mut IrFile,
+    members: GeneratedSerializerMembers,
+) {
+    for (function, status) in [
+        (members.serialize, statuses.serialize),
+        (members.deserialize, statuses.deserialize),
+        (members.child_serializers, statuses.child_serializers),
+        (
+            members.type_parameter_serializers,
+            statuses.type_parameter_serializers,
+        ),
+    ] {
+        if status != ReturnValueStatus::Unspecified {
+            ir.fn_return_value_statuses.insert(function, status);
         }
     }
 }
@@ -115,14 +117,12 @@ impl GeneratedSerializerMembers {
                 .expect("a declared $serializer publishes every generated member role")
         };
         Self {
-            descriptor: member(crate::ir::IrGeneratedFunctionRole::SerializationDescriptor),
-            serialize: member(crate::ir::IrGeneratedFunctionRole::SerializationSerialize),
-            deserialize: member(crate::ir::IrGeneratedFunctionRole::SerializationDeserialize),
-            child_serializers: member(
-                crate::ir::IrGeneratedFunctionRole::SerializationChildSerializers,
-            ),
+            descriptor: member(super::roles::SerializationFunction::Descriptor),
+            serialize: member(super::roles::SerializationFunction::Serialize),
+            deserialize: member(super::roles::SerializationFunction::Deserialize),
+            child_serializers: member(super::roles::SerializationFunction::ChildSerializers),
             type_parameter_serializers: member(
-                crate::ir::IrGeneratedFunctionRole::SerializationTypeParameterSerializers,
+                super::roles::SerializationFunction::TypeParameterSerializers,
             ),
         }
     }
@@ -331,23 +331,23 @@ pub(super) fn add_serializer_members(
     };
     for (role, function) in [
         (
-            crate::ir::IrGeneratedFunctionRole::SerializationDescriptor,
+            super::roles::SerializationFunction::Descriptor,
             members.descriptor,
         ),
         (
-            crate::ir::IrGeneratedFunctionRole::SerializationSerialize,
+            super::roles::SerializationFunction::Serialize,
             members.serialize,
         ),
         (
-            crate::ir::IrGeneratedFunctionRole::SerializationDeserialize,
+            super::roles::SerializationFunction::Deserialize,
             members.deserialize,
         ),
         (
-            crate::ir::IrGeneratedFunctionRole::SerializationChildSerializers,
+            super::roles::SerializationFunction::ChildSerializers,
             members.child_serializers,
         ),
         (
-            crate::ir::IrGeneratedFunctionRole::SerializationTypeParameterSerializers,
+            super::roles::SerializationFunction::TypeParameterSerializers,
             members.type_parameter_serializers,
         ),
     ] {

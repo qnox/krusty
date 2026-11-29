@@ -137,6 +137,7 @@ impl BodyLowering<'_> {
                             IrCheckedArgument::Expression {
                                 parameter,
                                 value: self.ir.add_expr(IrExpr::GetValue(own_start + *source)),
+                                context: Default::default(),
                             }
                         }
                         FirAdaptedReferenceArgument::Context => {
@@ -150,6 +151,7 @@ impl BodyLowering<'_> {
                         FirAdaptedReferenceArgument::Vararg {
                             values,
                             whole_array,
+                            ..
                         } => {
                             let array_type = parameters[parameter as usize].get();
                             let elements = values
@@ -189,6 +191,7 @@ impl BodyLowering<'_> {
                 .map(|(parameter, source)| IrCheckedArgument::Expression {
                     parameter: parameter as u32,
                     value: self.ir.add_expr(IrExpr::GetValue(own_start + source)),
+                    context: Default::default(),
                 })
                 .collect()
         };
@@ -229,7 +232,9 @@ impl BodyLowering<'_> {
         let call = call.ok_or(FirLoweringFailure::UnsupportedExternalCallableReference(
             declaration,
         ))?;
-        let body = self.callable_reference_adapter_body(call, result.get(), reference.ret);
+        let body = self
+            .ir
+            .callable_reference_adapter_body(call, result.get(), reference.ret);
         let mut wrapper_parameters = capture_types;
         wrapper_parameters.extend(reference.params.iter().copied());
         let function = self.ir.add_fun(IrFunction {

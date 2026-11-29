@@ -159,6 +159,46 @@ impl Checker<'_> {
         })
     }
 
+    /// The value-parameter expectations a bare call `name(args)` of a function value gives its
+    /// arguments before they are checked: the receiver-function spelling when the tower supplies
+    /// its implicit receiver, otherwise the plain value parameters with their contexts in scope.
+    /// Named arguments map to no parameter of a function value, so they leave no expectation.
+    pub(super) fn function_value_argument_expectations(
+        &self,
+        scope: &CheckerScope<'_>,
+        semantic: Ty,
+        argument_count: usize,
+        named_arguments: bool,
+    ) -> Option<Vec<Ty>> {
+        let TyKind::Fun(signature) = semantic.kind() else {
+            return None;
+        };
+        if named_arguments {
+            return None;
+        }
+        if signature.has_receiver {
+            let parts = Self::receiver_function_parts(signature)?;
+            return (self.receiver_function_context_available(scope, &parts)
+                && self
+                    .receiver_function_implicit_receiver(
+                        scope,
+                        parts.receiver,
+                        parts.values.len(),
+                        argument_count,
+                    )
+                    .is_some())
+            .then(|| parts.values.to_vec());
+        }
+        let context_count = signature.context_count.min(signature.params.len());
+        let parameters = &signature.params[context_count..];
+        (parameters.len() == argument_count
+            && (context_count == 0
+                || self
+                    .select_context_arguments(scope, &signature.params[..context_count])
+                    .is_some()))
+        .then(|| parameters.to_vec())
+    }
+
     /// Whether the scope supplies every context argument of a receiver-function value invoked with
     /// its context parameters omitted.
     pub(super) fn receiver_function_context_available(
@@ -228,7 +268,7 @@ impl Checker<'_> {
         let Some(parts) = Self::receiver_function_parts(signature) else {
             return false;
         };
-        if !self.receiver_is_assignable(receiver_ty, parts.receiver)
+        if !self.receiver_accepts_inference(receiver_ty, parts.receiver)
             || !self.receiver_function_context_available(scope, &parts)
         {
             return false;
@@ -301,6 +341,10 @@ impl Checker<'_> {
                 ) {
                     return None;
                 }
+                // An explicit receiver typed by an open builder variable is admitted by a trial;
+                // committing the invoke publishes its constraint like any argument's.
+                let span = self.span(call);
+                self.expect_assignable(expected_receiver, actual, span, "extension receiver");
                 None
             }
             None => Some(self.receiver_function_implicit_receiver(

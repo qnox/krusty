@@ -3,6 +3,7 @@
 //! Each one forwards to an already-selected declaration; nothing here looks a target up, and the
 //! bridge's own shape follows that declaration's rather than the call site's.
 
+use super::inherited_member_target::InheritedMemberTarget;
 use super::*;
 
 pub(super) fn emit_function_reference_access_bridge(
@@ -94,31 +95,8 @@ fn set_bridge_locals(
     descriptor: &str,
     cw: &mut ClassWriter,
 ) {
-    let extension_receivers = ir
-        .function_parameter_identities(fid)
-        .expect("an access bridge target carries exact parameter identities")
-        .iter()
-        .map(|identity| {
-            matches!(
-                identity.role,
-                krusty::ir::IrParameterRole::ExtensionReceiver
-            )
-        })
-        .collect::<Vec<_>>();
-    let names = crate::parameter_names::function_locals(ir, fid, parameters)
+    let names = crate::parameter_names::access_bridge_locals(ir, fid, parameters)
         .expect("an access bridge target carries exact parameter identities");
-    // The accessor's own table spells an extension receiver `$this$<name>`. The bridge that
-    // forwards to it spells that same slot `$receiver`, as kotlinc's `access$` local table does.
-    let names = names
-        .into_iter()
-        .zip(extension_receivers)
-        .map(|(name, extension)| {
-            if extension {
-                Some("$receiver".to_string())
-            } else {
-                name
-            }
-        });
     let mut locals = Vec::with_capacity(parameters.len() + 1);
     let mut slot = 0u16;
     if let Some(owner) = receiver {
@@ -145,14 +123,16 @@ pub(super) struct JdAccessBridgeMember<'a> {
     pub(super) suspend: bool,
 }
 
-/// Emit the `access$<name>$jd` bridge for an `enable`-mode interface default method. An ordinary
-/// bridge marks the non-virtual call; coroutine lowering gives a suspend bridge's whole generated
-/// body the interface declaration line.
-pub(super) fn emit_jd_access_bridge(
+/// Emit an `enable`-mode interface's `access$<name>$jd` bridge: for its own default method, or the
+/// one it republishes an inherited default under. The bridge declares `member`'s shape and calls
+/// the default as `target` declares it; an ordinary bridge marks the non-virtual call, and
+/// coroutine lowering gives a suspend bridge's whole generated body the declaration line.
+pub(super) fn emit_specialized_jd_access_bridge(
     cw: &mut ClassWriter,
     interface: krusty::types::TypeName,
     decl_line: u32,
     member: JdAccessBridgeMember<'_>,
+    target: InheritedMemberTarget<'_>,
 ) {
     let JdAccessBridgeMember {
         name: member_name,
@@ -168,7 +148,7 @@ pub(super) fn emit_jd_access_bridge(
         "an access bridge needs every declaration parameter identity"
     );
     let fq = interface.render();
-    let member_desc = method_descriptor(param_tys, ret);
+    let member_desc = method_descriptor(target.params, target.ret);
     let mut with_receiver = vec![Ty::obj_name(interface)];
     with_receiver.extend_from_slice(param_tys);
     let bridge_desc = method_descriptor(&with_receiver, ret);
@@ -181,16 +161,14 @@ pub(super) fn emit_jd_access_bridge(
         code.mark_line(decl_line);
     }
     code.aload(0);
-    let mut slot = 1u16;
-    for ty in param_tys {
-        load(*ty, slot, &mut code);
-        slot += slot_words(*ty);
-    }
+    target.load_arguments(cw, &mut code, 1, param_tys);
     if !suspend && decl_line != 0 {
         code.mark_line(decl_line);
     }
-    let target = cw.interface_methodref(&fq, member_name, &member_desc);
-    code.invokespecial(target, argument_words as i32, slot_words(ret) as i32);
+    let target_words = 1 + target.params.iter().map(|t| slot_words(*t)).sum::<u16>();
+    let member = cw.interface_methodref(&fq, member_name, &member_desc);
+    code.invokespecial(member, target_words as i32, slot_words(target.ret) as i32);
+    target.cast_result(cw, &mut code, ret);
     emit_return(ret, &mut code);
     code.ensure_locals(argument_words);
     code.link();
@@ -426,14 +404,16 @@ pub(super) fn cross_owner_member_calls(
     let mut protected = krusty::fx_hash::HashMap::default();
     let mut scan = |owner: &str,
                     caller: Option<krusty::ir::ClassId>,
-                    roots: Vec<krusty::ir::ExprId>,
+                    root: krusty::ir::ExprId,
                     export_private: bool| {
         let mut seen = krusty::fx_hash::HashSet::default();
-        let mut stack = roots;
-        while let Some(expression) = stack.pop() {
+        let mut crossinline = crate::inline_parameters::CrossinlineBodies::default();
+        let mut stack = vec![(root, export_private)];
+        while let Some((expression, export_private)) = stack.pop() {
             if !seen.insert(expression) {
                 continue;
             }
+            stack.extend(crossinline.children(ir, expression, export_private));
             // Local members carry a `FunId`; sibling-source members carry the exact stable module
             // declaration selected by FIR. Neither path reconstructs identity from owner/name. A
             // call inlined from its callee's compiled body never invokes that member, so it needs
@@ -587,15 +567,9 @@ pub(super) fn cross_owner_member_calls(
                 );
                 if local_target.is_none() {
                     let Some(callable) = ir.referenced_module_callables.get(target) else {
-                        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-                            stack.push(child)
-                        });
                         continue;
                     };
                     let Some(target_owner) = callable.owner else {
-                        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-                            stack.push(child)
-                        });
                         continue;
                     };
                     krusty::trace_compiler!(
@@ -623,9 +597,6 @@ pub(super) fn cross_owner_member_calls(
                             )
                         }
                         _ => {
-                            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-                                stack.push(child)
-                            });
                             continue;
                         }
                     };
@@ -669,15 +640,9 @@ pub(super) fn cross_owner_member_calls(
             }) = ir.module_member_accesses.get(&expression)
             {
                 let Some(property) = ir.referenced_module_properties.get(target) else {
-                    krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-                        stack.push(child)
-                    });
                     continue;
                 };
                 let Some(target_owner) = property.owner else {
-                    krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-                        stack.push(child)
-                    });
                     continue;
                 };
                 let visibility = if *write {
@@ -707,9 +672,6 @@ pub(super) fn cross_owner_member_calls(
                             *receiver,
                         ),
                         _ => {
-                            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-                                stack.push(child)
-                            });
                             continue;
                         }
                     };
@@ -798,7 +760,6 @@ pub(super) fn cross_owner_member_calls(
                     }
                 }
             }
-            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| stack.push(child));
         }
     };
 
@@ -808,7 +769,7 @@ pub(super) fn cross_owner_member_calls(
             scan(
                 &owner,
                 context.class.map(|class| class as krusty::ir::ClassId),
-                vec![root],
+                root,
                 static_accessors::body_exports_private_access(ir, &exporting, root),
             );
         }

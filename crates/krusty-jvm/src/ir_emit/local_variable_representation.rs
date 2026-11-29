@@ -8,7 +8,7 @@
 //! the type test chooses its result. Ordinary source declarations still materialize their type.
 
 use super::*;
-use krusty::ir::{ExprId, IrExpr};
+use krusty::ir::{ExprId, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 use krusty::types::TyKind;
 
 /// The JVM type of the slot a `Variable` declaration owns. A declaration always stores a value, so
@@ -16,6 +16,17 @@ use krusty::types::TyKind;
 /// Every reader of a declaration's representation asks here: the live slot map when the slot is
 /// entered, and the body-wide declaration table ([`super::collect_body_var_types`]) once its scope has
 /// closed or before it opens.
+/// Whether `declaration` binds an omitted parameter to a copy of its default.
+pub(super) fn is_defaulted_parameter(ir: &IrFile, declaration: ExprId) -> bool {
+    matches!(
+        ir.debug_local_provenance(declaration),
+        Some(IrDebugLocalProvenance::InlineValue {
+            role: IrInlineLocalRole::DefaultedValue,
+            ..
+        })
+    )
+}
+
 pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
     if let Some((_, _, slot)) = shared_cell_snapshot(ir, declaration) {
         return slot;
@@ -53,11 +64,12 @@ fn shared_cell_snapshot(ir: &IrFile, declaration: ExprId) -> Option<(ExprId, Ty,
 
 /// The verifier type of an inlined type-parameter value.
 ///
-/// kotlinc stores that parameter as its erased bound (`T : AutoCloseable?` is `AutoCloseable`) and
-/// `checkcast`s back to the call-site type at each use. An unconstrained `T` stays the specialized
-/// reference: its bound erases to `Object`, and no cast is emitted. A primitive specialization is
-/// boxed into the erased bound, as kotlinc boxes `true.also { }`'s receiver and unboxes it for
-/// each use; the redundant-boxing pass removes the pair when every use unboxes.
+/// kotlinc stores that parameter as its erased bound (`T : AutoCloseable?` is `AutoCloseable`, an
+/// unconstrained `T` is `Object`) and `checkcast`s back to the call-site type at each use; the
+/// redundant-checkcast pass removes the casts of a value whose class is exactly that type. A
+/// primitive specialization is boxed into the erased bound, as kotlinc boxes `true.also { }`'s
+/// receiver and unboxes it for each use; the redundant-boxing pass removes the pair when every use
+/// unboxes.
 fn erased_inline_parameter_slot(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Option<Ty> {
     let declared = ir.inline_declared_type(declaration)?;
     if !declared.non_null().is_ty_param() {
@@ -74,14 +86,7 @@ fn erased_inline_parameter_slot(ir: &IrFile, declaration: ExprId, semantic: Ty) 
         let primitive = stored_value_ty(semantic);
         return (primitive.scalar_value_repr() == Some(primitive)).then_some(erased);
     }
-    let top = erased
-        .obj_internal()
-        .is_some_and(krusty::jvm::jvm_class_map::is_jvm_erased_top);
-    if top {
-        None
-    } else {
-        Some(erased)
-    }
+    Some(erased)
 }
 
 /// The built-in primitive a declaration holds boxed in its erased inline type-parameter slot.
@@ -141,6 +146,54 @@ fn emit_deferred_zero(
 }
 
 impl Emitter<'_> {
+    /// The callee's `$default` stub owns every parameter's slot before it evaluates any default, so
+    /// the omitted parameters among `statements` take theirs together, ahead of the temporaries
+    /// their defaults use.
+    pub(super) fn reserve_defaulted_parameter_slots(&mut self, statements: &[u32]) {
+        self.copied_frames.default_slots.clear();
+        for (index, statement) in self.defaulted_parameters(statements) {
+            self.reserve_defaulted_parameter_slot(index, statement);
+        }
+    }
+
+    /// The omitted parameters among `statements`, by the index of the local that holds each.
+    pub(super) fn defaulted_parameters(&self, statements: &[u32]) -> Vec<(u32, u32)> {
+        statements
+            .iter()
+            .filter(|&&statement| is_defaulted_parameter(self.ir, statement))
+            .filter_map(|&statement| match *self.ir.expr(statement) {
+                IrExpr::Variable { index, .. } => Some((index, statement)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn reserve_defaulted_parameter_slot(&mut self, index: u32, statement: u32) {
+        if self.slots.contains_key(&index) {
+            return;
+        }
+        let IrExpr::Variable { ty, .. } = *self.ir.expr(statement) else {
+            return;
+        };
+        let slot_ty = slot_type(self.ir, statement, ty);
+        let slot = self
+            .frame
+            .enter(super::frame_map::FrameKey::CallOperand(index), slot_ty);
+        self.slots.insert(index, (slot, slot_ty));
+    }
+
+    /// The stub owns its parameters' slots in parameter order: a supplied operand stored before
+    /// the frame opens takes its slot after those of the omitted parameters ahead of it.
+    fn reserve_defaulted_slots_before(&mut self, operand: u32) {
+        let pending = std::mem::take(&mut self.copied_frames.default_slots);
+        let (before, after): (Vec<_>, Vec<_>) =
+            pending.into_iter().partition(|&(index, _)| index < operand);
+        for (index, statement) in before {
+            self.reserve_defaulted_parameter_slot(index, statement);
+        }
+        self.copied_frames.default_slots = after;
+    }
+
     pub(super) fn emit_local_variable(
         &mut self,
         declaration: ExprId,
@@ -157,6 +210,11 @@ impl Emitter<'_> {
             .map(|initializer| self.value_ty(initializer))
             // A local declaration always owns a value slot. Semantic Unit is the singleton here;
             // only a callable control-flow return uses the JVM void representation.
+            .or_else(|| {
+                initializer
+                    .and_then(|initializer| self.safe_cast_uncast_operand(declaration, initializer))
+                    .map(|uncast| self.value_ty(uncast))
+            })
             .unwrap_or_else(|| slot_type(self.ir, declaration, semantic_ty));
 
         // The synthetic zero on an inline-return result exists for common-IR definite assignment;
@@ -232,6 +290,9 @@ impl Emitter<'_> {
                     self.frame
                         .enter(super::frame_map::FrameKey::Value(link), ty);
                 }
+            }
+            if entered.is_none() && holds_operand {
+                self.reserve_defaulted_slots_before(index);
             }
             let slot = entered
                 .unwrap_or_else(|| self.enter_unassigned_value(index, slot_ty, holds_operand));
@@ -393,8 +454,23 @@ impl Emitter<'_> {
                     source
                 } else if let Some((holder, elem, _)) = shared_cell_snapshot(self.ir, declaration) {
                     self.emit_shared_cell_read(holder, elem, false, code)
+                } else if let Some(uncast) = self
+                    .erased_slot_smart_cast_operand(declaration, initializer, slot_ty)
+                    .or_else(|| self.safe_cast_uncast_operand(declaration, initializer))
+                {
+                    self.emit_consumed_operand(uncast, code)
                 } else {
-                    self.emit_consumed_operand(initializer, code)
+                    // An unnamed holder of a plain local argument is kotlinc's `genOrGetLocal`: the
+                    // local is loaded with no line, and the call's line starts at the store of
+                    // the parameter it feeds.
+                    let plain_local =
+                        std::mem::take(&mut self.operand_lines.binds_external_operand)
+                            && self.plain_local_operand(initializer);
+                    let saved = self.operand_lines.suppress_unsigned_local_line;
+                    self.operand_lines.suppress_unsigned_local_line |= plain_local;
+                    let source = self.emit_consumed_operand(initializer, code);
+                    self.operand_lines.suppress_unsigned_local_line = saved;
+                    source
                 }
             };
         let semantic = self.ir.logical_type(initializer).unwrap_or(source);
@@ -402,13 +478,91 @@ impl Emitter<'_> {
         // start, narrows the value to the slot (`checkcast` of an erased result), and marks the
         // declaration before the store. A same-module inline call's operand is stored into its
         // parameter slot as kotlinc's `genValueAndPut` does, with no line of the declaration's.
-        let marks_line = self.copied_operand_binding != Some(declaration) && !default_value;
+        // An omitted parameter's default is the callee's `$default` stub assigning the parameter:
+        // its line is marked ahead of the value only, never again at the store.
+        let marks_line = self.copied_operand_binding != Some(declaration)
+            && !default_value
+            && !is_defaulted_parameter(self.ir, declaration);
         if marks_line {
             self.mark_expression_start(initializer, code);
         }
         self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);
+        self.coerce_invoke_parameter(declaration, source, semantic_ty, slot_ty, code);
         if marks_line {
             self.mark_declaration_line(declaration, code);
+        }
+    }
+
+    /// The value beneath the smart casts of an operand an inline call hands over at an erased type:
+    /// one stored into an inline type parameter's `Object` slot, or one an inlined lambda receives
+    /// through `invoke`'s `Object`. kotlinc materializes a smart cast only for a consumer that needs
+    /// the narrower class: `if (e is Holder) e.also { }` stores `e` uncast, and the lambda's
+    /// parameter takes the cast of its own class ([`Self::coerce_invoke_parameter`]).
+    fn erased_slot_smart_cast_operand(
+        &self,
+        declaration: ExprId,
+        initializer: ExprId,
+        slot_ty: Ty,
+    ) -> Option<ExprId> {
+        let erased_parameter = self
+            .ir
+            .inline_declared_type(declaration)
+            .is_some_and(|declared| declared.non_null().is_ty_param())
+            && slot_ty
+                .obj_internal()
+                .is_some_and(krusty::jvm::jvm_class_map::is_jvm_erased_top);
+        (erased_parameter || self.is_invoke_parameter(declaration))
+            .then(|| self.consumed_implicit_cast_operand(initializer))
+            .flatten()
+    }
+
+    /// The value beneath the smart casts of a safe cast's operand, which its temporary holds. A
+    /// smart cast is kotlinc's implicit cast: the safe cast stores the value uncast, tests it, and
+    /// casts it only to its own target.
+    fn safe_cast_uncast_operand(&self, declaration: ExprId, initializer: ExprId) -> Option<ExprId> {
+        if !self.ir.safe_cast_temporaries.contains(&declaration) {
+            return None;
+        }
+        self.consumed_implicit_cast_operand(initializer)
+            .filter(|&uncast| self.value_ty(uncast).is_reference())
+    }
+
+    /// An inlined lambda's parameter, bound from the operand its body's `invoke` passes.
+    fn is_invoke_parameter(&self, declaration: ExprId) -> bool {
+        matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(
+                IrDebugLocalProvenance::InlineLambdaParameter { .. }
+                    | IrDebugLocalProvenance::InlineLambdaReceiver { .. }
+            )
+        ) && self.ir.call_operand_bindings.contains(&declaration)
+    }
+
+    /// kotlinc's inliner hands an inlined lambda's parameter over as the `Object` its `invoke`
+    /// takes, and `StackValue.coerce` casts it back to the parameter's class before the store. The
+    /// redundant-checkcast pass removes the cast of a value whose class is already exact, so it
+    /// stays only where the value's class is not known exactly (`this`, a subclass instance). A
+    /// value read at its erased type was already narrowed to the slot by the store's adaptation.
+    fn coerce_invoke_parameter(
+        &mut self,
+        declaration: ExprId,
+        source: Ty,
+        semantic_ty: Ty,
+        slot_ty: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        if !self.is_invoke_parameter(declaration)
+            || code.is_dead()
+            || self.is_value_class_ty(&semantic_ty)
+            || source
+                .obj_internal()
+                .is_some_and(krusty::jvm::jvm_class_map::is_jvm_erased_top)
+        {
+            return;
+        }
+        if let (true, Some(internal)) = (source.is_reference(), checkcast_internal(slot_ty)) {
+            let class = self.cw.class_ref(&internal);
+            code.checkcast(class);
         }
     }
 

@@ -85,6 +85,8 @@ pub(super) const REIFIED_BODY_ON_BYTE_SPLICE: &str =
 /// cannot splice the body around them.
 const VALUE_USED_LITERAL_UNSPLICED: &str =
     "an inline body that takes a literal lambda as a value cannot be spliced around it";
+const VALUE_USED_REFERENCE_UNSPLICED: &str =
+    "an inline body that takes a callable reference as a value cannot be spliced around it";
 pub(super) const DEFAULT_BRIDGE_REQUIRES_METHOD_INLINER: &str =
     "a default bridge whose lambda requires the byte splice is not supported";
 
@@ -170,7 +172,15 @@ impl Emitter<'_> {
             && !inline.must_inline()
             && !self.default_call_operands.contains(call_expression);
         if let Some(recv) = dispatch_receiver {
-            let recv_desc = type_descriptor(self.value_ty(recv));
+            // kotlinc generates an inlined member's dispatch receiver as its declaring class: a
+            // receiver of a subclass is cast to it where it is stored (`this_$iv`).
+            let receiver = self.value_ty(recv);
+            let receiver = if receiver.obj_internal().is_some() {
+                Ty::obj(owner)
+            } else {
+                receiver
+            };
+            let recv_desc = type_descriptor(receiver);
             let splice_desc = format!("({}{}", recv_desc, &descriptor[1..]);
             let mut all = Vec::with_capacity(args.len() + 1);
             all.push(recv);
@@ -260,7 +270,15 @@ impl Emitter<'_> {
             &body.code,
             &body.source_cp,
             &body.bootstrap_methods,
-            &mut |o, n, d| self.bodies.member_is_private(o, n, d),
+            &mut |o, n, d| {
+                // A package-scoped member (`this$0` of an inner class, a package-private helper)
+                // is legal only from its owner's own package: relocated into a caller elsewhere
+                // it is an `IllegalAccessError`, which kotlinc's inliner never produces for a
+                // body it accepts.
+                self.bodies.member_is_private(o, n, d)
+                    || (self.bodies.member_is_package_scoped(o, n, d)
+                        && internal_package(o) != internal_package(&self.facade))
+            },
             &mut |o, n, d| self.bodies.member_is_publicly_reachable(o, n, d),
             &mut |class| self.bodies.class_is_publicly_reachable(class),
         ) {
@@ -445,6 +463,16 @@ impl Emitter<'_> {
                 self.run.set_inline_bail(reason);
                 return InlineCallOutcome::HandledWithError;
             }
+        }
+        // The bridge passes each literal as a function object, which a lambda becomes. A callable
+        // reference placed as a literal is only its template: it has no function object to pass.
+        if inline_call
+            .args
+            .iter()
+            .any(|&argument| matches!(self.ir.expr(argument), IrExpr::CallableReference(_)))
+        {
+            self.run.set_inline_bail(VALUE_USED_REFERENCE_UNSPLICED);
+            return InlineCallOutcome::HandledWithError;
         }
         if let Err(reason) = ensure_no_unexpanded_default_masks(inline_call.defaults) {
             self.run.set_emit_error(reason.to_string());
@@ -740,7 +768,7 @@ impl Emitter<'_> {
             let crossinline = index
                 .checked_sub(leading_non_argument_operands)
                 .and_then(|parameter| {
-                    crate::inline_parameters::is_crossinline_parameter(
+                    crate::inline_parameters::crossinline_literal_moves(
                         self.ir,
                         call_expression,
                         parameter,
@@ -1018,6 +1046,9 @@ impl Emitter<'_> {
                 index,
                 code,
             );
+            if index < leading_non_argument_operands {
+                self.cast_dispatch_receiver(args[index], physical[index], code);
+            }
             self.frame.rewind_to(operand_frame);
             let entered = self
                 .frame
@@ -1047,7 +1078,16 @@ impl Emitter<'_> {
             (true, Some(line)) => Some(line.min(u32::from(u16::MAX)) as u16),
             _ => code.current_line(),
         };
-        let call_line = caller_line.unwrap_or(1);
+        // A call inside code copied from a same-module inline function is mapped under the
+        // outermost expansion's call, as kotlinc's inliner remaps the nested call site when the
+        // enclosing body is inlined; the mark above is only that copy's own mapped line.
+        let call_line = self
+            .ir
+            .inline_copy_provenance(call_expression)
+            .and_then(|frames| frames.iter().rev().find_map(|frame| frame.call_line))
+            .and_then(|line| u16::try_from(line).ok())
+            .or(caller_line)
+            .unwrap_or(1);
         let claimable = self.claimable_lines();
         let bodies = self.bodies;
         // The body is numbered from the method's scopes so far, its own scope at the call's line
@@ -1097,7 +1137,7 @@ impl Emitter<'_> {
             },
         );
         self.inline_scopes = scopes;
-        let inlined = match inlined {
+        let mut inlined = match inlined {
             Ok(inlined) => inlined,
             Err(error) => {
                 for lease in leases {
@@ -1107,6 +1147,11 @@ impl Emitter<'_> {
                 return Err(error);
             }
         };
+        if self.ir.checked_type(call_expression) == Some(Ty::Unit) {
+            krusty::jvm::bytecode_passes::coroutines::markers::bind_generic_suspend_call_to_unit(
+                &mut inlined.nodes,
+            );
+        }
         let placement = InlinePlacement {
             call_expression,
             args,
@@ -1153,6 +1198,7 @@ impl Emitter<'_> {
         for lease in leases {
             self.release_temporary(lease);
         }
+        self.frame.note_reach(code.max_locals);
         self.frame.rewind_to(argument_frame);
         Ok(())
     }
@@ -1268,9 +1314,11 @@ impl Emitter<'_> {
             } else {
                 Supply::Stored
             };
-            // kotlinc never stores an inline suspend callee's continuation: the body reads the
-            // caller's own continuation local, as every suspension point in the caller does. A
-            // suspend lambda's continuation is the lambda itself, `this` cast where it is read.
+            // kotlinc does not store an inline suspend callee's continuation that is the caller's
+            // own continuation local: the body reads that local, as every suspension point in the
+            // caller does. An inline lambda's body reads its continuation as a value, which the
+            // callee's parameter keeps in a local of its own (`$completion$iv`). A suspend
+            // lambda's continuation is the lambda itself, `this` cast where it is read.
             // Suspend lowering records the operand it inserted; with an omitted default argument
             // that is before the `$default` mask and marker, not the last operand.
             let lambda_continuation = index
@@ -1280,7 +1328,9 @@ impl Emitter<'_> {
                         .is_continuation(call_expression, argument_index)
                 })
                 && self.cast_local_operand(argument).is_some();
-            if self.reads_continuation_local(argument) || lambda_continuation {
+            let own_continuation =
+                self.reads_continuation_local(argument) && !self.continuation_is_lambda_value();
+            if own_continuation || lambda_continuation {
                 supplies.push(Supply::CallerLocal);
                 continue;
             }
@@ -1368,6 +1418,7 @@ impl Emitter<'_> {
                     op: IrTypeOp::ImplicitCoercion,
                     arg,
                     type_operand,
+                    ..
                 } if self.reference_view_coercion(*arg, *type_operand) => current = *arg,
                 _ => return None,
             }
@@ -1468,6 +1519,21 @@ impl Emitter<'_> {
             slot,
             category,
             checkcast,
+        }
+    }
+
+    /// Cast a dispatch receiver of a subclass to the inlined member's declaring class, which the
+    /// splice descriptor names for it.
+    fn cast_dispatch_receiver(&mut self, receiver: u32, declaring: Ty, code: &mut CodeBuilder) {
+        let (Some(source), Some(target)) = (
+            self.value_ty(receiver).obj_internal(),
+            declaring.obj_internal(),
+        ) else {
+            return;
+        };
+        if source != target {
+            let class = self.cw.class_ref(&target.render());
+            code.checkcast(class);
         }
     }
 
@@ -1940,6 +2006,11 @@ fn methodref_owner<'a>(body: &'a MethodCode, name: &str, descriptor: &str) -> Op
         let (n, d) = name_and_desc(&body.source_cp, *nt_idx)?;
         (n == name && d == descriptor).then(|| class_name(&body.source_cp, *class_idx))?
     })
+}
+
+/// The package of an internal class name (`a/b/C` is `a/b`; a class in the root package is ``).
+fn internal_package(internal: &str) -> &str {
+    internal.rsplit_once('/').map_or("", |(package, _)| package)
 }
 
 #[cfg(test)]

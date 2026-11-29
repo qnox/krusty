@@ -7,21 +7,11 @@
 use super::*;
 
 /// Add the selected virtual unbox operation and record its exact type-operation receiver edge.
-pub(super) fn unbox_call(
-    ir: &mut IrFile,
-    receiver: ExprId,
-    owner: TypeName,
-    carrier: &Ty,
-) -> ExprId {
+pub(super) fn unbox_call(ir: &mut IrFile, receiver: ExprId, owner: TypeName) -> ExprId {
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Virtual {
+        callee: Box::new(Callee::ValueClassAdapter {
+            adapter: ValueClassAdapter::Unbox,
             owner,
-            name: "unbox-impl".to_string(),
-            descriptor: format!("(){}", desc(carrier)),
-            params: None,
-            interface: false,
-            module_target: None,
-            target: None,
         }),
         dispatch_receiver: Some(receiver),
         args: vec![],
@@ -41,23 +31,17 @@ pub(super) fn unbox_wrap(ir: &mut IrFile, id: ExprId, x: TypeName, under: &Under
     let cast = if is_cast_to_box(ir, new_id, x) {
         new_id
     } else {
-        ir.add_expr(IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::Cast,
-            arg: new_id,
-            type_operand: boxed_value_ty(x),
-        })
+        ir.add_expr(IrExpr::type_op(
+            krusty::ir::IrTypeOp::Cast,
+            new_id,
+            boxed_value_ty(x),
+        ))
     };
     let u = under.get(&x).map(|t| erase(t, under)).unwrap_or(Ty::Error);
-    let d = desc(&u);
     ir.exprs[id as usize] = IrExpr::Call {
-        callee: Box::new(Callee::Virtual {
+        callee: Box::new(Callee::ValueClassAdapter {
+            adapter: ValueClassAdapter::Unbox,
             owner: x,
-            name: "unbox-impl".to_string(),
-            descriptor: format!("(){d}"),
-            params: None,
-            interface: false,
-            module_target: None,
-            target: None,
         }),
         dispatch_receiver: Some(cast),
         args: vec![],
@@ -71,11 +55,7 @@ pub(super) fn unbox_wrap(ir: &mut IrFile, id: ExprId, x: TypeName, under: &Under
 /// Replace an erased-reference expression with an explicit cast to its known boxed value class.
 pub(super) fn narrow_wrap(ir: &mut IrFile, id: ExprId, x: TypeName) {
     let arg = clone_below_representation_wrapper(ir, id);
-    ir.exprs[id as usize] = IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::Cast,
-        arg,
-        type_operand: boxed_value_ty(x),
-    };
+    ir.exprs[id as usize] = IrExpr::type_op(krusty::ir::IrTypeOp::Cast, arg, boxed_value_ty(x));
 }
 
 /// Whether `id` is a checked cast to the non-null box of `x`: a written `as X` (`CastNonNull`)
@@ -154,27 +134,21 @@ pub(super) fn unbox_wrap_nullable(
     let null1 = ir.exprs.len() as ExprId;
     ir.exprs.push(IrExpr::Const(krusty::ir::IrConst::Null));
     let is_null = ir.exprs.len() as ExprId;
-    ir.exprs.push(IrExpr::PrimitiveBinOp {
-        op: krusty::ir::IrBinOp::Eq,
-        lhs: get_for_test,
-        rhs: null1,
-    });
+    ir.exprs.push(IrExpr::primitive_bin_op(
+        krusty::ir::IrBinOp::Eq,
+        get_for_test,
+        null1,
+    ));
     let null2 = ir.exprs.len() as ExprId;
     ir.exprs.push(IrExpr::Const(krusty::ir::IrConst::Null));
     let get_for_unbox = ir.exprs.len() as ExprId;
     ir.exprs.push(IrExpr::GetValue(slot));
     let u = under.get(&x).map(|t| erase(t, under)).unwrap_or(Ty::Error);
-    let d = desc(&u);
     let unboxed = ir.exprs.len() as ExprId;
     ir.exprs.push(IrExpr::Call {
-        callee: Box::new(Callee::Virtual {
+        callee: Box::new(Callee::ValueClassAdapter {
+            adapter: ValueClassAdapter::Unbox,
             owner: x,
-            name: "unbox-impl".to_string(),
-            descriptor: format!("(){d}"),
-            params: None,
-            interface: false,
-            module_target: None,
-            target: None,
         }),
         dispatch_receiver: Some(get_for_unbox),
         args: vec![],

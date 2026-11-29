@@ -3,8 +3,6 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallArgMappingFailure {
     pub errors: Vec<CallArgMappingError>,
-    /// First positional argument rejected after named arguments.
-    pub recovery_argument: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,28 +21,31 @@ impl CallArgMappingError {
     }
 }
 
-impl std::fmt::Display for CallArgMappingError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl CallArgMappingError {
+    /// The diagnostic kotlinc reports for this error.
+    pub(crate) fn finding(&self) -> crate::diag::Finding {
         match self {
             Self::NoParameterNamed { name, .. } => {
-                write!(formatter, "no parameter with name '{name}' found.")
+                format!("no parameter with name '{name}' found.").into()
             }
             Self::AlreadyPassed { .. } => {
-                formatter.write_str("argument already passed for this parameter.")
+                "argument already passed for this parameter.".to_string().into()
             }
             Self::PositionalAfterNamed { .. } => {
-                formatter.write_str(
-                    "mixing named and positional arguments is not allowed unless the order of the arguments matches the order of the parameters.",
-                )
+                "mixing named and positional arguments is not allowed unless the order of the arguments matches the order of the parameters."
+                    .to_string()
+                    .into()
             }
             Self::TooManyArguments { expected, .. } => {
-                write!(formatter, "too many arguments: expected at most {expected}")
+                format!("too many arguments: expected at most {expected}").into()
             }
-            Self::TrailingLambdaOnVararg { .. } => formatter.write_str(
-                "passing value as a vararg is allowed only inside a parenthesized argument list.",
-            ),
+            Self::TrailingLambdaOnVararg { .. } => {
+                "passing value as a vararg is allowed only inside a parenthesized argument list."
+                    .to_string()
+                    .into()
+            }
             Self::MissingRequired { name } => {
-                write!(formatter, "no value passed for parameter '{name}'.")
+                crate::diagnostic_wording::no_value_for_parameter(name).into()
             }
         }
     }

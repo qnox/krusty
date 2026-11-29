@@ -1043,6 +1043,40 @@ static kt_int kt_render_char(kt_char unit, char *buffer) {
     return 3;
 }
 
+/* Kotlin/Native's `unsafeStringFromCharArray`: the text of `size` UTF-16 units of `chars` from
+   `start`, the bounds already proven by the caller. A high surrogate followed by a low one is the
+   one character they encode; any other surrogate is a lone unit, stored as the three bytes it
+   encodes to, as every lone unit of a string is. `chars` is a root in the caller's frame across
+   the allocation. */
+KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size) {
+    /* Three bytes bound a unit, and a pair's four bytes fit within the six its two units bound.
+       Multiplied out in 64 bits: a slice of more than a third of the largest array would wrap the
+       capacity, and text longer than any array can hold is memory the runtime cannot provide. */
+    uint64_t capacity = (uint64_t)size * 3u;
+    if (capacity > (uint64_t)INT32_MAX) {
+        kt_fail_oom();
+    }
+    KByteArray *text = kt_bytes_new((kt_int)capacity);
+    char *out = kt_bytes_of(text);
+    const kt_char *units = (const kt_char *)((const KArray *)kt_array_storage(chars) + 1) + start;
+    kt_int written = 0;
+    for (kt_int at = 0; at < size; at++) {
+        uint32_t unit = units[at];
+        if (unit >= 0xD800u && unit < 0xDC00u && at + 1 < size && units[at + 1] >= 0xDC00u
+            && units[at + 1] < 0xE000u) {
+            uint32_t code = 0x10000u + ((unit - 0xD800u) << 10) + (units[at + 1] - 0xDC00u);
+            out[written++] = (char)(0xF0 | (code >> 18));
+            out[written++] = (char)(0x80 | ((code >> 12) & 0x3F));
+            out[written++] = (char)(0x80 | ((code >> 6) & 0x3F));
+            out[written++] = (char)(0x80 | (code & 0x3F));
+            at++;
+        } else {
+            written += kt_render_char((kt_char)unit, out + written);
+        }
+    }
+    return kt_string_of((KRef)text, out, written);
+}
+
 /* Render any value as bytes. `*storage` receives the heap object that owns the bytes (NULL when
    they are in static storage); a caller that allocates before it has finished with the bytes
    must keep it in a local, so the collector sees a root. */
@@ -1791,6 +1825,15 @@ static const KType *kt_class_described(KRef self) {
     return described;
 }
 
+/* `isInstance`: whether `value` is an instance of the class `self` stands for, the test an `is`
+   makes against the class's descriptor. `null` is an instance of no class. */
+kt_boolean kt_class_is_instance(KRef self, KRef value) {
+    if (value == NULL) {
+        return 0;
+    }
+    return kt_is_instance(value, kt_class_described(self));
+}
+
 /* `qualifiedName`: the name the descriptor publishes, which for a nested class is joined with
    dots (`pkg.Outer.Inner`), and `null` for a local class or an anonymous object, as in Kotlin. */
 KRef kt_class_qualified_name(KRef self) {
@@ -2035,20 +2078,17 @@ KRef kt_lazy_of(KRef initializer) {
 kt_boolean kt_lazy_is_initialized(KRef lazy) { return ((const KLazy *)lazy)->computed; }
 
 /* The value, computing it on the first ask. This is the one place the runtime CALLS back into
-   emitted code: the initializer is a `Function0`, and a function value answers `invoke` in the one
-   vtable slot it declares beyond `kotlin.Any`'s three. */
+   emitted code: the initializer is a `Function0`, called through the function protocol. */
 KRef kt_lazy_value(KRef lazy) {
     KLazy *self = (KLazy *)lazy;
     if (self->computed) {
         return self->value;
     }
     KRef initializer = self->initializer;
-    if (initializer == NULL || initializer->header.type->vtable == NULL ||
-        initializer->header.type->vtable_length <= KT_SLOT_INVOKE) {
+    if (initializer == NULL) {
         KT_FAIL("krusty: a lazy value has no initializer to run\n");
     }
-    KRef value =
-        ((KRef(*)(KRef))initializer->header.type->vtable[KT_SLOT_INVOKE])(initializer);
+    KRef value = kt_itf__1_function_0(initializer);
     /* An initializer that THREW produced no value. The lazy stays uncomputed and keeps its
        initializer, so the exception propagates and the next read runs it again, as Kotlin's does;
        caching what the aborted call returned would hand that back from every later read. */
@@ -2383,6 +2423,59 @@ KRef kt_ulong_range(kt_long first, kt_long last) {
     return kt_range_new(&kt_type_ulong_range, first, last);
 }
 
+/* `IntProgression(first, last, step)` and its kin constructed directly, as a stdlib body such as
+   `IntProgression.fromClosedRange` does. Kotlin's constructor refuses a zero step, and the minimum
+   step too because the walk negates it; both are its `IllegalArgumentException` with its own
+   message, RECORDED rather than raised, so the return after it must not build the progression. */
+#define KT_PROGRESSION_MINIMUM_STEP(name) \
+    ("Step must be greater than " name " to avoid overflow on negation.")
+
+static KRef kt_progression_new(const KType *type, kt_long first, kt_long last, kt_long step,
+                               kt_long minimum, const char *minimum_message,
+                               kt_int minimum_length) {
+    if (step == 0) {
+        kt_throw(kt_throwable_new(&kt_type_illegal_argument_exception,
+                                  kt_string_utf8("Step must be non-zero.", 22)));
+        return NULL;
+    }
+    if (step == minimum) {
+        kt_throw(kt_throwable_new(&kt_type_illegal_argument_exception,
+                                  kt_string_utf8(minimum_message, minimum_length)));
+        return NULL;
+    }
+    return kt_range_allocate(type, first, last, step);
+}
+
+#define KT_INT_MINIMUM_STEP                                                                        \
+    INT32_MIN, KT_PROGRESSION_MINIMUM_STEP("Int.MIN_VALUE"),                                       \
+        (kt_int)(sizeof(KT_PROGRESSION_MINIMUM_STEP("Int.MIN_VALUE")) - 1)
+#define KT_LONG_MINIMUM_STEP                                                                       \
+    INT64_MIN, KT_PROGRESSION_MINIMUM_STEP("Long.MIN_VALUE"),                                      \
+        (kt_int)(sizeof(KT_PROGRESSION_MINIMUM_STEP("Long.MIN_VALUE")) - 1)
+
+KRef kt_int_progression(kt_int first, kt_int last, kt_int step) {
+    return kt_progression_new(&kt_type_int_progression, first, last, step, KT_INT_MINIMUM_STEP);
+}
+
+KRef kt_long_progression(kt_long first, kt_long last, kt_long step) {
+    return kt_progression_new(&kt_type_long_progression, first, last, step, KT_LONG_MINIMUM_STEP);
+}
+
+KRef kt_char_progression(kt_char first, kt_char last, kt_int step) {
+    return kt_progression_new(&kt_type_char_progression, first, last, step, KT_INT_MINIMUM_STEP);
+}
+
+/* Unsigned bounds arrive zero-extended, as for `kt_uint_range`; the step stays signed. */
+KRef kt_uint_progression(kt_int first, kt_int last, kt_int step) {
+    return kt_progression_new(&kt_type_uint_progression, (uint32_t)first, (uint32_t)last, step,
+                              KT_INT_MINIMUM_STEP);
+}
+
+KRef kt_ulong_progression(kt_long first, kt_long last, kt_long step) {
+    return kt_progression_new(&kt_type_ulong_progression, first, last, step,
+                              KT_LONG_MINIMUM_STEP);
+}
+
 /* The half-open form. Kotlin's `until` answers the declared EMPTY range when `last` is the element
    type's minimum, rather than computing `last - 1` and wrapping round to the maximum. That empty
    range is a specific pair of bounds -- `1..0` for the integral types, and the same pair widened
@@ -2685,6 +2778,9 @@ kt_boolean kt_range_iterator_has_next(KRef iterator) {
     }
     if (kt_walk_is(iterator)) {
         return kt_walk_has_next(iterator);
+    }
+    if (!kt_is_range_iterator(iterator) && iterator->header.type->walk_has_next != NULL) {
+        return iterator->header.type->walk_has_next(iterator);
     }
     if (!kt_is_range_iterator(iterator)) {
         KT_FAIL("krusty: this value is no iterator\n");

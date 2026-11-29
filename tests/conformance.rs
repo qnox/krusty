@@ -11,10 +11,13 @@ static DHAT_ALLOC: krusty::dhat::Alloc = krusty::dhat::Alloc;
 mod failure_evidence;
 
 mod common;
+use common::jdk_homes;
 
 #[path = "common/asm_text.rs"]
 mod asm_text;
 
+#[path = "box_byte_ratchet.rs"]
+mod box_byte_ratchet;
 #[path = "box_byte_score.rs"]
 mod box_byte_score;
 mod box_inventory;
@@ -23,6 +26,8 @@ mod box_jvm_compile;
 mod box_klib_bytes;
 #[path = "box_lane.rs"]
 mod box_lane;
+#[path = "box_lane_klib_route.rs"]
+mod box_lane_klib_route;
 #[path = "box_lane_profile.rs"]
 mod box_lane_profile;
 #[path = "box_ratchet.rs"]
@@ -35,7 +40,10 @@ mod box_selection_reference;
 mod box_vendored;
 #[path = "bytecode_corpus.rs"]
 mod bytecode_corpus;
+mod class_initialization_order;
 mod dependency_template_rejections;
+#[path = "diagnostic_markers.rs"]
+mod diagnostic_markers;
 #[path = "kotlin_box_ir_jvm_conformance.rs"]
 mod kotlin_box_ir_jvm_conformance;
 #[path = "kotlin_box_native_conformance.rs"]
@@ -50,13 +58,17 @@ mod kotlin_bytecode_text_conformance;
 mod kotlin_cli_jvm_conformance;
 #[path = "kotlin_diagnostics_jvm_conformance.rs"]
 mod kotlin_diagnostics_jvm_conformance;
+#[path = "kotlin_diagnostics_ledger_jvm_conformance.rs"]
+mod kotlin_diagnostics_ledger_jvm_conformance;
 #[path = "common/kotlin_native_multimodule.rs"]
 mod kotlin_native_multimodule_support;
 #[path = "kotlinc_argument_conformance.rs"]
 mod kotlinc_argument_conformance;
 #[path = "krusty_case_workers.rs"]
 mod krusty_case_workers;
-#[path = "common/reference_targets/invocation.rs"]
+#[path = "plugin_box_corpus.rs"]
+mod plugin_box_corpus;
+#[path = "common/reference_targets/recorded_library.rs"]
 mod reference_invocation_support;
 #[path = "common/reference_recording.rs"]
 mod reference_recording_support;

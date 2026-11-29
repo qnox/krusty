@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// Whether an argument of exactly the parameter's type takes the top specificity rank. A type
+/// parameter is not such evidence: whether `X` fits better than its bound is decided by comparing
+/// the declarations, so two overloads over `X` and `Right` stay tied.
+pub(super) fn is_exact_argument_rank(expected: Ty, actual: Ty) -> bool {
+    expected == actual && !matches!(expected.kind(), TyKind::TyParam(..) | TyKind::Var(..))
+}
+
+/// The call-site signature's parameters, before inference binds its variables, in the order of
+/// the scored shape. `None` when the shape names a parameter the signature does not declare.
+fn shaped_declared_parameters(
+    signature: &crate::libraries::GenericSig,
+    shape: &ContextualCallShape,
+) -> Option<Vec<Ty>> {
+    shape
+        .parameter_indices
+        .iter()
+        .map(|&index| signature.params.get(index).copied())
+        .collect()
+}
+
 impl Checker<'_> {
     /// Select one declaration from a provider's raw callable family. Receiver/name lookup has already
     /// produced the family; applicability, generic binding, and contextual argument shape are shared.
@@ -45,7 +65,7 @@ impl Checker<'_> {
                     return None;
                 }
                 let explicitly_named = |parameter: usize| {
-                    self.file.explicit_context_arguments
+                    self.file.language.explicit_context_arguments
                         && call_sig
                             .param_names
                             .get(parameter)
@@ -115,7 +135,7 @@ impl Checker<'_> {
                     receiver
                 }
             });
-            if !type_args.is_empty() && signature.formals.len() != type_args.len() {
+            if !signature.admits_explicit_type_arguments(type_args.len()) {
                 crate::trace_compiler!(
                     "resolve",
                     "candidate {} rejected: {} explicit type arguments for {} formals",
@@ -178,6 +198,16 @@ impl Checker<'_> {
                 // the nominal expression remains the runtime receiver recorded below.
                 let actual = if declared.non_null().is_fun() {
                     crate::symbol_resolver::classifier_callable_signature(&source, actual)
+                        .unwrap_or(actual)
+                } else if matches!(actual.non_null().kind(), TyKind::Intersection(_)) {
+                    // A proven intersection binds the declared receiver through the constituent
+                    // that reaches it, as any other receiver binds through its applied supertype.
+                    // A postponed call's variable in a constituent stays free, as it did when the
+                    // candidate was collected for this receiver.
+                    let type_variables = self.postponed_type_variables_in(actual);
+                    crate::symbol_resolver::ReceiverMro::new(&source, actual)
+                        .with_type_variables(&type_variables)
+                        .binding_receiver(&source, declared)
                         .unwrap_or(actual)
                 } else {
                     actual
@@ -265,12 +295,8 @@ impl Checker<'_> {
                                 .copied()
                                 .unwrap_or(false)
                         {
-                            if let Some(TyKind::TyParam(formal, _) | TyKind::Var(formal, _)) =
-                                signature
-                                    .params
-                                    .get(declaration_parameter)
-                                    .copied()
-                                    .map(|ty| ty.non_null().kind())
+                            if let TyKind::TyParam(formal, _) | TyKind::Var(formal, _) =
+                                declared.non_null().kind()
                             {
                                 let intersection = self
                                     .expr_access_path(args[argument])
@@ -326,6 +352,7 @@ impl Checker<'_> {
                             (!matches!(
                                 argument_kinds[argument],
                                 CallArgKind::IntegerLiteral { .. }
+                                    | CallArgKind::CollectionLiteral { .. }
                             ))
                             .then_some((
                                 parameter,
@@ -357,6 +384,25 @@ impl Checker<'_> {
                         }
                         kind => kind,
                     };
+                    if matches!(kind, CallArgKind::CollectionLiteral { .. }) {
+                        // A collection literal is built from the type its parameter ends up with,
+                        // so its expectation-free `List<T>` reading is evidence only for a formal
+                        // nothing else constrains: `select(mutableSetOf<Int>(), [1])` is a
+                        // `MutableSet<Int>`, not the `Collection<Int>` joined with that reading.
+                        let literal =
+                            crate::symbol_resolver::infer_generic_call_constraints_from_symbols(
+                                &source,
+                                &signature,
+                                [actual],
+                                candidate.call_sig.vararg_index,
+                            );
+                        let constrained_elsewhere = !literal.bindings.is_empty()
+                            && literal
+                                .bindings
+                                .keys()
+                                .all(|formal| preliminary.bindings.contains_key(formal));
+                        return (!constrained_elsewhere).then_some(actual);
+                    }
                     if !matches!(kind, CallArgKind::IntegerLiteral { .. }) {
                         return Some(actual);
                     }
@@ -584,6 +630,18 @@ impl Checker<'_> {
                     type_args,
                     declared_parameter,
                 );
+                // An open outer variable that neither another argument, the expected result nor a
+                // declared bound constrains learns nothing from a producer whose own variable is
+                // open too: both stay postponed until an enclosing call's expectation fixes them.
+                if open_formal.is_some_and(|formal| {
+                    !bindings.contains_key(formal)
+                        && !expected_result_bindings
+                            .as_ref()
+                            .is_some_and(|result| result.contains_key(formal))
+                        && !nested_producer_bindings::has_declared_bound(&signature, formal)
+                }) {
+                    continue;
+                }
                 let nested_expected = nested_producer_bindings::producer_expectation(
                     &signature,
                     type_args,
@@ -1010,6 +1068,14 @@ impl Checker<'_> {
                     argument_names,
                 )?
             };
+            let Some(declared_params) = shaped_declared_parameters(&signature, &shape) else {
+                crate::trace_compiler!(
+                    "resolve",
+                    "candidate {} rejected: call shape names an undeclared parameter",
+                    candidate.callable.name,
+                );
+                continue;
+            };
             let Some(mut score) = call_applicability::score_with_declaration(
                 self,
                 scope,
@@ -1027,6 +1093,10 @@ impl Checker<'_> {
                         bindings: &specialized_bindings,
                         parameter_indices: &shape.parameter_indices,
                     }
+                }),
+                Some(call_applicability::DeclaredParameters {
+                    params: &declared_params,
+                    formals: &signature.formals,
                 }),
             ) else {
                 crate::trace_compiler!(
@@ -1104,6 +1174,14 @@ impl Checker<'_> {
                         argument_names,
                     )?
                 };
+                let Some(declared_params) = shaped_declared_parameters(&signature, &shape) else {
+                    crate::trace_compiler!(
+                        "resolve",
+                        "candidate {} rejected: call shape names an undeclared parameter",
+                        candidate.callable.name,
+                    );
+                    continue;
+                };
                 let Some(specialized_score) = call_applicability::score_with_declaration(
                     self,
                     scope,
@@ -1121,6 +1199,10 @@ impl Checker<'_> {
                             bindings: &specialized_bindings,
                             parameter_indices: &shape.parameter_indices,
                         }
+                    }),
+                    Some(call_applicability::DeclaredParameters {
+                        params: &declared_params,
+                        formals: &signature.formals,
                     }),
                 ) else {
                     continue;
@@ -1304,6 +1386,41 @@ impl Checker<'_> {
                     intersection_bindings.insert(formal.clone(), views);
                 }
             }
+            // A literal is built from the classifier its type variable's OTHER bounds name: one
+            // such classifier builds it, and two leave its type ambiguous (a lower bound
+            // `MutableSet<E>` and an expected upper `Set<*>` both declare a factory).
+            let ambiguous_literals = inference_actuals
+                .iter()
+                .filter_map(|&(argument, parameter, _, whole_array)| {
+                    if whole_array
+                        || !matches!(
+                            argument_kinds[argument],
+                            CallArgKind::CollectionLiteral { .. }
+                        )
+                    {
+                        return None;
+                    }
+                    let mut declared = signature.params[parameter];
+                    if candidate.call_sig.vararg_index == Some(parameter) {
+                        declared = declared.array_read_elem().unwrap_or(declared);
+                    }
+                    let (TyKind::TyParam(formal, _) | TyKind::Var(formal, _)) =
+                        declared.non_null().kind()
+                    else {
+                        return None;
+                    };
+                    let lowers = preliminary
+                        .lower_inputs
+                        .get(formal.as_str())
+                        .map_or(&[][..], Vec::as_slice);
+                    let upper = expected_literal_targets
+                        .as_ref()
+                        .and_then(|targets| targets.get(formal.as_str()))
+                        .copied();
+                    let classifiers = self.literal_bound_classifiers(lowers, upper);
+                    (!classifiers.is_empty()).then_some((argument, classifiers))
+                })
+                .collect::<Vec<_>>();
             let variables = call_variables.variables();
             let selected = call_site_publication::declared_selection(
                 variables,
@@ -1311,6 +1428,7 @@ impl Checker<'_> {
                 specialized_bindings,
                 intersection_bindings,
                 index,
+                ambiguous_literals,
             );
             let shapes = call_site_publication::CandidateParameterShapes {
                 selection: selection_params,
@@ -1358,13 +1476,14 @@ impl Checker<'_> {
             );
         }
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
-        // inaccessible member leaves the call to an accessible extension and is reported only
-        // when nothing accessible applies.
+        // invisible candidate leaves the call to a visible one and is reported, or silenced by a
+        // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
+        // one group across scope levels (see `site_tower_rank`).
         if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
-            self.member_candidate_accessible(candidate, extension_receiver)
+            self.candidate_visible(candidate, extension_receiver)
         }) {
             applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-                self.member_candidate_accessible(candidate, extension_receiver)
+                self.candidate_visible(candidate, extension_receiver)
             });
         }
         // Applicability is evaluated one callable-tower rung at a time. A declaration from a
@@ -1374,19 +1493,11 @@ impl Checker<'_> {
         // members above ordinary extensions, and skip a rung whose only candidates lack context.
         // Later rules share one rung. Argument score there is type fit and omitted defaults;
         // a vararg loses only after element specificity, as a tie-break among equal shapes.
-        let hides_members = crate::types::type_name("kotlin/internal/HidesMembers");
         let tower_rank = |candidate: &SelectedCallable| {
-            if candidate.is_extension() && candidate.callable.annotations.contains(&hides_members) {
-                (0_u8, (0_u8, 0_u32), candidate.receiver_rank)
-            } else if candidate.kind == crate::libraries::FnKind::Member {
-                (1_u8, (0_u8, 0_u32), candidate.receiver_rank)
-            } else {
-                (
-                    2_u8,
-                    candidate.scope_rung.selection_key(candidate.scope_rank),
-                    candidate.receiver_rank,
-                )
-            }
+            crate::symbol_resolver::site_tower_rank(
+                crate::symbol_resolver::callable_tower_rank(candidate),
+                self.candidate_visible(candidate, extension_receiver),
+            )
         };
         let nearest_available_rung = applicable
             .iter()
@@ -1540,6 +1651,88 @@ impl Checker<'_> {
         call_applicability::refine_lambda_tie(self.file, (args, arg_tys), &mut maximal, |t| {
             (&t.5.info, &t.6, !misfits.contains(&t.2))
         });
+        if maximal.len() > 1 {
+            // A generic declaration whose parameters another's accept, and not the reverse, is the
+            // more general one: `reference(Column<T>)` over a free `T` accepts
+            // `reference(Column<E>)` over `E : EntityID<T>`, which is the more specific. A vararg
+            // takes part through the element its one argument supplies, as in the signature phase.
+            let source = self.fed_source();
+            let shapes = maximal
+                .iter()
+                .map(|(_, _, _, _, _, candidate, _, _)| {
+                    candidate.info.generic_sig.as_ref().and_then(|_| {
+                        crate::symbol_resolver::declared_call_shape(&candidate.info, arg_tys.len())
+                    })
+                })
+                .collect::<Vec<_>>();
+            let retained = crate::symbol_resolver::declaration_dominance_maxima(&source, &shapes)
+                .into_iter()
+                .collect::<crate::fx_hash::HashSet<_>>();
+            maximal = maximal
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, candidate)| retained.contains(&index).then_some(candidate))
+                .collect();
+        }
+        if maximal.len() > 1 {
+            // Generic overloads of which neither accepts the other's parameters are incomparable:
+            // kotlinc ranks declarations by exactly that solve, so they are ambiguous. Only the
+            // overloads that take the arguments with their type parameters at their bounds take
+            // part: an argument whose type is not final yet is left to the ordinary selection.
+            let source = self.fed_source();
+            let no_bindings = crate::types::TyParamBindings::default();
+            let viable = maximal
+                .iter()
+                .filter_map(|entry| {
+                    let candidate = &entry.5;
+                    candidate.info.generic_sig.as_ref()?;
+                    let shape = crate::symbol_resolver::declared_call_shape(
+                        &candidate.info,
+                        arg_tys.len(),
+                    )?;
+                    (shape.params.len() == arg_tys.len()
+                        && shape
+                            .params
+                            .iter()
+                            .zip(arg_tys)
+                            .all(|(parameter, argument)| {
+                                crate::symbol_resolver::resolution_subtype(
+                                    &source,
+                                    *argument,
+                                    parameter.substitute_erased(&no_bindings),
+                                )
+                            }))
+                    .then_some((entry, shape))
+                })
+                .collect::<Vec<_>>();
+            // Only a parameter that mentions a type parameter is compared by the solve; a
+            // constructor's class parameters do not make `(Int)` and `(Long)` incomparable.
+            let compared = viable.iter().all(|(_, shape)| {
+                shape
+                    .params
+                    .iter()
+                    .any(|parameter| parameter.mentions_ty_param())
+            });
+            if viable.len() > 1
+                && compared
+                && viable.iter().enumerate().all(|(index, (_, left))| {
+                    viable.iter().skip(index + 1).all(|(_, right)| {
+                        crate::symbol_resolver::declarations_incomparable(&source, left, right)
+                    })
+                })
+            {
+                return Some(CallableCandidateSelection::Ambiguous(
+                    viable
+                        .iter()
+                        .map(|(entry, _)| entry.5.info.clone())
+                        .collect(),
+                    viable
+                        .iter()
+                        .filter_map(|(entry, _)| entry.5.candidate_index)
+                        .collect(),
+                ));
+            }
+        }
         // Distinct SAM target types do not make an overload family inherently ambiguous. The
         // ordinary most-specific relation below must still compare them: if one SAM interface
         // inherits the other, its overload wins (`MyRunnable : Runnable`; `foo(MyRunnable)` beats
@@ -1575,8 +1768,14 @@ impl Checker<'_> {
                     // one-input function with implicit `it`. Replacing it with the expectation-free
                     // fallback Function0 here would discard every applicable one-input SAM and turn
                     // a real ambiguity into “none applicable.”
-                    if self.lambda_probe_ty(scope, argument) == Some(Ty::Error) {
+                    if self.lambda_probe_ty(argument) == Some(Ty::Error) {
                         CallArgKind::LambdaLiteral(Ty::Error)
+                    } else if let Some(intersection) =
+                        self.flow_intersection_argument(scope, argument)
+                    {
+                        // A stable path proven to be several types is applicable to a parameter
+                        // of any one of them, as it was when the candidate was admitted.
+                        CallArgKind::Typed(intersection)
                     } else {
                         self.call_arg_kind(scope, argument)
                     }
@@ -1649,6 +1848,15 @@ impl Checker<'_> {
             selected.callable.default_realization.is_some(),
             selected.callable.descriptor,
         );
+        // Each commit of the call replaces what an earlier commit published for its literals.
+        let mut ambiguities = self.collection_literal_ambiguities.borrow_mut();
+        for argument in args {
+            ambiguities.remove(argument);
+        }
+        for (argument, classifiers) in &selected.ambiguous_literals {
+            ambiguities.insert(args[*argument], classifiers.clone());
+        }
+        drop(ambiguities);
         Some(if missing_context {
             CallableCandidateSelection::MissingContext(Box::new(selected))
         } else {

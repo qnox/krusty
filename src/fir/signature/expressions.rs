@@ -111,6 +111,13 @@ pub enum SigExpr {
         suspend: bool,
     },
     ContextualParameter(DeclarationId),
+    /// A read of `it` inside a parameter-less literal. The literal's own implicit parameter exists
+    /// only when its expected function type supplies a value parameter; otherwise `it` lexically
+    /// names the enclosing literal's parameter, if any.
+    ImplicitIt {
+        parameter: SigExprId,
+        enclosing: Option<SigExprId>,
+    },
     /// The extension receiver of a labeled contextual function literal, read as `this@label`.
     /// Like a contextual parameter, its type exists only once the literal's expected function
     /// type supplies a receiver; the label binds lexically to this literal, never by spelling.
@@ -154,6 +161,9 @@ pub enum SigExpr {
     },
     Nullable(SigExprId),
     NonNullable(SigExprId),
+    /// The value of a not-null operator (`!!`, the left of `?:`, the receiver of `?.`): narrowing
+    /// that differs from [`Self::NonNullable`] for a nullable intersection fixed below an upper type.
+    NotNullOperator(SigExprId),
     /// A value read after an expression-statement call whose contract proves it non-null for the
     /// rest of the block (`assertNotNull(x)`, `requireNotNull(x)`, a same-module
     /// `returns() implies (x != null)`). The callee is only known once `call` is selected, so the
@@ -314,6 +324,7 @@ impl SignatureGraph {
                 Some(
                     SigExpr::Nullable(value)
                     | SigExpr::NonNullable(value)
+                    | SigExpr::NotNullOperator(value)
                     | SigExpr::Substitute { base: value, .. },
                 ) => pending.push(value),
                 Some(SigExpr::ContractNarrowed { value, call, .. }) => {
@@ -359,6 +370,13 @@ impl SignatureGraph {
                     | SigExpr::ContextualReceiver(_),
                 )
                 | None => {}
+                Some(SigExpr::ImplicitIt {
+                    parameter,
+                    enclosing,
+                }) => {
+                    pending.push(parameter);
+                    pending.extend(enclosing);
+                }
             }
         }
         false

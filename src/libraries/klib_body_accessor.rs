@@ -8,6 +8,9 @@ pub struct DependencyGetterSignature<'a> {
     pub name: &'a str,
     pub parameters: &'a [crate::types::Ty],
     pub result: crate::types::Ty,
+    /// The provider's declaration of `owner` as a value class when this getter reads the property
+    /// that declaration names as the class's storage; `None` for every other getter.
+    pub value_declaration: Option<&'a crate::types::DeclaredValueClass>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,4 +24,11 @@ pub struct KlibBodyAccessor {
     pub(crate) property: crate::fir::ExternalPropertyId,
     pub(crate) role: KlibAccessorRole,
     pub(crate) name: Box<str>,
+}
+
+impl KlibBodyAccessor {
+    /// Whether the accessor is its property's setter rather than its getter.
+    pub fn is_setter(&self) -> bool {
+        self.role == KlibAccessorRole::Setter
+    }
 }

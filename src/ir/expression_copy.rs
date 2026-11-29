@@ -198,6 +198,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         // plan and its language-member role. Operation relocation moves them with the call.
         jvm_member_targets,
         jvm_overridden_call_realizations,
+        jvm_inline_member_dispatch,
         semantic_call_roles,
         // Keyed by the property operation identity, which a copy keeps (`IrFile::add_expr`), not
         // by the expression.
@@ -212,6 +213,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         source_line_count: _,
         source_debug: _,
         recursive_type_of: _,
+        reference: _,
         file_annotations: _,
         file_annotations_attached: _,
         functions: _,
@@ -289,7 +291,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         function_annotations: _,
         function_source_annotations: _,
         compose: _,
-        atomicfu: _,
+        plugin_facts: _,
         parcelize: _,
         plugin_extended_signatures: _,
         property_annotation_markers: _,
@@ -315,6 +317,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         fn_params: _,
         fn_declared_spellings: _,
         fn_source_names: _,
+        host_imports: _,
         class_declared_spellings: _,
         class_superclass_positions: _,
         prop_declared_spellings: _,
@@ -379,6 +382,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         ctor_open_lines: _,
         secondary_ctor_lines: _,
         ctor_visibilities: _,
+        ctor_return_value_statuses: _,
         declared_class_statics: _,
         prop_decl_lines: _,
         function_positions: _,
@@ -518,12 +522,15 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         (generated_secondary_constructor_calls, true),
         (annotation_constructions, true),
         (construction_targets, true),
+        // A copied call still calls the declaration whose role the provider selected.
+        (semantic_call_roles, true),
         (value_class_type_operations, false),
         (value_class_unbox_type_operation_edges, false),
         (value_class_null_safe_unbox_type_operation_edges, false),
         (jvm_member_targets, false),
         (jvm_overridden_call_realizations, false),
-        (semantic_call_roles, false),
+        // A copied call still dispatches to the member its realization selected.
+        (jvm_inline_member_dispatch, true),
     ];
     for (facts, copy_on_clone) in operation_facts {
         match action {

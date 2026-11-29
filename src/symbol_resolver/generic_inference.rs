@@ -15,6 +15,10 @@ pub(crate) use common_supertype::{
     common_super_types, published_declaration_type, reified_runtime_type, ReifiedDeclarations,
 };
 mod conditional_result;
+mod declaration_comparison;
+pub(crate) use declaration_comparison::generic_declaration_accepts_parameters_of;
+mod intersection_fixation;
+pub(crate) use intersection_fixation::with_intersection_upper_types;
 mod postponed_result;
 mod receiver_constraints;
 pub(crate) use receiver_constraints::unify_receiver_from_symbols;
@@ -33,7 +37,9 @@ pub(crate) use call_constraints::{
     seed_denotable_upper_placeholders, AssignabilityConstraints, GenericBoundViolation,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
-pub(crate) use conditional_result::generic_return_expectation_from_sibling;
+pub(crate) use conditional_result::{
+    generic_return_expectation_from_sibling, has_result_only_formal,
+};
 pub(crate) use postponed_result::{
     completed_constructor_result_arguments, instantiate_unconstrained_result,
     nested_result_from_concrete_parameter, solved_constructor_type_arguments,
@@ -51,6 +57,14 @@ pub(crate) fn generic_signature_strictly_more_constrained(
     left: &GenericSig,
     right: &GenericSig,
 ) -> bool {
+    // Only a formal some receiver or value parameter mentions takes part in specificity, and its
+    // slot is the first such position rather than its declaration ordinal, so
+    // `<L : Any, R> f(a: L)` and `<L : Any, R> f(b: R)` compare the formal each passes through
+    // its parameter. A formal only the result mentions is inferred, never compared.
+    let (left, right) = (
+        &parameter_formals_in_mention_order(left),
+        &parameter_formals_in_mention_order(right),
+    );
     if left.formals.len() != right.formals.len() {
         return false;
     }
@@ -125,6 +139,53 @@ pub(crate) fn generic_signature_strictly_more_constrained(
         });
     }
     strict
+}
+
+/// `signature` restricted to the formals its receiver or value parameters mention, ordered by the
+/// first parameter position that mentions each (ties by declaration order), followed by the formals
+/// those formals' bounds reach in turn. A bound's formal keeps a slot, so the same `C<U>` bound on
+/// two overloads canonicalizes to the same shape; a formal only the result mentions has none.
+fn parameter_formals_in_mention_order(signature: &GenericSig) -> GenericSig {
+    let positions = signature
+        .receiver
+        .iter()
+        .chain(&signature.params)
+        .copied()
+        .collect::<Vec<_>>();
+    let mut direct = (0..signature.formals.len())
+        .filter_map(|ordinal| {
+            positions
+                .iter()
+                .position(|ty| crate::types::ty_mentions_param(*ty, &[signature.formals[ordinal]]))
+                .map(|first| (first, ordinal))
+        })
+        .collect::<Vec<_>>();
+    direct.sort_unstable();
+    let mut slots = direct
+        .into_iter()
+        .map(|(_, ordinal)| ordinal)
+        .collect::<Vec<_>>();
+    let mut next = 0;
+    while let Some(&ordinal) = slots.get(next) {
+        next += 1;
+        for bound in signature.formal_bounds.get(ordinal).into_iter().flatten() {
+            for (reached, formal) in signature.formals.iter().enumerate() {
+                if !slots.contains(&reached)
+                    && crate::types::ty_mentions_param(*bound, std::slice::from_ref(formal))
+                {
+                    slots.push(reached);
+                }
+            }
+        }
+    }
+    GenericSig {
+        formals: slots.iter().map(|&i| signature.formals[i]).collect(),
+        formal_bounds: slots
+            .iter()
+            .map(|&i| signature.formal_bounds.get(i).cloned().unwrap_or_default())
+            .collect(),
+        ..signature.clone()
+    }
 }
 
 /// Which declaration type-parameter positions were fixed by written call-site arguments.
@@ -587,6 +648,7 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
                 _ => None,
             };
             if let Some(TyKind::Obj(_, targs)) = projected.map(Ty::kind) {
+                let targs = star_bounded_arguments(source, name, &targs[..]);
                 for (a, t) in args.iter().zip(targs.iter()) {
                     unify_ty_impl(source, *a, *t, binds);
                 }
@@ -614,6 +676,26 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             unify_ty_impl(source, inner, actual, binds);
         }
         _ => {}
+    }
+}
+
+/// The arguments of an actual application of `classifier`, each decoder-placeholder star read as
+/// the star of its declared bound, as members and supertypes read it: Java's `Class<?>` is a
+/// `Class<*>` of `Class`'s own `T`, whose bound is `Any!`, not the placeholder `Any?`.
+fn star_bounded_arguments(
+    source: Option<&dyn SymbolSource>,
+    classifier: TypeName,
+    arguments: &[Ty],
+) -> Vec<Ty> {
+    if !crate::libraries::has_placeholder_star(arguments) {
+        return arguments.to_vec();
+    }
+    match source.and_then(|source| source.classifier(classifier)) {
+        Some(declaration) => crate::libraries::application_arguments_with_star_bounds(
+            &declaration.type_parameters,
+            arguments,
+        ),
+        None => arguments.to_vec(),
     }
 }
 
@@ -946,8 +1028,11 @@ pub(crate) fn merge_generic_bindings_from(
     // `R := Nothing?` under `C : R`; the solution is `R = C?`). Here, at the common merge funnel,
     // so every selection, realization, and lambda-expectation path sees the same completed map.
     complete_bottom_constraint_bindings(signature, bindings, explicit_type_arguments);
-    complete_dependent_bound_bindings(signature, bindings, explicit_type_arguments);
+    // An applied supertype fixes a formal exactly (`C : Poly<T>` with `C = TaskContainer` makes
+    // `T = Task`); a bare formal bound (`U : T`) only offers its own actual as a stand-in, so the
+    // exact relation runs first.
     resolve_bound_violating_bindings(source, signature, bindings, explicit_type_arguments);
+    complete_dependent_bound_bindings(signature, bindings, explicit_type_arguments);
 }
 
 /// Merge constraints contributed by an expected call result. These are upper bounds: they can fill
@@ -1328,6 +1413,7 @@ pub(super) fn unify_inferred_ty_impl(
                 _ => None,
             };
             if let Some(TyKind::Obj(_, actual_arguments)) = projected.map(Ty::kind) {
+                let actual_arguments = star_bounded_arguments(source, name, &actual_arguments[..]);
                 for (argument, actual) in arguments.iter().zip(actual_arguments.iter()) {
                     unify_inferred_ty_impl(source, *argument, *actual, binds);
                 }
@@ -1452,10 +1538,10 @@ pub(crate) fn merge_inferred_ty_from_symbols(
     }
     let merged = merge_inferred_ty(Some(current), actual);
     let Some(source) = source else { return merged };
-    if !merged.is_erased_top() || !current.is_reference() || !actual.is_reference() {
+    if !merged.is_erased_top() {
         return merged;
     }
-    // Two reference lower bounds join at their common supertype, as kotlinc's does: every
+    // Two lower bounds join at their common supertype, as kotlinc's does: every
     // most-specific classifier both hierarchies share, however far up each one sits, with type
     // arguments joined by declaration variance (`Inv<A>` and `Inv<B>` join at `Inv<out C>`, `C` the
     // common supertype of `A` and `B`), and an intersection when several incomparable classifiers
@@ -1992,11 +2078,15 @@ fn infer_generic_return_bindings_impl(
         let actual_satisfies = bounds
             .iter()
             .all(|bound| admits(actual, ty_subst(*bound, &bindings)));
+        // A self-referential bound reads the candidate it checks: `T : Comparable<T>` narrowed
+        // from `String?` to `String` asks for `Comparable<String>`, not `Comparable<String?>`.
+        let mut narrowed_bindings = bindings.clone();
+        narrowed_bindings.insert(crate::types::TyParamName::new(formal), narrowed);
         let narrowed_satisfies = bounds
             .iter()
-            .all(|bound| admits(narrowed, ty_subst(*bound, &bindings)));
+            .all(|bound| admits(narrowed, ty_subst(*bound, &narrowed_bindings)));
         if !actual_satisfies && narrowed_satisfies {
-            bindings.insert(crate::types::TyParamName::new(formal), narrowed);
+            bindings = narrowed_bindings;
         }
     }
     // An expected result is an upper constraint on a produced value. If a return-only variable's

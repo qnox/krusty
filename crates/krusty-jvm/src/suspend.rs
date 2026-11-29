@@ -1226,8 +1226,7 @@ fn build_state_machine(
             layout.add_list(&scope.values);
         }
     }
-
-    let cont_id = build_continuation_class(
+    let Some(cont_id) = build_continuation_class(
         ir,
         &cont_internal,
         &layout,
@@ -1238,8 +1237,9 @@ fn build_state_machine(
             static_owner,
             params: &real_params,
         },
-    );
-
+    ) else {
+        return false;
+    };
     // A `suspendCoroutineUninterceptedOrReturn { c -> … }` block inside this body reads its
     // continuation parameter: bind it to the machine WRAPPER (`cont_v`) so `c.resume(v)`
     // re-enters THIS machine at the resume label (kotlinc's protocol; the raw incoming
@@ -1458,14 +1458,7 @@ fn build_state_machine(
                 let mut init = getf(ir, cont_for_f, fld);
                 // A reference spill lives in an `Object`-typed field — `checkcast` back on restore.
                 if ty.is_reference() && ty != object_ty() {
-                    init = k(
-                        ir,
-                        IrExpr::TypeOp {
-                            op: IrTypeOp::Cast,
-                            arg: init,
-                            type_operand: ty,
-                        },
-                    );
+                    init = k(ir, IrExpr::type_op(IrTypeOp::Cast, init, ty));
                 }
                 let restore = IrExpr::SetValue {
                     var: local,
@@ -1489,14 +1482,7 @@ fn build_state_machine(
         let recv = k(ir, IrExpr::GetValue(cont_v));
         let lbl = getf(ir, recv, 1);
         let sc = cint(ir, i as i32);
-        let cond = k(
-            ir,
-            IrExpr::PrimitiveBinOp {
-                op: IrBinOp::Eq,
-                lhs: lbl,
-                rhs: sc,
-            },
-        );
+        let cond = k(ir, IrExpr::primitive_bin_op(IrBinOp::Eq, lbl, sc));
         let block = k(
             ir,
             IrExpr::Block {
@@ -1868,11 +1854,7 @@ impl Flat<'_> {
         out.push(var);
         let vr = self.gv(vv);
         let sr = self.gv(self.suspended_v);
-        let is = self.add(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::RefEq,
-            lhs: vr,
-            rhs: sr,
-        });
+        let is = self.add(IrExpr::primitive_bin_op(IrBinOp::RefEq, vr, sr));
         let sv = self.gv(self.suspended_v);
         let ret = self.add(IrExpr::Return(Some(sv)));
         // The branch body must be a `Block` (as in `emit_cond`/`emit_when_stmt`): the When-statement
@@ -2724,11 +2706,11 @@ impl Flat<'_> {
                             let rv = self.gv(self.r_v);
                             // `r_v` is typed `Object` (the resume/exception slot); `athrow` needs a
                             // `Throwable`.
-                            let exc = self.add(IrExpr::TypeOp {
-                                op: IrTypeOp::Cast,
-                                arg: rv,
-                                type_operand: Ty::obj("java/lang/Throwable"),
-                            });
+                            let exc = self.add(IrExpr::type_op(
+                                IrTypeOp::Cast,
+                                rv,
+                                Ty::obj("java/lang/Throwable"),
+                            ));
                             fh_stmts.push(self.add(IrExpr::Throw { operand: exc }));
                             self.flatten(&fh_stmts, fin_handler, None);
                             // Continue after the try (normal path only).
@@ -2805,11 +2787,7 @@ impl Flat<'_> {
                             // (`throw e`).
                             let ev = self.catch_spills[&catch.body];
                             let rv = self.gv(self.r_v);
-                            let cast = self.add(IrExpr::TypeOp {
-                                op: IrTypeOp::Cast,
-                                arg: rv,
-                                type_operand: exc_ty,
-                            });
+                            let cast = self.add(IrExpr::type_op(IrTypeOp::Cast, rv, exc_ty));
                             let bind = self.add(IrExpr::SetValue {
                                 var: ev,
                                 value: cast,
@@ -2827,11 +2805,8 @@ impl Flat<'_> {
                             collect_getvalue(self.ir, catch.body, catch.var, &mut reads);
                             for n in reads {
                                 let rv = self.gv(self.r_v);
-                                self.ir.exprs[n as usize] = IrExpr::TypeOp {
-                                    op: IrTypeOp::Cast,
-                                    arg: rv,
-                                    type_operand: exc_ty,
-                                };
+                                self.ir.exprs[n as usize] =
+                                    IrExpr::type_op(IrTypeOp::Cast, rv, exc_ty);
                             }
                             self.block_stmts(catch.body)
                         };
@@ -2846,21 +2821,17 @@ impl Flat<'_> {
                             break; // later arms are dead
                         }
                         let rv = self.gv(self.r_v);
-                        let guard = self.add(IrExpr::TypeOp {
-                            op: IrTypeOp::InstanceOf,
-                            arg: rv,
-                            type_operand: exc_ty,
-                        });
+                        let guard = self.add(IrExpr::type_op(IrTypeOp::InstanceOf, rv, exc_ty));
                         arms.push((Some(guard), blk));
                     }
                     if !full_cover {
                         // else: no arm matches — re-throw the stashed exception.
                         let rv = self.gv(self.r_v);
-                        let exc = self.add(IrExpr::TypeOp {
-                            op: IrTypeOp::Cast,
-                            arg: rv,
-                            type_operand: Ty::obj("java/lang/Throwable"),
-                        });
+                        let exc = self.add(IrExpr::type_op(
+                            IrTypeOp::Cast,
+                            rv,
+                            Ty::obj("java/lang/Throwable"),
+                        ));
                         let thr = self.add(IrExpr::Throw { operand: exc });
                         arms.push((
                             None,
@@ -3281,18 +3252,10 @@ fn wrap_dispatch_for_handlers(
                 index: field_base + 1,
             });
             let sc = ir.add_expr(IrExpr::Const(IrConst::Int(s as i32)));
-            let eq = ir.add_expr(IrExpr::PrimitiveBinOp {
-                op: IrBinOp::Eq,
-                lhs: lbl,
-                rhs: sc,
-            });
+            let eq = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, lbl, sc));
             cond = Some(match cond {
                 None => eq,
-                Some(c) => ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: IrBinOp::Or,
-                    lhs: c,
-                    rhs: eq,
-                }),
+                Some(c) => ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Or, c, eq)),
             });
         }
         // route: `this.result = e; this.label = h`
@@ -3508,8 +3471,8 @@ fn typed_suspension_operands(
                         None => crate::ir_emit::parse_physical_method_desc(descriptor)?.0,
                     }
                 }
-                // Realized into `Callee::Special` before this pass runs.
-                Callee::Super { .. } => return None,
+                // Realized into an ordinary call before this pass runs.
+                Callee::Super { .. } | Callee::ValueClassAdapter { .. } => return None,
                 Callee::Special {
                     owner, descriptor, ..
                 } => {

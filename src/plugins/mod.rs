@@ -15,20 +15,16 @@
 //! AST vs IR (see the doc): declaration/supertype generation belongs before type checking so
 //! generated symbols resolve. Body and expression rewriting belongs at the IR level.
 
-pub mod allopen;
-pub mod assignment;
 pub mod atomicfu;
 pub mod class_metadata;
 pub mod cli;
 pub mod compose;
+mod convention;
 pub mod deps;
-pub mod noarg;
 pub mod parcelize;
-mod plugin_release;
-pub use plugin_release::PluginRelease;
+pub mod plugin_order;
 pub mod registry;
 pub mod runtime_declarations;
-pub mod sam_with_receiver;
 pub mod serialization;
 
 use crate::fx_hash::HashMap;
@@ -215,17 +211,25 @@ pub enum FrontendCallableOwner {
     Companion,
 }
 
-/// The resolved source-class information available to frontend declaration generation.
-pub struct FrontendClassContext<'a> {
+/// The header facts of a source class: everything a plugin may read to decide which nested
+/// classifiers it generates. The source type universe asks for those before any signature exists,
+/// so a written `Owner.Generated` type binds to them like to a declared nested classifier.
+#[derive(Clone, Copy)]
+pub struct FrontendClassifierHeader<'a> {
     pub classifier: TypeName,
     pub companion: Option<TypeName>,
     pub kind: crate::libraries::TypeKind,
     pub is_sealed: bool,
     pub is_abstract: bool,
-    pub type_parameters: &'a crate::types::TypeParameters<Vec<Ty>>,
     pub annotations: &'a [TypeName],
     /// Resolved class-literal arguments grouped by the ordinal of the annotation occurrence.
     pub annotation_class_arguments: &'a [(u32, TypeName)],
+}
+
+/// The resolved source-class information available to frontend declaration generation.
+pub struct FrontendClassContext<'a> {
+    pub header: FrontendClassifierHeader<'a>,
+    pub type_parameters: &'a crate::types::TypeParameters<Vec<Ty>>,
     /// The functions the class itself declares in source. A plugin that generates a member only
     /// where the class does not declare it reads its decision from here.
     pub declared_functions: &'a [FrontendDeclaredFunction],
@@ -246,7 +250,7 @@ pub struct FrontendClassCheckContext<'a> {
     pub kind: crate::libraries::TypeKind,
     pub annotations: &'a [TypeName],
     /// Explicit class-literal arguments grouped by the ordinal of the annotation occurrence, as in
-    /// [`FrontendClassContext::annotation_class_arguments`].
+    /// [`FrontendClassifierHeader::annotation_class_arguments`].
     pub annotation_class_arguments: &'a [(u32, TypeName)],
     /// The class's properties in declaration order: primary-constructor properties first, then
     /// the properties declared in its body.
@@ -308,6 +312,28 @@ pub struct FrontendDeclaredProperty {
 pub struct FrontendPluginDiagnostic {
     pub span: crate::diag::Span,
     pub message: String,
+    /// The plugin does not implement the construct yet, as opposed to the source being invalid.
+    pub refusal: bool,
+}
+
+impl FrontendPluginDiagnostic {
+    /// The source is invalid under the plugin's rules, as kotlinc's plugin reports it.
+    pub fn error(span: crate::diag::Span, message: String) -> Self {
+        Self {
+            span,
+            message,
+            refusal: false,
+        }
+    }
+
+    /// The source is valid, but the plugin's native pass does not implement it yet.
+    pub fn refusal(span: crate::diag::Span, message: String) -> Self {
+        Self {
+            span,
+            message,
+            refusal: true,
+        }
+    }
 }
 
 /// A source classifier as a plugin sees it when one of its annotations names a CLASS the plugin
@@ -648,6 +674,16 @@ impl PluginContext {
             .map_or(crate::ir::Spelled::NONE, |spellings| &spellings.ret)
     }
 
+    /// The declared type of `class`'s ordinary property `property`.
+    pub fn property_type(&self, ir: &IrFile, class: ClassId, property: &str) -> Option<Ty> {
+        ir.classes
+            .get(class as usize)?
+            .properties
+            .iter()
+            .find(|candidate| candidate.name == property)
+            .map(|property| property.ty)
+    }
+
     pub fn property_canonical_type(
         &self,
         ir: &IrFile,
@@ -735,7 +771,7 @@ pub trait IrPlugin {
     /// Consumers must not reconstruct these declarations from annotation or JVM-name spellings.
     fn publish_frontend_generated_classifiers(
         &self,
-        _ctx: &FrontendClassContext<'_>,
+        _header: &FrontendClassifierHeader<'_>,
         _classifiers: &mut Vec<crate::types::GeneratedClassifierFact>,
     ) {
     }
@@ -813,8 +849,23 @@ pub trait IrPlugin {
         &[]
     }
 
+    /// Whether this plugin's transformation owns `entry`, so its calls pass the mask of omitted
+    /// default arguments the entry ends with (Compose's `@Composable` declarations, whose entry
+    /// takes the composer, `$changed` and `$default`). A declaration of another role or shape has
+    /// nothing to realize an omitted default, whatever plugins are enabled.
+    fn passes_transformed_entry_defaults(&self, _entry: &TransformedEntry<'_>) -> bool {
+        false
+    }
+
     /// Add interfaces or superclasses to existing classes.
     fn generate_supertypes(&self, _ir: &mut IrFile, _ctx: &PluginContext) {}
+
+    /// The runtime functions the plugin's generated code may call, by declaration and name. It
+    /// lists every one it can request in [`Self::record_source_facts`]: resolution reads their
+    /// declarations once, and a request for any other function is an error.
+    fn runtime_requirements(&self) -> Vec<runtime_declarations::RuntimeRequirement> {
+        Vec::new()
+    }
 
     /// Declare the Kotlin-visible classes and members the plugin generates. This runs at the
     /// frontend/backend handoff, before any target sees the file, so every target's declaration
@@ -870,6 +921,15 @@ pub struct PluginSourceView<'a> {
 }
 
 impl PluginSourceView<'_> {
+    /// The span of the call `expression`'s own syntax, which kotlinc's call offsets begin at.
+    pub fn call_span(
+        &self,
+        ir: &IrFile,
+        expression: crate::ir::ExprId,
+    ) -> Option<crate::diag::Span> {
+        self.checked.call_span(ir, expression)
+    }
+
     /// The span in this file that `expression` was lowered from, when it has one.
     pub fn expression_span(
         &self,
@@ -888,6 +948,15 @@ pub trait CheckedSourceFacts {
         ir: &IrFile,
         expression: crate::ir::ExprId,
     ) -> Option<crate::diag::Span>;
+    /// The span of the call `expression`'s own syntax: the whole expression, or for a qualified
+    /// call (`lib.f(x)`) its selector (`f(x)`), where kotlinc's call offsets begin.
+    fn call_span(&self, ir: &IrFile, expression: crate::ir::ExprId) -> Option<crate::diag::Span> {
+        let span = self.expression_span(ir, expression)?;
+        Some(match ir.selector_offset(expression) {
+            Some(offset) => crate::diag::Span::new(offset, span.hi),
+            None => span,
+        })
+    }
     /// The checked annotations of the dependency function a call selected by `callable`.
     fn dependency_annotations(&self, callable: crate::ir::ExternalCallableId) -> &[TypeName];
     /// The declaring owner and Kotlin name of the dependency function a call selected by
@@ -902,6 +971,12 @@ pub trait CheckedSourceFacts {
         &self,
         property: crate::ir::ExternalPropertyId,
     ) -> Option<DependencyDeclaration<'_>>;
+    /// The getter of the dependency property a read selected by `property`, the declaration a
+    /// read calls and whose annotations say what role it has.
+    fn dependency_property_getter(
+        &self,
+        property: crate::ir::ExternalPropertyId,
+    ) -> Option<crate::ir::ExternalCallableId>;
     /// The declaration shape of the dependency function a call selected by `callable`.
     fn dependency_shape(
         &self,
@@ -917,15 +992,41 @@ pub struct DependencyDeclaration<'a> {
     pub name: &'a str,
 }
 
+/// A selected library declaration whose compiled entry ends with the mask of omitted default
+/// arguments after parameters a compiler plugin's transformation appended.
+pub struct TransformedEntry<'a> {
+    /// The annotations the declaration carries, which say what role it has.
+    pub annotations: &'a [TypeName],
+    /// The parameters its compiled entry takes after its source parameters.
+    pub synthetic: &'a [Ty],
+    /// How many source parameters the declaration has, which the appended words follow.
+    pub parameters: usize,
+}
+
 /// What a plugin reads of a dependency function's declaration besides its parameter types.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DependencyCallableShape {
     /// An `inline` function, whose body a call splices.
     pub inline: bool,
-    /// An extension or a function with context parameters, which takes a receiver value.
-    pub receiver: bool,
+    /// An extension function, whose receiver is its first source parameter.
+    pub extension: bool,
+    /// A function with context parameters, which take values ahead of its source parameters.
+    pub context_parameters: bool,
     /// A source parameter declares a default value.
     pub defaults: bool,
+    /// The parameters the declaration's compiled entry takes after its source parameters, which
+    /// a plugin's transformation appended (Compose's composer, `$changed` and `$default`). Empty
+    /// when it takes none, or when its entry does not begin with the source parameters.
+    pub synthetic_parameters: Box<[Ty]>,
+    /// Per logical parameter, whether its declared type is a `@Composable` function type.
+    pub composable_parameters: crate::libraries::ParamFlags,
+    /// Per value parameter, context parameters included and the extension receiver excluded, the
+    /// `noinline`/`crossinline` modifier the declaration wrote. An inline function's call splices
+    /// the lambda of a parameter that is not `noinline`.
+    pub inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
+    /// The declared types of the source parameters, before the call's substitution: contexts,
+    /// extension receiver, then values. `None` when the provider published none.
+    pub declared_parameters: Option<Box<[Ty]>>,
 }
 
 /// A construct a native plugin does not implement, reported as an error at `span`.
@@ -933,6 +1034,9 @@ pub struct DependencyCallableShape {
 pub struct PluginRejection {
     pub span: crate::diag::Span,
     pub message: String,
+    /// The plugin does not implement the construct yet, so kotlinc compiles source it rejects. False
+    /// when the source is invalid under the plugin's own rules, which kotlinc's plugin reports too.
+    pub refusal: bool,
 }
 
 /// Run each native plugin's [`IrPlugin::record_source_facts`] over a file at the handoff.
@@ -1026,7 +1130,7 @@ fn triggered(ir: &IrFile, plugins: &registry::NativePlugins, ctx: &PluginContext
     });
     uses_serialization
         || ir.compose.is_some()
-        || ir.atomicfu.is_some()
+        || ir.plugin_facts.contains::<atomicfu::AtomicfuFileFacts>()
         || ir.parcelize.is_some()
         || !ctx
             .classes_with(crate::types::type_name(serialization::SERIALIZABLE_FQ))
@@ -1277,7 +1381,15 @@ fn external_serializers(
                         None => return None,
                     }
                 }
-                (None, None) => return None,
+                // An interface that names no serializer is serialized polymorphically, whoever
+                // declares it; any other classifier without one has no serializer to reach.
+                (None, None) => {
+                    let declaration = classifiers.classifier_declaration(classifier)?;
+                    if declaration.kind != crate::types::ClassifierDeclarationKind::Interface {
+                        return None;
+                    }
+                    serialization::ExternalSerializer::Polymorphic
+                }
             };
             if let serialization::ExternalSerializer::Object {
                 serial_info_unsupported,
@@ -1382,6 +1494,14 @@ impl PluginHost {
         Self::default()
     }
 
+    /// The runtime functions every registered plugin may call.
+    pub fn runtime_requirements(&self) -> Vec<runtime_declarations::RuntimeRequirement> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.runtime_requirements())
+            .collect()
+    }
+
     pub fn register(&mut self, plugin: Box<dyn IrPlugin>) {
         class_metadata::assert_disjoint_fields(&self.plugins, plugin.as_ref());
         self.plugins.push(plugin);
@@ -1398,6 +1518,14 @@ impl PluginHost {
     /// Names of the registered plugins, in run order (introspection / tests).
     pub fn plugin_names(&self) -> Vec<&str> {
         self.plugins.iter().map(|p| p.name()).collect()
+    }
+
+    /// Whether a registered plugin [passes the default mask of a transformed library
+    /// entry](IrPlugin::passes_transformed_entry_defaults).
+    pub fn passes_transformed_entry_defaults(&self, entry: &TransformedEntry<'_>) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.passes_transformed_entry_defaults(entry))
     }
 
     /// Every registered plugin's [`IrPlugin::sam_with_receiver_annotations`].
@@ -1444,11 +1572,11 @@ impl PluginHost {
 
     pub fn publish_frontend_generated_classifiers(
         &self,
-        ctx: &FrontendClassContext<'_>,
+        header: &FrontendClassifierHeader<'_>,
         classifiers: &mut Vec<crate::types::GeneratedClassifierFact>,
     ) {
         for plugin in &self.plugins {
-            plugin.publish_frontend_generated_classifiers(ctx, classifiers);
+            plugin.publish_frontend_generated_classifiers(header, classifiers);
         }
     }
 

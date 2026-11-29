@@ -12,8 +12,11 @@ use crate::language_version::LanguageVersion;
 use crate::libraries::AnnotationElementDefault;
 use crate::types::{TypeName, TypeNameList};
 
+mod field_annotations;
 mod member_nullability_attributes;
 mod method_annotations;
+
+pub use field_annotations::{field_annotations, FieldAnnotations};
 
 pub use method_annotations::{
     method_annotations, read_method_annotation_applications, read_method_annotations,
@@ -47,6 +50,9 @@ pub struct MethodSig {
     pub signature: Option<String>,
     /// JVM reference-parameter nullability in descriptor order.
     pub parameter_nullability: Vec<Option<JavaNullability>>,
+    /// Raw `MethodParameters` names in descriptor order. An unnamed entry is `None`;
+    /// an absent attribute is empty. The access flags are recorded separately.
+    pub parameter_names: Vec<Option<String>>,
     /// Return nullability annotation. An absent annotation on a Java reference denotes `T!`.
     pub return_nullability: Option<JavaNullability>,
     /// `@kotlin.Deprecated(level = DeprecationLevel.HIDDEN)` on the declaration. A hidden
@@ -201,6 +207,8 @@ struct MemberAttributes {
     parameter_nullability: Vec<Option<JavaNullability>>,
     declaration_nullability: Option<JavaNullability>,
     parameter_access: Vec<u16>,
+    /// `MethodParameters` names in physical descriptor order; `None` for an unnamed entry.
+    parameter_names: Vec<Option<String>>,
     deprecated_hidden: bool,
     type_use_nullability: TypeUseNullability,
     deprecated_hidden_since: Option<LanguageVersion>,
@@ -308,6 +316,9 @@ pub struct ClassInfo {
     /// constant names). Empty when none is declared.
     pub java_targets: Vec<String>,
     pub inner_classes: Vec<InnerClassRef>,
+    /// The `PermittedSubclasses` attribute: the direct subclasses a Java `sealed` class or interface
+    /// permits, in declaration order. Empty for a class that is not sealed.
+    pub permitted_subclasses: TypeNameList,
     /// For an annotation type: the default each element declares, in method order.
     pub annotation_element_defaults: Vec<(Box<str>, AnnotationElementDefault)>,
     /// An inner class's packed `@Metadata`, kept until [`Self::within_outer`] decodes it in its
@@ -1158,6 +1169,12 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             &member.attributes.parameter_access,
             enclosing_instance_prefix,
         );
+        if member.access & ACC_VARARGS != 0 {
+            drop_vararg_array_nullability(
+                &member.descriptor,
+                &mut member.attributes.parameter_nullability,
+            );
+        }
     }
     let annotation_element_defaults = raw_methods
         .iter()
@@ -1177,6 +1194,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             descriptor: member.descriptor,
             signature: member.attributes.signature,
             parameter_nullability: member.attributes.parameter_nullability,
+            parameter_names: member.attributes.parameter_names,
             return_nullability: member.attributes.declaration_nullability,
             deprecated_hidden: member.attributes.deprecated_hidden,
             deprecated_hidden_since: member.attributes.deprecated_hidden_since,
@@ -1211,6 +1229,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         kotlin_targets: attrs.kotlin_targets,
         java_targets: attrs.java_targets,
         inner_classes: attrs.inner_classes,
+        permitted_subclasses: attrs.permitted_subclasses.into(),
         annotation_element_defaults,
         inner_metadata,
     })
@@ -1236,6 +1255,7 @@ struct ClassAttrs {
     kotlin_targets: Vec<String>,
     java_targets: Vec<String>,
     inner_classes: Vec<InnerClassRef>,
+    permitted_subclasses: Vec<String>,
 }
 
 /// Parse class-level attributes: `RuntimeVisibleAnnotations` → @kotlin.Metadata `d1`/`d2` and (for an
@@ -1292,6 +1312,16 @@ fn read_class_attrs(r: &mut Reader, cp: &[C]) -> ClassAttrs {
                     name: (simple_name != 0).then(|| utf8(simple_name).to_string()),
                     access,
                 });
+            }
+            continue;
+        }
+        if name == "PermittedSubclasses" {
+            let Ok(count) = attr.u2() else { continue };
+            for _ in 0..count {
+                let Ok(index) = attr.u2() else { break };
+                if let Some(C::Class(name_index)) = cp.get(index as usize) {
+                    out.permitted_subclasses.push(utf8(*name_index).to_string());
+                }
             }
             continue;
         }
@@ -1757,7 +1787,15 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
                 let parameter_count = body.u1()? as usize;
                 attributes.parameter_access.reserve(parameter_count);
                 for _ in 0..parameter_count {
-                    body.u2()?;
+                    let name = body.u2()?;
+                    attributes.parameter_names.push(
+                        (name != 0)
+                            .then(|| {
+                                utf8_value(cp, name)
+                                    .and_then(|name| name.as_str().map(str::to_owned))
+                            })
+                            .flatten(),
+                    );
                     attributes.parameter_access.push(body.u2()?);
                 }
             }
@@ -1871,6 +1909,23 @@ fn read_declaration_annotations(
         }
     }
     Ok(())
+}
+
+/// A Kotlin `vararg` parameter is always a non-null array of its element, so a qualifier on the
+/// Java array itself (`Object @Nullable ... values`) does not make the parameter nullable: kotlinc
+/// still accepts element arguments and no argument at all. The qualifier on its elements is
+/// unaffected, since it addresses a type below the array.
+fn drop_vararg_array_nullability(descriptor: &str, nullability: &mut [Option<JavaNullability>]) {
+    let Some((parameters, _)) = crate::jvm::names::parse_method_descriptor(descriptor) else {
+        return;
+    };
+    if let Some(slot) = parameters
+        .len()
+        .checked_sub(1)
+        .and_then(|last| nullability.get_mut(last))
+    {
+        *slot = None;
+    }
 }
 
 fn align_parameter_nullability(
@@ -2160,6 +2215,33 @@ mod tests {
         assert_eq!(ci.methods.len(), 1);
         assert_eq!(ci.methods[0].name, "add");
         assert_eq!(ci.methods[0].descriptor, "(II)I");
+    }
+
+    #[test]
+    fn reads_the_permitted_subclasses_of_a_sealed_class_in_order() {
+        let mut cw = ClassWriter::new("demo/Base", "java/lang/Object");
+        cw.set_permitted_subclasses(vec!["demo/B".to_string(), "demo/A".to_string()]);
+        let ci = parse_class(&cw.finish()).unwrap();
+        assert_eq!(
+            ci.permitted_subclasses
+                .iter()
+                .map(TypeName::render)
+                .collect::<Vec<_>>(),
+            ["demo/B", "demo/A"]
+        );
+        let plain =
+            parse_class(&ClassWriter::new("demo/Plain", "java/lang/Object").finish()).unwrap();
+        assert!(plain.permitted_subclasses.is_empty());
+    }
+
+    #[test]
+    fn a_java_enum_with_constant_bodies_publishes_no_sealed_subclasses() {
+        let mut cw = ClassWriter::new("demo/E", "java/lang/Enum");
+        cw.set_access(super::ACC_ENUM | 0x0001 | 0x0020);
+        cw.set_permitted_subclasses(vec!["demo/E$1".to_string(), "demo/E$2".to_string()]);
+        let ci = parse_class(&cw.finish()).unwrap();
+        assert_eq!(ci.permitted_subclasses.len(), 2);
+        assert!(crate::jvm::metadata::class_sealed_subclasses(&ci).is_empty());
     }
 
     #[test]

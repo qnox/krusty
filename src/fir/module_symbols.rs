@@ -13,7 +13,10 @@ use crate::libraries::{
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{stored_value_ty, Ty, TyKind, TypeName};
 
-use super::{DeclarationFlags, DeclarationId, DeclarationKind, ResolvedModuleIndex, SourceFileId};
+use super::{
+    DeclarationFlags, DeclarationId, DeclarationKind, DeclaredReceiver, ResolvedModuleIndex,
+    ResolvedTy, SourceFileId,
+};
 
 mod declaration_names;
 
@@ -21,6 +24,30 @@ mod declaration_names;
 mod declaration_name_tests;
 #[cfg(test)]
 mod unfinalized_classifier_tests;
+
+fn property_read_stability(
+    flags: DeclarationFlags,
+    open: bool,
+    contextual: bool,
+) -> crate::libraries::PropertyReadStability {
+    use crate::libraries::{PropertyGetterKind, PropertyReadStability};
+
+    let getter = if flags.has(DeclarationFlags::EXTERNAL) || flags.has(DeclarationFlags::EXPECT) {
+        PropertyGetterKind::Unavailable
+    } else if flags.has(DeclarationFlags::DELEGATED) {
+        PropertyGetterKind::Delegated
+    } else if flags.has(DeclarationFlags::CUSTOM_GETTER) {
+        PropertyGetterKind::Custom
+    } else {
+        PropertyGetterKind::Default
+    };
+    PropertyReadStability::from_declaration(
+        flags.has(DeclarationFlags::MUTABLE),
+        getter,
+        open,
+        contextual,
+    )
+}
 
 /// Pass-2 current-module provider. Its type deliberately cannot retain the Pass-1 symbol table.
 pub(crate) struct StreamedModuleSymbols<'a> {
@@ -705,9 +732,11 @@ impl<'a> StreamedModuleSymbols<'a> {
     ) -> LibraryCallable {
         let declared_params = Some(parameters.clone().into_boxed_slice());
         LibraryCallable {
+            return_value_status: None,
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
+            signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
             declaration_owner: None,
@@ -717,6 +746,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             reflection_name: Some(name.to_owned()),
             compiler_intrinsic: None,
             semantic_role: None,
+            property_accessor_role: None,
             overridden_declarations: Box::new([]),
             collection_barrier: None,
             inline_body_plan: None,
@@ -737,6 +767,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             inline: InlineKind::None,
             default_call: false,
             defaults_from_declaration: false,
+            transformed_entry_tail: None,
             vararg_elem: None,
             vararg_index: None,
             signature: None,
@@ -756,6 +787,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             nonvirtual_realization: None,
             overridden_call_realizations: Box::new([]),
             declared_ret: None,
+            result_alias: None,
             overridden_results: Box::new([]),
             enhanced_result: crate::libraries::EnhancedResult::NONE,
         }
@@ -894,6 +926,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             is_final: header.flags.has(DeclarationFlags::FINAL),
             deprecated_hidden: false,
             inherited_by_delegation: false,
+            signature_polymorphic: false,
             return_value_status: None,
         };
         function.visibility = header.visibility;
@@ -1164,6 +1197,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .callable_equality_bound(callable_header.id)
                 .map(|bound| bound.get());
             callable.generic_sig = generic_sig.clone().map(Box::new);
+            callable.result_alias = signature.result_alias();
 
             let mut function = FunctionInfo::plain(
                 if receiver.is_some() {
@@ -1187,6 +1221,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 is_final,
                 deprecated_hidden,
                 inherited_by_delegation: false,
+                signature_polymorphic: false,
                 return_value_status: None,
             };
             function.visibility = header.visibility;
@@ -1209,6 +1244,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 LibraryMember::new(name.to_owned(), realized_parameters, result, String::new());
             member.owner = Some(internal);
             member.generic_sig = generic_sig;
+            member.result_alias = signature.result_alias();
             member.set_is_interface(is_interface);
             member.set_is_abstract(header.flags.has(DeclarationFlags::ABSTRACT));
             member.set_is_final(is_final);
@@ -1360,6 +1396,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             getter.origin = Origin::Module { facade: internal };
             getter.owner_is_interface = is_interface;
             getter.is_abstract = header.flags.has(DeclarationFlags::ABSTRACT);
+            getter.result_alias = signature.result_alias();
             let mut setter = property.mutable.then(|| {
                 let mut parameters = getter_parameters.clone();
                 parameters.push(stored_value_ty(public_ty));
@@ -1455,12 +1492,8 @@ impl<'a> StreamedModuleSymbols<'a> {
                 setter_declaration: None,
                 source_member: None,
                 producer: crate::libraries::PropertyProducer::KotlinAccessor,
-                read_stability: crate::libraries::PropertyReadStability::from_declaration(
-                    header.flags.has(DeclarationFlags::MUTABLE),
-                    header.flags.has(DeclarationFlags::CUSTOM_GETTER)
-                        || header.flags.has(DeclarationFlags::DELEGATED)
-                        || header.flags.has(DeclarationFlags::EXTERNAL)
-                        || header.flags.has(DeclarationFlags::EXPECT),
+                read_stability: property_read_stability(
+                    header.flags,
                     !is_final,
                     context_count != 0,
                 ),
@@ -1563,27 +1596,19 @@ impl<'a> StreamedModuleSymbols<'a> {
             let Some(callable_header) = self.index.callable_for_declaration(declaration) else {
                 continue;
             };
-            let receiver = callable_header
-                .shape
-                .extension_receiver
-                .map(|receiver| receiver.get());
             // A companion-associated declaration belongs to its classifier's namespace only: it is
-            // never an extension of a value of that classifier. Its declared receiver names the
-            // classifier and is not a value parameter.
-            let associated_classifier = if header.flags.has(DeclarationFlags::COMPANION) {
-                let Some(classifier) = associated_owner.filter(|owner| {
-                    receiver.and_then(|receiver| receiver.non_null().obj_internal()) == Some(*owner)
-                }) else {
-                    continue;
-                };
-                Some(classifier)
-            } else {
-                if package != Some(declaration_package) {
-                    continue;
-                }
-                None
+            // never an extension of a value of that classifier.
+            let declared_receiver = self.index.callable_receiver(callable_header);
+            let Some(associated_classifier) = associated_classifier(
+                declared_receiver,
+                associated_owner,
+                package == Some(declaration_package),
+            ) else {
+                continue;
             };
-            let receiver = receiver.filter(|_| associated_classifier.is_none());
+            let receiver = declared_receiver
+                .and_then(DeclaredReceiver::value)
+                .map(ResolvedTy::get);
             let kind = if receiver.is_some() {
                 FnKind::Extension
             } else {
@@ -1671,6 +1696,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 is_final: header.flags.has(DeclarationFlags::FINAL),
                 deprecated_hidden: self.declaration_is_hidden_at_use(declaration),
                 inherited_by_delegation: false,
+                signature_polymorphic: false,
                 return_value_status: None,
             };
             function.visibility = header.visibility;
@@ -1728,25 +1754,20 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .property_for_declaration(declaration)
                 .and_then(|property| self.index.property(property));
-            let receiver = property
-                .and_then(|property| property.extension_receiver)
-                .map(|receiver| receiver.get());
             // A companion-associated property belongs to its classifier's namespace only; its
             // accessors take no classifier parameter.
-            let associated_classifier = if header.flags.has(DeclarationFlags::COMPANION) {
-                let Some(classifier) = associated_owner.filter(|owner| {
-                    receiver.and_then(|receiver| receiver.non_null().obj_internal()) == Some(*owner)
-                }) else {
-                    continue;
-                };
-                Some(classifier)
-            } else {
-                if !package.is_some_and(|package| package == declaration_package) {
-                    continue;
-                }
-                None
+            let declared_receiver =
+                property.and_then(|property| self.index.property_receiver(property));
+            let Some(associated_classifier) = associated_classifier(
+                declared_receiver,
+                associated_owner,
+                package == Some(declaration_package),
+            ) else {
+                continue;
             };
-            let receiver = receiver.filter(|_| associated_classifier.is_none());
+            let receiver = declared_receiver
+                .and_then(DeclaredReceiver::value)
+                .map(ResolvedTy::get);
             if header.visibility.is_private() && self.source_file != Some(anchor.source.raw()) {
                 continue;
             }
@@ -1808,6 +1829,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 receiver,
                 context_count,
             );
+            getter.result_alias = signature.result_alias();
             let mut setter = property.mutable.then(|| {
                 let mut parameters = getter_parameters.clone();
                 parameters.push(stored_value_ty(public_ty));
@@ -1880,12 +1902,8 @@ impl<'a> StreamedModuleSymbols<'a> {
                 setter_declaration: None,
                 source_member: None,
                 producer: crate::libraries::PropertyProducer::KotlinAccessor,
-                read_stability: crate::libraries::PropertyReadStability::from_declaration(
-                    header.flags.has(DeclarationFlags::MUTABLE),
-                    header.flags.has(DeclarationFlags::CUSTOM_GETTER)
-                        || header.flags.has(DeclarationFlags::DELEGATED)
-                        || header.flags.has(DeclarationFlags::EXTERNAL)
-                        || header.flags.has(DeclarationFlags::EXPECT),
+                read_stability: property_read_stability(
+                    header.flags,
                     header.flags.has(DeclarationFlags::OPEN),
                     context_count != 0,
                 ),
@@ -2028,4 +2046,18 @@ fn parameters_for_classifier(names: &[String], bounds: &[Vec<Ty>]) -> Vec<Ty> {
             )
         })
         .collect()
+}
+
+/// Whether a declaration with `receiver` is a candidate in the namespace being searched, and the
+/// classifier it is associated with: a companion declaration is one only in `associated_owner`'s
+/// classifier namespace, any other only in its own package. `None` when it is no candidate.
+fn associated_classifier(
+    receiver: Option<DeclaredReceiver>,
+    associated_owner: Option<TypeName>,
+    in_package: bool,
+) -> Option<Option<TypeName>> {
+    match receiver.and_then(DeclaredReceiver::associated_classifier) {
+        Some(classifier) => (associated_owner == Some(classifier)).then_some(Some(classifier)),
+        None => in_package.then_some(None),
+    }
 }

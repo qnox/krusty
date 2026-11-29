@@ -1,6 +1,7 @@
 //! Index-based arena AST (data-oriented: no `Box`/`Rc` graph, all edges are `u32` ids into
 //! parallel `Vec`s, so a file's whole AST is one bulk-freeable allocation block).
 
+mod language_policy;
 mod retained_defaults;
 mod return_labels;
 mod span_index;
@@ -29,6 +30,7 @@ mod operators;
 mod property_initializers;
 mod property_shape;
 mod type_refs;
+pub use language_policy::FileLanguagePolicy;
 pub use type_refs::{QualifierArgumentLists, QualifierSegmentArguments, TrFlags, TypeRef};
 mod use_site_annotations;
 mod value_class_syntax;
@@ -43,6 +45,7 @@ pub use declaration_prefixes::{
 pub use destructuring::{DestructureProperty, DestructuringSyntax};
 pub use external_modifier_targets::{ExternalModifierTarget, ExternalModifierUse};
 pub use import_path::ImportPath;
+use operators::{binop, unop};
 pub use operators::{BinOp, UnOp};
 pub(crate) use property_shape::setter_param_or_value;
 pub use property_shape::{
@@ -521,7 +524,9 @@ pub struct AnnotationRef {
     /// The `@` that begins this application. Target diagnostics cover the complete `@site:Name`
     /// prefix while semantic occurrence identity remains keyed by the classifier span below.
     pub at: u32,
-    /// Exact classifier-reference span; resolved identities are keyed by this occurrence.
+    /// The end of the written classifier, including all qualifier segments.
+    pub name_end: u32,
+    /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
     /// Other use-site targets belong to accessors/parameters and are stored by those declarations.
@@ -934,6 +939,9 @@ pub struct AstEnumEntry {
     pub name: String,
     /// Source span of the entry name.
     pub span: Span,
+    /// Whole entry as PSI ranges it: from the first comment bound before the first annotation or
+    /// name, through the entry's `,` or `;` and the comments that trail it on that line.
+    pub declaration_span: Span,
     /// 1-based source line of the entry, filled by the parser post-pass (0 = unknown). kotlinc gives
     /// each entry's construction in `<clinit>` its own `LineNumberTable` entry.
     pub decl_line: u32,
@@ -942,6 +950,8 @@ pub struct AstEnumEntry {
     pub annotations: Vec<AnnotationRef>,
     /// The argument expressions of each annotation in `annotations` (same order/length).
     pub annotation_args: Vec<Vec<ExprId>>,
+    /// Whether the entry wrote a constructor call (`RED()`), as opposed to `RED`.
+    pub explicit_call: bool,
     /// Constructor arguments (`RED(0xFF0000)` → the two arg expr ids); empty for `RED` with no args.
     pub args: Vec<ExprId>,
     /// Per-argument name for a NAMED argument (`RED(rgb = 0xFF0000)`), parallel to `args`; `None` for
@@ -1563,6 +1573,8 @@ impl<'a> IntoIterator for &'a CallTypeArguments {
 /// One parsed source file: its package, and arenas for every node kind.
 #[derive(Default)]
 pub struct File {
+    /// The language-feature decisions the parser derives for this file.
+    pub language: FileLanguagePolicy,
     pub package: Option<String>,
     pub is_script: bool,
     /// Common-source role supplied by the source-set driver, not parsed from Kotlin syntax.
@@ -1805,6 +1817,10 @@ pub struct File {
     /// a LOCAL return (from the anonymous function itself), so the lowerer must compile its body's
     /// `return` as the closure method's own return rather than a non-local return of the enclosing fn.
     pub anon_fun_lambdas: crate::fx_hash::HashSet<u32>,
+    /// The subset of [`Self::anon_fun_lambdas`] written with an expression body (`fun (): T = e`).
+    /// Its value is the function's result, so it must conform to the declared return type; a block
+    /// body states its results with `return`.
+    pub anon_fun_expression_bodies: crate::fx_hash::HashSet<u32>,
     /// Number of leading named context parameters on an anonymous function expression
     /// (`context(x: C) fun () = …`). They are physical leading parameters and ordinary named values
     /// in the body, while this count preserves the function type's context-receiver shape.
@@ -1831,6 +1847,13 @@ pub struct File {
     /// checker types it as a `suspend (…) -> …` function type; the lowerer builds a
     /// `SuspendLambda` state machine for it instead of a plain `FunctionN` closure.
     pub suspend_lambdas: crate::fx_hash::HashSet<u32>,
+    /// `ExprId.0` of each name reference written as underscores only and without back-ticks (`_`,
+    /// `__`). Such a name is reserved: kotlinc reports its use once the reference resolves, so the
+    /// checker consults this syntax fact rather than re-reading the spelling.
+    pub unescaped_underscore_names: crate::fx_hash::HashSet<u32>,
+    /// Start offset of each name written as underscores only and without back-ticks where the parser
+    /// expected a name to declare. The checker reports such a declaration as reserved.
+    pub unescaped_underscore_declarations: crate::fx_hash::HashSet<u32>,
     /// The EXPLICIT label a lambda literal was written with (`list.forEach outer@{ … }`), keyed by the
     /// lambda's `ExprId.0`. A labelled lambda REPLACES the implicit label (the callee's name) a
     /// `return@name` inside it targets, so the splicer must register `outer`, not `forEach`. Absent ⇒
@@ -1889,10 +1912,10 @@ pub struct File {
     /// argument expressions. Resolution binds the reference span to a semantic classifier identity;
     /// plugins may still use the retained spelling for source-oriented configuration.
     pub file_annotations: Vec<(AnnotationRef, Vec<ExprId>)>,
-    /// `ExprId`s of call arguments written with the spread operator (`*arr`). The marked id is the
-    /// inner expression (the `arr` of `*arr`), which is what appears in the call's `args`. Lets the
-    /// vararg lowering pass the array through (`Arrays.copyOf`) instead of packing it as one element.
-    pub spread_arg_ids: crate::fx_hash::HashSet<u32>,
+    /// Call arguments written with the spread operator (`*arr`), keyed by the inner expression (the
+    /// `arr` that appears in the call's `args`) and mapped to the span of the `*`. Lets the vararg
+    /// lowering pass the array through (`Arrays.copyOf`) instead of packing it as one element.
+    pub spread_arg_stars: crate::fx_hash::HashMap<u32, Span>,
     /// Annotations written on a TYPE (`@Composable () -> Unit`, `@UnsafeVariance T`), keyed by the
     /// type's start offset (`TypeRef.span.lo`). The parser consumes leading `@Foo` before a type and
     /// records the simple names here; a plugin recovers them via the type's span (e.g. to detect a
@@ -1921,132 +1944,9 @@ pub struct File {
     /// in the structural alias tables rather than `Decl`; this exact owner set lets semantic annotation
     /// resolution use file scope without guessing from names or source text.
     pub type_alias_declaration_starts: crate::fx_hash::HashSet<u32>,
-    /// `// ASSERTIONS_MODE: always-enable` — `assert(...)` is emitted UNGUARDED (always checks + throws),
-    /// not behind the per-class `desiredAssertionStatus()` guard. From the test directive / `-Xassertions`.
-    pub assert_always_enabled: bool,
-    /// `// ASSERTIONS_MODE: always-disable` — `assert(...)` is elided entirely (the condition is not even
-    /// evaluated). Mutually exclusive with `assert_always_enabled`; both unset ⇒ the per-class guard.
-    pub assert_always_disabled: bool,
-    /// `+ExplicitContextArguments`: named context parameters may be supplied at a call site instead
-    /// of being selected from the implicit receiver and lexical scope.
-    pub explicit_context_arguments: bool,
-    /// `+CallableReferencesToContextual`: a reference to a declaration with context parameters
-    /// selects those arguments from the reference site and exposes only the value parameters.
-    pub callable_references_to_contextual: bool,
-    /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
-    /// classifier value may be selected from the expected type's nested classifier hierarchy.
-    pub context_sensitive_resolution_using_expected_type: bool,
-    /// `+AllowAccessToProtectedFieldFromSuperCompanion`: permit a subclass to read a protected
-    /// Kotlin property declared by a superclass companion. The upstream feature name describes
-    /// the JVM realization that motivated the rule; the frontend still resolves a property and
-    /// leaves its physical field/accessor realization to the backend.
-    pub allow_protected_super_companion_property_access: bool,
-    /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
-    /// left of `::class`; semantic resolution supplies its star projection.
-    pub bare_array_class_literal: bool,
-    /// `+ForbidArrayOfNothingInLhsOfClassLiteral`: a class literal of `Array<Nothing>` or
-    /// `Array<Nothing?>` is an error rather than a warning.
-    pub forbid_array_of_nothing_in_lhs_of_class_literal: bool,
-    /// `+EnumEntries`: expose the synthetic classifier property `E.entries` on enum classes.
-    pub enum_entries_enabled: bool,
-    /// `+CollectionLiterals`: uses of `kotlin.ExperimentalCollectionLiteralsApi` declarations are
-    /// accepted without an opt-in, as kotlinc's opt-in usage check does.
-    pub collection_literals_enabled: bool,
-    /// `+PrioritizedEnumEntries`: the synthetic enum property wins over a same-named companion
-    /// declaration. With the legacy feature disabled, the companion rung is considered first.
-    pub prioritized_enum_entries: bool,
-    /// Whether signed integer constant expressions may adapt to unsigned parameters explicitly
-    /// marked with `kotlin.internal.ImplicitIntegerCoercion`.
-    pub implicit_signed_to_unsigned_integer_conversion: bool,
-    /// `+DataClassCopyRespectsConstructorVisibility` (`-Xconsistent-data-class-copy-visibility`):
-    /// a data class's synthesized `copy`/`copy$default` take the primary constructor's visibility
-    /// instead of being unconditionally public. Signature collection combines it with the per-class
-    /// `kotlin.ConsistentCopyVisibility` / `kotlin.ExposedCopyVisibility` annotations.
-    pub data_copy_respects_ctor_visibility: bool,
-    /// Configured property-parameter annotation defaulting, projected once from language features.
-    pub property_annotation_default_target_mode: crate::types::PropertyAnnotationDefaultTargetMode,
-    /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
-    /// non-`Unit` may be converted to a function type returning `Unit`.
-    pub unit_conversions_on_arbitrary_expressions: bool,
-    /// `+EagerLambdaAnalysis`: a lambda that does not discriminate applicable candidates by its
-    /// shape is analyzed before the most specific candidate is chosen.
-    pub eager_lambda_analysis: bool,
-    /// `+AllowEagerSupertypeAccessibilityChecks`: a missing supertype found at a constructor call
-    /// (or behind a dispatch receiver already reported) is an error rather than a warning.
-    pub allow_eager_supertype_accessibility_checks: bool,
-    /// Before Kotlin language level 2.4, a lambda implementation keeps the body's inferred result
-    /// separately from the caller-facing function result. The checked FIR boundary records that
-    /// semantic choice so a backend never needs its own language-version switch.
-    pub lambda_implementation_uses_inferred_result: bool,
-    /// `+FullValueClasses`: a `value class` without `@JvmInline` is a boxed class with structural
-    /// `equals`/`hashCode`/`toString`. Without the feature that declaration is an error.
-    pub full_value_classes: bool,
-    /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
-    /// another module is a stable smart-cast subject.
-    pub smart_cast_value_class_components: bool,
-    /// `+ForbidValueClassRecursionViaTypeParameters`: a value class whose underlying type reaches
-    /// itself through a type parameter's bound is an error rather than a deprecation warning.
-    pub forbid_value_class_recursion_via_type_parameters: bool,
-    /// The exact deprecation message selected by this compilation's reference release. Releases
-    /// before the warning/error split leave this absent and report the construct as a plain error.
-    pub value_class_recursion_via_type_parameters_warning: Option<String>,
-    /// Declaration-use deprecation migrations selected at the language-feature boundary.
-    pub deprecation_migrations: crate::features::DeprecationMigrations,
-    /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
-    /// equals` in an enum entry or anonymous object is an error rather than a deprecation warning.
-    pub forbid_operator_equals_in_enum_entries_and_anonymous_objects: bool,
-    /// Exact per-compilation warning text for that transition. Releases before the diagnostic split
-    /// leave this absent and report the construct as an ordinary error.
-    pub inapplicable_operator_modifier_warning: Option<String>,
-    /// `+NormalizeNaNValuesInConstContext`: every NaN a compile-time constant evaluates to is the
-    /// canonical NaN of its type, whatever sign and payload the arithmetic produced.
-    pub normalize_nan_in_const_context: bool,
-    /// `+IntrinsicConstEvaluation`: a constant context (an annotation argument, a `const val`)
-    /// also evaluates the intrinsic-const reads it otherwise rejects, such as an entry's `name`.
-    pub intrinsic_const_evaluation: bool,
-    /// `+CustomEqualsInValueClasses`: permit the typed `equals(Self)` convention in a value class
-    /// whose selected representation is inline rather than full/boxed.
-    pub custom_equals_in_value_classes: bool,
-    /// `+ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds`: the outermost application of
-    /// a type operator's target and of a callable's type-parameter bound is bound-checked too.
-    pub forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds: bool,
-    /// `+ForbidUselessTypeArgumentsIn25`: type arguments that select nothing (on a qualifier reaching
-    /// a static member, …) are errors rather than deprecation warnings.
-    pub forbid_useless_type_arguments: bool,
-    /// Release-owned warning formatting for class-literal diagnostics whose declaration-specific
-    /// leading message is known only after classifier selection.
-    pub useless_type_arguments_warning_format: Option<crate::features::DeprecationWarningFormat>,
-    /// `+ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier`: an annotated or
-    /// type-argument segment cannot name a package, and a parenthesized package qualifier is an
-    /// error rather than a deprecation warning.
-    pub forbid_package_qualifier_forms: bool,
-    /// Exact warning text for a parenthesized package qualifier before that transition; `None` for
-    /// a release without it.
-    pub parenthesized_package_qualifier_warning: Option<String>,
-    /// Exact warning text for type arguments on an earlier package segment before that
-    /// transition; `None` for a release without it.
-    pub package_qualifier_type_arguments_warning: Option<String>,
-    /// Exact per-compilation warning text for the useless-type-argument transition.
-    pub type_arguments_not_allowed_warning: Option<String>,
-    /// Exact warning text when the same transition applies to a standalone singleton value.
-    pub explicit_type_arguments_in_property_access_warning: Option<String>,
-    /// `+ErrorAboutDataClassCopyVisibilityChange`: a `data class` whose generated `copy()` exposes its
-    /// non-public primary constructor, and a use of that `copy()`, are errors rather than warnings.
-    pub error_about_data_class_copy_visibility_change: bool,
-    /// Exact per-compilation deprecation text for the non-public-constructor declaration warning.
-    pub data_class_copy_visibility_change_warning: Option<String>,
-    /// Exact per-compilation deprecation text for an inaccessible generated `copy()` usage warning.
-    pub data_class_invisible_copy_usage_warning: Option<String>,
-    /// `+ReportTypeVarianceConflictsInDnnAndFlexible`: the class variance checker also walks a
-    /// definitely-non-null type and a flexible (platform) type. Without it those types are skipped.
-    pub report_type_variance_conflicts_in_dnn_and_flexible: bool,
-    /// The language features deciding which reified type arguments are reported, and how.
-    pub reified_type_arguments: crate::features::ReifiedTypeArgumentFeatures,
-    /// `+JvmSupportRecursiveTypeOf`: permit reflective descriptions of non-reified type
-    /// parameters whose declared upper bounds contain a cycle.
-    pub recursive_type_of: bool,
-    /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.
-    pub opted_in_markers: Vec<String>,
+    /// What this file's compilation reproduces of kotlinc, projected from its language features so
+    /// every later phase reads it from the file instead of a process setting.
+    pub reference: crate::kotlin_version::ReferenceProfile,
 }
 
 impl File {
@@ -2119,6 +2019,7 @@ impl File {
         self.lambda_parameter_roles = Default::default();
         self.lambda_explicit_arrows = Default::default();
         self.anon_fun_lambdas = Default::default();
+        self.anon_fun_expression_bodies = Default::default();
         self.anon_fun_context_count = Default::default();
         self.callable_reference_provenance = Default::default();
         self.generated_class_sequence_starts = Default::default();
@@ -2127,13 +2028,14 @@ impl File {
         self.local_delegates = Default::default();
         self.anon_fun_receivers = Default::default();
         self.suspend_lambdas = Default::default();
+        self.unescaped_underscore_names = Default::default();
         self.lambda_labels = Default::default();
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();
         self.base_arg_names = Default::default();
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
-        self.spread_arg_ids = Default::default();
+        self.spread_arg_stars = Default::default();
     }
 
     pub fn expr_span(&self, id: ExprId) -> Option<Span> {
@@ -2164,7 +2066,12 @@ impl File {
 
     /// Whether call argument `id` (the inner expr of `*expr`) was written with the spread operator.
     pub fn is_spread_arg(&self, id: ExprId) -> bool {
-        self.spread_arg_ids.contains(&id.0)
+        self.spread_star_span(id).is_some()
+    }
+
+    /// The span of the `*` that makes call argument `id` a spread, when it is one.
+    pub fn spread_star_span(&self, id: ExprId) -> Option<Span> {
+        self.spread_arg_stars.get(&id.0).copied()
     }
 
     pub fn expr(&self, id: ExprId) -> &Expr {
@@ -2421,11 +2328,6 @@ impl File {
             Stmt::LocalClass(_) | Stmt::LocalTypeAlias(_) => false,
             Stmt::CompoundAssign { target, value, .. } => fe(*target) || fe(*value),
         }
-    }
-
-    pub fn expr_uses_name(&self, e: ExprId, name: &str) -> bool {
-        let names: crate::fx_hash::HashSet<&str> = std::iter::once(name).collect();
-        expr_refs_name(self, e, &names)
     }
 
     pub fn expr_uses_any_name(&self, e: ExprId, names: &crate::fx_hash::HashSet<&str>) -> bool {
@@ -2959,33 +2861,6 @@ impl File {
                 out.push_str(&format!("::{name}"));
             }
         }
-    }
-}
-
-fn binop(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Rem => "%",
-        BinOp::Eq => "==",
-        BinOp::Ne => "!=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::And => "&&",
-        BinOp::Or => "||",
-        BinOp::RefEq => "===",
-        BinOp::RefNe => "!==",
-    }
-}
-fn unop(op: UnOp) -> &'static str {
-    match op {
-        UnOp::Neg => "neg",
-        UnOp::Not => "not",
-        UnOp::Plus => "plus",
     }
 }
 

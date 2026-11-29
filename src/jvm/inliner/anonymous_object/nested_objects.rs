@@ -42,6 +42,10 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
         self.regeneration.same_module
     }
 
+    fn class_regeneration(&self) -> bool {
+        true
+    }
+
     fn regenerate_singleton(
         &mut self,
         class: &str,
@@ -95,7 +99,7 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
         if outer.classes.regenerated_class(class) == Some(RegeneratedClass::SamWrapper) {
             let name = sam_wrapper_name(outer.calling_class, class)
                 .ok_or(unsupported("a SAM wrapper without its ABI name segment"))?;
-            let bytes = copy_sam_wrapper(&original, &name, outer.major)
+            let bytes = copy_sam_wrapper(&original, &name, outer.version)
                 .map_err(InlineError::Regeneration)?;
             self.renamed.push((class.to_string(), name.clone()));
             self.sam_wrappers.push(SamWrapperCopy {

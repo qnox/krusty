@@ -75,7 +75,11 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         // A property read or write is realized as a call of its accessor, which marks at its
         // invoke; one realized as a field access marks where its realization is chosen, as
         // kotlinc's `visitFieldAccess` does before the receiver.
-        IrExpr::PropertyRead { .. }
+        // A source `!!` marks before its operand through [`states_line_at_start`]. An implicit
+        // not-null cast marks once the value is on the stack, at `checkNotNullExpressionValue`,
+        // not on the first instruction of that value.
+        IrExpr::NotNullAssert { .. }
+        | IrExpr::PropertyRead { .. }
         | IrExpr::PropertyWrite { .. }
         | IrExpr::Return(_)
         | IrExpr::Variable { .. }
@@ -88,6 +92,13 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         // An `invokedynamic` concatenation has no constructor to mark. The `StringBuilder` form
         // marks its own `new`; the first operand marks an indy concatenation.
         | IrExpr::StringConcat(_) => false,
+        // An empty vararg marks nothing, and the call it is passed to marks its line at the
+        // invoke: kotlinc builds an omitted vararg's array, and an empty factory's (`arrayOf()`),
+        // without offsets. `emptyArray()` is a call of its own and marks its line.
+        IrExpr::Vararg { elements, .. } => {
+            !elements.is_empty()
+                || (ir.source_line(expression).is_some() && ir.factory_line(expression).is_none())
+        }
         _ => true,
     }
 }

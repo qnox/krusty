@@ -238,6 +238,7 @@ impl ConstantEvaluation {
                 operation,
                 lhs,
                 rhs,
+                ..
             } => {
                 let lhs = self.evaluate(body, *lhs)?;
                 let rhs = self.evaluate(body, *rhs)?;

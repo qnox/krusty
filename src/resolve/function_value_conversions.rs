@@ -36,6 +36,20 @@ impl Checker<'_> {
             })
     }
 
+    /// Whether a `null` function value of the declared type `nominal` stays `null` through a
+    /// function-value conversion. A type parameter with a nullable function bound and any other
+    /// nullable function type each have a release range that converts it to an adapter instead
+    /// ([`crate::kotlin_version::Quirk::NullTypeParameterFunctionValueIsDereferenced`],
+    /// [`crate::kotlin_version::Quirk::NullFunctionValueConvertsToAdapter`]).
+    fn null_function_value_stays(&self, nominal: Ty) -> bool {
+        let converts = if nominal.is_ty_param() {
+            crate::kotlin_version::Quirk::NullTypeParameterFunctionValueIsDereferenced
+        } else {
+            crate::kotlin_version::Quirk::NullFunctionValueConvertsToAdapter
+        };
+        !self.file.reference.has(converts)
+    }
+
     /// Commit the type of a selected call's argument. Reaching this seam means the call has
     /// committed its parameter type, so the exact callable constituent a function-value conversion
     /// wraps is retained for checked FIR. A callable reference carries its own checked adaptation
@@ -51,8 +65,10 @@ impl Checker<'_> {
         match self.function_value_conversion_source(scope, argument, nominal, expected) {
             Some(source) => {
                 if !matches!(self.file.expr(argument), Expr::CallableRef { .. }) {
+                    let keeps_null =
+                        source.admits_null() && self.null_function_value_stays(nominal);
                     self.selected_function_value_conversions
-                        .insert(argument, (source, expected));
+                        .insert(argument, (source, expected, keeps_null));
                 }
                 source
             }
@@ -61,13 +77,9 @@ impl Checker<'_> {
     }
 
     /// Whether a function type returning `expected` admits a value whose result is not `Unit`
-    /// through unit conversion. Some releases know the feature but convert no arbitrary value
-    /// ([`crate::kotlin_version::Quirk::UnitConversionRejectsNonUnitResult`]).
+    /// through unit conversion.
     pub(super) fn unit_conversion_admits_result(&self, expected: Ty) -> bool {
-        self.file.unit_conversions_on_arbitrary_expressions
-            && !crate::kotlin_version::Quirks::target()
-                .has(crate::kotlin_version::Quirk::UnitConversionRejectsNonUnitResult)
-            && expected == Ty::Unit
+        self.file.language.unit_conversions_on_arbitrary_expressions && expected == Ty::Unit
     }
 
     /// Whether the function value `actual` fits a function-typed parameter `expected` whose
@@ -190,9 +202,6 @@ impl Checker<'_> {
         let TyKind::Fun(target) = expected.non_null().kind() else {
             return None;
         };
-        if nominal.is_nullable() {
-            return None;
-        }
         // A callable reference adapts its own result to `Unit` as part of its checked reference
         // adaptation; it is not a value converted after the fact.
         let unit_conversion = self.unit_conversion_admits_result(target.ret)
@@ -203,7 +212,7 @@ impl Checker<'_> {
         self.expression_function_types(scope, expression, nominal)
             .into_iter()
             .find(|candidate| {
-                let TyKind::Fun(source) = candidate.kind() else {
+                let TyKind::Fun(source) = candidate.non_null().kind() else {
                     return false;
                 };
                 // Kind conversion only adds suspension: a suspend value never reaches a regular
@@ -216,7 +225,8 @@ impl Checker<'_> {
                 if source.suspend == target.suspend && !converts_result {
                     return false;
                 }
-                let converted_target = Ty::fun_with_shape(
+                // A nullable value converts only where the target admits `null` too.
+                let converted_target = expected.rewrap_nullability(Ty::fun_with_shape(
                     target.params.clone(),
                     if converts_result {
                         source.ret
@@ -226,8 +236,20 @@ impl Checker<'_> {
                     target.context_count,
                     target.has_receiver,
                     source.suspend,
-                );
+                ));
                 self.receiver_is_assignable(*candidate, converted_target)
+            })
+            .map(|candidate| {
+                // A type parameter whose bound admits `null` can hold `null`, which the converted
+                // value then stays, in the releases that do not convert it as if it were present.
+                if nominal.upper_bound_admits_null()
+                    && !candidate.admits_null()
+                    && self.null_function_value_stays(nominal)
+                {
+                    Ty::nullable(candidate)
+                } else {
+                    candidate
+                }
             })
     }
 

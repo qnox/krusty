@@ -12,8 +12,8 @@ use crate::fir::{
     FirAnnotationDefaultValue, FirConstant, ResolvedTy,
 };
 use crate::ir::{
-    Callee, ExprId, IrCheckedArgument, IrConst, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole,
-    IrTypeOp,
+    Callee, ExprId, IrCheckedArgument, IrConst, IrContextArgumentRole, IrDebugLocalProvenance,
+    IrExpr, IrInlineLocalRole, IrTypeOp,
 };
 use crate::types::{Ty, TypeName};
 
@@ -892,11 +892,11 @@ impl BodyLowering<'_> {
                 let [append_parameter] = member.parameters.as_ref() else {
                     return None;
                 };
-                let append_argument = self.ir.add_expr(IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg: part,
-                    type_operand: append_parameter.get(),
-                });
+                let append_argument = self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    part,
+                    append_parameter.get(),
+                ));
                 (
                     member.declaration,
                     Some(accumulator),
@@ -1667,11 +1667,11 @@ impl BodyLowering<'_> {
             let receiver = self.direct_call_operand(receiver, specialized);
             if operand.is_some_and(|operand| !operand.is_reference()) && specialized.is_reference()
             {
-                self.ir.add_expr(IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg: receiver,
-                    type_operand: specialized,
-                })
+                self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    receiver,
+                    specialized,
+                ))
             } else {
                 receiver
             }
@@ -1679,11 +1679,11 @@ impl BodyLowering<'_> {
             self.spill_call_operand(receiver, specialized, statements)
         };
         if !specialized.is_reference() && declared.is_reference() {
-            self.ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg: receiver,
-                type_operand: declared,
-            })
+            self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::ImplicitCoercion,
+                receiver,
+                declared,
+            ))
         } else {
             receiver
         }
@@ -1717,24 +1717,42 @@ impl BodyLowering<'_> {
         }
         let signature = self.index.signature(callable.declaration)?;
         let declaration_flags = self.index.declaration_header(callable.declaration)?.flags;
-        let companion_associated = declaration_flags.has(crate::fir::DeclarationFlags::COMPANION);
+        let declared_receiver = self.index.callable_receiver(callable);
+        let companion_associated =
+            declared_receiver.is_some_and(|receiver| receiver.value().is_none());
         let suspend = declaration_flags.has(crate::fir::DeclarationFlags::SUSPEND);
         if companion_associated && extension_receiver.is_some() {
             return None;
         }
-        let declared_extension_receiver = (!companion_associated)
-            .then_some(callable.shape.extension_receiver)
-            .flatten();
+        let declared_extension_receiver =
+            declared_receiver.and_then(crate::fir::DeclaredReceiver::value);
         let function = self.ir.checked_callable_functions.get(&target).copied();
         let enum_entry_class = declaration
             .owner
             .and_then(|owner| self.ir.checked_enum_entry_classes.get(&owner).copied());
         let mut statements = Vec::new();
         // kotlinc passes a call's operands in physical order: the context arguments, then the
-        // extension receiver, then the value arguments. A context argument is an implicit value
-        // (a context parameter or an implicit receiver), so passing the receiver after it still
-        // evaluates every operand once, in source order.
-        let direct = argument_boundaries::follow_parameter_order(arguments, None);
+        // extension receiver, then the value arguments. A receiver-ordered context argument
+        // (`receiver().f(context = value())`) is evaluated after the receiver, as it is written,
+        // so one with an effect to order reorders the call unless the receiver itself has none.
+        let context_count = callable.shape.context_parameter_count;
+        let receiver_precedes_contexts = extension_receiver.is_none_or(|receiver| {
+            self.passes_reordered_operand_in_place(receiver)
+                || arguments.iter().all(|argument| match argument {
+                    IrCheckedArgument::Expression {
+                        parameter,
+                        value,
+                        context,
+                    } => {
+                        *parameter >= context_count
+                            || *context != IrContextArgumentRole::AfterReceiver
+                            || self.passes_reordered_operand_in_place(*value)
+                    }
+                    IrCheckedArgument::Default { .. } | IrCheckedArgument::Vararg { .. } => true,
+                })
+        });
+        let direct = argument_boundaries::follow_parameter_order(arguments, None)
+            && receiver_precedes_contexts;
         let bindings = substitutions
             .iter()
             .filter_map(|substitution| match substitution.parameter {
@@ -1795,7 +1813,7 @@ impl BodyLowering<'_> {
         let mut slots = normalized.slots;
         let mut inline_lambdas = normalized.inline_lambdas;
 
-        let extension_position = callable.shape.context_parameter_count as usize;
+        let extension_position = context_count as usize;
         if let Some(receiver) = extension_receiver {
             if extension_position > slots.len() {
                 return None;
@@ -1941,11 +1959,11 @@ impl BodyLowering<'_> {
                     .position(|candidate| *candidate == function)?
                     as u32;
                 let receiver = if enum_entry_class.is_some() {
-                    self.ir.add_expr(IrExpr::TypeOp {
-                        op: crate::ir::IrTypeOp::Cast,
-                        arg: receiver,
-                        type_operand: Ty::obj_name(self.ir.classes[class as usize].fq_name_id()),
-                    })
+                    self.ir.add_expr(IrExpr::type_op(
+                        crate::ir::IrTypeOp::Cast,
+                        receiver,
+                        Ty::obj_name(self.ir.classes[class as usize].fq_name_id()),
+                    ))
                 } else {
                     receiver
                 };
@@ -2108,6 +2126,17 @@ impl BodyLowering<'_> {
         let mut statements = Vec::new();
         let mut inline_lambdas = vec![None; parameter_types.len()];
         let mut defaults = Vec::new();
+        let implicit_context_values = arguments
+            .iter()
+            .filter_map(|argument| match argument {
+                IrCheckedArgument::Expression {
+                    value,
+                    context: IrContextArgumentRole::Implicit,
+                    ..
+                } => Some(*value),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         let slots = materialize_checked_arguments(
             arguments,
             parameter_types.len(),
@@ -2133,7 +2162,9 @@ impl BodyLowering<'_> {
                         let value = if preserve || self.ir.is_delegated_property_operand(value) {
                             value
                         } else if direct
-                            || (passable && self.passes_reordered_operand_in_place(value))
+                            || (passable
+                                && (implicit_context_values.contains(&value)
+                                    || self.passes_reordered_operand_in_place(value)))
                         {
                             self.direct_call_operand(value, parameter_ty)
                         } else {
@@ -2146,11 +2177,11 @@ impl BodyLowering<'_> {
                             } => {
                                 let declared = *declared_parameters.get(parameter)?;
                                 if !parameter_ty.is_reference() && declared.is_reference() {
-                                    self.ir.add_expr(IrExpr::TypeOp {
-                                        op: IrTypeOp::ImplicitCoercion,
-                                        arg: value,
-                                        type_operand: declared,
-                                    })
+                                    self.ir.add_expr(IrExpr::type_op(
+                                        IrTypeOp::ImplicitCoercion,
+                                        value,
+                                        declared,
+                                    ))
                                 } else {
                                     value
                                 }

@@ -1,7 +1,7 @@
 //! Construction of the synthetic constructor used by serialization deserialization.
 
 use super::serial_elements::{SerialElements, SerialParent, WireElement};
-use super::{class_ty, value_class_underlying};
+use super::{class_ty, declare_runtime_call, value_class_underlying};
 use crate::ir::{
     Callee, ClassId, CtorDelegateTarget, DeclarationAnnotations, IrConst, IrExpr, IrFile,
     IrSecondaryConstructorRole, IrSecondaryCtor, IrStatic,
@@ -66,13 +66,15 @@ pub(super) fn add_cached_descriptor(
             dispatch_receiver: Some(receiver),
             args: vec![name, optional],
         }));
+        let added = statements[statements.len() - 1];
+        declare_runtime_call(ir, added, &[Ty::String, Ty::Boolean]);
     }
     let value = ir.add_expr(IrExpr::GetValue(descriptor_value));
-    let value = ir.add_expr(IrExpr::TypeOp {
-        op: crate::ir::IrTypeOp::Cast,
-        arg: value,
-        type_operand: descriptor_ty,
-    });
+    let value = ir.add_expr(IrExpr::type_op(
+        crate::ir::IrTypeOp::Cast,
+        value,
+        descriptor_ty,
+    ));
     let init = ir.add_expr(IrExpr::Block {
         stmts: statements,
         value: Some(value),
@@ -98,6 +100,7 @@ pub(super) fn add_cached_descriptor(
         },
         source_order: u32::MAX,
         property_delegate: false,
+        deferred: false,
     });
     index
 }
@@ -150,11 +153,11 @@ fn missing_field_check(
             seen,
             crate::types::Ty::Int,
         );
-        let missing = ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: crate::ir::IrBinOp::Ne,
-            lhs: required,
-            rhs: masked,
-        });
+        let missing = ir.add_expr(IrExpr::primitive_bin_op(
+            crate::ir::IrBinOp::Ne,
+            required,
+            masked,
+        ));
         let seen_arg = ir.add_expr(IrExpr::GetValue(1));
         let required_arg = ir.add_expr(IrExpr::Const(IrConst::Int(required_mask)));
         let descriptor = descriptor_access(ir, serializer_id, cached_descriptor);
@@ -168,6 +171,15 @@ fn missing_field_check(
             dispatch_receiver: None,
             args: vec![seen_arg, required_arg, descriptor],
         });
+        declare_runtime_call(
+            ir,
+            report,
+            &[
+                Ty::Int,
+                Ty::Int,
+                class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
+            ],
+        );
         let reported = ir.add_expr(IrExpr::Block {
             stmts: vec![report],
             value: None,
@@ -197,11 +209,11 @@ fn multi_mask_check(
             seen,
             crate::types::Ty::Int,
         );
-        missing_conditions.push(ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: crate::ir::IrBinOp::Ne,
-            lhs: expected,
-            rhs: masked,
-        }));
+        missing_conditions.push(ir.add_expr(IrExpr::primitive_bin_op(
+            crate::ir::IrBinOp::Ne,
+            expected,
+            masked,
+        )));
     }
     let mut missing_conditions = missing_conditions.into_iter();
     let mut missing = missing_conditions
@@ -247,6 +259,15 @@ fn multi_mask_check(
         dispatch_receiver: None,
         args: vec![seen_array, required_array, descriptor],
     });
+    declare_runtime_call(
+        ir,
+        report,
+        &[
+            array_ty,
+            array_ty,
+            class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
+        ],
+    );
     let reported = ir.add_expr(IrExpr::Block {
         stmts: vec![report],
         value: None,
@@ -338,6 +359,7 @@ pub(super) fn declare_deserialization_constructor(
             // Public on an inheritable class, whose subclass's constructor in another module calls
             // it, as its `write$Self` is.
             metadata_visibility: Some(visibility),
+            return_value_status: Default::default(),
             generated_debug: crate::ir::IrGeneratedDeclarationDebug::declaration_line(
                 owner_start_line,
             ),
@@ -497,11 +519,11 @@ pub(super) fn complete_deserialization_constructor(
             }
             // An unsigned slot carries its box, unboxed into the field as kotlinc does.
             let argument = if field_ty.is_unsigned() {
-                ir.add_expr(IrExpr::TypeOp {
-                    op: crate::ir::IrTypeOp::ImplicitCoercion,
-                    arg: argument,
-                    type_operand: *field_ty,
-                })
+                ir.add_expr(IrExpr::type_op(
+                    crate::ir::IrTypeOp::ImplicitCoercion,
+                    argument,
+                    *field_ty,
+                ))
             } else {
                 argument
             };
@@ -566,11 +588,11 @@ pub(super) fn complete_deserialization_constructor(
         let masked =
             ir.add_arithmetic(crate::ir::IrBinOp::BitAnd, seen, bit, crate::types::Ty::Int);
         let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-        let absent = ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: crate::ir::IrBinOp::Eq,
-            lhs: masked,
-            rhs: zero,
-        });
+        let absent = ir.add_expr(IrExpr::primitive_bin_op(
+            crate::ir::IrBinOp::Eq,
+            masked,
+            zero,
+        ));
         let store_default = store_field_default(ir, class_id, this, field, default);
         let defaulted = ir.add_expr(IrExpr::Block {
             stmts: vec![store_default],

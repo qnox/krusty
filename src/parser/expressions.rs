@@ -145,12 +145,14 @@ impl Parser<'_> {
             j += 2;
         }
 
-        // `@Composable () -> Unit` annotates a function type; its parentheses are the type, not
-        // annotation arguments. Mirror the real parser's disambiguation exactly.
+        // `@Composable () -> Unit` and `@Composable (() -> Unit)?` annotate a function or
+        // parenthesized type; their parentheses are the type, not annotation arguments. Mirror the
+        // real parser's disambiguation exactly.
         if self
             .t
             .get(j)
             .is_some_and(|token| token.kind == TokenKind::LParen)
+            && self.token_adjoins_previous(j)
             && !self.paren_group_precedes_arrow(j)
         {
             let mut paren_depth = 0u32;
@@ -1276,6 +1278,8 @@ impl Parser<'_> {
             }
             TokenKind::Ident => {
                 let mut n = self.text().to_string();
+                let reserved_underscores =
+                    !n.is_empty() && n.bytes().all(|byte| byte == b'_') && !self.escaped_ident();
                 self.bump();
                 // A TYPED super (`super<Base>.foo()`): the `<Base>` type qualifier selects WHICH
                 // supertype's method to dispatch to. Encode it on the name (`super<Base>`) so the
@@ -1302,7 +1306,11 @@ impl Parser<'_> {
                     self.bump(); // label
                     return self.file.add_expr(Expr::Name(format!("{n}@{label}")), span);
                 }
-                self.file.add_expr(Expr::Name(n), span)
+                let name = self.file.add_expr(Expr::Name(n), span);
+                if reserved_underscores {
+                    self.file.unescaped_underscore_names.insert(name.0);
+                }
+                name
             }
             TokenKind::LParen => {
                 self.bump();
@@ -1421,12 +1429,11 @@ impl Parser<'_> {
     /// Parse a string template: `TemplateStart (StrChunk | Dollar Ident | Dollar { expr })* TemplateEnd`.
     fn parse_template(&mut self) -> ExprId {
         let start = self.tok().span;
-        if self.text().starts_with('$') && !self.multi_dollar_interpolation {
-            self.diags.error(
-                start,
-                "multi-dollar string interpolation is disabled by the language feature set",
-            );
-        }
+        let unsupported = self
+            .text()
+            .starts_with('$')
+            .then(|| self.syntax.unsupported_multi_dollar.clone())
+            .flatten();
         // A raw (triple-quoted) template's chunks are verbatim — no escape processing.
         let raw = self.kind() == TokenKind::RawTemplateStart;
         self.bump(); // TemplateStart / RawTemplateStart
@@ -1436,7 +1443,7 @@ impl Parser<'_> {
                 TokenKind::StrChunk => {
                     let text = self.text();
                     let piece = if raw {
-                        KtString::from(text)
+                        super::raw_string_value(text)
                     } else {
                         unescape_chunk(text)
                     };
@@ -1471,9 +1478,11 @@ impl Parser<'_> {
                 }
             }
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
-        self.file
-            .add_expr(Expr::Template(parts), Span::new(start.lo, end.hi))
+        let span = Span::new(start.lo, self.t[self.i.saturating_sub(1)].span.hi);
+        if let Some(report) = unsupported {
+            self.diags.report_error(span, report);
+        }
+        self.file.add_expr(Expr::Template(parts), span)
     }
 
     /// `try { … } catch (e: T) { … } …` — krusty supports one or more `catch` clauses; `finally` is
@@ -1650,7 +1659,7 @@ impl Parser<'_> {
                         self.t[self.i.saturating_sub(1)].span,
                         "guard statements are only allowed in 'when' with subject.",
                     );
-                } else if !self.when_guards {
+                } else if !self.syntax.when_guards {
                     self.diags.error(
                         self.t[self.i.saturating_sub(1)].span,
                         "when guards are disabled by the language feature set",
@@ -1920,7 +1929,6 @@ impl Parser<'_> {
                     | TokenKind::KwWhen
                     | TokenKind::KwClass
                     | TokenKind::KwFun
-                    | TokenKind::KwImport
                     | TokenKind::KwPackage
                     | TokenKind::Eq,
                 ) if depth == 0 => return false,

@@ -233,9 +233,10 @@ mod recording_tests;
 mod tests {
     use super::*;
 
+    mod android_compose;
     mod body_only_dependents;
     mod compiler_options;
-    use krusty::plugins::registry::PluginDiagnostic;
+    mod compiler_slice;
 
     #[test]
     fn failed_gradle_output_keeps_stderr_and_stdout_tails_separate() {
@@ -319,7 +320,8 @@ mod tests {
     #[test]
     #[ignore = "downloads Gradle and the Kotlin Gradle plugin"]
     fn kotlin_compiler_slice_compiles_through_krusty() {
-        let fixture = IntegrationFixture::new("krusty-kotlin-slice", write_compiler_slice);
+        let fixture =
+            IntegrationFixture::new("krusty-kotlin-slice", compiler_slice::write_compiler_slice);
         let root = fixture.root.clone();
         let log = fixture.log.clone();
         let kgp = fixture.kgp.clone();
@@ -730,62 +732,30 @@ mod tests {
             .exists());
         assert!(module_metadata.is_file());
 
-        // A value-taking option introduced in 2.4.20 must consume its following token only under
-        // the grammar of 2.4.20 and later. Under 2.4.0/2.4.10, the same token is an unknown -X option and
-        // the following free -d remains visible to the plugin-owned destination check, which
-        // leaves the compile to kotlinc without asking krusty. Under 2.4.20 the option is one
-        // krusty does not implement, so the compile is left to kotlinc too. kotlinc itself runs
-        // only where it reads the option: before 2.4.20 the probe stops after the check.
+        // A value-taking option must consume its following token: the option is one krusty does
+        // not implement, so the compile is left to kotlinc, and the following free -d is the
+        // option's value rather than a destination the plugin-owned check refuses.
         clear_invocation_log(&log);
         clear_invocation_log(&fixture.probes);
-        let release = krusty::kotlin_version::KotlinVersion::parse(&kgp)
-            .unwrap_or_else(|| panic!("Kotlin Gradle plugin {kgp} is not a release version"));
-        let reads_option = release >= krusty::kotlin_version::KotlinVersion::V2_4_20;
-        let release_boundary = build()
+        let output = build()
             .property("krusty.negative", "release-specific-argument-boundary")
-            .tasks([if reads_option {
-                ":compiler:util:compileKotlin"
-            } else {
-                ":compiler:util:compileKotlinKrustyCheck"
-            }])
-            .run_output();
-        if reads_option {
-            let output = release_boundary
-                .unwrap_or_else(|error| panic!("release boundary probe failed: {error}"));
-            let check = single_invocation(&fixture.probes);
-            assert!(has_pair(&check, "-Xescaping-functions", "-d=forbidden"));
-            assert_left_to_kotlinc(
-                &output,
-                ":compiler:util:compileKotlin",
-                &["krusty does not implement the kotlinc argument '-Xescaping-functions=-d=forbidden'"
-                    .to_string()],
-            );
-            assert!(
-                !log.exists(),
-                "kotlinc, not krusty, compiles a refused argument"
-            );
-        } else {
-            let output = release_boundary
-                .unwrap_or_else(|error| panic!("{kgp}: release boundary probe failed: {error}"));
-            assert_left_to_kotlinc(
-                &output,
-                ":compiler:util:compileKotlin",
-                &["freeCompilerArg '-d=forbidden' conflicts with the plugin-owned destination; configure the structured Gradle input instead"
-                    .to_string()],
-            );
-            assert!(
-                !fixture.probes.exists(),
-                "{kgp}: the plugin refuses the free -d without asking krusty"
-            );
-            assert!(
-                !log.exists(),
-                "{kgp}: kotlinc, not krusty, compiles a refused argument"
-            );
-        }
+            .tasks([":compiler:util:compileKotlin"])
+            .run_output()
+            .unwrap_or_else(|error| panic!("release boundary probe failed: {error}"));
+        let check = single_invocation(&fixture.probes);
+        assert!(has_pair(&check, "-Xescaping-functions", "-d=forbidden"));
+        assert_left_to_kotlinc(
+            &output,
+            ":compiler:util:compileKotlin",
+            &["krusty does not implement the kotlinc argument '-Xescaping-functions=-d=forbidden'"
+                .to_string()],
+        );
+        assert!(
+            !log.exists(),
+            "kotlinc, not krusty, compiles a refused argument"
+        );
 
-        if kgp == "2.4.10" {
-            compiler_options::check(&fixture, &kotlin_classes);
-        }
+        compiler_options::check(&fixture, &kotlin_classes);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -815,27 +785,15 @@ mod tests {
             1,
             "{output}"
         );
-        // Gradle 7's kotlin-dsl compiles plugins blocks with its own task type; from Gradle 8 on,
-        // `compilePluginsBlocks` is a KotlinJvmCompile without a source set.
-        let gradle = std::env::var("KRUSTY_GRADLE_VERSION").unwrap_or_else(|_| "8.14.3".into());
-        let sourceless_compiles = usize::from(!gradle.starts_with("7."));
-        for (expected, count) in [
-            (
-                "krusty: task ':buildSrc:compileKotlin' is left to kotlinc: its project applies kotlin-dsl",
-                1,
-            ),
-            (
-                "krusty: task ':buildSrc:compileTestKotlin' is left to kotlinc: its project applies kotlin-dsl",
-                1,
-            ),
-            (
-                "krusty: task ':buildSrc:compilePluginsBlocks' is left to kotlinc: it belongs to no source set",
-                sourceless_compiles,
-            ),
+        // kotlin-dsl's `compilePluginsBlocks` is a KotlinJvmCompile without a source set.
+        for expected in [
+            "krusty: task ':buildSrc:compileKotlin' is left to kotlinc: its project applies kotlin-dsl",
+            "krusty: task ':buildSrc:compileTestKotlin' is left to kotlinc: its project applies kotlin-dsl",
+            "krusty: task ':buildSrc:compilePluginsBlocks' is left to kotlinc: it belongs to no source set",
         ] {
             assert_eq!(
                 output.lines().filter(|line| line.trim() == expected).count(),
-                count,
+                1,
                 "{expected}\n{output}"
             );
         }
@@ -1224,20 +1182,273 @@ tasks.register<JavaExec>("runJvm") {
             .tasks(["krustyCompile"])
             .run_output()
             .unwrap_or_else(|error| panic!("a compiler plugin applied before krusty: {error}"));
-        assert_assignment_left_to_kotlinc(&output, &fixture.probes, ":model:compileKotlin");
-        let text = optional_invocation_log(log);
-        assert!(
-            invocations(&text)
-                .iter()
-                .all(|run| !source_names(run).contains(&"Point.kt")),
-            "kotlinc, not krusty, compiles a refused plugin request: {text}"
-        );
+        assert_assignment_compiled_by_krusty(&output, &fixture.probes, log, "Point.kt");
         assert!(root
             .join("model/build/classes/kotlin/main/model/Point$$serializer.class")
             .is_file());
 
+        // A krusty compile that does not compile the module never fails the build: only that
+        // task's Kotlin compile reruns, on kotlinc, and the build logs why with the failure's kind.
+        // The recording proxy stands in for krusty's exit status and report here;
+        // `cli_compiler_plugin_e2e` pins the real refusal status.
+        let point = root.join("model/src/main/kotlin/model/Point.kt");
+        let source = std::fs::read_to_string(&point).expect("Point.kt");
+        // The plugin reports the proxy's relative path from the project it ran in as an absolute one.
+        let refusal = format!("  {}/model/{REFUSAL}", root.display());
+        let internal_error = "error: krusty: internal compiler panic: no slot for Point.x";
+        for (round, (status, report, reason, detail)) in [
+            // Status 3: every error is a construct krusty does not implement yet.
+            (
+                "3",
+                None,
+                "krusty does not implement everything the module uses",
+                refusal.as_str(),
+            ),
+            // Any other compile error, which kotlinc compiles past: an error kotlinc does not report.
+            ("1", None, "krusty reported errors", refusal.as_str()),
+            // A crash, whatever its status.
+            (
+                "101",
+                Some(format!("{internal_error}\n")),
+                "krusty failed with an internal error",
+                "  error: krusty: internal compiler panic: no slot for Point.x",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            std::fs::write(&point, format!("{source}\n// handed off {round}\n"))
+                .expect("edit Point.kt");
+            std::fs::write(root.join("refuse-compile"), status).expect("status marker");
+            let stderr = root.join("refuse-compile.stderr");
+            match &report {
+                Some(report) => std::fs::write(&stderr, report).expect("report marker"),
+                None => {
+                    let _ = std::fs::remove_file(&stderr);
+                }
+            }
+            clear_invocation_log(log);
+            clear_invocation_log(&fixture.probes);
+            let _ = std::fs::remove_dir_all(root.join("model/build/classes/kotlin"));
+            let output = fixture
+                .build()
+                .tasks([":model:compileKotlin"])
+                .run_output()
+                .unwrap_or_else(|error| {
+                    panic!("exit status {status} is handed to kotlinc: {error}")
+                });
+            let header =
+                format!("krusty: task ':model:compileKotlin' is left to kotlinc: {reason}");
+            let lines = output.lines().collect::<Vec<_>>();
+            let at = lines
+                .iter()
+                .position(|line| *line == header)
+                .unwrap_or_else(|| panic!("{header}\n{output}"));
+            let details = lines[at + 1..]
+                .iter()
+                .take_while(|line| line.starts_with("  "))
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(details, [detail], "{output}");
+            assert_eq!(
+                std::fs::read_to_string(root.join("model/build/krusty/compileKotlin/handoff.txt"))
+                    .expect("handoff record"),
+                format!("{reason}\n{}\n", detail.trim_start()),
+                "{output}"
+            );
+            let text = read_invocation_log(log).expect("invocation log");
+            assert_eq!(invocations(&text).len(), 1, "{text}");
+            assert!(root
+                .join("model/build/classes/kotlin/main/model/Point.class")
+                .is_file());
+        }
+        let _ = std::fs::remove_file(root.join("refuse-compile"));
+        let _ = std::fs::remove_file(root.join("refuse-compile.stderr"));
+
         let _ = std::fs::remove_dir_all(root);
     }
+
+    /// The real Compose compiler plugin, with no injected exit status: krusty's Compose pass refuses a
+    /// composable parameter whose stability kotlinc infers, krusty exits 3 and writes no classes, and
+    /// the Kotlin task alone reruns on kotlinc. The classes that task leaves are those of a build that
+    /// never applied the krusty plugin.
+    #[test]
+    #[ignore = "downloads Gradle, the Kotlin Gradle plugin and the Compose runtime"]
+    fn compose_refusal_is_handed_to_kotlinc_with_its_classes() {
+        let fixture =
+            IntegrationFixture::new("krusty-compose-handoff", write_compose_handoff_build);
+        let (root, log) = (&fixture.root, &fixture.log);
+
+        let output = fixture
+            .build()
+            .tasks([":compileKotlin"])
+            .run_output()
+            .unwrap_or_else(|error| panic!("a Compose refusal is handed to kotlinc: {error}"));
+        let header = "krusty: task ':compileKotlin' is left to kotlinc: krusty does not implement \
+                      everything the module uses";
+        let lines = output.lines().collect::<Vec<_>>();
+        let at = lines
+            .iter()
+            .position(|line| *line == header)
+            .unwrap_or_else(|| panic!("{header}\n{output}"));
+        let reasons = lines[at + 1..]
+            .iter()
+            .take_while(|line| line.starts_with("  "))
+            .collect::<Vec<_>>();
+        let reasons = reasons
+            .iter()
+            .map(|reason| reason.trim_start())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reasons,
+            [
+                format!(
+                    "{}/src/main/kotlin/Greeting.kt:5:1: error: krusty's Compose compiler plugin \
+                     does not support a lambda in a composable function yet; compile this module \
+                     with kotlinc",
+                    root.display()
+                ),
+                format!(
+                    "{}/src/main/kotlin/Greeting.kt:6:5: error: krusty's Compose compiler plugin \
+                     does not support a composable call outside the statements of a composable \
+                     body yet; compile this module with kotlinc",
+                    root.display()
+                ),
+            ],
+            "{output}"
+        );
+        // krusty ran once, and the classes are the Kotlin task's.
+        let text = read_invocation_log(log).expect("invocation log");
+        assert_eq!(invocations(&text).len(), 1, "{text}");
+        let handed = class_files_under(&root.join("build/classes/kotlin/main"));
+        assert_eq!(
+            handed.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["GreetingKt.class"]
+        );
+
+        // The same project with the krusty plugin left out compiles to the same bytes.
+        let _ = std::fs::remove_dir_all(root.join("build"));
+        fixture
+            .build()
+            .property("krusty.negative", "kotlinc-only")
+            .tasks([":compileKotlin"])
+            .run_output()
+            .unwrap_or_else(|error| panic!("the same module without krusty: {error}"));
+        assert_eq!(
+            class_files_under(&root.join("build/classes/kotlin/main")),
+            handed
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Every `.class` file under `dir`, by its path relative to it.
+    fn class_files_under(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, base: &Path, found: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(dir).expect("read the class directory") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    walk(&path, base, found);
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "class")
+                {
+                    found.insert(
+                        path.strip_prefix(base)
+                            .expect("under the base")
+                            .to_string_lossy()
+                            .into_owned(),
+                        std::fs::read(&path).expect("read a class file"),
+                    );
+                }
+            }
+        }
+        let mut found = std::collections::BTreeMap::new();
+        walk(dir, dir, &mut found);
+        found
+    }
+
+    fn write_compose_handoff_build(root: &Path, plugin_version: &str, kgp_version: &str) {
+        let write = |rel: &str, body: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            let body = body
+                .replace("PLUGIN_VERSION", plugin_version)
+                .replace("KGP_VERSION", kgp_version)
+                .replace(
+                    "COMPOSE_VERSION",
+                    krusty::toolchain::COMPOSE_RUNTIME_VERSION,
+                );
+            std::fs::write(path, body).expect("write");
+        };
+        write(
+            "settings.gradle.kts",
+            r#"
+pluginManagement {
+    repositories {
+        providers.gradleProperty("krusty.plugin.repository").orNull?.let {
+            maven { url = uri(it) }
+        }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "compose-handoff"
+"#,
+        );
+        // The krusty plugin is left out for the build that is the reference for the hand-off.
+        write(
+            "build.gradle.kts",
+            r#"
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    kotlin("jvm") version "KGP_VERSION"
+    kotlin("plugin.compose") version "KGP_VERSION"
+    id("dev.krustythecompiler") version "PLUGIN_VERSION" apply false
+}
+
+repositories {
+    mavenCentral()
+    google()
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        if (providers.gradleProperty("krusty.negative").orNull == "kotlinc-only") {
+            // Changes the compile's cache key, so the reference build compiles instead of restoring
+            // the hand-off build's classes.
+            freeCompilerArgs.add("-nowarn")
+        }
+    }
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(17)
+}
+
+if (providers.gradleProperty("krusty.negative").orNull != "kotlinc-only") {
+    pluginManager.apply("dev.krustythecompiler")
+}
+
+dependencies {
+    implementation("androidx.compose.runtime:runtime-desktop:COMPOSE_VERSION")
+}
+"#,
+        );
+        write(
+            "src/main/kotlin/Greeting.kt",
+            "import androidx.compose.runtime.Composable\nimport androidx.compose.runtime.ReusableContent\n\n@Composable\nfun Greeting() {\n    ReusableContent(1) { }\n}\n",
+        );
+    }
+
+    /// What the recording proxy prints when `refuse-compile` exists in the fixture root, for the
+    /// status that file holds.
+    const REFUSAL: &str = "refused.kt:1:1: error: krusty's Compose compiler plugin does not \
+                           support a composable call outside the statements of a composable body \
+                           yet; compile this module with kotlinc";
 
     fn write_serialization_build(root: &Path, plugin_version: &str, kgp_version: &str) {
         let write = |rel: &str, body: &str| {
@@ -1384,7 +1595,6 @@ fun main() {
     /// plugin classpath, which declares no compiler-plugin registrar, and no options. krusty then
     /// compiles the Kotlin and Java sources the processor generated, exactly as kotlinc would, and
     /// the application runs. A compiler plugin krusty cannot run still fails the task beside KSP.
-    /// KSP's Gradle plugin does not load on Gradle 7.6, so CI runs this on the Gradle 8+ lanes.
     #[test]
     #[ignore = "downloads Gradle, the Kotlin Gradle plugin and KSP"]
     fn ksp2_generated_sources_compile_through_krusty() {
@@ -1437,11 +1647,7 @@ fun main() {
             .tasks([":app:compileKotlin"])
             .run_output()
             .unwrap_or_else(|error| panic!("the assignment plugin beside KSP: {error}"));
-        assert_assignment_left_to_kotlinc(&output, &fixture.probes, ":app:compileKotlin");
-        assert!(
-            !log.exists(),
-            "kotlinc, not krusty, compiles a refused plugin request"
-        );
+        assert_assignment_compiled_by_krusty(&output, &fixture.probes, log, "Main.kt");
         assert!(root
             .join("app/build/classes/kotlin/main/generated/Greetings.class")
             .is_file());
@@ -1823,8 +2029,7 @@ fun main() {
     /// named by `KRUSTY_GRADLE_TEST_BIN`.
     /// Gradle integration builds share one Gradle user home, which each fixture installs through
     /// the process-wide `GRADLE_USER_HOME`. libtest runs tests on parallel threads, so concurrent
-    /// fixtures race on that variable and on the shared daemon registry: under Gradle 7.6.3 the
-    /// daemons time out connecting. One fixture runs at a time, so its builds reuse one daemon
+    /// fixtures race on that variable and on the shared daemon registry. One fixture runs at a time, so its builds reuse one daemon
     /// that the previous fixture left idle instead of starting a JVM per build.
     static GRADLE_INTEGRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1860,8 +2065,8 @@ fun main() {
             let _ = std::fs::remove_dir_all(&root);
             let plugin_version =
                 std::env::var("KRUSTY_GRADLE_PLUGIN_VERSION").unwrap_or_else(|_| "0.0.1".into());
-            let kgp =
-                std::env::var("KRUSTY_GRADLE_KGP_VERSION").unwrap_or_else(|_| "2.4.20".into());
+            let kgp = std::env::var("KRUSTY_GRADLE_KGP_VERSION")
+                .unwrap_or_else(|_| krusty::kotlin_version::environment_release().to_string());
             write(&root, &plugin_version, &kgp);
             // Every fixture's builds share one daemon, which loads each fixture's plugin
             // classpath (KGP, KSP, AGP) in turn. Gradle's default 384 MiB metaspace ran out in
@@ -2060,10 +2265,11 @@ fun main() {
             .collect()
     }
 
-    /// Assert that `task` was left to kotlinc because of the assignment compiler plugin, which
-    /// krusty implements only partly: the support check saw the assignment jar exactly once, and
-    /// the build reports exactly the partial-substitution refusal it printed for that plugin.
-    fn assert_assignment_left_to_kotlinc(output: &str, probes: &Path, task: &str) {
+    /// Assert that the assignment compiler plugin, which krusty implements only partly, did not
+    /// keep `source`'s compile from krusty: the support check saw the assignment jar exactly once
+    /// and refused nothing, and krusty compiled `source` once, with the plugin, so the build
+    /// reports no hand-off to kotlinc.
+    fn assert_assignment_compiled_by_krusty(output: &str, probes: &Path, log: &Path, source: &str) {
         let text = read_invocation_log(probes).expect("support check log");
         let mut assignments = invocations(&text)
             .iter()
@@ -2083,26 +2289,46 @@ fun main() {
             .collect::<Vec<_>>();
         assignments.dedup();
         assert_eq!(assignments.len(), 1, "{text}");
-        let refusal = PluginDiagnostic::PartialSubstitution {
-            plugin_id: "org.jetbrains.kotlin.assignment".to_string(),
-        };
-        assert_left_to_kotlinc(output, task, &[refusal.message()]);
+        assert!(
+            output
+                .lines()
+                .all(|line| !line.starts_with("krusty: task '")),
+            "{output}"
+        );
+        let text = read_invocation_log(log).expect("invocation log");
+        let compiles = invocations(&text)
+            .into_iter()
+            .filter(|run| source_names(run).contains(&source))
+            .collect::<Vec<_>>();
+        assert_eq!(compiles.len(), 1, "{text}");
+        assert!(
+            plugin_classpath_names(&compiles[0])
+                .iter()
+                .any(|jar| jar.split('-').any(|part| part == "assignment")),
+            "{:?}",
+            compiles[0]
+        );
     }
 
     /// The message `task` failed with, as Gradle reports it under "What went wrong", one entry
     /// per non-empty line. Gradle 9 names the plugin that registered the task in the header
-    /// (`Execution failed for task ':a' (registered by plugin 'dev.krustythecompiler').`);
-    /// Gradle 8 does not.
+    /// (`Execution failed for task ':a' (registered by plugin 'dev.krustythecompiler').`, or
+    /// `'org.jetbrains.kotlin.jvm'` for a Kotlin task); Gradle 8 does not.
     fn task_failure(rendered: &str, task: &str) -> Vec<String> {
         let header = format!("Execution failed for task '{task}'.");
-        let registered = format!(
-            "Execution failed for task '{task}' (registered by plugin 'dev.krustythecompiler')."
-        );
+        let registered = format!("Execution failed for task '{task}' (registered by plugin '");
+        let is_header = |line: &str| {
+            line == header
+                || line
+                    .strip_prefix(registered.as_str())
+                    .and_then(|plugin| plugin.strip_suffix("')."))
+                    .is_some_and(|plugin| !plugin.is_empty() && !plugin.contains('\''))
+        };
         let lines = rendered.lines().collect::<Vec<_>>();
         let at = lines
             .iter()
             .enumerate()
-            .filter(|(_, line)| line.trim() == header || line.trim() == registered)
+            .filter(|(_, line)| is_header(line.trim()))
             .map(|(at, _)| at)
             .collect::<Vec<_>>();
         assert_eq!(at.len(), 1, "{header}\n{rendered}");
@@ -2159,14 +2385,6 @@ fun main() {
         let bytes = krusty_test_support::InvocationRecords::at(log).read_snapshot()?;
         String::from_utf8(bytes)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-    }
-
-    fn optional_invocation_log(log: &Path) -> String {
-        match std::fs::symlink_metadata(log) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => panic!("read invocation lane: {error}"),
-            Ok(_) => read_invocation_log(log).expect("complete invocation log"),
-        }
     }
 
     pub(super) fn clear_invocation_log(log: &Path) {
@@ -2239,6 +2457,10 @@ record_invocation "$@"
 if [ "$1" = refusals ] || [ "$1" = classpath-fingerprint ]; then
   exec 'ACTUAL' "$@"
 fi
+if [ -f 'REFUSALMARKER' ]; then
+  if [ -f 'REFUSALMARKER.stderr' ]; then cat 'REFUSALMARKER.stderr' >&2; else echo "REFUSALTEXT" >&2; fi
+  exit "$(cat 'REFUSALMARKER')"
+fi
 diagnostics="DIAGNOSTICSPATH.$$"
 'ACTUAL' "$@" 2> "$diagnostics"
 status=$?
@@ -2250,9 +2472,20 @@ exit "$status"
         .replace("LOGPATH", &quote(records.compiles))
         .replace("PROBESPATH", &quote(records.probes))
         .replace("FINGERPRINTSPATH", &quote(records.fingerprints))
+        .replace(
+            "REFUSALMARKER",
+            &quote(&diagnostics.with_file_name("refuse-compile")),
+        )
+        .replace("REFUSALTEXT", REFUSAL)
         .replace("DIAGNOSTICSPATH", &quote(diagnostics))
         .replace("ACTUAL", &quote(actual));
         std::fs::write(path, script).expect("write recording krusty");
+    }
+
+    /// The Gradle release the integration builds run on: `KRUSTY_GRADLE_VERSION`, else the
+    /// older maintained line's latest patch.
+    pub(super) fn gradle_version() -> String {
+        std::env::var("KRUSTY_GRADLE_VERSION").unwrap_or_else(|_| "8.14.8".to_owned())
     }
 
     fn ensure_gradle() -> PathBuf {
@@ -2264,8 +2497,7 @@ exit "$status"
             );
             return bin;
         }
-        let version =
-            std::env::var("KRUSTY_GRADLE_VERSION").unwrap_or_else(|_| "8.14.3".to_owned());
+        let version = gradle_version();
         let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/cache");
         let bin = cache.join(format!("gradle-{version}/bin/gradle"));
         if bin.is_file() {
@@ -2498,255 +2730,5 @@ dependencies {
             "src/main/kotlin/app/Job.kt",
             "package app\n\nimport com.google.auto.service.AutoService\n\n@AutoService(Runnable::class)\nclass Job : Runnable {\n    override fun run() {}\n}\n",
         );
-    }
-
-    fn write_compiler_slice(root: &Path, plugin_version: &str, kgp_version: &str) {
-        let write = |rel: &str, body: &str| {
-            let path = root.join(rel);
-            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-            let body = body
-                .replace("PLUGIN_VERSION", plugin_version)
-                .replace("KGP_VERSION", kgp_version);
-            std::fs::write(path, body).expect("write");
-        };
-        write(
-            "settings.gradle.kts",
-            r#"
-pluginManagement {
-    repositories {
-        providers.gradleProperty("krusty.plugin.repository").orNull?.let {
-            maven { url = uri(it) }
-        }
-        gradlePluginPortal()
-        mavenCentral()
-    }
-}
-
-rootProject.name = "kotlin-compiler-slice"
-include(":core:util.runtime")
-include(":compiler:util")
-"#,
-        );
-        // The Kotlin Gradle plugin is requested once, at the root: Kotlin 2.5 fails a build that
-        // loads it in several subprojects' classloaders.
-        write(
-            "build.gradle.kts",
-            r#"
-plugins {
-    kotlin("jvm") version "KGP_VERSION" apply false
-    kotlin("plugin.assignment") version "KGP_VERSION" apply false
-}
-
-subprojects {
-    repositories {
-        mavenCentral()
-    }
-}
-"#,
-        );
-        write(
-            "core/util.runtime/build.gradle.kts",
-            r#"
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
-import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
-import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
-import org.gradle.api.tasks.compile.JavaCompile
-
-plugins {
-    kotlin("jvm")
-    id("dev.krustythecompiler") version "PLUGIN_VERSION"
-    `java-library`
-}
-
-val krustyNegative = providers.gradleProperty("krusty.negative").orNull
-
-// A source directory added by path, its generator wired onto the Kotlin task alone.
-val generateStamp by tasks.registering {
-    val out = layout.buildDirectory.file("generated/stamp/org/jetbrains/kotlin/util/Stamp.kt")
-    outputs.file(out)
-    doLast {
-        out.get().asFile.apply {
-            parentFile.mkdirs()
-            writeText("package org.jetbrains.kotlin.util\nconst val STAMP = \"stamp\"\n")
-        }
-    }
-}
-
-kotlin {
-    sourceSets.named("main") {
-        kotlin.srcDir("src")
-        kotlin.srcDir(layout.buildDirectory.dir("generated/stamp"))
-    }
-}
-
-tasks.named("compileKotlin") { dependsOn(generateStamp) }
-
-sourceSets.named("main") {
-    java.setSrcDirs(listOf("src"))
-}
-
-tasks.withType<KotlinJvmCompile>().configureEach {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
-        moduleName.set("kotlin-util-runtime")
-        languageVersion.set(KotlinVersion.KOTLIN_2_4)
-        apiVersion.set(KotlinVersion.KOTLIN_2_4)
-        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
-        javaParameters.set(true)
-        freeCompilerArgs.add("-Xconsistent-data-class-copy-visibility")
-    }
-}
-
-tasks.withType<JavaCompile>().configureEach {
-    options.release.set(if (krustyNegative == "jvm-target") 11 else 17)
-}
-"#,
-        );
-        write(
-            "core/util.runtime/src/org/jetbrains/kotlin/util/Runtime.kt",
-            "package org.jetbrains.kotlin.util\nfun runtimeMarker() = \"runtime\"\n",
-        );
-        write(
-            "core/util.runtime/src/org/jetbrains/kotlin/util/RuntimeJava.java",
-            "package org.jetbrains.kotlin.util;\npublic class RuntimeJava { public static String marker() { return \"java\"; } }\n",
-        );
-        write(
-            "compiler/util/build.gradle.kts",
-            r#"
-@file:OptIn(
-    org.jetbrains.kotlin.buildtools.api.ExperimentalBuildToolsApi::class,
-    org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class,
-)
-
-import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
-import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
-import org.gradle.api.DefaultTask
-import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.tasks.OutputDirectory
-import org.gradle.api.tasks.TaskAction
-import org.gradle.api.tasks.compile.JavaCompile
-
-plugins {
-    kotlin("jvm")
-    id("dev.krustythecompiler") version "PLUGIN_VERSION"
-    `java-library`
-}
-
-dependencies {
-    api(project(":core:util.runtime"))
-}
-
-val krustyNegative = providers.gradleProperty("krusty.negative").orNull
-
-if (krustyNegative == "compiler-plugin") {
-    pluginManager.apply("org.jetbrains.kotlin.plugin.assignment")
-}
-
-abstract class GenerateKotlin : DefaultTask() {
-    @get:OutputDirectory
-    abstract val outputDirectory: DirectoryProperty
-
-    @TaskAction
-    fun generate() {
-        outputDirectory.get().file("org/jetbrains/kotlin/util/Generated.kt").asFile.apply {
-            parentFile.mkdirs()
-            writeText("package org.jetbrains.kotlin.util\nclass Generated\n")
-        }
-    }
-}
-
-val generateKotlin = tasks.register<GenerateKotlin>("generateKotlin") {
-    outputDirectory.set(layout.buildDirectory.dir("generated/krusty"))
-}
-
-kotlin {
-    sourceSets.named("main") {
-        kotlin.srcDir("src")
-        kotlin.srcDir("other-src")
-        kotlin.srcDir(generateKotlin.flatMap { it.outputDirectory })
-    }
-    sourceSets.named("test") {
-        kotlin.srcDir("test-src")
-    }
-}
-
-sourceSets.named("main") {
-    java.setSrcDirs(listOf("src"))
-    resources.srcDir("resources")
-}
-
-tasks.withType<KotlinJvmCompile>().configureEach {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
-        moduleName.set("kotlin-compiler-util")
-        languageVersion.set(KotlinVersion.KOTLIN_2_4)
-        apiVersion.set(KotlinVersion.KOTLIN_2_4)
-        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
-        javaParameters.set(true)
-        optIn.set(
-            listOf(
-                "krusty.fixture.ExperimentalFirstApi",
-                "krusty.fixture.ExperimentalSecondApi",
-            ),
-        )
-        freeCompilerArgs.add("-Xconsistent-data-class-copy-visibility")
-        freeCompilerArgs.add("-Xskip-prerelease-check")
-        when (krustyNegative) {
-            "structured-option" -> extraWarnings.set(true)
-            "all-warnings-as-errors" -> allWarningsAsErrors.set(true)
-            "plugin-free-argument" -> freeCompilerArgs.add("-Xplugin=forbidden.jar")
-            "explicit-api-bad-mode" -> freeCompilerArgs.add("-Xexplicit-api=sideways")
-            "old-api-version" -> apiVersion.set(KotlinVersion.fromVersion("1.9"))
-            "module-name-free-argument" -> freeCompilerArgs.add("-module-name=overridden")
-            "release-specific-argument-boundary" -> freeCompilerArgs.addAll(
-                "-Xescaping-functions",
-                "-d=forbidden",
-            )
-            "jspecify-free-argument" -> freeCompilerArgs.add("-Xjspecify-annotations=strict")
-        }
-    }
-}
-
-tasks.withType<JavaCompile>().configureEach {
-    options.release.set(17)
-}
-"#,
-        );
-        write(
-            "compiler/util/src/org/jetbrains/kotlin/util/Util.kt",
-            "package org.jetbrains.kotlin.util\nfun compilerMarker() = runtimeMarker() + RuntimeJava.marker() + JavaOnly.marker()\n",
-        );
-        write(
-            "compiler/util/src/org/jetbrains/kotlin/util/Other.kt",
-            "package org.jetbrains.kotlin.util\ninternal fun otherMarker() = 1\n",
-        );
-        write(
-            "compiler/util/src/first/Same.kt",
-            "package first\nclass Same\n",
-        );
-        write(
-            "compiler/util/other-src/second/Same.kt",
-            "package second\nclass Same\n",
-        );
-        write(
-            "compiler/util/test-src/org/jetbrains/kotlin/util/Friend.kt",
-            "package org.jetbrains.kotlin.util\nfun friendMarker() = otherMarker()\n",
-        );
-        write(
-            "compiler/util/src/org/jetbrains/kotlin/util/Skip.kts",
-            "println(\"script\")\n",
-        );
-        write(
-            "compiler/util/src/org/jetbrains/kotlin/util/JavaOnly.java",
-            "package org.jetbrains.kotlin.util;\npublic class JavaOnly { public static int marker() { return 1; } }\n",
-        );
-        write(
-            "compiler/util/src/org/jetbrains/kotlin/util/JavaUsesKotlin.java",
-            "package org.jetbrains.kotlin.util;\npublic class JavaUsesKotlin { public static String marker() { return UtilKt.compilerMarker(); } }\n",
-        );
-        write("compiler/util/resources/notice.txt", "notice\n");
     }
 }

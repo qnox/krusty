@@ -23,11 +23,9 @@ impl BodyLowering<'_> {
         let length_receiver = self.char_sequence_receiver(indexing, receiver, receiver_ty)?;
         let length = self.member_property_read(&indexing.length, length_receiver)?;
         let index_read = self.ir.add_expr(IrExpr::GetValue(index));
-        let condition = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::Lt,
-            lhs: index_read,
-            rhs: length,
-        });
+        let condition = self
+            .ir
+            .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, length));
         let get_receiver = self.char_sequence_receiver(indexing, receiver, receiver_ty)?;
         let index_read = self.ir.add_expr(IrExpr::GetValue(index));
         let element = self.loop_call(
@@ -37,6 +35,7 @@ impl BodyLowering<'_> {
             &[IrCheckedArgument::Expression {
                 parameter: 0,
                 value: index_read,
+                context: Default::default(),
             }],
             &[],
         )?;
@@ -63,10 +62,8 @@ impl BodyLowering<'_> {
         if receiver_ty == char_sequence {
             return Ok(read);
         }
-        Ok(self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: read,
-            type_operand: char_sequence,
-        }))
+        Ok(self
+            .ir
+            .add_expr(IrExpr::type_op(IrTypeOp::Cast, read, char_sequence)))
     }
 }

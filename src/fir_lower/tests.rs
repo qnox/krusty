@@ -28,6 +28,7 @@ mod lambda_return_flow;
 mod local_call_parameters;
 mod local_classifier_provenance;
 mod lowering_temporaries;
+mod property_reference_realization;
 mod ranges;
 
 pub(crate) use super::single_source_lowering::{
@@ -558,7 +559,8 @@ fn checked_call_keeps_stable_target_and_final_argument_mapping() {
         [
             IrCheckedArgument::Expression {
                 parameter: 0,
-                value: 0
+                value: 0,
+                ..
             },
             IrCheckedArgument::Default { parameter: 1 },
             IrCheckedArgument::Vararg {
@@ -698,6 +700,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
                 conversion: None,
             }),
             extension_receiver: None,
+            context_arguments: Box::default(),
             mutable: false,
             substitutions: Box::new([]),
             adaptation: None,
@@ -2689,7 +2692,7 @@ fn constructor_delegation_remains_distinct_from_object_construction() {
             target: crate::ir::IrCheckedConstructorTarget::Module(target),
             arguments,
             ..
-        } if *target == constructor && matches!(arguments.as_slice(), [IrCheckedArgument::Expression { parameter: 0, value: 0 }]))));
+        } if *target == constructor && matches!(arguments.as_slice(), [IrCheckedArgument::Expression { parameter: 0, value: 0, .. }]))));
 }
 
 #[test]

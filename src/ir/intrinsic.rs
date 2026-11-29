@@ -21,11 +21,20 @@ pub enum IrIntrinsic {
     /// ([`crate::backend::enums`]) when it builds `values()`. Source reads of `ordinal` stay
     /// ordinary property reads.
     EnumOrdinal,
+    /// `kotlin.Enum.name` of a constant, read where a plugin's generated code stores a constant by
+    /// its name. Source reads of `name` stay ordinary property reads.
+    EnumName,
     NullableAnyToString,
     /// Kotlin's compiler-supplied `enumValueOf<T>(name)`. `classifier` may remain a declaration-owned
     /// reified type parameter in the emitted inline template; call-site inline specialization turns
     /// it into the exact enum classifier without reopening resolution.
     EnumValueOf {
+        classifier: Ty,
+    },
+    /// Kotlin's compiler-supplied `enumValues<T>()`. `classifier` may remain a declaration-owned
+    /// reified type parameter in the emitted inline template; call-site inline specialization turns
+    /// it into the exact enum classifier without reopening resolution.
+    EnumValues {
         classifier: Ty,
     },
     /// Kotlin's compiler-supplied zero-argument `enumEntries<T>()`. `classifier` may remain a
@@ -86,4 +95,16 @@ pub enum IrIntrinsic {
     GeneratedPropertyArrayToString {
         ty: Ty,
     },
+}
+impl IrIntrinsic {
+    /// The enum whose constants `enumValueOf`, `enumValues` or `enumEntries` reads. In a reified
+    /// declaration's own template it is still that declaration's parameter.
+    pub fn enum_reflection_classifier(self) -> Option<Ty> {
+        match self {
+            Self::EnumValueOf { classifier }
+            | Self::EnumValues { classifier }
+            | Self::EnumEntries { classifier } => Some(classifier),
+            _ => None,
+        }
+    }
 }

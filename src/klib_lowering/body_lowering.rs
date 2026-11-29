@@ -25,17 +25,20 @@ mod compiler_blocks;
 mod conditionals;
 mod constructions;
 mod elvis_blocks;
+mod enum_members;
 mod instance_storage;
 mod loops;
 mod object_literals;
 mod range_membership;
 mod safe_calls;
+mod sam_conversions;
 use safe_calls::NullProvenRead;
 mod string_templates;
 mod try_catch;
 mod type_operators;
 
-pub(super) use blocks::publish_parameter_defaults;
+pub(super) use blocks::{lower_parameter_defaults, publish_parameter_defaults};
+pub(super) use enum_members::ImplicitEnumMember;
 
 use super::decline::KlibBodyDeclineReason;
 use super::function_lowering::FunctionHeader;
@@ -85,10 +88,23 @@ pub(super) struct LinkedCallee {
 }
 
 pub(super) struct LinkedCallableReference {
-    pub(super) declaration: crate::fir::ExternalCallableId,
+    pub(super) target: LinkedReferenceTarget,
     pub(super) kind: crate::libraries::ExternalCallableKind,
     pub(super) extension_receiver_parameter: Option<usize>,
     pub(super) call: LinkedCallee,
+}
+
+/// The declaration a callable reference names.
+pub(super) enum LinkedReferenceTarget {
+    /// A dependency declaration its provider records.
+    External(crate::fir::ExternalCallableId),
+    /// A private member of a class the unit lowers, which no provider records: the unit emits it
+    /// as `function`, a member of `owner` named `name`.
+    PrivateMember {
+        owner: TypeName,
+        name: Box<str>,
+        function: FunId,
+    },
 }
 
 impl LinkedCallableReference {
@@ -98,7 +114,7 @@ impl LinkedCallableReference {
         call: LinkedCallee,
     ) -> Self {
         Self {
-            declaration,
+            target: LinkedReferenceTarget::External(declaration),
             kind: callable.kind(),
             extension_receiver_parameter: callable.parameter_identities().iter().position(|role| {
                 matches!(
@@ -109,6 +125,12 @@ impl LinkedCallableReference {
             call,
         }
     }
+}
+
+/// The getter bounding a counted loop over indices, with the type its declaration answers.
+pub(super) struct IndicesBound {
+    pub(super) accessor: crate::metadata::id_signature::KlibAccessorIdSignature,
+    pub(super) ty: Ty,
 }
 
 /// The declared shape of a member a range literal's membership calls.
@@ -127,6 +149,14 @@ pub(super) struct UninterceptedSuspensionCall {
 
 /// Joins the calls a body makes of public dependency declarations to the functions they invoke.
 pub(super) trait CallLinker {
+    /// Read the checked declaration selected for this serialized SAM target, without lookup.
+    fn sam_declaration(
+        &self,
+        _classifier: &KlibPublicIdSignature,
+    ) -> Lowered<crate::ir::CheckedKlibSamDeclaration> {
+        unsupported("a SAM conversion without a checked declaration")
+    }
+
     /// Whether this exact provider-assigned dependency callable is declared `suspend`. A selected
     /// suspend call in a KLIB body keeps its source result type in common IR; the common coroutine
     /// preparation later supplies the target continuation ABI.
@@ -143,12 +173,33 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The enum class whose implicit `values`, `valueOf` or `entries` getter a call of
+    /// `callee` names, which the linker has materialized, and that member. Template linkers keep
+    /// the call's ordinary declaration boundary.
+    fn implicit_enum_member(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<Option<(TypeName, ImplicitEnumMember)>> {
+        Ok(None)
+    }
+
     /// The provider-selected compiler suspension intrinsic, if this template linker owns its
     /// identity and has authenticated its serialized header.
     fn unintercepted_suspension(
         &self,
         _callee: &crate::libraries::KlibDeclarationSignature,
     ) -> Lowered<Option<UninterceptedSuspensionCall>> {
+        Ok(None)
+    }
+
+    /// The continuation interception this linker's selected declaration of `callee` is:
+    /// Kotlin/Wasm's `interceptedIntrinsic`, which a body expands to its coroutine class's own
+    /// interception.
+    fn intercepted_continuation(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<Option<super::intercepted_continuation::InterceptedContinuationExpansion>> {
         Ok(None)
     }
 
@@ -217,6 +268,16 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The getter of the receiver property that bounds a counted loop over the indices `getter`
+    /// is: a collection's `size` or a text's `length`. `None` when the bound is no member read
+    /// (an array's intrinsic size), or the linker does not model it.
+    fn indices_bound(
+        &self,
+        _getter: &crate::metadata::id_signature::KlibAccessorIdSignature,
+    ) -> Lowered<Option<IndicesBound>> {
+        Ok(None)
+    }
+
     /// Whether `callee` is kotlinc's progression `reversed`, by its provider declaration. A
     /// linker that does not model it keeps the iterator protocol.
     fn reverses_progression(
@@ -244,8 +305,24 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Where the code of the body being lowered stands, for a SAM conversion in it. A template
+    /// is expanded into the file being compiled, whose placement is its own.
+    fn sam_placement(&self) -> Lowered<crate::ir::IrSamPlacement> {
+        Ok(crate::ir::IrSamPlacement::ThisFile)
+    }
+
     /// The function a call of the public declaration `callee` invokes.
     fn link(&mut self, ir: &mut IrFile, callee: &KlibPublicIdSignature) -> Lowered<LinkedCallee>;
+
+    /// The member `callee` a `super` call runs without dispatch. It links as any call of the
+    /// member does, except that a body the unit emits for the call itself is the one it names.
+    fn link_super(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibPublicIdSignature,
+    ) -> Lowered<LinkedCallee> {
+        self.link(ir, callee)
+    }
 
     fn link_reference(
         &mut self,
@@ -286,6 +363,44 @@ pub(super) trait CallLinker {
         false
     }
 
+    /// The classifier of the object a non-public object read names, installed in the unit with
+    /// its one instance. Template linkers keep the refusal.
+    fn link_local_object(
+        &mut self,
+        _ir: &mut IrFile,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Lowered<crate::types::TypeName> {
+        unsupported("a file-private object value")
+    }
+
+    /// Declare, on the object literal `owner` this library's body serializes at `signature`, the
+    /// members it inherits without overriding them, interface defaults among them, so dispatch
+    /// through the interface members they implement reaches them. A linker that cannot declare
+    /// a dependency body refuses an object literal that inherits one.
+    fn implement_inherited_members(
+        &mut self,
+        _ir: &mut IrFile,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+        _owner: crate::types::TypeName,
+    ) -> Lowered<()> {
+        unsupported("an object literal inheriting a member body")
+    }
+
+    /// Whether `signature` names a non-public interface of the library of the body being lowered.
+    fn is_local_interface(&self, _signature: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
+        false
+    }
+
+    /// The non-public interface a type test or a cast of this library's body names, installed in
+    /// the unit with its abstract members. Template linkers keep the refusal.
+    fn link_local_interface(
+        &mut self,
+        _ir: &mut IrFile,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Lowered<()> {
+        unsupported("a type of a file-private interface")
+    }
+
     /// The constructor a file-local construction invokes. Template linkers keep the refusal.
     fn link_local_constructor(
         &mut self,
@@ -295,8 +410,27 @@ pub(super) trait CallLinker {
         unsupported("a call of a file-private constructor")
     }
 
+    /// The member a call of the file-local `callee` inherits when `callee` is a fake override of
+    /// a class private to its file, which no declaration defines: the call is one of that member,
+    /// dispatched on its receiver. `None` for any other callee; template linkers find none.
+    fn inherited_member(
+        &self,
+        _callee: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::metadata::klib_ir::KlibIrSignature> {
+        None
+    }
+
     /// The function a file-local call invokes: a top-level function private to the lowered
     /// body's file, or a member of a file-local class. Template linkers keep the refusal.
+    /// The getter of an inherited property that a call of the fake override `callee` of a local
+    /// class stands for. `None` when `callee` is no such fake override.
+    fn inherited_getter(
+        &self,
+        _callee: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
+        Ok(None)
+    }
+
     fn link_local_function(
         &mut self,
         _ir: &mut IrFile,
@@ -305,12 +439,13 @@ pub(super) trait CallLinker {
         unsupported("a call of a file-private declaration")
     }
 
-    /// The dependency property a call of its accessor `callee` reads or writes.
+    /// What a call of the property accessor `callee` reaches: the dependency property it reads or
+    /// writes, or the accessor function the unit emits.
     fn link_accessor(
         &mut self,
         ir: &mut IrFile,
         callee: &KlibAccessorIdSignature,
-    ) -> Lowered<LinkedAccessor>;
+    ) -> Lowered<LinkedAccessorCall>;
 
     /// The static storage of the top-level property whose backing field is `field`, which a body
     /// of that property's own library reads or writes. `None` leaves the access to the body's
@@ -354,6 +489,11 @@ pub(super) trait CallLinker {
     /// Whether `left` and `right` are one type in the calling compilation's class model, apart
     /// from projections that restate their parameter's declaration-site variance.
     fn same_type(&self, left: Ty, right: Ty) -> bool;
+
+    /// The declared upper bounds of the classifier `owner`'s type parameter at `index` in the
+    /// calling compilation's class model: what a star or `out` projection of that slot captures
+    /// besides its own read type.
+    fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
 
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.
@@ -400,10 +540,12 @@ pub(super) enum ConstructorRole {
 }
 
 /// The dependency constructor a constructor call invokes: the provider's identity, the class it
-/// constructs and its declared value parameters.
+/// constructs and its declared value parameters, and, when the linking unit materializes that
+/// class, the constructor of the materialized class the call selects.
 pub(super) struct LinkedConstructor {
     pub(super) target: crate::fir::ExternalCallableId,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
+    pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -411,7 +553,7 @@ pub(super) struct LinkedConstructor {
 /// and the accessor's dispatch receiver, parameters (context parameters, extension receiver, and a
 /// setter's value) and result.
 pub(super) struct LinkedAccessor {
-    pub(super) target: LinkedAccessorTarget,
+    pub(super) property: crate::fir::ExternalPropertyId,
     pub(super) write: bool,
     pub(super) receiver: Option<Ty>,
     pub(super) params: Vec<Ty>,
@@ -429,7 +571,8 @@ pub(super) struct LinkedAccessor {
 }
 
 /// The value of a serialized constant typed `ty`, and the type the lowered constant has: `null`
-/// is the null value, typed `Nothing?`; any other constant has its value's own type.
+/// is the null value, typed `Nothing?`; an unsigned constant is typed its unsigned type; any other
+/// constant has its value's own type.
 pub(super) fn constant_value(constant: &KlibIrConstant, ty: Ty) -> Lowered<(IrConst, Ty)> {
     let (value, constant_ty) = match constant {
         KlibIrConstant::Null => {
@@ -449,8 +592,16 @@ pub(super) fn constant_value(constant: &KlibIrConstant, ty: Ty) -> Lowered<(IrCo
         KlibIrConstant::String(value) => (IrConst::String(value.as_str().into()), Ty::String),
     };
     if constant_ty != ty {
-        // An unsigned constant, for one, is serialized as its signed value typed `UInt`.
-        return unsupported("a constant of another type than its value's");
+        // An unsigned constant is serialized as its signed value of the same width, typed
+        // `UByte`, `UShort`, `UInt` or `ULong`: the bits are the unsigned value's.
+        let unsigned = match (&value, ty) {
+            (IrConst::Byte(bits), Ty::UByte) => IrConst::UByte(*bits as u8),
+            (IrConst::Short(bits), Ty::UShort) => IrConst::UShort(*bits as u16),
+            (IrConst::Int(bits), Ty::UInt) => IrConst::UInt(*bits as u32),
+            (IrConst::Long(bits), Ty::ULong) => IrConst::ULong(*bits as u64),
+            _ => return unsupported("a constant of another type than its value's"),
+        };
+        return Ok((unsigned, ty));
     }
     Ok((value, ty))
 }
@@ -466,13 +617,12 @@ pub(super) struct StaticField {
 }
 
 /// What an accessor call reaches.
-#[derive(Clone, Copy)]
-pub(super) enum LinkedAccessorTarget {
+pub(super) enum LinkedAccessorCall {
     /// The provider's property, read or written through its accessor.
-    External(crate::fir::ExternalPropertyId),
-    /// The getter this unit emits, for a member of a value class: a member function of its
-    /// class, called on the receiver in place of the property read.
-    Local(FunId),
+    Property(LinkedAccessor),
+    /// The accessor function this unit emits, called as any function of the unit is: a member of
+    /// a class the unit materializes, or a top-level accessor, generic ones among them.
+    Function(LinkedCallee),
 }
 
 /// The function a body is lowered into: its serialized symbol, the only target its `return`s may
@@ -520,6 +670,9 @@ pub(super) struct BodyLowering<'a> {
     member_return: Option<KlibIrSymbol>,
     /// The result type of [`Self::member_return`].
     member_result: Option<Ty>,
+    /// The declarations enclosing this closure whose `return`s its body may name, innermost last,
+    /// with their result types: a non-local return, valid only where the closure is inlined.
+    enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -551,6 +704,7 @@ impl<'a> BodyLowering<'a> {
             member_return: None,
             member_result: None,
             object_members: HashMap::default(),
+            enclosing_returns: Vec::new(),
         }
     }
 
@@ -697,7 +851,18 @@ impl<'a> BodyLowering<'a> {
                 }
                 let ty = self.ty(expression, "closure")?;
                 let crate::types::TyKind::Fun(signature) = ty.kind() else {
-                    return unsupported("a closure of a non-function type");
+                    // A lambda converted to a functional interface implements the interface's
+                    // one abstract method, the declaration the reference overrides.
+                    let ty_id = expression
+                        .ty
+                        .ok_or_else(|| mismatch("a converted lambda has no serialized type"))?;
+                    return self.converted_closure(
+                        ty_id,
+                        *invoke,
+                        overridden,
+                        ty,
+                        origin.as_deref(),
+                    );
                 };
                 // A suspend lambda overrides `SuspendFunctionN.invoke`, any other `FunctionN.invoke`.
                 let invocation = match &overridden.signature {
@@ -720,10 +885,11 @@ impl<'a> BodyLowering<'a> {
                 }
                 (self.closure(*invoke, ty, origin.as_deref())?, ty)
             }
-            KlibIrExprKind::PropertyReference { .. }
-            | KlibIrExprKind::RichPropertyReference { .. } => {
-                return unsupported("a property reference")
+            KlibIrExprKind::RichPropertyReference { .. } => {
+                let ty = self.ty(expression, "property reference")?;
+                return self.field_designation(expression, ty);
             }
+            KlibIrExprKind::PropertyReference { .. } => return unsupported("a property reference"),
             KlibIrExprKind::LocalDelegatedPropertyReference { .. } => {
                 return unsupported("a local delegated property reference")
             }
@@ -748,6 +914,7 @@ impl<'a> BodyLowering<'a> {
             } if matches!(
                 origin.as_str(),
                 "INLINE_ARGS_CONTAINER"
+                    | "ARGUMENTS_REORDERING_FOR_CALL"
                     | "WHEN"
                     | "PLUSEQ"
                     | "MINUSEQ"
@@ -782,7 +949,7 @@ impl<'a> BodyLowering<'a> {
                 origin: Some(origin),
             } if origin == "OBJECT_LITERAL" => return self.object_literal(statements),
             KlibIrExprKind::Block { .. } => {
-                return unsupported("a block of a compiler-introduced form")
+                return unsupported("a block of a compiler-introduced form");
             }
             KlibIrExprKind::Composite { .. } => return unsupported("a composite block"),
             KlibIrExprKind::ReturnableBlock {
@@ -1000,6 +1167,18 @@ impl<'a> BodyLowering<'a> {
     /// of every nullable type. Any other use, such as an erased body's value where its declared
     /// type is expected, is a conversion the body must state.
     fn operand(&mut self, id: KlibIrExprId, expected: Ty) -> Lowered<ExprId> {
+        self.operand_capturing(id, expected, None)
+    }
+
+    /// [`Self::operand`] for an argument of a call, whose callee declaration `site` names: a
+    /// star-projected argument is also a value of the parameter when the call binds the type
+    /// parameter the parameter applies there to the capture of that star.
+    fn operand_capturing(
+        &mut self,
+        id: KlibIrExprId,
+        expected: Ty,
+        site: Option<CaptureSite<'_>>,
+    ) -> Lowered<ExprId> {
         let lowered = self.expression(id)?;
         let actual = self.lowered_type(lowered);
         if is_value_of(actual, expected) {
@@ -1010,6 +1189,17 @@ impl<'a> BodyLowering<'a> {
         }
         if let Some(narrowed) = self.null_proven_field(id, lowered, actual, expected) {
             return Ok(narrowed);
+        }
+        if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
+            return Ok(lowered);
+        }
+        // A body a compiler plugin generates may use a value of a type parameter's declared bound
+        // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its
+        // field intrinsic reads. kotlinc's backends represent both by the parameter's erasure; the
+        // value crosses with the coercion a generic declaration's boundary places.
+        if expected.is_ty_param() && expected.ty_param_bound() == Some(actual) {
+            let coerced = self.coercion(lowered, expected);
+            return Ok(self.typed(coerced, expected));
         }
         self.upcast(lowered, actual, expected)
             .ok_or(KlibBodyDeclineReason::ImplicitConversion)
@@ -1150,11 +1340,8 @@ impl<'a> BodyLowering<'a> {
     /// `value` converted to `ty` by the coercion checked FIR lowering places at a generic
     /// declaration's boundary, which the target represents.
     fn coercion(&mut self, value: ExprId, ty: Ty) -> ExprId {
-        self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: value,
-            type_operand: ty,
-        })
+        self.ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, ty))
     }
 
     /// Lower `id` as a value of the declared type `declared` where the body produces its erasure,
@@ -1173,9 +1360,11 @@ impl<'a> BodyLowering<'a> {
         }
         let parameters = self.header.type_parameters();
         // A value of a subtype of `declared`, as `suspendCoroutine` passes its `SafeContinuation`
-        // to a `(Continuation<T>) -> Unit` block, is one by subsumption. It crosses as the checked
-        // source argument does, with the conversion the checker decides for the same two types.
-        if self.linker.is_subtype(parameters, actual, declared) {
+        // to a `(Continuation<T>) -> Unit` block, is one by subsumption, and so is an instance of
+        // a local or anonymous class this body lowers, by its recorded supertypes. It crosses as
+        // the checked source argument does, with the conversion the checker decides for the same
+        // two types.
+        if self.is_supertype_of(declared, actual) {
             return Ok(match crate::types::value_conversion(actual, declared) {
                 None => lowered,
                 Some(_) => self.coercion(lowered, declared),
@@ -1198,7 +1387,7 @@ impl<'a> BodyLowering<'a> {
         // A compiler temporary, such as the cast `other` of a data class's `equals`, is an unnamed
         // immutable local the source never names.
         if variable.base.origin == "IR_TEMPORARY_VARIABLE" {
-            return self.unnamed_local(id);
+            return self.unnamed_variable(id);
         }
         let ty = self.semantic(variable.ty)?;
         let Some(initializer) = variable.initializer else {
@@ -1276,16 +1465,44 @@ impl<'a> BodyLowering<'a> {
             .as_ref()
             .is_some_and(|member| member == target);
         if !member && target != self.function.symbol {
-            return Err(KlibBodyDeclineReason::ForeignReturnTarget);
+            return self.non_local_return(target, value);
         }
         let expected = self.member_result.unwrap_or(self.header.body_result());
-        let mut value = self.operand(value, expected)?;
+        let mut value = if !member && self.header.erases_result() {
+            // An erased body leaves the smart cast of its result to a type parameter out with the
+            // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and
+            // Kotlin's inliner casts the inlined result to the call's result type implicitly.
+            let lowered = self.expression(value)?;
+            self.implicit_cast_of(lowered, expected, expected)?
+        } else {
+            self.operand(value, expected)?
+        };
         if !member && self.header.body_result() != self.header.result() {
             value = self.declared_value(value, self.header.result());
         }
         let returned = self.ir.add_expr(IrExpr::Return(Some(value)));
         // The function's own return leaves the innermost callable.
         self.ir.checked_return_depths.insert(returned, 0);
+        Ok(returned)
+    }
+
+    /// A closure's `return` from the enclosing declaration `target`, which checked FIR lowering
+    /// records as a return as many lexical frames out as the closures it crosses. Inline expansion
+    /// moves it a frame nearer at each one.
+    fn non_local_return(&mut self, target: &KlibIrSymbol, value: KlibIrExprId) -> Lowered<ExprId> {
+        let Some((frames, &(_, result))) = self
+            .enclosing_returns
+            .iter()
+            .rev()
+            .enumerate()
+            .find(|(_, (symbol, _))| symbol == target)
+        else {
+            return Err(KlibBodyDeclineReason::ForeignReturnTarget);
+        };
+        let value = self.operand(value, result)?;
+        let returned = self.ir.add_expr(IrExpr::Return(Some(value)));
+        let depth = u32::try_from(frames + 1).expect("a closure nesting fits u32");
+        self.ir.checked_return_depths.insert(returned, depth);
         Ok(returned)
     }
 
@@ -1313,6 +1530,78 @@ fn is_value_of(actual: Ty, expected: Ty) -> bool {
     actual == expected || (actual == Ty::Null && expected.is_nullable())
 }
 
+/// The callee declaration a call argument is passed to, as the callee declares it before the
+/// call binds its type parameters.
+#[derive(Clone, Copy)]
+struct CaptureSite<'a> {
+    /// The declared type of the parameter the argument is passed to.
+    declared: Ty,
+    /// Every declared parameter of the callee.
+    parameters: &'a [Ty],
+    /// The type parameters of the callee itself.
+    formals: &'a [crate::types::TyParamName],
+}
+
+/// A value typed `actual` is one of `expected` through the capture of a star projection: the
+/// call binds a type parameter of its callee to the star, which the serialized call states as
+/// the type parameter's bound (`Key<*>` passed to `get<E : Element>(key: Key<E>)` is read at
+/// `Key<Element>`).
+///
+/// Every slot where the types differ must be a star projection of `actual` against a type
+/// parameter of the callee that the declaration applies in that slot alone, and `expected` must
+/// state that parameter's bound there. A parameter the declaration fixes (`Key<Element>`) or a
+/// type parameter the call does not bind is no capture and is read as written.
+fn captures_star_projection(actual: Ty, expected: Ty, site: CaptureSite<'_>) -> bool {
+    let (
+        Some((class, actual_args)),
+        Some((expected_class, expected_args)),
+        Some((owner, declared_args)),
+    ) = (
+        actual.obj_parts(),
+        expected.obj_parts(),
+        site.declared.obj_parts(),
+    )
+    else {
+        return false;
+    };
+    if class != expected_class
+        || class != owner
+        || actual_args.len() != expected_args.len()
+        || actual_args.len() != declared_args.len()
+    {
+        return false;
+    }
+    let mut captured = false;
+    for (slot, ((have, want), declared)) in actual_args
+        .iter()
+        .zip(expected_args)
+        .zip(declared_args)
+        .enumerate()
+    {
+        if have == want {
+            continue;
+        }
+        let crate::types::TyKind::TyParam(name, bound) = declared.kind() else {
+            return false;
+        };
+        let sole = !declared_args
+            .iter()
+            .enumerate()
+            .any(|(other, argument)| other != slot && calls::names(*argument, name))
+            && site
+                .parameters
+                .iter()
+                .filter(|parameter| calls::names(**parameter, name))
+                .count()
+                == 1;
+        if !have.is_star_projection() || !site.formals.contains(&name) || !sole || *want != bound {
+            return false;
+        }
+        captured = true;
+    }
+    captured
+}
+
 /// The target-neutral zero a deferred local of type `ty` holds before its first assignment, as the
 /// source parser supplies it: the primitive's zero, and `null` for every other type (a backend
 /// reads the deferred type to choose the physical zero it stores).
@@ -1327,5 +1616,114 @@ fn deferred_zero(ty: Ty) -> IrConst {
         Ty::Double => IrConst::Double(0.0),
         Ty::Char => IrConst::Char(0),
         _ => IrConst::Null,
+    }
+}
+
+#[cfg(test)]
+mod capture_conversion_tests {
+    use super::{captures_star_projection, CaptureSite};
+    use crate::types::{Ty, TyParamName};
+
+    fn key(argument: Ty) -> Ty {
+        Ty::obj_args("demo/Key", &[argument])
+    }
+
+    fn star() -> Ty {
+        Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))
+    }
+
+    fn formal() -> (TyParamName, Ty) {
+        let name = TyParamName::from("E");
+        (name, Ty::ty_param("E", Ty::obj("demo/Element")))
+    }
+
+    #[test]
+    fn a_star_is_captured_by_a_type_parameter_of_the_callee_at_its_bound() {
+        let (name, e) = formal();
+        let declared = key(e);
+        let site = CaptureSite {
+            declared,
+            parameters: &[declared],
+            formals: &[name],
+        };
+        assert!(captures_star_projection(
+            key(star()),
+            key(Ty::obj("demo/Element")),
+            site
+        ));
+    }
+
+    #[test]
+    fn a_star_is_not_captured_where_the_declaration_fixes_or_does_not_bind_the_slot() {
+        let (name, e) = formal();
+        let element = Ty::obj("demo/Element");
+        // The declared parameter is fixed to `Key<Element>`.
+        let fixed = key(element);
+        assert!(!captures_star_projection(
+            key(star()),
+            key(element),
+            CaptureSite {
+                declared: fixed,
+                parameters: &[fixed],
+                formals: &[name]
+            }
+        ));
+        // The parameter applies a type parameter the callee does not declare.
+        let rigid = key(e);
+        assert!(!captures_star_projection(
+            key(star()),
+            key(element),
+            CaptureSite {
+                declared: rigid,
+                parameters: &[rigid],
+                formals: &[]
+            }
+        ));
+        // Another parameter constrains the same type parameter too.
+        let declared = key(e);
+        assert!(!captures_star_projection(
+            key(star()),
+            key(element),
+            CaptureSite {
+                declared,
+                parameters: &[declared, e],
+                formals: &[name]
+            }
+        ));
+    }
+
+    #[test]
+    fn a_capture_states_the_bound_and_only_a_star_is_captured() {
+        let (name, e) = formal();
+        let declared = key(e);
+        let site = CaptureSite {
+            declared,
+            parameters: &[declared],
+            formals: &[name],
+        };
+        let element = Ty::obj("demo/Element");
+        // Another type argument than the bound.
+        assert!(!captures_star_projection(
+            key(star()),
+            key(Ty::obj("demo/Other")),
+            site
+        ));
+        // A concrete argument is not a capture.
+        assert!(!captures_star_projection(
+            key(Ty::obj("demo/Other")),
+            key(element),
+            site
+        ));
+        // Another class or another nullability.
+        assert!(!captures_star_projection(
+            Ty::obj_args("demo/Lock", &[star()]),
+            key(element),
+            site
+        ));
+        assert!(!captures_star_projection(
+            key(star()),
+            Ty::nullable(key(element)),
+            site
+        ));
     }
 }

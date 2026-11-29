@@ -6,18 +6,6 @@
 
 use krusty::types::{Ty, TyKind};
 
-/// What separates a repeated anonymous context label from its ordinal: `$context-String$1`, or
-/// `$context-String#1` ([`krusty::kotlin_version::Quirk::AnonymousContextOrdinalAfterHash`]).
-fn ordinal_separator() -> char {
-    if krusty::kotlin_version::Quirks::target()
-        .has(krusty::kotlin_version::Quirk::AnonymousContextOrdinalAfterHash)
-    {
-        '#'
-    } else {
-        '$'
-    }
-}
-
 fn label(ty: Ty) -> String {
     let stem = {
         let unexpected = ty.non_null();
@@ -56,7 +44,7 @@ pub(super) fn disambiguated(anonymous: Vec<Option<Ty>>) -> Vec<Option<String>> {
             } else {
                 let ordinal = seen.entry(base).or_default();
                 *ordinal += 1;
-                Some(format!("{base}{}{ordinal}", ordinal_separator()))
+                Some(format!("{base}${ordinal}"))
             }
         })
         .collect()

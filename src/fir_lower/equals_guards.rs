@@ -19,19 +19,15 @@ pub(super) fn identity_and_type_guards(
     if identity {
         let this_value = ir.add_expr(IrExpr::GetValue(this_slot));
         let other_value = ir.add_expr(IrExpr::GetValue(other_slot));
-        let identical = ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::RefEq,
-            lhs: this_value,
-            rhs: other_value,
-        });
+        let identical = ir.add_expr(IrExpr::primitive_bin_op(
+            IrBinOp::RefEq,
+            this_value,
+            other_value,
+        ));
         guards.push(return_guard(ir, identical, true));
     }
     let other_value = ir.add_expr(IrExpr::GetValue(other_slot));
-    let wrong_type = ir.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::NotInstanceOf,
-        arg: other_value,
-        type_operand: bound,
-    });
+    let wrong_type = ir.add_expr(IrExpr::type_op(IrTypeOp::NotInstanceOf, other_value, bound));
     guards.push(return_guard(ir, wrong_type, false));
     guards
 }

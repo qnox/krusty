@@ -6,6 +6,7 @@
 
 use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
+use crate::diagnostic_wording::unresolved_reference;
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
 use super::{ClassNames, ClassifierBindingError, SymbolTable, TParams};
@@ -26,6 +27,16 @@ pub(crate) fn classifier_over_default(name: &str, resolved: Option<TypeName>) ->
     (default_classifier_internal(name) != Some(resolved)).then_some(resolved)
 }
 
+/// The classifier identity a written name denotes, including a builtin such as `Array` or
+/// `kotlin.Array`. Argument lists are not part of that identity: a missing argument does not make
+/// the classifier itself unresolved, and a bare builtin is not rejected for having no arguments.
+pub(super) fn parameterized_classifier_identity(
+    name: &str,
+    resolved: Option<TypeName>,
+) -> Option<TypeName> {
+    resolved.or_else(|| default_classifier_internal(name))
+}
+
 /// A parameterized type is always represented by its classifier plus type arguments, including a
 /// default-imported classifier such as `Array<T>`. Bare builtin spellings still fall through to
 /// their canonical `Ty` leaf (`Int`, `String`, ...).
@@ -36,7 +47,7 @@ pub(super) fn typeref_classifier(
     if reference.targs.is_empty() {
         classifier_over_default(&reference.name, resolved)
     } else {
-        resolved.or_else(|| default_classifier_internal(&reference.name))
+        parameterized_classifier_identity(&reference.name, resolved)
     }
 }
 
@@ -370,13 +381,10 @@ pub(super) fn ty_of_ref_with(
             // The signature pass reports an ambiguous classifier with its candidates.
             Some(ClassifierBindingError::Ambiguous(_)) => {}
             Some(ClassifierBindingError::Unresolved(segment)) => {
-                diags.error(reference.span, format!("unresolved reference '{segment}'."));
+                diags.report_error(reference.span, unresolved_reference(segment));
             }
             None => {
-                diags.error(
-                    reference.span,
-                    format!("unresolved reference '{}'.", reference.name),
-                );
+                diags.report_error(reference.span, unresolved_reference(&reference.name));
             }
         }
         Ty::Error

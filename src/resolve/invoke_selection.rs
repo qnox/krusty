@@ -108,16 +108,55 @@ impl Checker<'_> {
                 }
             }
         }
-        let Ok(Some(selection)) = self.select_property_read(scope, receiver.ty, name) else {
-            return Ok(None);
+        let selection = match self.implicit_callable_property(scope, receiver.ty, name) {
+            Ok(Some(selection)) => selection,
+            Ok(None) => return Ok(None),
+            Err(ambiguity) => {
+                self.report_property_read_ambiguity(self.span(expression), name, ambiguity);
+                return Err(());
+            }
         };
-        if !self.value_type_claims_call(scope, selection.ty()) {
-            return Ok(None);
-        }
         let ty = self.record_property_read(scope, Some(expression), selection);
         self.set(expression, ty);
         self.mark_implicit_receiver_selection(expression, receiver);
         Ok(Some(ty))
+    }
+
+    /// The property a bare call `name(...)` reads on `receiver` and then invokes: one whose value
+    /// claims the call, a function type or a value with an `invoke` operator. A property whose
+    /// value cannot be called contributes no candidate. An ambiguous read is an error at this
+    /// receiver, never a reason to look at a farther one.
+    pub(super) fn implicit_callable_property(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
+        let Some(selection) = self.select_property_read(scope, receiver, name)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .value_type_claims_call(scope, selection.ty())
+            .then_some(selection))
+    }
+
+    /// Whether a receiver nearer than the dispatch receiver `owner` has a property `name` whose
+    /// value claims a call: that receiver's level outranks the dispatch property's.
+    pub(super) fn nearer_receiver_property_claims_call(
+        &self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+        owner: (usize, usize),
+    ) -> bool {
+        self.implicit_receivers(scope)
+            .into_iter()
+            .take_while(|receiver| receiver.identity != owner)
+            .any(|receiver| {
+                !matches!(
+                    self.implicit_callable_property(scope, receiver.ty, name),
+                    Ok(None)
+                )
+            })
     }
 
     pub(super) fn invoke_operator_candidates(
@@ -987,6 +1026,21 @@ impl Checker<'_> {
         ) {
             InvokeResolution::Selected(ret) => ret,
             InvokeResolution::Inapplicable(candidates) => {
+                let applicability = self.callable_rung_applicability(
+                    scope,
+                    call_args.call,
+                    call_args.args,
+                    &[],
+                    &candidates,
+                );
+                if self.settle_deferred_constructor_failure(
+                    scope,
+                    call_args.call,
+                    call_args.args,
+                    applicability,
+                ) {
+                    return Ty::Error;
+                }
                 self.diags.error(
                     span,
                     self.inapplicable_member_candidates_message(
@@ -1032,8 +1086,9 @@ impl Checker<'_> {
             ) else {
                 continue;
             };
-            if !type_args.is_empty()
-                && overload.semantic_signature().formals.len() != type_args.len()
+            if !overload
+                .semantic_signature()
+                .admits_explicit_type_arguments(type_args.len())
             {
                 continue;
             }
@@ -1492,6 +1547,43 @@ impl Checker<'_> {
                 }
             }
         };
+        // A function value named after an inapplicable nested constructor (`C.Name(args)` with a
+        // companion `val Name: (P) -> R`) joins that constructor's failure group when it rejects.
+        if !arguments_already_mapped && self.has_deferred_constructor_failure(call) {
+            let applicability = if params.len() != arg_tys.len() {
+                Some(constructor_rung_failure::RungApplicability::ArgumentMapping)
+            } else {
+                // The function value's positional shape through the shared applicability check,
+                // so argument conversions (an integer literal for a `Long`) apply as for any call.
+                let partial_arg_tys = args
+                    .iter()
+                    .zip(arg_tys)
+                    .map(|(&argument, &actual)| match self.file.expr(argument) {
+                        Expr::Lambda { .. } | Expr::CallableRef { .. } => None,
+                        _ => Some(actual),
+                    })
+                    .collect::<Vec<_>>();
+                super::call_applicability::score(
+                    self,
+                    scope,
+                    &params,
+                    &CallSig::metadata_plain(params.len()),
+                    super::call_applicability::ArgSlots {
+                        args,
+                        partial_arg_tys: &partial_arg_tys,
+                        arg_names: self.file.call_arg_names.get(&call.0).map(Vec::as_slice),
+                        trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
+                    },
+                )
+                .is_none()
+                .then_some(constructor_rung_failure::RungApplicability::TypeMismatch)
+            };
+            if let Some(applicability) = applicability {
+                if self.settle_deferred_constructor_failure(scope, call, args, applicability) {
+                    return InvokeResolution::Selected(Ty::Error);
+                }
+            }
+        }
         // `expect_selected_call_args` has already validated and recorded a selected callable's
         // named/default/vararg mapping. Function values still use exact positional validation.
         if !arguments_already_mapped && params.len() != arg_tys.len() {
@@ -1560,13 +1652,28 @@ impl Checker<'_> {
         ) {
             InvokeResolution::Selected(ret) => Some(ret),
             InvokeResolution::Ambiguous(candidates) => {
-                self.diags.error(
+                self.diags.report_error(
                     span,
                     self.ambiguous_member_candidates_message(CALLABLE_INVOKE_OPERATOR, &candidates),
                 );
                 Some(Ty::Error)
             }
             InvokeResolution::Inapplicable(candidates) => {
+                let applicability = self.callable_rung_applicability(
+                    scope,
+                    call_args.call,
+                    call_args.args,
+                    &[],
+                    &candidates,
+                );
+                if self.settle_deferred_constructor_failure(
+                    scope,
+                    call_args.call,
+                    call_args.args,
+                    applicability,
+                ) {
+                    return Some(Ty::Error);
+                }
                 self.diags.error(
                     span,
                     self.inapplicable_member_candidates_message(

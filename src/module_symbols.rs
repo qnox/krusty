@@ -852,6 +852,7 @@ impl<'a> ModuleSymbols<'a> {
             );
             getter.source_receiver = Some(declaration.receiver_ty());
             getter.context_count = declaration.context_params().len();
+            getter.is_abstract = declaration.is_abstract();
             let mut setter = declaration.is_var().then(|| {
                 let mut params = getter_params;
                 params.push(stored_value_ty(declaration.ret()));
@@ -864,6 +865,7 @@ impl<'a> ModuleSymbols<'a> {
                 );
                 setter.source_receiver = Some(declaration.receiver_ty());
                 setter.context_count = declaration.context_params().len();
+                setter.is_abstract = declaration.is_abstract();
                 setter
             });
             let getter_generic = declaration.generic_signature().or_else(|| {
@@ -1022,8 +1024,10 @@ fn fn_info(
     let declared_params = Some(params.clone().into_boxed_slice());
     let call_sig = sig.call_sig();
     let callable = LibraryCallable {
+        return_value_status: None,
         deprecation: None,
         annotations: sig.annotations.clone(),
+        signature_polymorphic: false,
         external_identity: None,
         external_default_provider: None,
         external_property_identity: None,
@@ -1034,6 +1038,7 @@ fn fn_info(
         reflection_name: Some(name.to_string()),
         compiler_intrinsic: None,
         semantic_role: None,
+        property_accessor_role: None,
         overridden_declarations: Box::new([]),
         collection_barrier: None,
         inline_body_plan: None,
@@ -1058,6 +1063,7 @@ fn fn_info(
         inline: InlineKind::from_flags(sig.is_inline(), sig.requires_splice()),
         default_call: false,
         defaults_from_declaration: false,
+        transformed_entry_tail: None,
         vararg_elem: None,
         vararg_index: None,
         signature: None,
@@ -1082,6 +1088,7 @@ fn fn_info(
         // erased, so there is no carrier-vs-box question for the value-class pass to answer here — it
         // sees the declaration itself. The fact exists for callables read back from a class file.
         declared_ret: None,
+        result_alias: None,
         overridden_results: Box::new([]),
         enhanced_result: crate::libraries::EnhancedResult::NONE,
     };
@@ -1111,6 +1118,7 @@ fn fn_info(
             is_final: sig.is_final(),
             deprecated_hidden: false,
             inherited_by_delegation: false,
+            signature_polymorphic: false,
             return_value_status: None,
         },
         visibility: sig.visibility,
@@ -1156,9 +1164,11 @@ fn source_callable(
 ) -> LibraryCallable {
     let declared_params = Some(params.clone().into_boxed_slice());
     LibraryCallable {
+        return_value_status: None,
         deprecation: None,
         external_identity: None,
         annotations: Vec::new(),
+        signature_polymorphic: false,
         external_default_provider: None,
         external_property_identity: None,
         declaration_owner: None,
@@ -1168,6 +1178,7 @@ fn source_callable(
         physical_name: None,
         compiler_intrinsic: None,
         semantic_role: None,
+        property_accessor_role: None,
         overridden_declarations: Box::new([]),
         collection_barrier: None,
         inline_body_plan: None,
@@ -1188,6 +1199,7 @@ fn source_callable(
         inline: InlineKind::None,
         default_call: false,
         defaults_from_declaration: false,
+        transformed_entry_tail: None,
         vararg_elem: None,
         vararg_index: None,
         signature: None,
@@ -1206,6 +1218,7 @@ fn source_callable(
         overridden_call_realizations: Box::new([]),
         // See the note in the builder above: a source callable carries its declaration un-erased.
         declared_ret: None,
+        result_alias: None,
         enhanced_result: crate::libraries::EnhancedResult::NONE,
         overridden_results: Box::new([]),
     }
@@ -1283,7 +1296,11 @@ fn source_property(
         producer: crate::libraries::PropertyProducer::KotlinAccessor,
         read_stability: crate::libraries::PropertyReadStability::from_declaration(
             property.setter_name.is_some(),
-            property.has_custom_getter,
+            if property.has_custom_getter {
+                crate::libraries::PropertyGetterKind::Unavailable
+            } else {
+                crate::libraries::PropertyGetterKind::Default
+            },
             !is_final,
             !property.context_params.is_empty(),
         ),

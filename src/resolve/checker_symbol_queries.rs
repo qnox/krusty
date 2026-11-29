@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// The receiver, the name, the lexical classes and whether `@Suppress` exempts invisible members:
+/// a receiver inventory keeps only the callables its scope may see, so that scope is the key.
+pub(super) type StableReceiverCallableKey = (Ty, String, Vec<TypeName>, bool);
+
 impl Checker<'_> {
     pub(super) fn resolver(&self) -> crate::symbol_resolver::SymbolResolver<'_> {
         self.with_stable_symbol_records(
@@ -16,8 +20,22 @@ impl Checker<'_> {
             self.file_index,
             self.access_context_class_names(),
         )
-        .with_eager_lambda_results(self.file.eager_lambda_analysis)
-        .with_member_access(self)
+        .with_eager_lambda_results(self.file.language.eager_lambda_analysis)
+        .with_visibility_suppression(self.visibility_access_suppressed())
+        .with_callable_access(self)
+    }
+
+    /// Why a reference to `classifier` is denied here, if it is. A visibility denial is exempted by
+    /// `INVISIBLE_REFERENCE` alone (`INVISIBLE_MEMBER` exempts members); a package its module does
+    /// not export is reported whatever the visibility suppression, and the caller honours the
+    /// denial's own [`suppression_name`](crate::symbol_resolver::ClassifierDenial::suppression_name).
+    pub(super) fn inaccessible_classifier_reference(
+        &self,
+        classifier: TypeName,
+    ) -> Option<crate::symbol_resolver::ClassifierDenial> {
+        self.resolver()
+            .with_visibility_suppression(self.suppresses_diagnostic("INVISIBLE_REFERENCE"))
+            .inaccessible_classifier_access(classifier)
     }
 
     pub(super) fn resolver_in_scope<'s>(
@@ -36,7 +54,8 @@ impl Checker<'_> {
             self.file_index,
             self.lexical_source_class_names(),
         )
-        .with_member_access(self)
+        .with_visibility_suppression(self.visibility_access_suppressed())
+        .with_callable_access(self)
     }
 
     /// A resolver over this checker's own federation (the module over the platform) shares the
@@ -85,7 +104,12 @@ impl Checker<'_> {
         if self.resolved_index.is_none() {
             return self.resolver().receiver_callables(receiver, name);
         }
-        let key = (receiver, name.to_owned(), self.lexical_source_class_names());
+        let key = (
+            receiver,
+            name.to_owned(),
+            self.lexical_source_class_names(),
+            self.visibility_access_suppressed(),
+        );
         if let Some(callables) = self.stable_receiver_callable_cache.borrow().get(&key) {
             return callables.clone();
         }
@@ -173,7 +197,8 @@ impl Checker<'_> {
     pub(super) fn stable_single_top_level_signature(&self, name: &str) -> Option<Signature> {
         let mut declarations = self
             .resolver()
-            .top_level_candidates(name)
+            .owning_level_top_level_functions(name)
+            .overloads
             .into_iter()
             .filter(|function| function.stable_declaration.is_some());
         let declaration = declarations.next()?;

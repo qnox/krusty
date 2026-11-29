@@ -149,11 +149,11 @@ impl BodyLowering<'_> {
     ) -> ExprId {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
         if source != target {
-            self.ir.add_expr(IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::ImplicitCoercion,
-                arg: read,
-                type_operand: target,
-            })
+            self.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::ImplicitCoercion,
+                read,
+                target,
+            ))
         } else {
             read
         }
@@ -448,6 +448,7 @@ impl BodyLowering<'_> {
                                 source_ty,
                                 signature_parameters[parameter as usize],
                             ),
+                            context: Default::default(),
                         }
                     }
                     crate::fir::FirAdaptedReferenceArgument::Context => {
@@ -457,6 +458,7 @@ impl BodyLowering<'_> {
                         IrCheckedArgument::Expression {
                             parameter,
                             value: self.ir.add_expr(IrExpr::GetValue(slot)),
+                            context: Default::default(),
                         }
                     }
                     crate::fir::FirAdaptedReferenceArgument::Default => {
@@ -465,6 +467,7 @@ impl BodyLowering<'_> {
                     crate::fir::FirAdaptedReferenceArgument::Vararg {
                         values,
                         whole_array,
+                        ..
                     } => {
                         let array_type = signature_parameters[parameter as usize];
                         let element_type = if *whole_array {
@@ -512,6 +515,7 @@ impl BodyLowering<'_> {
                             source_type,
                             signature_parameters[parameter],
                         ),
+                        context: Default::default(),
                     },
                 )
                 .collect::<Vec<_>>()
@@ -536,7 +540,9 @@ impl BodyLowering<'_> {
         let Some(call) = call.transpose()? else {
             return Ok(None);
         };
-        let body = self.callable_reference_adapter_body(call, signature_result, reference.ret);
+        let body = self
+            .ir
+            .callable_reference_adapter_body(call, signature_result, reference.ret);
         let mut parameters = capture_types;
         parameters.extend(reference.params.iter().copied());
         let adapter_name = format!(
@@ -576,15 +582,11 @@ impl BodyLowering<'_> {
         // The declaration's own parameter list: its extension receiver follows its context
         // parameters, as the declaration takes them. A companion-associated declaration's receiver
         // names the classifier whose static scope it joins; it is not a physical parameter.
-        let companion_associated = self
-            .index
-            .declaration_header(callable.declaration)
-            .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::COMPANION));
         let mut declaration_parameters = signature_parameters;
-        if let Some(receiver) = callable
-            .shape
-            .extension_receiver
-            .filter(|_| !companion_associated)
+        if let Some(receiver) = self
+            .index
+            .callable_receiver(callable)
+            .and_then(crate::fir::DeclaredReceiver::value)
         {
             let position =
                 (callable.shape.context_parameter_count as usize).min(declaration_parameters.len());
@@ -613,8 +615,7 @@ impl BodyLowering<'_> {
     pub(super) fn checked_property_reference(
         &mut self,
         reference: super::property_references::CheckedPropertyReference<'_>,
-        dispatch_receiver: Option<FirReceiver>,
-        extension_receiver: Option<FirReceiver>,
+        receivers: CheckedPropertyReceivers<'_>,
         reflective: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
         match reference.target {
@@ -639,13 +640,22 @@ impl BodyLowering<'_> {
                 }
             }
         }
-        let dispatch_receiver = self.receiver(dispatch_receiver)?;
-        let extension_receiver = self.receiver(extension_receiver)?;
+        let dispatch_receiver = self.receiver(receivers.dispatch_receiver)?;
+        let extension_receiver = self.receiver(receivers.extension_receiver)?;
+        let context_arguments = receivers
+            .context_arguments
+            .iter()
+            .map(|argument| self.receiver(Some(*argument)))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         if !reflective {
             if let Some(function) = self.materialize_property_function_reference(
                 &reference,
                 dispatch_receiver,
                 extension_receiver,
+                &context_arguments,
             )? {
                 return Ok(function);
             }
@@ -657,9 +667,11 @@ impl BodyLowering<'_> {
                 binding: reference.binding,
                 dispatch_receiver,
                 extension_receiver,
+                context_arguments,
                 mutable: reference.mutable,
                 substitutions: lower_substitutions(reference.substitutions),
                 adaptation: reference.adaptation.cloned().map(Box::new),
+                function_type: Some(reference.reference_ty),
             },
         ))))
     }
@@ -766,6 +778,7 @@ impl BodyLowering<'_> {
                 kind,
                 name,
                 parameters,
+                declared_parameters,
                 result,
                 interface,
                 realization,
@@ -837,6 +850,13 @@ impl BodyLowering<'_> {
                     dispatch_receiver: Some(dispatch_receiver),
                     args: arguments,
                 });
+                // The selected declaration's own parameters, not the call site's substituted ones,
+                // are the representation boundary of every argument: a generic `T` slot takes a
+                // box even where the call applies it to a value class.
+                if let Some(declared) = declared_parameters {
+                    let declared = declared.iter().map(|parameter| parameter.get()).collect();
+                    self.ir.call_declared_params.insert(call, declared);
+                }
                 // A suspend super call keeps its checked suspension on the concrete expression, as
                 // any other selected suspend call does; JVM coroutine lowering appends the
                 // continuation and must not infer suspendness from the realized descriptor.
@@ -1079,7 +1099,9 @@ impl BodyLowering<'_> {
         if reordered {
             for argument in &mut arguments {
                 match argument {
-                    IrCheckedArgument::Expression { parameter, value } => {
+                    IrCheckedArgument::Expression {
+                        parameter, value, ..
+                    } => {
                         if super::constructors::is_forwarded_super_argument(self.ir, *value)
                             || self.passes_reordered_operand_in_place(*value)
                         {
@@ -1420,7 +1442,7 @@ impl BodyLowering<'_> {
         })
     }
 
-    fn module_substitution_bindings(
+    pub(super) fn module_substitution_bindings(
         &self,
         substitutions: &[FirTypeSubstitution],
     ) -> crate::fx_hash::HashMap<String, crate::types::Ty> {
@@ -1461,10 +1483,21 @@ impl BodyLowering<'_> {
                     parameter,
                     value,
                     conversion,
-                } => Ok(IrCheckedArgument::Expression {
-                    parameter: *parameter,
-                    value: self.expression_with_conversion(*value, *conversion)?,
-                }),
+                } => {
+                    let lowered = self.expression_with_conversion(*value, *conversion)?;
+                    let context = if self.body.is_implicit_context_argument(*value) {
+                        crate::ir::IrContextArgumentRole::Implicit
+                    } else if self.body.is_receiver_ordered_context_argument(*value) {
+                        crate::ir::IrContextArgumentRole::AfterReceiver
+                    } else {
+                        crate::ir::IrContextArgumentRole::Ordinary
+                    };
+                    Ok(IrCheckedArgument::Expression {
+                        parameter: *parameter,
+                        value: lowered,
+                        context,
+                    })
+                }
                 FirCallArgument::Default { parameter, .. } => Ok(IrCheckedArgument::Default {
                     parameter: *parameter,
                 }),
@@ -1540,6 +1573,14 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
         crate::fir::FirIntrinsic::PrimitiveArrayNew { element } => {
             crate::ir::IrIntrinsic::PrimitiveArrayNew {
                 element: element.get(),
+            }
+        }
+        crate::fir::FirIntrinsic::EnumValues { classifier } => crate::ir::IrIntrinsic::EnumValues {
+            classifier: classifier.get(),
+        },
+        crate::fir::FirIntrinsic::EnumEntries { classifier } => {
+            crate::ir::IrIntrinsic::EnumEntries {
+                classifier: classifier.get(),
             }
         }
     }

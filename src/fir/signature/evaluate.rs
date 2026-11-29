@@ -5,7 +5,9 @@ use crate::integer_constant::IntegerConstant;
 use crate::types::TyKind;
 
 mod declaration_publication;
+mod implicit_it;
 mod postponed_arguments;
+use implicit_it::ImplicitItDecision;
 
 /// How many nested expression nodes the evaluation descends between checks of the remaining
 /// stack. Checking before the first node and then every 64 nested nodes keeps the largest
@@ -32,7 +34,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         declaration: DeclarationId,
         result: SigExprId,
         graph: &SignatureGraph,
-        demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+        demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedSignature, DiagnosticId> {
         /// Recover integer-constant provenance from nodes whose types have already been resolved.
         /// Binary folding is delegated to semantic policy after `select_binary` populated `memo`;
@@ -82,6 +84,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     current: result, ..
                 }
                 | SigExpr::NonNullable(result)
+                | SigExpr::NotNullOperator(result)
                 | SigExpr::Substitute { base: result, .. } => {
                     evaluated_integer_literal(semantics, result, graph, memo)
                 }
@@ -145,7 +148,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             semantics: &S,
             argument: &'a SigCallArgument,
             graph: &'a SignatureGraph,
-            demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+            demand: &mut SignatureDemand<'_>,
             memo: &mut HashMap<SigExprId, ResolvedTy>,
             computing: &mut crate::fx_hash::HashSet<SigExprId>,
         ) -> Result<SigCallArgumentProbe<'a>, DiagnosticId> {
@@ -235,7 +238,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             argument: &'a SigCallArgument,
             expectation: Option<ResolvedTy>,
             graph: &'a SignatureGraph,
-            demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+            demand: &mut SignatureDemand<'_>,
             memo: &mut HashMap<SigExprId, ResolvedTy>,
             computing: &mut crate::fx_hash::HashSet<SigExprId>,
         ) -> Result<ResolvedSigCallArgument<'a>, DiagnosticId> {
@@ -325,6 +328,9 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 // `it` is deliberately omitted here; it only becomes a parameter when a
                 // functional expectation supplies that parameter.
                 if implicit_it {
+                    let read = graph.operands(parameters)[0];
+                    let decision = ImplicitItDecision::without_own(read, result, graph);
+                    record_implicit_it(read, decision, graph, memo);
                     let result =
                         evaluate_expression(semantics, result, graph, demand, memo, computing)?;
                     let ty = semantics.make_contextual_function_type(
@@ -401,6 +407,22 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             for (index, parameter) in graph.operands(parameters).iter().copied().enumerate() {
                 let expected_value = expected_values.get(index).copied();
                 let actual = match graph.expr(parameter) {
+                    Some(SigExpr::ImplicitIt { .. }) => {
+                        let decision = match expected_value {
+                            Some(value) => {
+                                ImplicitItDecision::Own(ResolvedTy::new(value).map_err(|_| {
+                                    semantics.missing_signature_diagnostic(contextual_declaration)
+                                })?)
+                            }
+                            None => ImplicitItDecision::without_own(parameter, result, graph),
+                        };
+                        let own = matches!(decision, ImplicitItDecision::Own(_));
+                        let recorded = record_implicit_it(parameter, decision, graph, memo);
+                        match recorded {
+                            Some(ty) if own => ty,
+                            _ => continue,
+                        }
+                    }
                     Some(SigExpr::ContextualParameter(declaration)) => {
                         let Some(expected_value) = expected_value else {
                             continue;
@@ -464,16 +486,20 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             } else {
                 evaluate_expression(semantics, result, graph, demand, memo, computing)
             };
+            // The result is related to the expected one while the lambda's constraint frame is
+            // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.
+            let result = evaluated_result.and_then(|result| {
+                semantics.contextual_function_result(
+                    contextual_declaration,
+                    result,
+                    expected_result,
+                )
+            });
             semantics.exit_contextual_function(
                 contextual_declaration,
                 contextual_count + usize::from(contextual_receiver.is_some()),
             );
-            let result = evaluated_result?;
-            let result = semantics.contextual_function_result(
-                contextual_declaration,
-                result,
-                expected_result,
-            )?;
+            let result = result?;
             let mut complete_parameters = expected.params[..value_start].to_vec();
             complete_parameters.extend(actual_values.iter().map(|parameter| parameter.get()));
             let complete_parameters = complete_parameters
@@ -631,7 +657,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             expression: SigExprId,
             expected: Option<ResolvedTy>,
             graph: &SignatureGraph,
-            demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+            demand: &mut SignatureDemand<'_>,
             memo: &mut HashMap<SigExprId, ResolvedTy>,
             computing: &mut crate::fx_hash::HashSet<SigExprId>,
         ) -> Result<ResolvedTy, DiagnosticId> {
@@ -744,15 +770,19 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         /// enclosing callable can supply that expectation (`consume(value?.choose { ... })`).
         fn wrapped_contextual_call(expression: SigExprId, graph: &SignatureGraph) -> bool {
             match graph.expr(expression) {
-                Some(SigExpr::Nullable(base) | SigExpr::NonNullable(base)) => {
-                    match graph.expr(base) {
-                        Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. }) => true,
-                        Some(SigExpr::Nullable(_) | SigExpr::NonNullable(_)) => {
-                            wrapped_contextual_call(base, graph)
-                        }
-                        _ => false,
-                    }
-                }
+                Some(
+                    SigExpr::Nullable(base)
+                    | SigExpr::NonNullable(base)
+                    | SigExpr::NotNullOperator(base),
+                ) => match graph.expr(base) {
+                    Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. }) => true,
+                    Some(
+                        SigExpr::Nullable(_)
+                        | SigExpr::NonNullable(_)
+                        | SigExpr::NotNullOperator(_),
+                    ) => wrapped_contextual_call(base, graph),
+                    _ => false,
+                },
                 _ => false,
             }
         }
@@ -945,7 +975,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             expression: SigExprId,
             expected: ResolvedTy,
             graph: &SignatureGraph,
-            demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+            demand: &mut SignatureDemand<'_>,
             memo: &mut HashMap<SigExprId, ResolvedTy>,
             computing: &mut crate::fx_hash::HashSet<SigExprId>,
         ) -> Option<Result<ResolvedTy, DiagnosticId>> {
@@ -965,7 +995,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             expression: SigExprId,
             result_constraint: SignatureCallResultConstraint,
             graph: &SignatureGraph,
-            demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+            demand: &mut SignatureDemand<'_>,
             memo: &mut HashMap<SigExprId, ResolvedTy>,
             computing: &mut crate::fx_hash::HashSet<SigExprId>,
         ) -> Option<Result<ResolvedTy, DiagnosticId>> {
@@ -1007,7 +1037,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         computing,
                     },
                 )),
-                SigExpr::NonNullable(base) => {
+                SigExpr::NonNullable(base) | SigExpr::NotNullOperator(base) => {
                     let operand_expected = match semantics.make_nullable(expected) {
                         Ok(expected) => expected,
                         Err(error) => return Some(Err(error)),
@@ -1318,18 +1348,50 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         ) -> Option<String> {
             match graph.expr(expression)? {
                 SigExpr::Type { syntax, .. } => Some(graph.transient_type_ref(syntax)?.name),
-                SigExpr::Nullable(inner) | SigExpr::NonNullable(inner) => {
+                SigExpr::Nullable(inner)
+                | SigExpr::NonNullable(inner)
+                | SigExpr::NotNullOperator(inner) => {
                     class_literal_classifier_spelling(graph, inner)
                 }
                 _ => None,
             }
         }
 
+        /// Record the `it` an arrow-less literal's reads name. Returns the recorded type.
+        fn record_implicit_it(
+            read: SigExprId,
+            decision: ImplicitItDecision,
+            graph: &SignatureGraph,
+            memo: &mut HashMap<SigExprId, ResolvedTy>,
+        ) -> Option<ResolvedTy> {
+            let Some(SigExpr::ImplicitIt {
+                parameter,
+                enclosing,
+            }) = graph.expr(read)
+            else {
+                return None;
+            };
+            memo.remove(&read);
+            memo.remove(&parameter);
+            let recorded = match (decision, enclosing) {
+                (ImplicitItDecision::Own(own), _) => Some(own),
+                // The enclosing literal is evaluated first and recorded its own decision; when
+                // that literal has no `it` either, this read names none.
+                (ImplicitItDecision::Enclosing, Some(enclosing)) => memo.get(&enclosing).copied(),
+                (ImplicitItDecision::Enclosing | ImplicitItDecision::Unread, _) => None,
+            };
+            if let Some(ty) = recorded {
+                memo.insert(parameter, ty);
+                memo.insert(read, ty);
+            }
+            recorded
+        }
+
         fn evaluate_expression<S: SignatureSemantics>(
             semantics: &S,
             expression: SigExprId,
             graph: &SignatureGraph,
-            demand: &mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
+            demand: &mut SignatureDemand<'_>,
             memo: &mut HashMap<SigExprId, ResolvedTy>,
             computing: &mut crate::fx_hash::HashSet<SigExprId>,
         ) -> Result<ResolvedTy, DiagnosticId> {
@@ -1676,8 +1738,25 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         origin,
                         later,
                     } => {
-                        let callee =
-                            evaluate_expression(semantics, callee, graph, demand, memo, computing)?;
+                        // A callee whose type is still being computed has no `invoke`: only a
+                        // selection that commits to it is a recursive problem, so the call moves
+                        // to the lower-priority alternative.
+                        let callee = match evaluate_expression(
+                            semantics, callee, graph, demand, memo, computing,
+                        ) {
+                            Ok(callee) => callee,
+                            Err(failure) if failure.in_progress_declaration().is_some() => {
+                                match later {
+                                    Some(later) => {
+                                        return evaluate_expression(
+                                            semantics, later, graph, demand, memo, computing,
+                                        );
+                                    }
+                                    None => return Err(failure),
+                                }
+                            }
+                            Err(failure) => return Err(failure),
+                        };
                         let probes = graph
                             .call_arguments(arguments)
                             .iter()
@@ -1753,6 +1832,11 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             suspend,
                         )
                     }
+                    // The literal's evaluation records which `it` this read names; an
+                    // undecided read has no type yet.
+                    SigExpr::ImplicitIt { parameter, .. } => {
+                        evaluate_expression(semantics, parameter, graph, demand, memo, computing)
+                    }
                     SigExpr::ContextualParameter(declaration)
                     | SigExpr::ContextualReceiver(declaration) => {
                         Err(semantics.missing_signature_diagnostic(declaration))
@@ -1762,6 +1846,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             .operands(parameters)
                             .iter()
                             .find_map(|parameter| match graph.expr(*parameter) {
+                                Some(SigExpr::ImplicitIt { parameter, .. }) => {
+                                    match graph.expr(parameter) {
+                                        Some(SigExpr::ContextualParameter(declaration)) => {
+                                            Some(declaration)
+                                        }
+                                        _ => None,
+                                    }
+                                }
                                 Some(SigExpr::ContextualParameter(declaration)) => {
                                     Some(declaration)
                                 }
@@ -1799,9 +1891,15 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         // reports `broken()` from the body check. A later expression that depends
                         // on a failed effect fails on its own read of it.
                         for effect in graph.operands(effects).iter().copied() {
-                            let _ = evaluate_expression(
+                            if let Err(failure) = evaluate_expression(
                                 semantics, effect, graph, demand, memo, computing,
-                            );
+                            ) {
+                                // A committed read of a declaration still being inferred is a
+                                // recursive-inference outcome, not an effect's own diagnostic.
+                                if failure.in_progress_declaration().is_some() {
+                                    return Err(failure);
+                                }
+                            }
                         }
                         evaluate_expression(semantics, result, graph, demand, memo, computing)
                     }
@@ -1892,6 +1990,11 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 semantics, operand, graph, demand, memo, computing,
                             ) {
                                 Ok(resolved) => resolved_operands.push(resolved),
+                                Err(diagnostic)
+                                    if diagnostic.in_progress_declaration().is_some() =>
+                                {
+                                    return Err(diagnostic);
+                                }
                                 Err(diagnostic) => {
                                     branch_failure.get_or_insert(diagnostic);
                                 }
@@ -1949,13 +2052,34 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 sibling.get(),
                                 joined.get(),
                             );
+                                // A dependency call that left a result-only formal open
+                                // (`emptyMap()`) is completed, not symbolic; its recorded
+                                // selection says so and names the sibling face it takes.
+                                let open =
+                                    call_selection_origin(graph, operand).and_then(|origin| {
+                                        semantics.open_result_expectation(scope, origin, sibling)
+                                    });
+                                // A `Nothing` sibling (`?: throw`, a `return` arm) is only the
+                                // trivial lower constraint of the join's variable. As an
+                                // expectation it would instead cap the branch's own variables at
+                                // `Nothing` and override what its inputs proved.
                                 if current == sibling
-                                    || (!current.get().mentions_ty_param() && joined != current)
+                                    || sibling.get() == Ty::Nothing
+                                    || (!current.get().mentions_ty_param()
+                                        && open.is_none()
+                                        && joined != current)
                                 {
                                     continue;
                                 }
+                                let expectation = open.unwrap_or(sibling);
                                 let Some(Ok(rebound)) = evaluate_expression_with_expected(
-                                    semantics, operand, sibling, graph, demand, memo, computing,
+                                    semantics,
+                                    operand,
+                                    expectation,
+                                    graph,
+                                    demand,
+                                    memo,
+                                    computing,
                                 ) else {
                                     continue;
                                 };
@@ -1985,6 +2109,10 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     SigExpr::NonNullable(base) => semantics.make_non_nullable(evaluate_expression(
                         semantics, base, graph, demand, memo, computing,
                     )?),
+                    SigExpr::NotNullOperator(base) => not_null_operator_result(
+                        semantics,
+                        evaluate_expression(semantics, base, graph, demand, memo, computing)?,
+                    ),
                     SigExpr::CastNarrowed {
                         value,
                         target,
@@ -2194,6 +2322,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             result: approximated.published,
             inferred_body_result: approximated.inferred_body_result,
             result_abbreviation,
+            declared_result_alias: None,
         })
     }
 
@@ -2224,6 +2353,12 @@ fn result_abbreviation<S: SignatureSemantics>(
         SigExpr::Call { target, .. } => {
             semantics.call_result_abbreviation(graph.callable_selection(target)?.origin)
         }
+        SigExpr::Value(selection) => {
+            semantics.call_result_abbreviation(graph.value_selection(selection)?.origin)
+        }
+        SigExpr::Member { origin, .. } | SigExpr::MemberCall { origin, .. } => {
+            semantics.call_result_abbreviation(origin)
+        }
         SigExpr::ClassLiteral {
             classifier: Some(classifier),
             ..
@@ -2235,7 +2370,9 @@ fn result_abbreviation<S: SignatureSemantics>(
             ) -> Option<ResolvedTypeAbbreviation> {
                 match graph.expr(expression)? {
                     SigExpr::Type { origin, .. } => semantics.type_result_abbreviation(origin),
-                    SigExpr::Nullable(base) | SigExpr::NonNullable(base) => {
+                    SigExpr::Nullable(base)
+                    | SigExpr::NonNullable(base)
+                    | SigExpr::NotNullOperator(base) => {
                         selected_type_abbreviation(semantics, graph, base)
                     }
                     _ => None,
@@ -2254,7 +2391,7 @@ fn result_abbreviation<S: SignatureSemantics>(
         SigExpr::MutableLocalFlow { declared, .. } => {
             result_abbreviation(semantics, graph, declared, memo)
         }
-        SigExpr::Nullable(base) | SigExpr::NonNullable(base) => {
+        SigExpr::Nullable(base) | SigExpr::NonNullable(base) | SigExpr::NotNullOperator(base) => {
             result_abbreviation(semantics, graph, base, memo)
         }
         SigExpr::Join { operands, .. } => {
@@ -2268,6 +2405,21 @@ fn result_abbreviation<S: SignatureSemantics>(
         }
         _ => None,
     }
+}
+
+/// The type of a not-null operator (`!!`, `?:`, `?.`) applied to a value of type `base`, in a
+/// release whose operators keep an intersection's upper type (the extractor emits the operator
+/// expression only for those releases).
+fn not_null_operator_result<S: SignatureSemantics>(
+    semantics: &S,
+    base: ResolvedTy,
+) -> Result<ResolvedTy, DiagnosticId> {
+    let result = base.get().non_null_keeping_intersection_bound();
+    if result == base.get().definitely_non_null() {
+        return semantics.make_non_nullable(base);
+    }
+    Ok(ResolvedTy::new(result)
+        .expect("the bound of a published nullable intersection is publishable"))
 }
 
 fn call_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {

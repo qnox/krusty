@@ -99,6 +99,17 @@ const HIDES_MEMBERS_PRIORITY: u8 = 0;
 const MEMBER_PRIORITY: u8 = 1;
 const EXTENSION_PRIORITY: u8 = 2;
 
+/// Whether `callable` is prioritized above members by `@kotlin.internal.HidesMembers`. kotlinc
+/// honors the annotation only for calls named by its resolve-annotation name set (`forEach` and
+/// `addSuppressed`, `annotationsForResolve.kt`); any other annotated extension is an ordinary
+/// extension, so a member that applies still wins over it.
+pub(crate) fn hides_members(callable: &crate::libraries::LibraryCallable) -> bool {
+    matches!(callable.name.as_str(), "forEach" | "addSuppressed")
+        && callable
+            .annotations
+            .contains(&crate::types::type_name("kotlin/internal/HidesMembers"))
+}
+
 /// The [`OverloadTowerRank`] of a candidate whose `receiver_rank` is already recorded.
 pub(crate) fn callable_tower_rank(overload: &FunctionInfo) -> OverloadTowerRank {
     if overload.kind == FnKind::Member {
@@ -108,17 +119,24 @@ pub(crate) fn callable_tower_rank(overload: &FunctionInfo) -> OverloadTowerRank 
     }
 }
 
+/// The [`OverloadTowerRank`] of a candidate as the access site sees it. kotlinc's visibility error
+/// is one applicability group across the tower: once no visible candidate applies, the invisible
+/// ones of every scope level compete together, by tier and receiver distance, then specificity.
+/// A visible candidate keeps its scope level.
+pub(crate) fn site_tower_rank(rank: OverloadTowerRank, visible: bool) -> OverloadTowerRank {
+    if visible {
+        rank
+    } else {
+        (rank.0, (0, 0), rank.2)
+    }
+}
+
 /// The [`OverloadTowerRank`] of an extension candidate at `receiver_rank` from its receiver.
 pub(crate) fn extension_tower_rank(
     receiver_rank: u32,
     overload: &FunctionInfo,
 ) -> OverloadTowerRank {
-    if overload.is_extension()
-        && overload
-            .callable
-            .annotations
-            .contains(&crate::types::type_name("kotlin/internal/HidesMembers"))
-    {
+    if overload.is_extension() && hides_members(&overload.callable) {
         (HIDES_MEMBERS_PRIORITY, (0, 0), receiver_rank)
     } else {
         (
@@ -138,6 +156,7 @@ pub(crate) fn extension_tower_rank(
 /// the declaration itself has no value parameters. An exact tie that still carries
 /// the vararg's array type is resolved here from the supplied element shapes.
 pub(super) fn select_fixed_or_more_specific_vararg<'a>(
+    source: &dyn SymbolSource,
     candidates: &[(&'a FunctionInfo, Vec<Ty>)],
     args: &[CallArgKind],
     fits: impl Fn(usize, &Ty, &CallArgKind) -> bool,
@@ -166,6 +185,12 @@ pub(super) fn select_fixed_or_more_specific_vararg<'a>(
         return CandidateSelectionWithTies::None;
     }
     fixed.append(&mut elements);
+    declaration_specificity::retain_equivalent_applicable_extensions(
+        source,
+        &mut fixed,
+        args,
+        &at_least_as_specific,
+    );
     select_equally_specific(fixed, at_least_as_specific)
 }
 
@@ -173,6 +198,7 @@ pub(super) fn select_fixed_or_more_specific_vararg<'a>(
 /// own inputs. A result-only contextual producer has no exact provisional type: its enclosing
 /// parameter shapes it, so it must reach the ordinary fixed/vararg declaration comparison.
 pub(super) fn select_recorded_exact<'a>(
+    source: &dyn SymbolSource,
     candidates: &[(&'a FunctionInfo, Vec<Ty>)],
     args: &[CallArgKind],
     at_least_as_specific: impl Fn(usize, Ty, Ty) -> bool,
@@ -195,19 +221,28 @@ pub(super) fn select_recorded_exact<'a>(
             }
             _ => *parameter == argument.ty(),
         };
+    let mut applicable = candidates
+        .iter()
+        .filter(|(candidate, parameters)| {
+            parameters.len() == args.len()
+                && parameters
+                    .iter()
+                    .zip(args)
+                    .all(|(parameter, argument)| exact(parameter, argument))
+                && (!args.is_empty() || declaration_specificity_params(candidate).is_empty())
+        })
+        .map(|(candidate, parameters)| (parameters.clone(), *candidate))
+        .collect::<Vec<_>>();
+    declaration_specificity::retain_equivalent_applicable_extensions(
+        source,
+        &mut applicable,
+        args,
+        &at_least_as_specific,
+    );
     select_equally_specific(
-        candidates
-            .iter()
-            .filter_map(|(candidate, parameters)| {
-                let declared = declaration_specificity_params(candidate);
-                (parameters.len() == args.len()
-                    && parameters
-                        .iter()
-                        .zip(args)
-                        .all(|(parameter, argument)| exact(parameter, argument))
-                    && (!args.is_empty() || declared.len() == parameters.len()))
-                .then_some((declared, *candidate))
-            })
+        applicable
+            .into_iter()
+            .map(|(_, candidate)| (declaration_specificity_params(candidate), candidate))
             .collect(),
         at_least_as_specific,
     )
@@ -247,10 +282,7 @@ pub(super) fn select_equally_specific(
             .iter()
             .map(|(shape, candidate)| (shape.clone(), *candidate)),
         &at_least_as_specific,
-        |left, right| {
-            distinct_source_declarations(left, right)
-                || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
-        },
+        |left, right| distinct_overloads(left, right),
     );
     if mutually_as_specific(&shapes, &selection, &at_least_as_specific) {
         prefer_non_vararg(selection)
@@ -452,9 +484,9 @@ pub(super) struct ExtCtx<'a> {
     pub(super) type_variables: &'a [crate::types::TyParamName],
     /// `+EagerLambdaAnalysis`: a lambda's checked result decides applicability.
     pub(super) eager_lambda_results: bool,
-    /// The use site's member visibility, when the caller has a site. Selection ranks a
+    /// The use site's callable visibility, when the caller has a site. Selection ranks a
     /// visibility error below every resolved candidate with it.
-    pub(super) member_access: Option<&'a dyn super::MemberAccessSite>,
+    pub(super) callable_access: Option<&'a dyn super::CallableAccessSite>,
 }
 
 /// One receiver call the overload selector answers: the receiver, the callee spelling, the
@@ -597,6 +629,10 @@ fn ranked_receiver_candidates<'f>(
     // `UArraysKt` → `kotlin/collections/unsigned/`). Re-deriving scope from the JVM owner
     // (`fn_in_scope`) would wrongly drop those, so trust the query.
     let pre_scoped = ext.fn_scope.is_some();
+    let site_rank = |rank, overload: &FunctionInfo| match ext.callable_access {
+        Some(site) => site_tower_rank(rank, site.callable_visible(overload, recv)),
+        None => rank,
+    };
     let mut ranked: Vec<ReceiverRankedOverload<'f>> = Vec::new();
     if matches!(
         mode,
@@ -614,21 +650,25 @@ fn ranked_receiver_candidates<'f>(
             )
             .into_iter()
             .map(|(rank, receiver, overload)| {
-                (extension_tower_rank(rank, overload), receiver, overload)
+                (
+                    site_rank(extension_tower_rank(rank, overload), overload),
+                    receiver,
+                    overload,
+                )
             }),
         );
     }
     if matches!(
         mode,
         SelectionMode::Kind(FnKind::Member) | SelectionMode::Receiver
-    ) && receiver_allows_member_dispatch(recv)
+    ) && !crate::assignable::can_be_null(&SourceOracle(ext.source), recv)
     {
         ranked.extend(
             overloads
                 .iter()
                 .copied()
                 .filter(|o| o.kind == FnKind::Member)
-                .map(|o| (callable_tower_rank(o), recv, o)),
+                .map(|o| (site_rank(callable_tower_rank(o), o), recv, o)),
         );
     }
     ranked.sort_by_key(|(rank, _, _)| *rank);
@@ -636,8 +676,9 @@ fn ranked_receiver_candidates<'f>(
 }
 
 /// Kotlin ranks a visibility error below every resolved candidate, whatever tier either one sits
-/// on: a member the site cannot see is selected only when no accessible candidate applies, and its
-/// access error is then what the caller reports. An applicable extension therefore takes `b + 1`
+/// on: a member, extension, or top-level function the site cannot see is selected only when no
+/// accessible candidate applies, and its access error is then what the caller reports, or what a
+/// `@Suppress` of the visibility errors silences. An applicable extension therefore takes `b + 1`
 /// from an inaccessible `B.plus`, and an accessible overload takes the call from a more specific
 /// inaccessible one. The candidates the site can see, to be tried first, or `None` when the site
 /// restricts nothing in `overloads`.
@@ -646,13 +687,11 @@ fn site_accessible_overloads<'f>(
     recv: Ty,
     overloads: &[&'f FunctionInfo],
 ) -> Option<Vec<&'f FunctionInfo>> {
-    let site = ext.member_access?;
+    let site = ext.callable_access?;
     let accessible = overloads
         .iter()
         .copied()
-        .filter(|overload| {
-            overload.kind != FnKind::Member || site.member_accessible(overload, recv)
-        })
+        .filter(|overload| site.callable_visible(overload, recv))
         .collect::<Vec<_>>();
     (accessible.len() != overloads.len()).then_some(accessible)
 }
@@ -1105,6 +1144,9 @@ fn generic_function_call_admits(
     type_args: &[Ty],
 ) -> bool {
     let signature = overload.semantic_signature();
+    if !signature.admits_explicit_type_arguments(type_args.len()) {
+        return false;
+    }
     let mut bindings = seeded_gsig_binds(&signature, type_args);
     if let Some(declared_receiver) = signature.receiver {
         unify_receiver_from_symbols(src, declared_receiver, receiver, &mut bindings);
@@ -1497,6 +1539,15 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
     }
 }
 
+/// Whether two candidates with equal compared parameters are two overloads rather than one
+/// declaration reached twice: distinct source declarations, or a library pair of which only one is
+/// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
+/// decides.
+fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
+    distinct_source_declarations(left, right)
+        || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
+}
+
 fn source_aware_most_specific_with_ties<'a, I>(
     candidates: I,
     at_least_as_specific: impl Fn(usize, Ty, Ty) -> bool,
@@ -1547,6 +1598,28 @@ fn fewest_omitted_defaults_per_supplied_shape<'a>(
         })
         .map(|(candidate, _)| candidate)
         .collect()
+}
+
+/// Applicable candidates whose instantiated shapes do not order are still ordered by their
+/// declarations, as kotlinc ranks them (see [`super::declaration_dominance_maxima`]): `l.h(l)` reads
+/// `Collection<Int>?` against the vararg element `Int` once both are instantiated, but the
+/// declarations order. A vararg standing for several arguments keeps the tie.
+fn by_declaration_specificity<'a>(
+    src: &dyn SymbolSource,
+    tied: Vec<&'a FunctionInfo>,
+    arguments: usize,
+) -> CandidateSelectionWithTies<&'a FunctionInfo> {
+    let Some(shapes) = tied
+        .iter()
+        .map(|candidate| super::declared_call_shape(candidate, arguments).map(Some))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return CandidateSelectionWithTies::Ambiguous(tied);
+    };
+    match super::declaration_dominance_maxima(src, &shapes).as_slice() {
+        [selected] => CandidateSelectionWithTies::Selected(tied[*selected]),
+        _ => CandidateSelectionWithTies::Ambiguous(tied),
+    }
 }
 
 fn declaration_specificity_params(candidate: &FunctionInfo) -> Vec<Ty> {
@@ -1714,7 +1787,7 @@ fn best_by_args_at_priority_with_ties<'a>(
     let adapts = |p: &Ty, arg: &CallArgKind, _i: usize| arg.adapts_integer_literal_to(*p);
     let fits =
         |_position: usize, p: &Ty, arg: &CallArgKind| receiver_argument_fits(lib, src, p, arg);
-    match select_recorded_exact(cands, args, |_, left, right| {
+    match select_recorded_exact(src, cands, args, |_, left, right| {
         parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
     }) {
         CandidateSelectionWithTies::Selected(candidate) => {
@@ -1736,7 +1809,7 @@ fn best_by_args_at_priority_with_ties<'a>(
         args,
         |position, param, arg| fits(position, param, arg),
         |_position, left, right, arg| parameter_at_least_as_specific(src, left, right, arg),
-        |left, right| distinct_source_declarations(left, right),
+        |left, right| distinct_overloads(left, right),
     ) {
         CandidateSelectionWithTies::Selected(candidate) => {
             return CandidateSelectionWithTies::Selected(candidate);
@@ -1752,12 +1825,12 @@ fn best_by_args_at_priority_with_ties<'a>(
 
     // Contextual nested calls use this same comparison. Keeping them in a fixed-only pre-pass
     // would discard an applicable vararg element shape before specificity can compare it.
-    match select_fixed_or_more_specific_vararg(cands, args, fits, specificity) {
+    match select_fixed_or_more_specific_vararg(src, cands, args, fits, specificity) {
         CandidateSelectionWithTies::Selected(candidate) => {
             return CandidateSelectionWithTies::Selected(candidate);
         }
         CandidateSelectionWithTies::Ambiguous(candidates) => {
-            return CandidateSelectionWithTies::Ambiguous(candidates);
+            return by_declaration_specificity(src, candidates, args.len());
         }
         CandidateSelectionWithTies::None => {}
     }
@@ -1974,6 +2047,64 @@ mod tests {
     }
 
     #[test]
+    fn receiver_declaration_specificity_cannot_discard_the_only_applicable_candidate() {
+        use crate::libraries::EmptySymbolSource;
+
+        let extension = |parameter| {
+            FunctionInfo::plain(
+                FnKind::Extension,
+                Some(Ty::String),
+                LibraryCallable::library(
+                    "fixture/OverloadsKt",
+                    "pick",
+                    vec![Ty::String, parameter],
+                    Ty::String,
+                    Ty::String,
+                    "(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/String;",
+                ),
+            )
+        };
+        let general = extension(Ty::nullable(Ty::obj_name(crate::types::wk::any())));
+        let specific = extension(Ty::String);
+        let candidates = [
+            (&general, vec![Ty::nullable(Ty::String)]),
+            (&specific, vec![Ty::String]),
+        ];
+        let args = [super::CallArgKind::Typed(Ty::Null)];
+        let equivalent = |_, left: Ty, right: Ty| left.non_null() == right.non_null();
+
+        // The two mapped shapes compare equally, but applicability still distinguishes their
+        // nullability. Applying declaration specificity to the input family loses the only fit.
+        let mut before_applicability = candidates
+            .iter()
+            .map(|(candidate, parameters)| (parameters.clone(), *candidate))
+            .collect::<Vec<_>>();
+        super::declaration_specificity::retain_equivalent_applicable_extensions(
+            &EmptySymbolSource,
+            &mut before_applicability,
+            &args,
+            equivalent,
+        );
+        assert!(matches!(
+            before_applicability.as_slice(),
+            [(_, candidate)] if std::ptr::eq(*candidate, &specific)
+        ));
+
+        let selected = select_fixed_or_more_specific_vararg(
+            &EmptySymbolSource,
+            &candidates,
+            &args,
+            |_, parameter, argument| argument.ty() == Ty::Null && parameter.admits_null(),
+            equivalent,
+        );
+        assert!(matches!(
+            selected,
+            CandidateSelectionWithTies::Selected(candidate)
+                if std::ptr::eq(candidate, &general)
+        ));
+    }
+
+    #[test]
     fn contextual_vararg_uses_its_element_before_its_raw_array() {
         let root = Ty::obj("fixture/Root");
         let leaf = Ty::obj("fixture/Leaf");
@@ -1983,6 +2114,7 @@ mod tests {
         let args = [super::CallArgKind::Typed(Ty::Error)];
 
         let selected = select_fixed_or_more_specific_vararg(
+            &crate::libraries::EmptySymbolSource,
             &candidates,
             &args,
             |_, _, _| true,

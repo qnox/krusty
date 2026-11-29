@@ -74,6 +74,30 @@ pub(super) struct FunctionHeader {
 }
 
 impl FunctionHeader {
+    /// Whether `ty` is a formal this function declares `reified`.
+    pub(super) fn is_reified(&self, ty: Ty) -> bool {
+        self.type_parameters.is_reified(ty)
+    }
+
+    /// The formals this header bound for `function`'s own type parameters, with their bounds.
+    pub(super) fn own_formals(
+        &self,
+        function: &KlibIrFunction,
+    ) -> Vec<(crate::types::TyParamName, Vec<Ty>)> {
+        function
+            .type_parameters
+            .iter()
+            .filter_map(|parameter| {
+                let formal = self.type_parameters.bound(&parameter.base.symbol)?;
+                let TyKind::TyParam(name, _) = formal.kind() else {
+                    return None;
+                };
+                let bounds = self.type_parameters.declared_bounds(name.as_str())?;
+                Some((name, bounds.to_vec()))
+            })
+            .collect()
+    }
+
     pub(super) fn result(&self) -> Ty {
         self.ret
     }
@@ -163,6 +187,11 @@ impl FunctionHeader {
         crate::types::ty_subst(ty, &self.erasures)
     }
 
+    /// Whether the body returns the erasure of a declared result that names a type parameter.
+    pub(super) fn erases_result(&self) -> bool {
+        self.erased_result.is_some_and(|erased| erased != self.ret)
+    }
+
     /// The type the body's own returns carry.
     pub(super) fn body_result(&self) -> Ty {
         self.erased_result.unwrap_or(self.ret)
@@ -200,6 +229,7 @@ pub(super) fn function_header(
 pub(super) fn prepared_inline_header(
     selected: KlibBodyCallable<'_>,
     formals: &[Ty],
+    classifiers: &dyn crate::symbol_source::SymbolSource,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
@@ -273,14 +303,21 @@ pub(super) fn prepared_inline_header(
                 "a class type parameter is selected as {formal:?}"
             )));
         };
-        let erasure = crate::types::ty_subst_keep_unbound(bound, &erasures);
+        let Some(erasure) = erased_upper_bound(classifiers, &[bound])? else {
+            return Err(mismatch(format!(
+                "a class type parameter bounded by {bound:?} has no class erasure"
+            )));
+        };
         if erasures.insert(name.as_str().to_owned(), erasure).is_some() {
             return Err(mismatch(
                 "a class repeats a type parameter identity".to_owned(),
             ));
         }
     }
-    for (parameter, formal) in function.type_parameters.iter().zip(formals) {
+    let declared_bounds = selected
+        .generic_signature()
+        .map(|signature| &signature.formal_bounds);
+    for (index, (parameter, formal)) in function.type_parameters.iter().zip(formals).enumerate() {
         let TyKind::TyParam(name, bound) = formal.kind() else {
             return Err(mismatch(format!(
                 "the type parameter `{}` is selected as {formal:?}",
@@ -295,8 +332,21 @@ pub(super) fn prepared_inline_header(
                 parameter.name
             )));
         }
-        // A bound names only earlier formals here; a later one stays and fails the comparison.
-        let erasure = crate::types::ty_subst_keep_unbound(bound, &erasures);
+        if parameter.is_reified() {
+            type_parameters.mark_reified(*formal);
+        }
+        // The copy names this parameter by its erasure: the class of its first class bound, or
+        // else of its first bound, star-projected.
+        let bounds = match declared_bounds.and_then(|bounds| bounds.get(index)) {
+            Some(bounds) => bounds.as_slice(),
+            None => std::slice::from_ref(&bound),
+        };
+        let Some(erasure) = erased_upper_bound(classifiers, bounds)? else {
+            return Err(mismatch(format!(
+                "the type parameter `{}` bounded by {bound:?} has no class erasure",
+                parameter.name
+            )));
+        };
         if erasures.insert(name.as_str().to_owned(), erasure).is_some() {
             return Err(mismatch(format!(
                 "the type parameter `{}` repeats a class type parameter's identity",
@@ -337,7 +387,11 @@ pub(super) fn prepared_inline_header(
             identities.len()
         )));
     }
-    if function.context_parameters.len() != selected.context_count() {
+    // Kotlin 2.4 declares every parameter of a prepared copy a regular one, in the declaration's
+    // order: its context parameters lead the serialized list either way.
+    if !function.context_parameters.is_empty()
+        && function.context_parameters.len() != selected.context_count()
+    {
         return Err(mismatch(format!(
             "{} serialized context parameters, {} selected",
             function.context_parameters.len(),
@@ -465,6 +519,32 @@ pub(super) fn prepared_inline_header(
         erasures,
         erased_result,
     })
+}
+
+/// The erasure kotlinc's prepared copy gives a type parameter with the declared `bounds`, each
+/// classifier's kind read from the calling compilation's declaration records.
+fn erased_upper_bound(
+    classifiers: &dyn crate::symbol_source::SymbolSource,
+    bounds: &[Ty],
+) -> Result<Option<Ty>, KlibBodyDeclineReason> {
+    let flagged = bounds
+        .iter()
+        .map(|&bound| {
+            let is_interface = match bound.non_null().obj_parts() {
+                Some((class, _)) => classifiers
+                    .classifier(class)
+                    .ok_or_else(|| {
+                        mismatch(format!(
+                            "the type-parameter bound {bound:?} is not a selected classifier"
+                        ))
+                    })?
+                    .is_interface(),
+                None => false,
+            };
+            Ok((bound, is_interface))
+        })
+        .collect::<Result<Vec<_>, KlibBodyDeclineReason>>()?;
+    Ok(crate::ir::erased_upper_bound(&flagged))
 }
 
 /// Cross-check a header linked to an earlier support unit. That unit's selected singleton is part
@@ -723,12 +803,13 @@ fn header(
                 Some(serialized)
             }
             (Some(receiver), Some(selected))
-                if selected.class_contract().is_some_and(
-                    crate::libraries::KlibBodyClassContract::emits_receiver_members,
-                ) =>
+                if selected.class_contract().is_some_and(|class| {
+                    class.emits_receiver_members() || class.emits_default_members()
+                }) =>
             {
                 // A builtin type's member is a function of its receiver value, which its body
-                // reads as the value the target carries.
+                // reads as the value the target carries; an interface's default body is a
+                // function of the implementing instance, typed as the interface.
                 let serialized = semantic_type(arena, types, receiver.ty)?;
                 if selected.declaration_owner()
                     != serialized
@@ -849,11 +930,9 @@ fn header(
         .map(IrParameterIdentity::resolved)
         .collect::<Vec<_>>();
     let first_parameter = match value_receiver {
-        Some(_)
-            if !function.context_parameters.is_empty() || function.extension_receiver.is_some() =>
-        {
+        Some(_) if !function.context_parameters.is_empty() => {
             return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-                "a value class member with context parameters or an extension receiver",
+                "a value class member with context parameters",
             ));
         }
         Some((symbol, _)) => {

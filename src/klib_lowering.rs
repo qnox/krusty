@@ -13,11 +13,13 @@
 
 mod accessor_calls;
 mod array_content_members;
+mod atomic_references;
 mod body_lowering;
 mod body_unit;
 mod callable_references;
 mod callee_facts;
 mod class_headers;
+mod class_hierarchies;
 mod class_initialization;
 mod class_storage;
 mod closure_forms;
@@ -26,13 +28,18 @@ mod continuation_intrinsics;
 mod decline;
 mod enum_classes;
 mod for_loops;
+mod foreign_type_parameters;
 mod function_lowering;
+mod indices_bounds;
 mod inline_templates;
-mod ir_builtins;
+mod intercepted_continuation;
+pub(crate) mod ir_builtins;
 mod klib_types;
-mod local_values;
+pub(crate) mod local_values;
 mod lowering_checkpoint;
+mod object_instances;
 mod primitive_calls;
+mod private_signature_classes;
 mod range_membership;
 mod same_library_class;
 mod site_containers;
@@ -43,14 +50,17 @@ mod type_evidence;
 pub use crate::libraries::KlibBodyCallable as KlibCallable;
 pub use body_unit::DependencyBodyUnit;
 pub(crate) use body_unit::{
-    is_private_class_member, is_receiver_member, EmittedDependencyCallable,
+    emitted_body, is_private_class_member, is_receiver_member, EmittedDependencyCallable,
 };
 pub(crate) use callee_facts::CallEdge;
 pub use callee_facts::KlibCalleeFacts;
 pub(crate) use class_initialization::{
     delegated_superclass_constructor, initializing_constructors, value_class_overrides,
+    InheritedDefault,
 };
 pub(crate) use closure_forms::emitted_closure_function;
+pub(crate) use indices_bounds::bound_member as indices_bound_member;
+pub(crate) use intercepted_continuation::expansion_member;
 
 /// The classifier a serialized object symbol names, when its signature names a class.
 pub(crate) fn object_classifier(
@@ -66,6 +76,7 @@ pub(crate) const EMITTED_CALL_FORMS: crate::metadata::klib_ir::tree::EmittedCall
         folded_call: range_membership::folds_range_literal_membership,
         folded_calls: for_loops::folded_loop_calls,
         implied_callee: array_content_members::implied_callee,
+        converted_closure: closure_forms::converted_closure,
     };
 pub use decline::{KlibBodyDecline, KlibBodyDeclineReason};
 pub use inline_templates::{lower_inline_template, KlibInlineTemplate, TemplateCallees};

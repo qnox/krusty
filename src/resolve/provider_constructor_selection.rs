@@ -332,11 +332,9 @@ impl Checker<'_> {
                         )
                     });
                 if let Some(formal) = dnn_null_formal {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.call_callee_name_span(call),
-                        format!(
-                            "cannot infer type for type parameter '{formal}'. Specify it explicitly."
-                        ),
+                        crate::diagnostic_wording::cannot_infer_parameter_type(&formal),
                     );
                     return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
                 }
@@ -879,6 +877,13 @@ impl Checker<'_> {
             }
         } else if selected.argument_slots == (0..args.len()).collect::<Vec<_>>()
             && selected.omitted.is_empty()
+            // The positional form reads every argument from a vararg's slot on as one of its
+            // elements, so a parameter after the vararg (`C("t", *keys, exclude = x)`) needs its
+            // selected slot.
+            && member
+                .call_sig
+                .vararg_index
+                .is_none_or(|vararg| vararg + 1 == member.params.len())
         {
             ResolvedConstructor::Plain {
                 owner: internal,

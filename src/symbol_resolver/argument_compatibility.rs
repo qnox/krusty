@@ -47,7 +47,17 @@ pub(crate) fn arg_fits(parameter: &Ty, argument: &Ty) -> bool {
                 || crate::types::same(name, crate::types::wk::java_object()))
                 && !matches!(argument.kind(), TyKind::Null | TyKind::Nullable(_)))
         || matches!((parameter.fun_arity(), argument.fun_arity()), (Some(expected), Some(actual)) if expected == actual)
-        || matches!((parameter.kind(), argument.kind()), (TyKind::Obj(expected, _), TyKind::Obj(actual, _)) if expected == actual)
+        || same_classifier_fits(parameter, argument)
+}
+
+/// The erased classifier fit: an argument fits a parameter naming the same classifier, seen
+/// through nullability and a Java platform type `C<…>!`. A nullable argument fits only a parameter
+/// that admits `null` (`C<…>?` or `C<…>!`).
+fn same_classifier_fits(parameter: &Ty, argument: &Ty) -> bool {
+    matches!(
+        (parameter.non_null().kind(), argument.non_null().kind()),
+        (TyKind::Obj(expected, _), TyKind::Obj(actual, _)) if expected == actual
+    ) && (parameter.admits_null() || !argument.is_nullable())
 }
 
 /// Whether a function-shaped argument can adapt to a functional-interface parameter.
@@ -69,10 +79,29 @@ pub(crate) fn sam_arg_matches(
     if sam.params.len() != usize::from(arity) {
         return false;
     }
+    if let TyKind::Fun(function) = argument.non_null().kind() {
+        if !sam_parameters_admit(source, &sam.params, &function.params) {
+            return false;
+        }
+    }
     let Some(result) = argument.fun_ret() else {
         return false;
     };
     sam_return_matches(platform, source, sam.ret, result)
+}
+
+/// Whether a function value's parameters take a SAM method's parameters, as a function type's
+/// parameters are compared: contravariantly, so `(Int) -> R` does not convert to a method taking
+/// `Any?`. A parameter not known yet, or a SAM parameter naming an open type parameter that
+/// inference fixes later, does not decide it.
+pub(crate) fn sam_parameters_admit(source: &dyn SymbolSource, sam: &[Ty], function: &[Ty]) -> bool {
+    sam.iter().zip(function).all(|(&sam, &parameter)| {
+        parameter == Ty::Error
+            || parameter.mentions_pending()
+            || sam.mentions_ty_param()
+            || sam.mentions_pending()
+            || resolution_subtype(source, sam, parameter)
+    })
 }
 
 pub(crate) fn sam_return_matches(
@@ -143,6 +172,21 @@ pub(crate) fn resolution_subtype(source: &dyn SymbolSource, sub: Ty, sup: Ty) ->
 }
 
 impl super::SymbolResolver<'_> {
+    /// [`crate::assignable::can_be_null`] over the declarations this resolver sees.
+    pub(crate) fn can_be_null(&self, ty: Ty) -> bool {
+        crate::assignable::can_be_null(&SourceOracle(&self.src), ty)
+    }
+
+    /// Whether `name` is a member of the non-null view of `receiver`, a receiver that can be null:
+    /// what turns a member missing from `receiver` into kotlinc's UNSAFE_CALL.
+    pub(crate) fn unsafe_receiver_member_exists(&self, receiver: Ty, name: &str) -> bool {
+        let non_null = receiver.non_null().definitely_non_null();
+        self.can_be_null(receiver)
+            && self
+                .resolve_symbol(super::SymRecv::Value(non_null), name, &[], &[])
+                .is_some()
+    }
+
     /// Whether a lambda whose shape is not known yet can be passed for `parameter`: a function
     /// type, a SAM interface, a type variable whose bound admits one, or a supertype of every
     /// function type such as `Any`.

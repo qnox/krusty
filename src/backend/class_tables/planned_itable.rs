@@ -212,7 +212,14 @@ impl Filler<'_> {
                         class.fq_name()
                     ))
                 }
-                (None, None) => self.supplied(id, number, instantiable, class.is_interface)?,
+                (None, None) => supplied(
+                    self.ir,
+                    self.numbers,
+                    implemented,
+                    number,
+                    instantiable,
+                    class.is_interface,
+                )?,
             };
             if instantiable && entry == InterfaceEntry::Slot(Slot::Abstract) {
                 return Err(format!(
@@ -223,157 +230,6 @@ impl Filler<'_> {
             table[number as usize] = entry;
         }
         Ok((table, members))
-    }
-
-    /// The body the most derived interface of `id`'s hierarchy declaring `number` supplies, or the
-    /// abstract trap. A function body another file declares is named rather than left abstract
-    /// where an object can carry this table: one of exactly this class (`instantiable`), which
-    /// compiled without implementing the member, so its interface supplies one, or one a lambda
-    /// becomes, which starts from its interface's `template`. Any other body of another file is
-    /// refused where the class is instantiable and left abstract in a template, which the lambda
-    /// conversion refuses in turn.
-    fn supplied(
-        &self,
-        id: ClassId,
-        number: u32,
-        instantiable: bool,
-        template: bool,
-    ) -> Result<InterfaceEntry, Unsupported> {
-        let implemented = &self.implemented[id as usize];
-        let candidates = self
-            .numbers
-            .member(number)
-            .declarations
-            .iter()
-            .filter(|declaration| implemented.contains(&declaration.interface))
-            .collect::<Vec<_>>();
-        let extends = |from: TypeName, to: TypeName| {
-            from != to
-                && self
-                    .numbers
-                    .interface(from)
-                    .and_then(Result::ok)
-                    .is_some_and(|numbered| numbered.closure.contains(&to))
-        };
-        let Some(declaration) = candidates.iter().find(|candidate| {
-            !candidates
-                .iter()
-                .any(|other| extends(other.interface, candidate.interface))
-        }) else {
-            return Ok(InterfaceEntry::Slot(Slot::Abstract));
-        };
-        if let PlanKey::Callable(callable) = declaration.member {
-            let elsewhere = !self.ir.checked_callable_functions.contains_key(&callable);
-            if (instantiable || template) && elsewhere && declaration.bridged_from.is_none() {
-                return Ok(InterfaceEntry::ModuleFunction(callable));
-            }
-        }
-        self.declared_body(declaration, instantiable)
-            .map(InterfaceEntry::Slot)
-    }
-
-    fn declared_body(
-        &self,
-        declaration: &MemberDeclaration,
-        reaches: bool,
-    ) -> Result<Slot, Unsupported> {
-        let ir = self.ir;
-        let interface = || declaration.interface.render().replace('/', ".");
-        let method = |fid: FunId| {
-            if ir.functions[fid as usize].body.is_some() {
-                Slot::Function(fid)
-            } else {
-                Slot::Abstract
-            }
-        };
-        match declaration.member {
-            PlanKey::Forwarder { .. } => Err(format!(
-                "an interface member realized by a class's forwarder (`{}`)",
-                interface()
-            )),
-            PlanKey::Callable(callable) => {
-                let Some(&fid) = ir.checked_callable_functions.get(&callable) else {
-                    if !reaches {
-                        return Ok(Slot::Abstract);
-                    }
-                    return Err(format!(
-                        "an interface default reached through a bridge, declared in another file \
-                         (`{}`)",
-                        interface()
-                    ));
-                };
-                let body = method(fid);
-                match declaration.bridged_from {
-                    None => Ok(body),
-                    Some(_) if body == Slot::Abstract => Ok(Slot::Abstract),
-                    Some(PlanKey::Callable(declared)) => {
-                        let declared =
-                            ir.checked_callable_functions
-                                .get(&declared)
-                                .ok_or_else(|| {
-                                    format!(
-                                        "an interface default bridged to a member of another file \
-                                     (`{}`)",
-                                        interface()
-                                    )
-                                })?;
-                        Ok(Slot::Bridge {
-                            declared: *declared,
-                            target_slot: None,
-                            target: fid,
-                        })
-                    }
-                    Some(_) => unreachable!("a function is bridged from a function"),
-                }
-            }
-            PlanKey::DependencyCallable(_)
-            | PlanKey::DependencyGetter(_)
-            | PlanKey::DependencySetter(_) => {
-                Err("a dependency member numbered as a member of a module interface".to_owned())
-            }
-            PlanKey::Getter(property) | PlanKey::Setter(property) => {
-                let setter = matches!(declaration.member, PlanKey::Setter(_));
-                let accessor = match ir.local_property_layouts.get(&property) {
-                    Some(IrLocalPropertyLayout::Member {
-                        getter,
-                        setter: setter_function,
-                        ..
-                    }) => {
-                        if setter {
-                            *setter_function
-                        } else {
-                            *getter
-                        }
-                    }
-                    Some(IrLocalPropertyLayout::MemberExtension {
-                        getter,
-                        setter: setter_function,
-                        ..
-                    }) => {
-                        if setter {
-                            *setter_function
-                        } else {
-                            Some(*getter)
-                        }
-                    }
-                    _ if !reaches => return Ok(Slot::Abstract),
-                    _ => {
-                        return Err(format!(
-                            "an interface property default declared in another file (`{}`)",
-                            interface()
-                        ))
-                    }
-                };
-                let body = accessor.map_or(Slot::Abstract, method);
-                if declaration.bridged_from.is_some() && body != Slot::Abstract {
-                    return Err(format!(
-                        "an interface property default reached through a bridge (`{}`)",
-                        interface()
-                    ));
-                }
-                Ok(body)
-            }
-        }
     }
 
     /// How class `id` implements each numbered spelling: through its own override edges and
@@ -506,11 +362,15 @@ impl Filler<'_> {
                     let ResolvedPropertyOverrideTarget::Module(overridden) = edge.overridden else {
                         continue;
                     };
-                    let receiver = edge.declared_receiver.zip(edge.implementation_receiver);
+                    let operands = super::accessor_operands(
+                        &edge.declared_contexts,
+                        &edge.implementation_contexts,
+                        edge.declared_receiver.zip(edge.implementation_receiver),
+                    );
                     let bridged = !self
                         .representation
                         .same(edge.implementation_type, edge.declared_type)
-                        || receiver.is_some_and(|(declared, implemented)| {
+                        || operands.iter().any(|&(declared, implemented)| {
                             !self.representation.same(declared, implemented)
                         });
                     for setter in [false, true] {
@@ -535,7 +395,7 @@ impl Filler<'_> {
                             Implementation::Bridged(Slot::AccessorBridge {
                                 declared: edge.declared_type,
                                 implemented: edge.implementation_type,
-                                receiver,
+                                operands: operands.clone(),
                                 setter,
                                 target_slot: slot,
                             })
@@ -549,8 +409,180 @@ impl Filler<'_> {
                         }
                     }
                 }
+                // A member of an interface a KLIB unit installed is implemented by the method
+                // that the class declaring it records, at that method's slot.
+                if own {
+                    for edge in &ir.classes[class as usize].installed_interface_overrides {
+                        let key = PlanKey::Installed(edge.overridden);
+                        if self.numbers.number(key).is_none() {
+                            return Err(format!(
+                                "an override of an installed interface member with no number \
+                                 (`{}`)",
+                                ir.classes[id as usize].fq_name()
+                            ));
+                        }
+                        let slot_key = function_key(ir, class, edge.implementation);
+                        let Some(&slot) = table.slots.get(&slot_key) else {
+                            return Err(format!(
+                                "an installed interface member implemented by a method with no \
+                                 slot (`{}`)",
+                                ir.classes[id as usize].fq_name()
+                            ));
+                        };
+                        found.insert(key, Implementation::Slot(slot));
+                    }
+                }
             }
         }
         Ok((found, elsewhere))
+    }
+}
+
+/// The body the most derived interface of `implemented` (an implementor's module interfaces)
+/// declaring `number` supplies, or the
+/// abstract trap. A function body another file declares is named rather than left abstract
+/// where an object can carry this table: one of exactly this class (`instantiable`), which
+/// compiled without implementing the member, so its interface supplies one, or one a lambda
+/// becomes, which starts from its interface's `template`. Any other body of another file is
+/// refused where the class is instantiable and left abstract in a template, which the lambda
+/// conversion refuses in turn.
+pub(super) fn supplied(
+    ir: &IrFile,
+    numbers: &ModuleInterfaces,
+    implemented: &[TypeName],
+    number: u32,
+    instantiable: bool,
+    template: bool,
+) -> Result<InterfaceEntry, Unsupported> {
+    let candidates = numbers
+        .member(number)
+        .declarations
+        .iter()
+        .filter(|declaration| implemented.contains(&declaration.interface))
+        .collect::<Vec<_>>();
+    let extends = |from: TypeName, to: TypeName| {
+        from != to
+            && numbers
+                .interface(from)
+                .and_then(Result::ok)
+                .is_some_and(|numbered| numbered.closure.contains(&to))
+    };
+    let Some(declaration) = candidates.iter().find(|candidate| {
+        !candidates
+            .iter()
+            .any(|other| extends(other.interface, candidate.interface))
+    }) else {
+        return Ok(InterfaceEntry::Slot(Slot::Abstract));
+    };
+    if let PlanKey::Callable(callable) = declaration.member {
+        let elsewhere = !ir.checked_callable_functions.contains_key(&callable);
+        if (instantiable || template) && elsewhere && declaration.bridged_from.is_none() {
+            return Ok(InterfaceEntry::ModuleFunction(callable));
+        }
+    }
+    declared_body(ir, declaration, instantiable).map(InterfaceEntry::Slot)
+}
+
+fn declared_body(
+    ir: &IrFile,
+    declaration: &MemberDeclaration,
+    reaches: bool,
+) -> Result<Slot, Unsupported> {
+    let interface = || declaration.interface.render().replace('/', ".");
+    let method = |fid: FunId| {
+        if ir.functions[fid as usize].body.is_some() {
+            Slot::Function(fid)
+        } else {
+            Slot::Abstract
+        }
+    };
+    match declaration.member {
+        PlanKey::Forwarder { .. } => Err(format!(
+            "an interface member realized by a class's forwarder (`{}`)",
+            interface()
+        )),
+        PlanKey::Callable(callable) => {
+            let Some(&fid) = ir.checked_callable_functions.get(&callable) else {
+                if !reaches {
+                    return Ok(Slot::Abstract);
+                }
+                return Err(format!(
+                    "an interface default reached through a bridge, declared in another file \
+                     (`{}`)",
+                    interface()
+                ));
+            };
+            let body = method(fid);
+            match declaration.bridged_from {
+                None => Ok(body),
+                Some(_) if body == Slot::Abstract => Ok(Slot::Abstract),
+                Some(PlanKey::Callable(declared)) => {
+                    let declared =
+                        ir.checked_callable_functions
+                            .get(&declared)
+                            .ok_or_else(|| {
+                                format!(
+                                    "an interface default bridged to a member of another file \
+                                 (`{}`)",
+                                    interface()
+                                )
+                            })?;
+                    Ok(Slot::Bridge {
+                        declared: *declared,
+                        target_slot: None,
+                        target: fid,
+                    })
+                }
+                Some(_) => unreachable!("a function is bridged from a function"),
+            }
+        }
+        PlanKey::DependencyCallable(_)
+        | PlanKey::DependencyGetter(_)
+        | PlanKey::DependencySetter(_) => {
+            Err("a dependency member numbered as a member of a module interface".to_owned())
+        }
+        PlanKey::Installed(fid) => Ok(method(fid)),
+        PlanKey::Getter(property) | PlanKey::Setter(property) => {
+            let setter = matches!(declaration.member, PlanKey::Setter(_));
+            let accessor = match ir.local_property_layouts.get(&property) {
+                Some(IrLocalPropertyLayout::Member {
+                    getter,
+                    setter: setter_function,
+                    ..
+                }) => {
+                    if setter {
+                        *setter_function
+                    } else {
+                        *getter
+                    }
+                }
+                Some(IrLocalPropertyLayout::MemberExtension {
+                    getter,
+                    setter: setter_function,
+                    ..
+                }) => {
+                    if setter {
+                        *setter_function
+                    } else {
+                        Some(*getter)
+                    }
+                }
+                _ if !reaches => return Ok(Slot::Abstract),
+                _ => {
+                    return Err(format!(
+                        "an interface property default declared in another file (`{}`)",
+                        interface()
+                    ))
+                }
+            };
+            let body = accessor.map_or(Slot::Abstract, method);
+            if declaration.bridged_from.is_some() && body != Slot::Abstract {
+                return Err(format!(
+                    "an interface property default reached through a bridge (`{}`)",
+                    interface()
+                ));
+            }
+            Ok(body)
+        }
     }
 }

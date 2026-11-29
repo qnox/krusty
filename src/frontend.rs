@@ -12,18 +12,23 @@ use crate::libraries::{EmptySymbolSource, SemanticPlatform};
 use crate::plugins::registry::NativePlugins;
 use crate::script_definitions::ScriptDefinition;
 
+mod declaration_outline;
 mod explicit_api;
 mod external_modifier_targets;
 mod header_validation;
 mod inline_preparation;
 mod library_classifiers;
 mod local_class_names;
-pub(crate) use local_class_names::{settle_generated_class_names, SettledGeneratedClassNames};
+pub(crate) use local_class_names::{
+    settle_generated_class_names, ResolvedNamingFacts, SettledGeneratedClassNames,
+};
 mod local_function_names;
 mod modifier_containing_declarations;
 mod no_expect_for_actual;
 mod published_declarations;
 mod published_overrides;
+mod reserved_declaration_names;
+pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
 #[cfg(test)]
@@ -122,6 +127,46 @@ pub struct StreamingSourceSetAnalysis {
     pub(crate) symbols: crate::resolve::PassTwoSymbols,
     pub(crate) reparse_sources: ReparseSources,
     pub(crate) streamed: Option<StreamedPassState>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl StreamingSourceSetAnalysis {
+    /// Select one written file-level function for an owned backend fixture. Selection happens
+    /// here, while finalized declaration headers are available; emission receives only its id.
+    pub fn fixture_function(
+        &self,
+        source: u32,
+        name: &str,
+    ) -> Result<crate::fir::CallableId, &'static str> {
+        let index = self
+            .streamed
+            .as_ref()
+            .ok_or("missing checked fixture module")?
+            .module
+            .index();
+        let mut selected = None;
+        for raw in 0..index.declaration_count() {
+            let declaration = crate::fir::DeclarationId::from_raw(raw as u32);
+            let Some(anchor) = index.declaration_anchor(declaration) else {
+                continue;
+            };
+            if anchor.source.raw() != source
+                || anchor.owner.is_some()
+                || anchor.kind != crate::fir::DeclarationKind::Function
+                || index.declaration_name(declaration) != Some(name)
+            {
+                continue;
+            }
+            let callable = index
+                .callable_for_declaration(declaration)
+                .ok_or("fixture function has no finalized callable")?
+                .id;
+            if selected.replace(callable).is_some() {
+                return Err("ambiguous fixture function");
+            }
+        }
+        selected.ok_or("missing fixture function")
+    }
 }
 
 impl From<SourceSetAnalysis> for StreamingSourceSetAnalysis {
@@ -263,11 +308,7 @@ impl ReparseSource {
     }
 
     pub(crate) fn source_line_count(&self) -> u32 {
-        let newlines = u32::try_from(self.text.bytes().filter(|byte| *byte == b'\n').count())
-            .expect("a source file cannot contain more than u32::MAX physical newlines");
-        newlines
-            .checked_add(1)
-            .expect("a source file line count must fit in u32")
+        crate::diag::line_breaks::line_count(&self.text)
     }
 
     /// Run the ordinary checker during Pass 2 when Pass 1 published only a partial semantic index.
@@ -1246,6 +1287,9 @@ where
     let diagnostics_start = diags.diags.len();
     let mut files = Vec::with_capacity(sources.len());
     let mut parse_errors = Vec::with_capacity(sources.len());
+    // Syntax errors are the files header inventory refuses. Later checks already skip them;
+    // capture discovery must see the same set, or it checks a class with no collected signature.
+    let mut syntax_errors = Vec::with_capacity(sources.len());
     // Set when any file writes an `expect` declaration with an implementation. The reference
     // compiler stops before actualization once one exists, so the unmatched-expect report below is
     // skipped for the WHOLE compilation rather than per file.
@@ -1307,6 +1351,7 @@ where
         }
         if source.kind == SourceKind::Kotlin {
             header_validation::validate(&file, diags);
+            reserved_declaration_names::check(&file, diags);
             modifier_containing_declarations::check(&file, diags);
             explicit_api::check(&file, &features, diags);
             // `expect`/`actual` outside a multiplatform project is an ERROR, not a no-op. Accepting
@@ -1340,7 +1385,9 @@ where
                 .iter()
                 .any(|diagnostic| diagnostic.severity == Severity::Error);
         parse_errors.push(parse_error);
-        header_validation::validate_after_parsing(&file, parser_error, diags);
+        syntax_errors.push(parser_error);
+        header_validation::validate_after_parsing(&file, &features, parser_error, diags);
+        diags.sort_source_order_from(diagnostics_before);
         let extracted = pass1_builder.add_source(
             index,
             source,
@@ -1585,6 +1632,7 @@ where
             &files[inferred_count..],
             platform,
             native_plugins.clone(),
+            project_features.reference(),
             target,
             &mut dependency_diags,
         );
@@ -1608,10 +1656,13 @@ where
     }
     let mut symbols = crate::resolve::collect_signatures_with_cp_headers_and_local_contexts(
         &files[..inferred_end],
-        &pass1_headers,
-        &local_class_contexts[..inferred_end],
+        crate::resolve::PassOneHeaders {
+            headers: &pass1_headers,
+            local_contexts: &local_class_contexts[..inferred_end],
+        },
         platform,
         native_plugins,
+        project_features.reference(),
         target,
         diags,
     );
@@ -1644,23 +1695,17 @@ where
         .iter()
         .take(inferred_end)
         .any(|roots| !roots.is_empty());
-    let retained_anonymous_captures = if retain_inspection_analysis {
-        Some(crate::resolve::discover_anonymous_object_captures(
-            &files[..inferred_end],
-            &mut symbols,
-        ))
-    } else if has_inline_capture_roots {
+    // Only retained inline bodies need their captures before signature finalization. Every other
+    // capture is discovered once the signatures it reads are final: a local typed by a call to an
+    // inferred-return function is still pending here.
+    if has_inline_capture_roots {
         crate::resolve::discover_inline_anonymous_object_captures(
             &files[..inferred_end],
+            &syntax_errors[..inferred_end],
             &inline_capture_selection.roots[..inferred_end],
             &inline_capture_selection.bodies[..inferred_end],
             &mut symbols,
         );
-        None
-    } else {
-        None
-    };
-    if retain_inspection_analysis || has_inline_capture_roots {
         crate::resolve::install_streamed_anonymous_capture_declarations(
             &files[..inferred_end],
             &mut pass1_headers,
@@ -1779,6 +1824,7 @@ where
             &symbols,
             diags,
         );
+        index.publish_return_value_checker_mode(project_features.return_value_checker_mode());
         crate::resolve::publish_override_plans(&mut index, &mut symbols);
         crate::resolve::operator_override_relations::publish_module(&mut index, &symbols);
         crate::resolve::function_type_parameters::publish_function_type_parameters(
@@ -1844,6 +1890,8 @@ where
         // genuine signature error would make every use of an unrelated inferred declaration look
         // unresolved in an editor's steady state. Failed declarations remain absent.
         crate::resolve::project_finalized_signatures(&index, &mut symbols);
+        // Pass 2 checks each finalized declaration type against the spelling it was written with.
+        crate::resolve::publish_declared_spellings(&mut index, &symbols);
         // File-level policies (`@file:Suppress`, opt-ins) govern the recovery diagnostics too.
         crate::resolve::publish_file_annotations(
             &files[..inferred_end],
@@ -1881,6 +1929,11 @@ where
     // checking and inline preparation finish; the next source set must not see them.
     let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let (types, streamed) = if retain_inspection_analysis {
+        let retained_anonymous_captures = crate::resolve::discover_anonymous_object_captures(
+            &files[..inferred_end],
+            &syntax_errors[..inferred_end],
+            &mut symbols,
+        );
         // Successful finalization and diagnostic recovery both publish the same stable declaration
         // inventory. Recovery merely lacks signatures for declarations that failed to finalize;
         // it must not reopen the parser-keyed checker and silently switch identity models.
@@ -1897,9 +1950,7 @@ where
             &files,
             &mut symbols,
             index,
-            retained_anonymous_captures
-                .as_deref()
-                .expect("retained analysis must preserve capture discovery"),
+            &retained_anonymous_captures,
             &parse_errors,
             checked_count,
             diags,

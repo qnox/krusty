@@ -2,11 +2,25 @@
 
 use crate::fir::{FirBinaryOperation, FirIntrinsic};
 use crate::libraries::CompilerIntrinsic;
-use crate::types::{AssertionMode, Ty};
+use crate::types::{AssertionCompilation, Ty};
+
+pub(super) fn primitive_arithmetic(
+    operation: FirBinaryOperation,
+) -> Option<crate::libraries::PrimitiveBinaryIntrinsic> {
+    use crate::libraries::PrimitiveBinaryIntrinsic::*;
+    Some(match operation {
+        FirBinaryOperation::Add => Add,
+        FirBinaryOperation::Subtract => Subtract,
+        FirBinaryOperation::Multiply => Multiply,
+        FirBinaryOperation::Divide => Divide,
+        FirBinaryOperation::Remainder => Remainder,
+        _ => return None,
+    })
+}
 
 pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinaryOperation> {
     Some(match intrinsic {
-        CompilerIntrinsic::PrimitiveBinary(operation) => match operation {
+        CompilerIntrinsic::PrimitiveBinary(operation, _) => match operation {
             crate::libraries::PrimitiveBinaryIntrinsic::Add => FirBinaryOperation::Add,
             crate::libraries::PrimitiveBinaryIntrinsic::Subtract => FirBinaryOperation::Subtract,
             crate::libraries::PrimitiveBinaryIntrinsic::Multiply => FirBinaryOperation::Multiply,
@@ -25,12 +39,18 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::ThrowableMessage
         | CompilerIntrinsic::ThrowableCause
         | CompilerIntrinsic::ClassName(_)
+        | CompilerIntrinsic::ClassIsInstance
         | CompilerIntrinsic::ReinterpretBits
         | CompilerIntrinsic::ScalarInstruction(_)
+        | CompilerIntrinsic::LinearMemory(_)
         | CompilerIntrinsic::FloatingIsNaN { .. }
         | CompilerIntrinsic::FloatingIsInfinite { .. }
+        | CompilerIntrinsic::FloatingAdjacent { .. }
+        | CompilerIntrinsic::CountLeadingZeroBits { .. }
+        | CompilerIntrinsic::CharIsSurrogate(_)
         | CompilerIntrinsic::RadixToString { .. }
         | CompilerIntrinsic::StringRangeEquals
+        | CompilerIntrinsic::StringIndexOf { .. }
         | CompilerIntrinsic::ArrayCopy { .. }
         | CompilerIntrinsic::ArrayGet
         | CompilerIntrinsic::ArraySet
@@ -41,6 +61,8 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::StringGet
         | CompilerIntrinsic::StringPlus
         | CompilerIntrinsic::StringCompare
+        | CompilerIntrinsic::StringSubSequence
+        | CompilerIntrinsic::CharArrayToString(_)
         | CompilerIntrinsic::NullableAnyToString
         | CompilerIntrinsic::NumericConversion
         | CompilerIntrinsic::PrimitiveUnary(_)
@@ -49,8 +71,9 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::PrimitiveHashCode
         | CompilerIntrinsic::PrimitiveEquals
         | CompilerIntrinsic::PrimitiveBitNot
-        | CompilerIntrinsic::Assert
+        | CompilerIntrinsic::Assert { .. }
         | CompilerIntrinsic::AssertFailsWith
+        | CompilerIntrinsic::AssertionSwitch
         | CompilerIntrinsic::Print
         | CompilerIntrinsic::Println
         | CompilerIntrinsic::StartCoroutine
@@ -86,7 +109,9 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::ResultFailureException
         | CompilerIntrinsic::PrimitiveIteratorNext
         | CompilerIntrinsic::CurrentContinuation
-        | CompilerIntrinsic::ReturnIfSuspended => return None,
+        | CompilerIntrinsic::ReturnIfSuspended
+        | CompilerIntrinsic::InterceptedContinuation
+        | CompilerIntrinsic::JsCode => return None,
     })
 }
 
@@ -109,15 +134,21 @@ pub(super) fn binary_semantics(
 ///
 /// Selection and authentication have already happened at the provider boundary. A target-stdlib
 /// intrinsic is not one of these: its call stays an ordinary call the target emitter realizes.
+///
+/// `assert` takes the file's explicit `-Xassertions` mode, else its platform's default. Under
+/// [`AssertionCompilation::Legacy`] it is no intrinsic: the call stays an ordinary inline call.
 pub(super) fn selected_top_level(
     operation: Option<CompilerIntrinsic>,
-    assertion_mode: AssertionMode,
+    assertions: Option<AssertionCompilation>,
     callee: &str,
 ) -> Option<FirIntrinsic> {
     match operation {
-        Some(CompilerIntrinsic::Assert) => Some(FirIntrinsic::Assert {
-            mode: assertion_mode,
-        }),
+        Some(CompilerIntrinsic::Assert { platform_default }) => {
+            match assertions.unwrap_or(platform_default) {
+                AssertionCompilation::Legacy => None,
+                AssertionCompilation::Checked(mode) => Some(FirIntrinsic::Assert { mode }),
+            }
+        }
         Some(CompilerIntrinsic::SuspendCoroutineUninterceptedOrReturn) => {
             Some(FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
                 callee: callee.into(),

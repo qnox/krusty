@@ -1,0 +1,3 @@
+# The Android plugin, a repository of its own that intellij-community's project model reads
+# (getPlugins.sh clones it into android/), at its last commit before the pinned revision.
+android	https://github.com/JetBrains/android	abe248d541fc3fdf7585a7dfa4b7fd12077a2d3c

@@ -61,6 +61,9 @@ pub(super) struct FileCallTargets {
     /// The ABI of each default entry, which is its provider declaration's own.
     external_default_signatures: HashMap<ExternalCallableId, DependencyFunctionSignature>,
     external_dispatches: HashMap<ExternalCallableId, u32>,
+    /// The published body of each dependency interface member an ordinary call dispatches
+    /// through: the implementation of every class that does not override it.
+    interface_defaults: HashMap<ExternalCallableId, u32>,
     signatures: HashMap<ExternalCallableId, DependencyFunctionSignature>,
     member_receivers: HashMap<ExternalCallableId, DependencyMemberReceiver>,
     singleton_member_receivers: HashMap<ExternalCallableId, SingletonMemberReceiver>,
@@ -120,6 +123,10 @@ impl CallableRegistry {
                 "a constructor's default-argument entry without its declaring file's entry"
                     .to_owned(),
             ),
+            Some(InstanceEntry::TypeTest(classifier)) => Err(format!(
+                "a type test against a class (`{}`) without its declaring file's entry",
+                classifier.render().replace('/', ".")
+            )),
             None => Ok(()),
         }
     }
@@ -178,7 +185,9 @@ impl CallableRegistry {
                 let file_local = ir.functions[function]
                     .dispatch_receiver
                     .and_then(|owner| ir.class_id_by_name(owner))
-                    .is_some_and(|class| ir.local_class_name_provenance.contains_key(&class));
+                    .is_some_and(|class| {
+                        krusty::backend::is_declared_in_executable_code(ir, class)
+                    });
                 if file_local {
                     for target in &targets {
                         if self
@@ -244,6 +253,7 @@ impl CallableRegistry {
             external_defaults: HashMap::default(),
             external_default_signatures: HashMap::default(),
             external_dispatches: HashMap::default(),
+            interface_defaults: HashMap::default(),
             signatures: HashMap::default(),
             member_receivers: HashMap::default(),
             singleton_member_receivers: HashMap::default(),
@@ -258,6 +268,12 @@ impl CallableRegistry {
                 reads.extend(krusty::backend::instance_links::link_constructor_reads(
                     ir,
                     self.source_module.as_deref().unwrap_or_default(),
+                    module_facts,
+                    &mut self.instances,
+                    || wasm.declare(),
+                ));
+                reads.extend(krusty::backend::instance_links::link_type_test_reads(
+                    ir,
                     module_facts,
                     &mut self.instances,
                     || wasm.declare(),
@@ -282,7 +298,7 @@ impl CallableRegistry {
                     external_target: Some(target),
                     defaults,
                     ..
-                } if defaults.is_empty() => {
+                } => {
                     let Some(identity) = callables
                         .callable(*target)
                         .and_then(|callable| callable.dependency_callable.as_ref())
@@ -292,12 +308,38 @@ impl CallableRegistry {
                     let Some(&index) = self.dependencies.get(identity) else {
                         continue;
                     };
+                    // A construction leaving arguments out is realized only through the default
+                    // entry its module exports under the constructor's identity.
+                    let default_entry = self.dependency_defaults.get(identity).copied();
+                    if !defaults.is_empty() && default_entry.is_none() {
+                        continue;
+                    }
                     targets.external.insert(*target, index);
                     let signature = self.signatures.get(identity).ok_or_else(|| {
                         "an emitted dependency constructor without its declared signature"
                             .to_owned()
                     })?;
                     targets.signatures.insert(*target, signature.clone());
+                    if let Some(entry) = default_entry {
+                        targets.external_defaults.insert(*target, entry);
+                        targets
+                            .external_default_signatures
+                            .insert(*target, signature.clone());
+                    }
+                    continue;
+                }
+                // A lambda converted to a `fun interface` is an instance of it, so the bodies of
+                // the interface's inherited defaults of this module are the object's members.
+                IrExpr::Lambda {
+                    sam: Some(target), ..
+                } => {
+                    for frame in &target.default_methods {
+                        if let Some(krusty::ir::IrSamMethod::Module(callable)) = frame.method {
+                            targets
+                                .module
+                                .insert(callable, self.module_index(callable, wasm));
+                        }
+                    }
                     continue;
                 }
                 IrExpr::Checked(operation) => {
@@ -460,7 +502,17 @@ impl CallableRegistry {
                             ir, callables, expression, callable, published,
                         )
                     {
-                        // The member's implementations are reached through its library member.
+                        // The member's implementations are reached through its library member;
+                        // an interface's published body implements it for the classes that do
+                        // not override it.
+                        if let Some(index) = callable
+                            .dependency_callable
+                            .as_ref()
+                            .filter(|_| published && callable.owner_is_interface)
+                            .and_then(|identity| self.dependencies.get(identity))
+                        {
+                            targets.interface_defaults.insert(*target, *index);
+                        }
                         continue;
                     }
                     if callable
@@ -469,7 +521,10 @@ impl CallableRegistry {
                             *operation
                                 != krusty::backend::BackendCompilerIntrinsic::PrimitiveHashCode
                         })
-                        .is_some_and(super::lower::is_direct_operation)
+                        .is_some_and(|operation| {
+                            super::lower::is_direct_operation(operation)
+                                || operation == krusty::backend::BackendCompilerIntrinsic::JsCode
+                        })
                         && !published
                     {
                         // Emission realizes this exact operation; there is no dependency entry.
@@ -510,6 +565,21 @@ impl CallableRegistry {
                             .is_none()
                     {
                         continue;
+                    }
+                    let dispatch_entry = self.dependency_dispatches.get(identity).copied();
+                    if dispatch_receiver.is_some()
+                        && extension_receiver_parameter.is_some()
+                        && dispatch_entry.is_none()
+                        && super::lower::library_members::is_dispatched_interface_member(callable)
+                    {
+                        // The selected body is the default of a member extension the receiver's
+                        // class may override, and its module exports no entry dispatching on the
+                        // receiver: a direct call to it, emitted or not, would bypass an override.
+                        return Err(Unsupported::from(format!(
+                            "a call through the dependency interface member extension `{}` \
+                             without an entry dispatching on its receiver",
+                            callable.name
+                        )));
                     }
                     let index = self.dependencies.get(identity).copied().ok_or_else(|| {
                         krusty::trace_compiler!(
@@ -554,7 +624,7 @@ impl CallableRegistry {
                             .external_default_signatures
                             .insert(*target, signature.clone());
                     }
-                    if let Some(&entry) = self.dependency_dispatches.get(identity) {
+                    if let Some(entry) = dispatch_entry {
                         targets.external_dispatches.insert(*target, entry);
                     }
                     targets.signatures.insert(
@@ -726,6 +796,12 @@ impl FileCallTargets {
     /// which dispatches on its receiver.
     pub(super) fn external_dispatch(&self, target: ExternalCallableId) -> Option<u32> {
         self.external_dispatches.get(&target).copied()
+    }
+
+    /// The published body of the dependency interface member `target`, which implements it for
+    /// every class that does not override it.
+    pub(super) fn interface_default(&self, target: ExternalCallableId) -> Option<u32> {
+        self.interface_defaults.get(&target).copied()
     }
 
     pub(super) fn signature(
@@ -906,7 +982,9 @@ mod tests {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            composable_parameters: Default::default(),
             annotations: Box::new([]),
+            signature_polymorphic: false,
         }
     }
 
@@ -1192,10 +1270,12 @@ mod tests {
                 ir.local_class_name_provenance.insert(
                     class,
                     krusty::ir::IrLocalClassNameProvenance {
-                        source: krusty::ir::IrModuleSource {
-                            source: krusty::fir::SourceFileId::from_raw(1),
-                            package: type_name("demo"),
-                        },
+                        source: krusty::ir::IrLocalClassNameRoot::Source(
+                            krusty::ir::IrModuleSource {
+                                source: krusty::fir::SourceFileId::from_raw(1),
+                                package: type_name("demo"),
+                            },
+                        ),
                         lexical_owner: None,
                         segments: Box::new([]),
                         ordinal: Some(1),
@@ -1274,6 +1354,7 @@ mod tests {
             &mut krusty::backend::CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
         let calls = registry
             .file_calls(
@@ -1321,6 +1402,7 @@ mod tests {
             &mut krusty::backend::CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
         let entry = declaration.default_entries[&function];
         let functions = registry
@@ -1406,6 +1488,7 @@ mod tests {
             &mut krusty::backend::CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
         let calls = registry
             .file_calls(
@@ -1473,6 +1556,7 @@ mod tests {
             &mut krusty::backend::CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
         let entry = declaration.default_entries[&function];
         let functions = registry

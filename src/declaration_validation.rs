@@ -1,7 +1,8 @@
 //! Target-neutral semantic validation of declaration headers.
 
-use crate::ast::{FunDecl, PropDecl, TypeAliasDecl};
+use crate::ast::{ClassDecl, ClassKind, FunDecl, PropDecl, TypeAliasDecl};
 use crate::diag::Span;
+use crate::types::Visibility;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DeclarationDiagnostic {
@@ -76,6 +77,29 @@ pub(crate) fn interface_property_diagnostics(property: &PropDecl) -> Vec<Declara
     }]
 }
 
+/// Declaration status that decides whether a function must have a body.
+///
+/// Abstract, external, and expect declarations are headers. A member of an expect classifier is
+/// an expect declaration too: the parser records the class in `expect_decls` and does not mark
+/// each member abstract, so the caller passes that owner status as `is_expect` before the
+/// diagnostic. FirMemberFunctionsChecker excludes the enclosing expect class the same way.
+#[derive(Clone, Copy)]
+pub(crate) struct FunctionBodyStatus {
+    pub has_body: bool,
+    pub is_abstract: bool,
+    pub is_external: bool,
+    pub is_expect: bool,
+    pub is_companion_block_member: bool,
+}
+
+pub(crate) fn function_requires_body(status: FunctionBodyStatus) -> bool {
+    !status.has_body
+        && !status.is_abstract
+        && !status.is_external
+        && !status.is_expect
+        && !status.is_companion_block_member
+}
+
 /// A `companion { … }` block member of an interface is an interface member to kotlinc: a property
 /// without a getter body is abstract there, whatever its initializer, and an abstract interface
 /// property cannot be private. Reported at the member's own `private` modifier.
@@ -88,4 +112,31 @@ pub(crate) fn interface_block_property_diagnostics(
         span,
         message: "abstract property in interface cannot be private.",
     })
+}
+
+/// kotlinc's NON_PRIVATE_CONSTRUCTOR_IN_ENUM: an enum class's constructors are private, so one
+/// that writes another visibility is reported over its whole declaration, primary first.
+pub(crate) fn enum_constructor_diagnostics(class: &ClassDecl) -> Vec<DeclarationDiagnostic> {
+    if class.kind != ClassKind::Enum {
+        return Vec::new();
+    }
+    let primary = class
+        .primary_ctor_visibility_span
+        .filter(|_| class.primary_ctor_visibility != Visibility::Private)
+        .and(class.primary_constructor_signature_span);
+    let secondary = class
+        .secondary_ctors
+        .iter()
+        .filter(|constructor| {
+            constructor.visibility_written && constructor.visibility != Visibility::Private
+        })
+        .map(|constructor| constructor.declaration_span);
+    primary
+        .into_iter()
+        .chain(secondary)
+        .map(|span| DeclarationDiagnostic {
+            span,
+            message: "constructor must be private in enum class.",
+        })
+        .collect()
 }

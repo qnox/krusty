@@ -56,6 +56,12 @@ pub(super) enum T {
     ListString,
     /// `List<Any?>`.
     ListNullableAny,
+    /// `List<P>`.
+    ListP,
+    /// `ArrayList<Any?>`.
+    ArrayListNullableAny,
+    /// `Comparable<Any?>`.
+    ComparableNullableAny,
     /// The type parameter `P : Any?` of a generic `demo` function.
     P,
     /// `Array<P>`.
@@ -124,7 +130,9 @@ impl T {
             T::NullableInt => "Int",
             T::NullableString => "String",
             T::NullableNothing => "Nothing",
-            T::ListString | T::ListNullableAny => "List",
+            T::ListString | T::ListNullableAny | T::ListP => "List",
+            T::ArrayListNullableAny => "ArrayList",
+            T::ComparableNullableAny => "Comparable",
             T::ArrayP
             | T::ArrayOutString
             | T::ArrayOutNullableAny
@@ -145,7 +153,9 @@ impl T {
     fn package(self) -> &'static str {
         match self {
             T::DemoBox => "demo",
-            T::ListString | T::ListNullableAny => "kotlin/collections",
+            T::ListString | T::ListNullableAny | T::ListP | T::ArrayListNullableAny => {
+                "kotlin/collections"
+            }
             _ => "kotlin",
         }
     }
@@ -154,8 +164,10 @@ impl T {
     fn arguments(self) -> &'static [T] {
         match self {
             T::ListString => &[T::String],
-            T::ListNullableAny => &[T::NullableAny],
-            T::ArrayP => &[T::P],
+            T::ListNullableAny | T::ArrayListNullableAny | T::ComparableNullableAny => {
+                &[T::NullableAny]
+            }
+            T::ListP | T::ArrayP => &[T::P],
             T::ArrayOutString => &[T::String],
             T::ArrayOutNullableAny => &[T::NullableAny],
             T::ArrayQ => &[T::Q],
@@ -916,6 +928,39 @@ pub(super) fn demo(
     demo_in_module("demo", shapes, build)
 }
 
+/// [`demo`], declaring the functions `inline` names `inline`.
+pub(super) fn demo_inlining(
+    shapes: &[Shape],
+    inline: &[&str],
+    build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
+) -> Demo {
+    let (facts, trees) = demo_module("demo", shapes, Vec::new(), |_| true, inline, &[], build);
+    let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
+        .expect("one library");
+    Demo { facts, bodies }
+}
+
+/// [`demo_inlining`], declaring the functions `suspend_inline` names `suspend inline` and
+/// serializing them without a prepared expansion copy.
+pub(super) fn demo_suspend_inlining(
+    shapes: &[Shape],
+    suspend_inline: &[&str],
+    build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
+) -> Demo {
+    let (facts, trees) = demo_module(
+        "demo",
+        shapes,
+        Vec::new(),
+        |_| true,
+        suspend_inline,
+        suspend_inline,
+        build,
+    );
+    let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
+        .expect("one library");
+    Demo { facts, bodies }
+}
+
 /// [`demo`], with an exact provider/archive module identity chosen by the test.
 pub(super) fn demo_in_module(
     module: &str,
@@ -944,7 +989,7 @@ pub(super) fn module_trees(
     HashMap<&'static str, BackendCallableFact>,
     KlibIrModuleTrees,
 ) {
-    demo_module(module, shapes, extra, |_| true, build)
+    demo_module(module, shapes, extra, |_| true, &[], &[], build)
 }
 
 fn demo_with_module(
@@ -953,7 +998,7 @@ fn demo_with_module(
     extra: Vec<KlibIrDeclarationTree>,
     build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
 ) -> Demo {
-    let (facts, trees) = demo_module(module, shapes, extra, |_| true, build);
+    let (facts, trees) = demo_module(module, shapes, extra, |_| true, &[], &[], build);
     let bodies = KlibDeclarationBodies::from_libraries(vec![(module.to_owned(), trees)])
         .expect("one library");
     Demo { facts, bodies }
@@ -975,6 +1020,8 @@ pub(super) fn selected_demo_module(
         shapes,
         Vec::new(),
         |name| declarations.contains(&name),
+        &[],
+        &[],
         build,
     )
 }
@@ -984,6 +1031,8 @@ fn demo_module(
     shapes: &[Shape],
     extra: Vec<KlibIrDeclarationTree>,
     serialize: impl Fn(&str) -> bool,
+    inline: &[&str],
+    suspend: &[&str],
     build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
 ) -> (
     HashMap<&'static str, BackendCallableFact>,
@@ -994,7 +1043,14 @@ fn demo_module(
         vec![(
             vec!["demo".to_owned()],
             KotlinPackage {
-                functions: shapes.iter().copied().map(declaration).collect(),
+                functions: shapes
+                    .iter()
+                    .map(|&shape| KotlinFunction {
+                        is_inline: inline.contains(&shape.0),
+                        is_suspend: suspend.contains(&shape.0),
+                        ..declaration(shape)
+                    })
+                    .collect(),
                 ..KotlinPackage::default()
             },
         )],
@@ -1082,8 +1138,18 @@ fn demo_module(
                 })
                 .collect();
             let mut arena = body.arena;
+            let mut flags = 0;
+            if inline.contains(&name) {
+                flags |= crate::metadata::function_flags::IS_INLINE;
+            }
+            if suspend.contains(&name) {
+                flags |= crate::metadata::function_flags::IS_SUSPEND;
+            }
             let function = arena.push_function(KlibIrFunction {
-                base: base(function),
+                base: crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
+                    flags,
+                    ..base(function)
+                },
                 name: name.to_owned(),
                 constructor: false,
                 type_parameters,

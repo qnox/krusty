@@ -87,6 +87,7 @@ impl BodyFirChecker<'_> {
         body.mark_source_lambda(crate::fir::FirSourceLambda::new(
             form,
             self.file.suspend_lambdas.contains(&expression.0),
+            signature.suspend,
             self.lambda_binding_name.clone(),
             label,
         ));
@@ -109,7 +110,11 @@ impl BodyFirChecker<'_> {
         }
         let result_type = self.resolved_type(span, signature.ret)?;
         body.set_result_type(result_type);
-        if self.file.lambda_implementation_uses_inferred_result {
+        if self
+            .file
+            .language
+            .lambda_implementation_uses_inferred_result
+        {
             if let Some(inferred) = self.info.lambda_body_results.get(&expression).copied() {
                 body.set_inferred_result_type(self.resolved_type(span, inferred)?);
             }
@@ -252,6 +257,7 @@ impl BodyFirChecker<'_> {
             constructor_prefix_capture_access: self.constructor_prefix_capture_access,
             hoist_anonymous_super_argument: self.hoist_anonymous_super_argument,
             construction_site_receiver_frames: self.construction_site_receiver_frames.clone(),
+            range_builder_expression: None,
         };
         for (name, ty) in context_parameter_names
             .iter()

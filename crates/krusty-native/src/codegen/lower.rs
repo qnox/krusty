@@ -18,6 +18,7 @@ mod boxed;
 mod c_abi;
 mod calls;
 mod carrier;
+mod class_statics;
 mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
@@ -25,6 +26,7 @@ mod declared_capabilities;
 mod dispatch;
 mod entry;
 mod enums;
+mod equality;
 mod exceptions;
 mod expression_types;
 mod frame_objects;
@@ -74,7 +76,7 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use krusty::ir::{
     Callee, ClassId, FunId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIntrinsic,
-    IrLocalPropertyLayout, IrStatic, IrTypeOp, MainEntryParameters,
+    IrLocalPropertyLayout, IrTypeOp, MainEntryParameters,
 };
 use krusty::types::{Ty, TypeName};
 
@@ -201,6 +203,8 @@ fn isa_for(
 /// One struct rather than a growing parameter list, and BORROWED rather than owned, because the
 /// pass that made them owns them for the whole lowering.
 pub struct FileInput<'a> {
+    #[cfg(feature = "test-support")]
+    pub driver_entries: &'a [super::DriverEntry],
     pub ir: &'a IrFile,
     /// Provider-normalized facts for classifiers whose representation this file needs.
     pub classifiers: &'a dyn krusty::backend::BackendClassifierSource,
@@ -233,8 +237,12 @@ pub struct FileInput<'a> {
     /// The exported entry answering each object instance and enum constant another file
     /// realizes.
     pub dependency_instances: &'a HashMap<krusty::backend::instance_links::InstanceEntry, String>,
-    /// Stable dependency-member numbers shared by every file in the source module.
-    pub dependency_interface_numbers: &'a mut HashMap<Vec<u8>, u32>,
+    /// The interface member numbers beyond the module's own, shared by every file in the source
+    /// module: installed interfaces' members and the dependency members its files call.
+    pub dependency_interface_numbers: &'a mut ModuleInterfaceNumbers,
+    /// Dependency interface members a library default implements without a lowered body, with
+    /// the reason; shared by the whole emission session.
+    pub unimplementable_interface_members: &'a mut HashMap<Vec<u8>, String>,
     /// The accessors synthesized for each reference to a dependency property, by site; see
     /// [`crate::dependency_references`].
     pub dependency_properties:
@@ -259,6 +267,8 @@ pub fn lower_file(
     verify: bool,
 ) -> Result<Lowered, Unsupported> {
     let FileInput {
+        #[cfg(feature = "test-support")]
+        driver_entries,
         ir,
         classifiers,
         callables,
@@ -274,12 +284,19 @@ pub fn lower_file(
         dependency_symbols,
         dependency_instances,
         dependency_interface_numbers,
+        unimplementable_interface_members,
         value_classes,
         slot_plan,
         module_facts,
         laid_out,
     } = input;
-    let class_model = model::build(ir, value_classes, slot_plan, laid_out)?;
+    let class_model = model::build(
+        ir,
+        value_classes,
+        slot_plan,
+        &mut dependency_interface_numbers.extended,
+        laid_out,
+    )?;
     let extended = extended_elsewhere(
         ir,
         unit_kind,
@@ -348,7 +365,8 @@ pub fn lower_file(
         extension_tables: HashMap::default(),
         published_dependency_bridges: HashMap::default(),
         module: &mut module,
-        symbols: super::super::symbols::symbols(ir, module_name, runtime_symbols.clone()),
+        runtime_symbols,
+        symbols: super::super::symbols::symbols(ir, module_name, source, runtime_symbols.clone()),
         model: class_model,
         functions: Vec::new(),
         imports: imported_functions::ImportedFunctions::new(imported_abis),
@@ -362,6 +380,7 @@ pub fn lower_file(
         accessors: HashMap::default(),
         dependency_bridges: 0,
         statics: Vec::new(),
+        class_statics: class_statics::FileClassStatics::plan(ir)?,
         lambdas: HashMap::default(),
         local_delegate_helpers: HashMap::default(),
         reference_identities: HashMap::default(),
@@ -385,6 +404,7 @@ pub fn lower_file(
         dependency_symbols,
         dependency_interface_calls: Vec::new(),
         dependency_interface_numbers,
+        unimplementable_interface_members,
         dependency_instances,
     };
     // Before anything reads a shape: the walking members a class answers for decide both which
@@ -394,6 +414,7 @@ pub fn lower_file(
     lowering.declare_functions()?;
     lowering.declare_classes()?;
     lowering.declare_statics()?;
+    lowering.declare_class_initializers()?;
     lowering.declare_lambdas()?;
     lowering.declare_local_delegate_helpers()?;
     // Constructors are bodies too, so property-reference artifacts must exist before classes are
@@ -403,6 +424,7 @@ pub fn lower_file(
     lowering.define_local_delegate_helpers()?;
     lowering.define_classes()?;
     let statics_init = lowering.define_statics_init()?;
+    lowering.define_class_initializers()?;
     let file_init_linkage = match unit_kind {
         krusty::backend::CheckedIrUnitKind::Source => Linkage::Hidden,
         krusty::backend::CheckedIrUnitKind::DependencySupport => Linkage::Local,
@@ -430,12 +452,21 @@ pub fn lower_file(
     lowering.define_property_entry_points(file_init)?;
     lowering.define_value_box_entry_points()?;
     lowering.define_extension_entries(file_init)?;
+    lowering.define_class_activation_entries(file_init)?;
     let defines_entry = selected.is_some();
     let abi = match unit_kind {
         krusty::backend::CheckedIrUnitKind::Source => {
             super::super::c_abi::file_records(ir, abi_symbols)
         }
         krusty::backend::CheckedIrUnitKind::DependencySupport => Vec::new(),
+    };
+    #[cfg(feature = "test-support")]
+    let abi = if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
+        let mut abi = abi;
+        abi.extend(lowering.driver_records(driver_entries, abi_symbols)?);
+        abi
+    } else {
+        abi
     };
     lowering.define_c_exports(file_init, &abi)?;
     lowering.define_dependency_exports(file_init, dependency_exports)?;
@@ -487,7 +518,7 @@ fn extended_elsewhere(
     let classes = module_facts.classes();
     let support = unit_kind != krusty::backend::CheckedIrUnitKind::Source;
     for (id, class) in ir.classes.iter().enumerate() {
-        if class.is_interface || ir.local_class_name_provenance.contains_key(&(id as u32)) {
+        if class.is_interface || krusty::backend::is_declared_in_executable_code(ir, id as u32) {
             continue;
         }
         // A local class of a later file, which no header names, may extend any class open to
@@ -531,6 +562,8 @@ fn extended_elsewhere(
 
 struct FileLowering<'a> {
     ir: &'a IrFile,
+    /// The global symbols the linked runtime defines.
+    runtime_symbols: &'a krusty::fx_hash::HashSet<String>,
     /// This file's stable module identity, used to distinguish a declaration copied into the
     /// module-reference table from one that is genuinely owned by another file.
     source: krusty::fir::SourceFileId,
@@ -591,6 +624,8 @@ struct FileLowering<'a> {
     dependency_bridges: usize,
     /// The global slot of each top-level property, parallel to `ir.statics`.
     statics: Vec<DataId>,
+    /// Which statics wait for their class, and each class's emitted initializer.
+    class_statics: class_statics::FileClassStatics,
     /// The emitted pieces of each lambda, by the expression that creates it.
     lambdas: HashMap<u32, functions::LambdaItems>,
     /// Native-local accessor helper per checked local-delegate plan and accessor side.
@@ -652,10 +687,12 @@ struct FileLowering<'a> {
     /// Dependency interface members this file calls, numbered after the module's own interfaces.
     /// The identity bytes are what a dependent implementation records itself under.
     dependency_interface_calls: Vec<(u32, Vec<u8>)>,
-    /// Module-wide numbers for imported interface identities. The local vector above is only
-    /// this file's emitted identity records; the shared map prevents a second file from reusing
-    /// one stub number for another dependency member.
-    dependency_interface_numbers: &'a mut krusty::fx_hash::HashMap<Vec<u8>, u32>,
+    /// Module-wide numbers for imported interface identities and installed interfaces' members.
+    /// The local vector above is only this file's emitted identity records; the shared numbering
+    /// prevents a second file from reusing one stub number for another member.
+    dependency_interface_numbers: &'a mut ModuleInterfaceNumbers,
+    /// See [`FileInput::unimplementable_interface_members`].
+    unimplementable_interface_members: &'a mut krusty::fx_hash::HashMap<Vec<u8>, String>,
     /// The exported entry answering each object instance and enum constant another file
     /// realizes.
     dependency_instances: &'a HashMap<krusty::backend::instance_links::InstanceEntry, String>,
@@ -665,7 +702,7 @@ impl<'a> FileLowering<'a> {
     fn signature_of(&self, params: &[Ty], ret: Ty) -> Result<Signature, Unsupported> {
         let mut signature = Signature::new(CallConv::SystemV);
         for param in params {
-            match self.carrier(*param).abi_param() {
+            match self.carrier(parameter_slot(*param)).abi_param() {
                 Some(abi) => signature.params.push(abi),
                 None => return Err("a `Unit` parameter".into()),
             }
@@ -683,16 +720,10 @@ impl<'a> FileLowering<'a> {
         if let Some(owner) = function.dispatch_receiver {
             // A value class's member takes the VALUE as `this`; its box reaches it through a
             // bridge. Every other member takes the object, as a reference.
-            params.push(match self.value_receiver(owner) {
-                Some(value) => value,
-                None if self.ir.class_id_by_name(owner).is_some() => any(),
-                None => {
-                    return Err(declined!(
-                        "a method of `{}`, which is not declared in this file",
-                        owner.render()
-                    ))
-                }
-            });
+            // An owner this file does not declare is a library classifier whose members the
+            // dependency unit lowers as functions of the instance (an interface's default body),
+            // so its receiver is the instance reference too.
+            params.push(self.value_receiver(owner).unwrap_or_else(any));
         }
         params.extend(super::super::captures::carried_parameters(self.ir, id));
         self.signature_of(&params, function.ret)
@@ -763,12 +794,22 @@ impl<'a> FileLowering<'a> {
                 match self.unit_kind {
                     krusty::backend::CheckedIrUnitKind::DependencySupport
                         if self.exported.iter().any(|&class| {
-                            self.ir.classes[class as usize]
-                                .methods
-                                .contains(&(index as krusty::ir::FunId))
+                            let class = &self.ir.classes[class as usize];
+                            class.methods.contains(&(index as krusty::ir::FunId))
+                                || self
+                                    .ir
+                                    .function_overrides
+                                    .get(&class.fq_name_id())
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|edge| {
+                                        edge.implementation_function
+                                            == Some(index as krusty::ir::FunId)
+                                    })
                         }) =>
                     {
-                        // Source subclasses inherit a materialized dependency class's methods.
+                        // Source subclasses inherit a materialized dependency class's methods,
+                        // and the inherited interface defaults its published table names.
                         Linkage::Hidden
                     }
                     krusty::backend::CheckedIrUnitKind::DependencySupport => Linkage::Local,
@@ -781,7 +822,7 @@ impl<'a> FileLowering<'a> {
                             .dispatch_receiver
                             .and_then(|owner| self.ir.class_id_by_name(owner))
                             .is_some_and(|class| {
-                                self.ir.local_class_name_provenance.contains_key(&class)
+                                krusty::backend::is_declared_in_executable_code(self.ir, class)
                             }) =>
                     {
                         Linkage::Local
@@ -1012,9 +1053,9 @@ impl<'a> FileLowering<'a> {
                 lowering.scope = krusty::ir::IrEnclosure::Function(index as krusty::ir::FunId);
                 lowering.record_semantic_slots(&semantic_slots);
                 for (slot, (value, ty)) in params.iter().zip(&slots).enumerate() {
-                    let variable = lowering.declare_value(slot as u32, *ty)?;
-                    lowering.builder.def_var(variable, *value);
+                    lowering.bind_parameter(slot as u32, *value, *ty)?;
                 }
+                lowering.enter_block_function(index as krusty::ir::FunId)?;
                 lowering.frame_objects = lowering.frame_constructions(body);
                 lowering.statement(body)
             },
@@ -1153,6 +1194,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 "common-IR value slot {slot} has two semantic declaration types"
             );
         }
+    }
+
+    /// Bind an entry parameter to its slot. A `Unit` parameter arrives as the `Unit` instance;
+    /// reading it answers `Unit` exactly as a `Unit`-typed local does, so nothing is stored.
+    pub(super) fn bind_parameter(
+        &mut self,
+        slot: u32,
+        value: Value,
+        ty: Ty,
+    ) -> Result<(), Unsupported> {
+        if ty == Ty::Unit {
+            self.unit_values.insert(slot);
+            return Ok(());
+        }
+        let variable = self.declare_value(slot, ty)?;
+        self.builder.def_var(variable, value);
+        Ok(())
     }
 
     fn declare_value(&mut self, slot: u32, ty: Ty) -> Result<Variable, Unsupported> {
@@ -1572,11 +1630,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return Ok(());
                 }
                 // A property declared in another file of the module has no layout here; its
-                // declaring file exports the entry points of one shared plan.
-                if self.file.is_imported_property(target) {
-                    return self.module_property_write(target, *dispatch_receiver, *value);
+                // declaring file exports the entry points of one shared plan. A copy of its
+                // class this file realizes keeps the property's layout, and its own storage.
+                if self.file.is_imported_property(target)
+                    && !self.has_property_layout_at(id, target)
+                {
+                    return self.module_property_write(target, *dispatch_receiver, &[], *value);
                 }
-                match self.checked_property(target) {
+                match self.checked_property_at(id, target) {
                     Ok(objects::CheckedProperty::Member(class, index)) => {
                         self.property_write(class, index, *dispatch_receiver, *value)?
                     }
@@ -1927,6 +1988,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 op,
                 arg,
                 type_operand,
+                erased,
             } => {
                 if matches!(
                     op,
@@ -1936,8 +1998,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         | IrTypeOp::CastNonNull
                 ) && self.is_unresolved_reified_operation(id, type_operand)
                 {
-                    // The operand precedes kotlinc's reified-operation marker and therefore keeps
-                    // any side effect or exception it produces before the marker's own failure.
+                    // The operand precedes kotlinc's reified-operation marker, keeping its effects.
                     let _ = self.expression(arg)?;
                     if self.terminated {
                         return Ok(None);
@@ -1948,11 +2009,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         op,
                         arg,
                         type_operand,
+                        erased,
                         self.file.ir.declaration_result_coercions.contains(&id),
                     )
                 }
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs } => self.binary(id, op, lhs, rhs),
+            operation @ IrExpr::PrimitiveBinOp { .. } => self.primitive_binary(id, operation),
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs),
             IrExpr::PrimitiveNeg { operand, ty } => self.negate(operand, ty),
             IrExpr::StringConcat(parts) => self.concat(&parts),
@@ -1970,10 +2032,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 default_prefix_count,
                 ..
             } => {
-                if let Some(constructed) = external_target
-                    .filter(|_| defaults.is_empty())
-                    .and_then(|target| self.dependency_construction(target, internal, &args))
-                {
+                if let Some(constructed) = external_target.and_then(|target| {
+                    self.dependency_construction(
+                        target,
+                        internal,
+                        &args,
+                        &defaults,
+                        default_prefix_count,
+                    )
+                }) {
                     return constructed;
                 }
                 // A construction's `defaults` name SOURCE-value ordinals, which begin after the
@@ -2035,8 +2102,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 value,
             } => self.ref_set(holder, elem, value),
             // The shared enum lowering realized every enum this file declares; what is left names
-            // an enum another file declares, whose constants live there. A constant, `values()`
-            // and `valueOf` are each reached through the entry the declaring file exports.
+            // an enum another file declares, whose constants live there. A constant, `values()`,
+            // `valueOf` and `entries` are each reached through the entry the declaring file
+            // exports.
             IrExpr::EnumEntry { classifier, name } => {
                 self.dependency_enum_constant(classifier, &name)
             }
@@ -2052,10 +2120,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 krusty::backend::enums::StaticMember::ValueOf,
                 Some(arg),
             ),
-            IrExpr::EnumEntries { classifier } => Err(declined!(
-                "the `entries` of an enum another file declares (`{}`)",
-                classifier.render()
-            )),
+            IrExpr::EnumEntries { classifier } => self.dependency_enum_member(
+                classifier,
+                krusty::backend::enums::StaticMember::Entries,
+                None,
+            ),
             IrExpr::EnumConstant {
                 name,
                 ordinal,
@@ -2212,8 +2281,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let (owner, name) = self
                     .range_getter(*target, *receiver)
                     .expect("checked by the guard");
-                self.range_property_member(owner, &name, *receiver, *result)
-                    .expect("a range member, by the guard")
+                self.range_property_through_implementors(*target, owner, &name, *receiver, *result)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
@@ -2288,6 +2356,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 }
             }
             IrExpr::Checked(ref checked_op)
+                if matches!(
+                    &**checked_op,
+                    IrCheckedOperation::ExternalPropertyRead { .. }
+                        | IrCheckedOperation::ExternalPropertyWrite { .. }
+                ) =>
+            {
+                self.dependency_interface_property(checked_op)
+                    .unwrap_or_else(|| Err(self.describe_declined(self.file.ir.expr(id)).into()))
+            }
+            IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyRead {
                     target,
                     dispatch_receiver,
@@ -2305,10 +2383,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         None,
                     );
                 }
-                if self.file.is_imported_property(target) {
-                    return self.module_property_read(target, *dispatch_receiver);
+                if self.file.is_imported_property(target)
+                    && !self.has_property_layout_at(id, target)
+                {
+                    return self.module_property_read(target, *dispatch_receiver, &[]);
                 }
-                match self.checked_property(target) {
+                match self.checked_property_at(id, target) {
                     Ok(objects::CheckedProperty::Member(class, index)) => {
                         self.property_read(class, index, *dispatch_receiver)
                     }
@@ -2598,159 +2678,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(Some(joined))
     }
 
-    /// One field's contribution to a data class's `hashCode`, which is the field's own `hashCode`,
-    /// except that an ARRAY field contributes its contents' hash, as kotlinc's does.
-    ///
-    /// Kotlin's answer for each primitive is fixed, and these are those answers rather than
-    /// anything this generator is free to choose: a program can print a hash, and two programs
-    /// that agree on everything else must agree on it. `Boolean` is 1231 or 1237 — arbitrary, and
-    /// arbitrary in the same way everywhere. `Long` folds its halves together so the high word is
-    /// not lost in the truncation to `Int`, and `Double` does the same to its bits. A `Float` is
-    /// its bits. The smaller integers are themselves, widened.
-    fn field_hash(&mut self, value: u32, ty: Ty) -> Result<Option<Value>, Unsupported> {
-        if self.carrier(ty) == Carrier::Ref {
-            // Including a nullable primitive, which is a box and hashes through its own type.
-            let value = self.reference(value)?;
-            if self.terminated {
-                return Ok(None);
-            }
-            return self.generated_property_hash(value, ty).map(Some);
-        }
-        let Some(operand) = self.coerce(value, ty)? else {
-            return Err("a `Unit` data-class field".into());
-        };
-        if self.terminated {
-            return Ok(None);
-        }
-        self.value_hash(operand, ty).map(Some)
-    }
-
-    /// The hash a generated `hashCode` takes of a property value already in hand. An array
-    /// property hashes by its CONTENTS (`Arrays.hashCode`, which is `contentHashCode()`), not by
-    /// the array's own identity `hashCode`; every other property hashes as [`Self::value_hash`]
-    /// says. Equality of the same property stays the array's identity.
-    pub(super) fn generated_property_hash(
-        &mut self,
-        operand: Value,
-        ty: Ty,
-    ) -> Result<Value, Unsupported> {
-        if !ty.non_null().is_array() {
-            return self.value_hash(operand, ty);
-        }
-        Ok(self
-            .runtime_call("kt_array_content_hash_code", &[any()], Ty::Int, &[operand])?
-            .expect("`kt_array_content_hash_code` returns an Int"))
-    }
-
-    /// The hash of a value already in hand, by the same rules.
-    pub(super) fn value_hash(&mut self, operand: Value, ty: Ty) -> Result<Value, Unsupported> {
-        // A value class hashes as the value it holds, by the rule for THAT value's type.
-        let ty = self.file.values.project(ty);
-        if self.carrier(ty) == Carrier::Ref {
-            return Ok(self
-                .runtime_call("kt_hash_code", &[any()], Ty::Int, &[operand])?
-                .expect("`kt_hash_code` returns an Int"));
-        }
-        let hash = match ty.non_null() {
-            Ty::Boolean => {
-                let yes = self.builder.ins().iconst(types::I32, 1231);
-                let no = self.builder.ins().iconst(types::I32, 1237);
-                let zero = self.builder.ins().iconst(types::I8, 0);
-                let set = self.builder.ins().icmp(IntCC::NotEqual, operand, zero);
-                self.builder.ins().select(set, yes, no)
-            }
-            // An unsigned integer hashes as the SIGNED value it wraps, because that is what
-            // Kotlin declares: `UByte` and `UShort` answer `data.toInt()` on their `Byte`/`Short`,
-            // which sign-extends, `UInt` answers its `Int` unchanged, and `ULong` folds its `Long`
-            // exactly as `Long` does. Nothing here may choose differently — a program can print a
-            // hash, and two programs that agree on everything else must agree on it.
-            Ty::Byte | Ty::Short | Ty::UByte | Ty::UShort => {
-                self.builder.ins().sextend(types::I32, operand)
-            }
-            Ty::Char => self.builder.ins().uextend(types::I32, operand),
-            Ty::Int | Ty::UInt => operand,
-            Ty::Long | Ty::ULong => self.fold_to_int(operand),
-            // A floating-point value hashes by `toBits()`, which is what makes `NaN`'s hash a
-            // number at all: `Float` gives its 32 directly, and `Double` folds its 64 exactly as
-            // `Long` does. Reading the bits is a reinterpretation, not a conversion, but
-            // `toBits()` answers every `NaN` with the one canonical pattern, so the hash does too.
-            Ty::Float => self.canonical_bits_of(operand, types::I32),
-            Ty::Double => {
-                let bits = self.canonical_bits_of(operand, types::I64);
-                self.fold_to_int(bits)
-            }
-            other => return Err(declined!("a data-class field of type `{other:?}`")),
-        };
-        Ok(hash)
-    }
-
-    /// A floating-point value's BITS as an integer of the same width.
-    ///
-    /// A reinterpretation, not a conversion: a conversion would round, and rounding `NaN` loses the
-    /// very distinction the rules that ask for these bits exist to preserve. Cranelift's `bitcast`
-    /// takes an endianness rather than the ordinary memory flags — the two widths are the same
-    /// register here, so `little` names a reinterpretation with no swap on every target krusty
-    /// emits for.
-    fn bits_of(&mut self, value: Value, clif: Type) -> Value {
-        // ONLY the endianness: `bitcast` rejects every other flag, and the alignment and
-        // non-trapping bits `trusted` carries are a memory access's business, which this is not.
-        let flags = cranelift_codegen::ir::MemFlagsData::new()
-            .with_endianness(cranelift_codegen::ir::Endianness::Little);
-        self.builder.ins().bitcast(clif, flags, value)
-    }
-
-    /// `toBits()`: the value's bits, except that every `NaN` answers the canonical quiet `NaN`
-    /// pattern (`0x7fc00000` for a `Float`, `0x7ff8000000000000` for a `Double`).
-    fn canonical_bits_of(&mut self, value: Value, clif: Type) -> Value {
-        let bits = self.bits_of(value, clif);
-        let canonical = if clif == types::I32 {
-            self.builder.ins().iconst(types::I32, 0x7fc0_0000)
-        } else {
-            self.builder.ins().iconst(types::I64, 0x7ff8_0000_0000_0000)
-        };
-        let is_nan = self.builder.ins().fcmp(FloatCC::Unordered, value, value);
-        self.builder.ins().select(is_nan, canonical, bits)
-    }
-
-    /// `(value xor (value ushr 32)).toInt()` — how Kotlin folds 64 bits into a hash.
-    fn fold_to_int(&mut self, value: Value) -> Value {
-        let shift = self.builder.ins().iconst(types::I64, 32);
-        let high = self.builder.ins().ushr(value, shift);
-        let folded = self.builder.ins().bxor(value, high);
-        self.builder.ins().ireduce(types::I32, folded)
-    }
-
-    /// Whether two data-class fields are equal, which is `equals`, not `==` on the machine.
-    ///
-    /// A reference field is the runtime's null-safe `equals`, which is Kotlin's. A floating-point
-    /// field compares by its BITS, which is the opposite of what the comparison instruction
-    /// answers in both directions: `NaN` equals `NaN`, and `0.0` does not equal `-0.0`.
-    fn field_equals(
-        &mut self,
-        left: u32,
-        right: u32,
-        ty: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        if self.carrier(ty) != Carrier::Ref {
-            let left = self.coerce(left, ty)?;
-            let right = self.coerce(right, ty)?;
-            if self.terminated {
-                return Ok(None);
-            }
-            let (Some(left), Some(right)) = (left, right) else {
-                return Err("a `Unit` data-class field".into());
-            };
-            return self.values_equal(left, right, ty).map(Some);
-        }
-        let left = self.reference(left)?;
-        let right = self.reference(right)?;
-        if self.terminated {
-            return Ok(None);
-        }
-        self.values_equal(left, right, ty).map(Some)
-    }
-
-    /// Whether two values already in hand are `equals`, by the same rules.
     /// Two strings, concatenated.
     pub(super) fn join(&mut self, left: Value, right: Value) -> Result<Value, Unsupported> {
         Ok(self
@@ -2758,42 +2685,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .expect("`kt_string_plus` returns a string"))
     }
 
-    pub(super) fn values_equal(
-        &mut self,
-        left: Value,
-        right: Value,
-        ty: Ty,
-    ) -> Result<Value, Unsupported> {
-        // A value class compares by the value it holds, by the rule for THAT value's type.
-        let ty = self.file.values.project(ty);
-        if self.carrier(ty) != Carrier::Ref {
-            // `Double.equals` is not `==`: it reads the bits, so `NaN` equals itself and the two
-            // zeroes are distinct. Comparing the reinterpreted integers is exactly that rule, and
-            // it is the rule Kotlin's own `equals` states — `==` on the machine answers the other
-            // way round on both of those values.
-            if matches!(ty.non_null(), Ty::Float | Ty::Double) {
-                let clif = if ty.non_null() == Ty::Float {
-                    types::I32
-                } else {
-                    types::I64
-                };
-                let left = self.bits_of(left, clif);
-                let right = self.bits_of(right, clif);
-                return Ok(self.builder.ins().icmp(IntCC::Equal, left, right));
-            }
-            return Ok(self.builder.ins().icmp(IntCC::Equal, left, right));
-        }
-        Ok(self
-            .runtime_call("kt_equals", &[any(), any()], Ty::Boolean, &[left, right])?
-            .expect("`kt_equals` returns a Boolean"))
-    }
-
     /// Arguments coerced to the parameter carriers they are passed as.
     fn arguments(&mut self, args: &[u32], parameters: &[Ty]) -> Result<Vec<Value>, Unsupported> {
         let mut values = Vec::with_capacity(args.len());
         for (index, argument) in args.iter().enumerate() {
             let value = match parameters.get(index) {
-                Some(ty) => self.coerce(*argument, *ty)?,
+                Some(ty) => self.coerce(*argument, parameter_slot(*ty))?,
                 None => self.expression(*argument)?,
             };
             if self.terminated {
@@ -2813,6 +2710,17 @@ fn any() -> Ty {
     Ty::nullable(Ty::obj("kotlin/Any"))
 }
 
+/// The type a parameter declared `ty` is passed as. A `Unit` parameter is passed the `Unit`
+/// instance in a reference slot, as kotlinc passes it: the argument is evaluated, and the callee
+/// receives the singleton.
+fn parameter_slot(ty: Ty) -> Ty {
+    if ty == Ty::Unit {
+        any()
+    } else {
+        ty
+    }
+}
+
 fn callee_kind(callee: &Callee) -> &'static str {
     match callee {
         Callee::Local(_) => "local",
@@ -2830,6 +2738,7 @@ fn callee_kind(callee: &Callee) -> &'static str {
         Callee::Static { .. } => "static",
         Callee::Virtual { .. } => "virtual",
         Callee::Super { .. } => "super",
+        Callee::ValueClassAdapter { .. } => "value-class adapter",
         Callee::Special { .. } => "special",
     }
 }
@@ -2913,4 +2822,14 @@ mod tests {
         assert!(!isa_for(target, false).unwrap().flags().enable_verifier());
         assert!(isa_for(target, true).unwrap().flags().enable_verifier());
     }
+}
+
+/// The interface member numbers one source module's files take beyond the module's own, shared
+/// by every file of it: what keeps one stub number naming one member module-wide.
+#[derive(Debug, Default)]
+pub(crate) struct ModuleInterfaceNumbers {
+    /// The numbers installed interfaces' members and dependency members draw from.
+    pub(crate) extended: krusty::backend::class_tables::module_interfaces::ExtendedNumbers,
+    /// The number of each dependency interface member a file calls, by its interface identity.
+    pub(crate) dependency: HashMap<Vec<u8>, u32>,
 }
