@@ -331,9 +331,17 @@ impl Checker<'_> {
                             classifier,
                             &declaration,
                         );
+                        let site = if outermost {
+                            crate::diagnostic_wording::BoundViolationSite::TypealiasExpansion
+                        } else {
+                            crate::diagnostic_wording::BoundViolationSite::Application
+                        };
                         self.check_type_argument_bounds(
                             &formals,
-                            &owner,
+                            BoundsOwner {
+                                display: &owner,
+                                site,
+                            },
                             &resolved,
                             &spans,
                             &classifier_argument_bindings(&declaration, &resolved),
@@ -437,7 +445,13 @@ impl Checker<'_> {
         let owner = classifier_type_parameter_owner(&self.fed_source(), classifier, declaration);
         let mut bindings = context.clone();
         bindings.extend(classifier_argument_bindings(declaration, resolved));
-        self.check_type_argument_bounds(&formals, &owner, resolved, &spans, &bindings)
+        self.check_type_argument_bounds(
+            &formals,
+            BoundsOwner::application(&owner),
+            resolved,
+            &spans,
+            &bindings,
+        )
     }
 
     /// Report a constructor call whose explicit type arguments violate `classifier`'s bounds;
@@ -472,9 +486,9 @@ impl Checker<'_> {
     }
 
     fn report_bound_inapplicable_candidate(&mut self, call: crate::ast::ExprId, display: &str) {
-        self.diags.error(
+        self.diags.report_error(
             self.call_callee_name_span(call),
-            format!("inapplicable candidate(s): {display}"),
+            crate::diagnostic_wording::inapplicable_candidate(display),
         );
     }
 
@@ -505,8 +519,13 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         let owner = Self::bound_constructor_type_parameter_owner(bound.outer, &bound.signature);
-        if !self.check_type_argument_bounds(&formals, &owner, explicit, &spans, &Default::default())
-        {
+        if !self.check_type_argument_bounds(
+            &formals,
+            BoundsOwner::application(&owner),
+            explicit,
+            &spans,
+            &Default::default(),
+        ) {
             return false;
         }
         if report_candidate {
@@ -521,7 +540,7 @@ impl Checker<'_> {
     fn check_type_argument_bounds(
         &mut self,
         formals: &[BoundedFormal<'_>],
-        owner: &str,
+        owner: BoundsOwner<'_>,
         resolved: &[Ty],
         spans: &[Option<Span>],
         context: &crate::symbol_resolver::GSigBinds,
@@ -562,7 +581,7 @@ impl Checker<'_> {
             }
             let message =
                 self.upper_bound_violation_message(formal.identity, owner, &bounds, actual);
-            self.diags.error(span, message);
+            self.diags.report_error(span, message);
             violated = true;
         }
         violated
@@ -573,10 +592,10 @@ impl Checker<'_> {
     fn upper_bound_violation_message(
         &self,
         parameter: &'static str,
-        owner: &str,
+        owner: BoundsOwner<'_>,
         bounds: &[Ty],
         actual: Ty,
-    ) -> String {
+    ) -> crate::diag::NamedMessage {
         let mut mentioned = Vec::new();
         for bound in bounds {
             mentioned_type_parameters(*bound, &mut mentioned);
@@ -594,11 +613,11 @@ impl Checker<'_> {
             .map(|bound| self.numbered_diagnostic_type_name(*bound, &context, &numbering))
             .collect::<Vec<_>>()
             .join(" & ");
-        format!(
-            "type argument is not within its bounds: type parameter '{} (of {owner})' must be \
-             subtype of '{bound}', but actual: '{}'.",
-            numbering.name(parameter),
-            self.numbered_diagnostic_type_name(actual, &context, &numbering),
+        crate::diagnostic_wording::upper_bound_violated(
+            owner.site,
+            &format!("{} (of {})", numbering.name(parameter), owner.display),
+            &bound,
+            &self.numbered_diagnostic_type_name(actual, &context, &numbering),
         )
     }
 }
@@ -1068,6 +1087,23 @@ impl<'a> Checker<'a> {
             .zip(self.resolved_index)
             .and_then(|(declaration, index)| index.declaration_spellings(declaration))
             .unwrap_or(crate::spelling::DeclaredSpellings::NONE)
+    }
+}
+
+/// The declaration whose type parameters are checked, as diagnostics word it, and where the
+/// application was found.
+#[derive(Clone, Copy)]
+struct BoundsOwner<'a> {
+    display: &'a str,
+    site: crate::diagnostic_wording::BoundViolationSite,
+}
+
+impl<'a> BoundsOwner<'a> {
+    fn application(display: &'a str) -> Self {
+        Self {
+            display,
+            site: crate::diagnostic_wording::BoundViolationSite::Application,
+        }
     }
 }
 
