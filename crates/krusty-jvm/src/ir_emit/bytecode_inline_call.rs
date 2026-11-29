@@ -1081,19 +1081,18 @@ impl Emitter<'_> {
         // A call inside code copied from a same-module inline function is mapped under the
         // outermost expansion's call, as kotlinc's inliner remaps the nested call site when the
         // enclosing body is inlined; the mark above is only that copy's own mapped line.
-        let call_line = self
+        let outermost_call_line = self
             .ir
             .inline_copy_provenance(call_expression)
             .and_then(|frames| frames.iter().rev().find_map(|frame| frame.call_line))
-            .and_then(|line| u16::try_from(line).ok())
-            .or(caller_line)
-            .unwrap_or(1);
+            .and_then(|line| u16::try_from(line).ok());
+        let call_line = outermost_call_line.or(caller_line).unwrap_or(1);
         let claimable = self.claimable_lines();
         let bodies = self.bodies;
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
-            scopes.call_site_line = caller_line.map_or(-1, i32::from);
+            scopes.call_site_line = outermost_call_line.or(caller_line).map_or(-1, i32::from);
             scopes
         });
         let mut lines = CallLines {
