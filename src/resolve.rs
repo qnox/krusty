@@ -27830,9 +27830,9 @@ impl<'a> Checker<'a> {
                     let display = self
                         .source_callable_display(candidate)
                         .unwrap_or_else(|| Self::callable_candidate_display(name, candidate));
-                    self.diags.error(
+                    self.diags.report_error(
                         self.member_name_span(expression, name),
-                        format!("inapplicable candidate(s): {display}"),
+                        crate::diagnostic_wording::inapplicable_candidate(&display),
                     );
                 }
                 return Some(Ty::Error);

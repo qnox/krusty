@@ -43,10 +43,55 @@ pub fn expected_delegated_property() -> &'static str {
     "'expect' property cannot be delegated."
 }
 
-/// A selected callable reference rejected by its receiver constraint: the diagnostic names that
-/// candidate.
-pub fn callable_reference_receiver_mismatch(candidate: &str) -> String {
-    format!("candidate '{candidate}' is inapplicable because of a receiver type mismatch.")
+/// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: the one candidate a call or reference names, rejected
+/// by its receiver type alone.
+pub fn unresolved_reference_wrong_receiver(candidate: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_REFERENCE_WRONG_RECEIVER,
+        message: format!(
+            "Candidate '{candidate}' is inapplicable because of a receiver type mismatch."
+        ),
+    }
+}
+
+/// `INAPPLICABLE_CANDIDATE`: the one candidate a call or reference selects, rejected by its
+/// arguments or type arguments.
+pub fn inapplicable_candidate(candidate: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::INAPPLICABLE_CANDIDATE,
+        message: format!("Inapplicable candidate(s): {candidate}"),
+    }
+}
+
+/// Where a type argument outside its bound was found. kotlinc reports the classifier an alias
+/// expands to directly under its own name; every other application keeps the plain name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundViolationSite {
+    Application,
+    TypealiasExpansion,
+}
+
+/// `UPPER_BOUND_VIOLATED` or `UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION`: a type argument that
+/// is not a subtype of its parameter's bound. `parameter` is the parameter with its owner,
+/// `T (of class Box<T : Number>)`.
+pub fn upper_bound_violated(
+    site: BoundViolationSite,
+    parameter: &str,
+    bound: &str,
+    actual: &str,
+) -> NamedMessage {
+    NamedMessage {
+        name: match site {
+            BoundViolationSite::Application => names::UPPER_BOUND_VIOLATED,
+            BoundViolationSite::TypealiasExpansion => {
+                names::UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION
+            }
+        },
+        message: format!(
+            "Type argument is not within its bounds: type parameter '{parameter}' must be \
+             subtype of '{bound}', but actual: '{actual}'."
+        ),
+    }
 }
 
 /// `UNRESOLVED_REFERENCE` for a name kotlinc resolves without a receiver type to report.
