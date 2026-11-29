@@ -1595,36 +1595,35 @@ impl BodyLowering<'_> {
                     .and_then(|identities| identities.get(parameter as usize))
                     .and_then(|identity| identity.source_name.clone())
             };
-            match (self.ir.expr(value), source_name, reference_parameter) {
-                (IrExpr::GetValue(slot), None, None) => formal_slots.push(*slot),
-                (_, name, reference_parameter) => {
-                    let slot = self.allocate_temporary();
-                    let declaration = self.ir.add_expr(IrExpr::Variable {
-                        index: slot,
-                        ty,
-                        init: Some(value),
-                        named: name.is_some(),
-                    });
-                    self.ir.call_operand_bindings.insert(declaration);
-                    if let Some(name) = name {
-                        self.ir.value_names.insert(declaration, name);
-                        self.ir.set_debug_local_provenance(
-                            declaration,
-                            crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
-                        );
-                    }
-                    if let Some(ordinal) = reference_parameter {
-                        self.ir.set_debug_local_provenance(
-                            declaration,
-                            crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter {
-                                ordinal: u32::try_from(ordinal).ok()?,
-                            },
-                        );
-                    }
-                    preamble.push(declaration);
-                    formal_slots.push(slot);
-                }
+            // kotlinc's `MethodInliner` stores every `invoke` argument to a fresh local of the
+            // lambda frame, even one that only copies a local, after it has evaluated them all;
+            // the temporaries pass then removes the copies kotlinc's own pass removes.
+            let slot = self.allocate_temporary();
+            let declaration = self.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty,
+                init: Some(value),
+                named: source_name.is_some(),
+            });
+            self.ir.call_operand_bindings.insert(declaration);
+            self.ir.invocation_operand_bindings.insert(declaration);
+            if let Some(name) = source_name {
+                self.ir.value_names.insert(declaration, name);
+                self.ir.set_debug_local_provenance(
+                    declaration,
+                    crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
+                );
             }
+            if let Some(ordinal) = reference_parameter {
+                self.ir.set_debug_local_provenance(
+                    declaration,
+                    crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter {
+                        ordinal: u32::try_from(ordinal).ok()?,
+                    },
+                );
+            }
+            preamble.push(declaration);
+            formal_slots.push(slot);
         }
         let marker = self.inline_marker(
             frame.callee.to_string(),
