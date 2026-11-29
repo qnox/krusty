@@ -34,7 +34,7 @@ impl Parser<'_> {
                 let is_var = self.at(TokenKind::KwVar);
                 let had_kw = is_var || self.at(TokenKind::KwVal);
                 if had_kw {
-                    if !self.name_based_destructuring && close == TokenKind::RParen {
+                    if !self.syntax.name_based_destructuring && close == TokenKind::RParen {
                         self.file
                             .destructuring
                             .ungated_full_form_spans
@@ -48,7 +48,7 @@ impl Parser<'_> {
                 let name_span = self.declaration_name_span;
                 let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                 let implicit =
-                    close == TokenKind::RParen && (self.short_form_destructuring || had_kw);
+                    close == TokenKind::RParen && (self.syntax.short_form_destructuring || had_kw);
                 let source = self.destructure_property(
                     &n,
                     implicit,

@@ -434,6 +434,7 @@ fn sam_dispatch_retains_erased_parent_and_effective_default_without_selecting_it
             },
         ]
     );
+    assert_eq!(signature.overridden_results, vec![formal]);
     assert_eq!(
         signature.default_methods,
         vec![SamMethodFrame {

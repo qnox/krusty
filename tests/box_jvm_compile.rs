@@ -439,7 +439,11 @@ pub(super) fn compile_multifile(
     let mut java_classes: Vec<(String, Vec<u8>)> = Vec::new();
     let mut declared_java: Vec<(String, Vec<u8>)> = Vec::new();
     if !java_blocks.is_empty() {
-        match javac_first(&java_blocks, cp_jars) {
+        match javac_first(
+            &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
+            &java_blocks,
+            cp_jars,
+        ) {
             Some(classes) => {
                 java_classes = classes.shipped;
                 declared_java = classes.declared;
@@ -491,7 +495,11 @@ struct JavacFirst {
 
 /// Compile `java` against `cp` ahead of the Kotlin, or `None` when javac rejects it on its own
 /// (the Java references Kotlin declarations, so it cannot be ordered first).
-fn javac_first(java: &[(String, String)], cp: &[PathBuf]) -> Option<JavacFirst> {
+fn javac_first(
+    target: &common::JavacTarget,
+    java: &[(String, String)],
+    cp: &[PathBuf],
+) -> Option<JavacFirst> {
     let read = |compiled: Option<common::JavacOutput>| {
         let (dir, classes) = compiled?;
         if let Some(root) = dir.parent() {
@@ -500,8 +508,14 @@ fn javac_first(java: &[(String, String)], cp: &[PathBuf]) -> Option<JavacFirst> 
         Some(classes)
     };
     Some(JavacFirst {
-        shipped: read(common::javac_compile(java, cp))?,
-        declared: read(common::javac_compile_proc(java, cp, &[], &["-parameters"]))?,
+        shipped: read(common::javac_compile_on(target, java, cp, &[], &[]))?,
+        declared: read(common::javac_compile_on(
+            target,
+            java,
+            cp,
+            &[],
+            &["-parameters"],
+        ))?,
     })
 }
 
@@ -531,8 +545,14 @@ fn compile_kotlin_first(
         write_classes_to_dir(&kotlin_classes, &kotlindir)?;
         let mut javac_cp = cp_jars.to_vec();
         javac_cp.push(kotlindir);
-        let (javadir, java_classes) = common::javac_compile(java_blocks, &javac_cp)
-            .ok_or_else(|| harness("javac rejected the Java sources against krusty's classes"))?;
+        let (javadir, java_classes) = common::javac_compile_on(
+            &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
+            java_blocks,
+            &javac_cp,
+            &[],
+            &[],
+        )
+        .ok_or_else(|| harness("javac rejected the Java sources against krusty's classes"))?;
         if let Some(jroot) = javadir.parent() {
             let _ = fs::remove_dir_all(jroot);
         }
@@ -840,7 +860,11 @@ fn compile_module_units(
                 &[],
             )?
         } else {
-            match javac_first(java_files, &cp) {
+            match javac_first(
+                &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
+                java_files,
+                &cp,
+            ) {
                 Some(JavacFirst {
                     shipped: java_classes,
                     declared,
@@ -894,6 +918,37 @@ fn compile_module_units(
         flat: all,
         module_ranges,
     })
+}
+
+/// The JDK a case's Java sources compile on. A case that runs on an installed JDK names it through
+/// that JDK's `lib/modules`; its `release` file gives the feature release javac is told next to
+/// `--enable-preview`. Every other case compiles on the harness JDK.
+pub(super) fn javac_target(jdk_modules: Option<&Path>, preview: bool) -> common::JavacTarget {
+    let home = jdk_modules
+        .filter(|modules| modules.file_name().is_some_and(|name| name == "modules"))
+        .and_then(Path::parent)
+        .filter(|lib| lib.file_name().is_some_and(|name| name == "lib"))
+        .and_then(Path::parent)
+        .filter(|home| home.join("release").is_file());
+    let Some(home) = home else {
+        return common::JavacTarget {
+            preview,
+            ..common::JavacTarget::default()
+        };
+    };
+    let release = fs::read_to_string(home.join("release"))
+        .ok()
+        .and_then(|text| {
+            let version = text
+                .lines()
+                .find_map(|line| line.strip_prefix("JAVA_VERSION=\""))?;
+            version.split(['.', '"', '-']).next()?.parse::<u32>().ok()
+        });
+    common::JavacTarget {
+        home: Some(home.to_path_buf()),
+        release,
+        preview,
+    }
 }
 
 /// Compile one box case with krusty through the topology its markers select: `// MODULE:` builds,
