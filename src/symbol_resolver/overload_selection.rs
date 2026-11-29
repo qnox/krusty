@@ -223,15 +223,15 @@ pub(super) fn select_recorded_exact<'a>(
         };
     let mut applicable = candidates
         .iter()
-        .filter_map(|(candidate, parameters)| {
-            (parameters.len() == args.len()
+        .filter(|(candidate, parameters)| {
+            parameters.len() == args.len()
                 && parameters
                     .iter()
                     .zip(args)
                     .all(|(parameter, argument)| exact(parameter, argument))
-                && (!args.is_empty() || declaration_specificity_params(candidate).is_empty()))
-            .then(|| (parameters.clone(), *candidate))
+                && (!args.is_empty() || declaration_specificity_params(candidate).is_empty())
         })
+        .map(|(candidate, parameters)| (parameters.clone(), *candidate))
         .collect::<Vec<_>>();
     declaration_specificity::retain_equivalent_applicable_extensions(
         source,
