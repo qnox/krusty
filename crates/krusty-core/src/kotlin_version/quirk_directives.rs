@@ -5,7 +5,8 @@
 //! `// JVM_PLATFORM_BEHAVIOR: NameA, NameB` for platform behaviors and
 //! `// FIX_KOTLINC_DEFECTS: NameA, NameB` for defects. Every krusty lane applies them, through
 //! [`crate::features::LangFeatures::from_source_in_environment`]. The reference kotlinc has no
-//! such flags, so the directives never become kotlinc arguments.
+//! such flags, so they never become kotlinc arguments, and an oracle that runs a platform's kotlinc
+//! against the JVM's answer skips a program that names any ([`QuirkFixes::named_by_test`]).
 
 use super::{QuirkFixes, QuirkKind};
 
@@ -49,6 +50,16 @@ impl QuirkFixes {
         }
         Ok(fixes)
     }
+
+    /// Whether a test program names any quirk fix: its answer is the JVM's, which a platform's
+    /// kotlinc does not give.
+    pub fn named_by_test(src: &str) -> bool {
+        src.lines().any(|line| {
+            DIRECTIVES
+                .iter()
+                .any(|(name, _)| payload(line, name).is_some())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -63,6 +74,7 @@ mod tests {
             QuirkFixes::from_test_directives(source),
             Ok(QuirkFixes::NONE)
         );
+        assert!(!QuirkFixes::named_by_test(source));
     }
 
     #[test]
@@ -85,6 +97,7 @@ mod tests {
                 Quirk::JavaRenamedBuiltinEntryOverridesJavaMember,
             ]
         );
+        assert!(QuirkFixes::named_by_test(source));
     }
 
     #[test]

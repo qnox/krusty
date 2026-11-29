@@ -1234,6 +1234,16 @@ fn owned_fatal_outcomes_cannot_be_blessed_as_box_failures() {
     );
 }
 
+/// The platform's own kotlinc, named in an oracle failure.
+fn reference_compiler(target: TestTarget) -> &'static str {
+    match target {
+        TestTarget::Native => "kotlinc-native",
+        TestTarget::WasmJs => "kotlinc-wasm (wasm-js)",
+        TestTarget::WasmWasi => "kotlinc-wasm (wasm-wasi)",
+        TestTarget::Jvm => "kotlinc",
+    }
+}
+
 fn outcome(
     lane: &dyn Lane,
     klib_route: &KlibRoute,
@@ -1257,30 +1267,28 @@ fn outcome(
     if let Some(reason) = lane.not_applicable(&source) {
         return Outcome::NotApplicable(reason);
     }
-    if super::box_inventory::owned(file)
-        && lane.platform() == box_ratchet::Platform::Native
-        && source.contains("// MODULE:")
-    {
+    // An owned program is portable: the lane's own kotlinc must answer what the JVM answered,
+    // whether the case is one file or a module graph.
+    if super::box_inventory::owned(file) {
         let oracle = timed(Stage::TargetOracle, || {
-            super::kotlin_native_multimodule_support::kotlin_native_multimodule_outcome(&source)
+            super::box_klib_bytes::reference_answer(lane.test_target(), file, &source)
         });
-        let answer = match oracle {
-            Some(super::kotlin_native_multimodule_support::NativeModulesOutcome::Answer(
-                answer,
-            )) => Some(answer),
-            Some(super::kotlin_native_multimodule_support::NativeModulesOutcome::Rejected(
-                reason,
-            )) => {
+        let compiler = reference_compiler(lane.test_target());
+        match oracle {
+            Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if answer == "OK" => {}
+            Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) => {
                 return Outcome::Harness(format!(
-                    "the pinned kotlinc-native oracle rejected the final module: {reason}"
+                    "required {compiler} oracle must return OK, got {answer:?}"
                 ));
             }
-            None => None,
-        };
-        if answer.as_deref() != Some("OK") {
-            return Outcome::Harness(format!(
-                "required Native oracle must return OK, got {answer:?}"
-            ));
+            Ok(super::box_klib_bytes::ReferenceAnswer::Rejected(reason)) => {
+                return Outcome::Harness(format!(
+                    "the pinned {compiler} oracle rejected the program: {reason}"
+                ));
+            }
+            Err(error) => {
+                return Outcome::Harness(format!("required {compiler} oracle: {error}"));
+            }
         }
     }
     if let Some(reason) = lane.harness_limitation(&source) {
@@ -1561,9 +1569,21 @@ pub fn run(lane: &dyn Lane) {
     let (outcomes, outside) = within_lane(outcomes);
     let scanned = outcomes.len();
     let applicable = applicable_cases(&outcomes);
+    // Every owned fatal outcome is reported together: a lane that newly disagrees with its
+    // platform's kotlinc on several programs names all of them in one run.
+    let fatal = outcomes
+        .iter()
+        .filter_map(|(file, result)| checked_outcome(file, result).err())
+        .collect::<Vec<_>>();
+    assert!(
+        fatal.is_empty(),
+        "{} owned box case(s) have fatal outcomes:\n{}",
+        fatal.len(),
+        fatal.join("\n")
+    );
     for (file, result) in outcomes {
         let relative = relative(file);
-        let observed = checked_outcome(file, &result).unwrap_or_else(|error| panic!("{error}"));
+        let observed = checked_outcome(file, &result).expect("fatal outcomes were reported above");
         assert!(
             current.insert(relative.clone(), observed).is_none(),
             "corpus contains the duplicate path {relative:?}"
