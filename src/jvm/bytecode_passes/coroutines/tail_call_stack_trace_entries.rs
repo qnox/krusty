@@ -20,6 +20,8 @@ const WRAP_NAME: &str = "wrapContinuation";
 const WRAP_DESCRIPTOR: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I\
 [Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;";
 const CONTINUATION: &str = "Lkotlin/coroutines/Continuation;";
+/// A function value's `invoke` erases its continuation argument to this.
+const ERASED_CONTINUATION: &str = "Ljava/lang/Object;";
 /// `SUSPEND_FUNCTION_COMPLETION_PARAMETER_NAME`, which the wrapper does not list.
 const COMPLETION: &str = "$completion";
 /// `JvmAbi.DEFAULT_PARAMS_IMPL_SUFFIX`.
@@ -100,17 +102,22 @@ fn default_call_continuation_load(
     }
 }
 
-/// A call whose descriptor takes no continuation, such as a big-arity function value's
+/// A call whose last argument cannot be a continuation, such as a big-arity function value's
 /// `invoke(Object[])` with the continuation stored in the array, hands its callee nothing to wrap.
 /// kotlinc lowers that call to a plain call before it marks suspension points, so its transformer
-/// never meets one.
+/// never meets one. An ordinary function value's erased `invoke(…, Object)` still passes the
+/// continuation last, as an `Object`.
 fn passes_no_continuation(method: &EditableMethod, point: &SuspensionPoint) -> bool {
     let Some(Node::Insn(Insn::Method { desc, .. })) =
         suspension_call_invoke(method, point).map(|id| method.insns.node(id))
     else {
         return false;
     };
-    descriptors::argument_types(desc).is_some_and(|arguments| !arguments.contains(&CONTINUATION))
+    descriptors::argument_types(desc).is_some_and(|arguments| {
+        arguments
+            .last()
+            .is_none_or(|last| *last != CONTINUATION && *last != ERASED_CONTINUATION)
+    })
 }
 
 /// `SuspensionPoint.suspensionCallInvoke`: the call after the opening marker, past the optional
