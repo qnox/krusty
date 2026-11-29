@@ -13,19 +13,10 @@ fn assert_like_kotlinc(sources: &[(&str, &str)]) {
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
-const INTERNAL_MEMBER: &str = r#"class P(val name: String, val xs: Set<Int>) {
-    internal fun merged(other: P): List<Int> = (xs + other.xs).sortedBy { it }
-
-    private fun own(): List<Int> = xs.sortedBy { -it }
-
-    fun both(): List<Int> = own() + xs.sortedByDescending { it }
-}
-
-fun box(): String {
-    val merged = P("a", setOf(2, 1)).merged(P("b", setOf(3)))
-    return if (merged == listOf(1, 2, 3)) "OK" else "FAIL: $merged"
-}
-"#;
+// PLATFORM-SPECIFIC: the class-file comparison. The defect is the JVM module suffix of an
+// `internal` member's method name (`merged$main`), which no other backend writes; the program
+// itself is the shared regression every backend runs.
+const INTERNAL_MEMBER: &str = include_str!("box_regressions/internalMemberInlinedObject.kt");
 
 #[test]
 fn an_internal_member_copies_the_object_its_inline_callee_builds_like_kotlinc() {
