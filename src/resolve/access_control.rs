@@ -496,6 +496,29 @@ impl<'a> Checker<'a> {
         )
     }
 
+    /// Record a property read selected from a static scope. That scope also holds the outer-class
+    /// storage of a superclass companion's `const` or `@JvmField` property, which is accessed as
+    /// that companion's member and reported like one.
+    pub(super) fn record_static_scope_property_read(
+        &mut self,
+        expression: ExprId,
+        name: &str,
+        property: &crate::libraries::PropertyInfo,
+    ) {
+        if let Some(companion) = property.associated_access_owner {
+            let span = self.member_name_span(expression, name);
+            self.report_companion_protected_subclass_use(
+                property.visibility,
+                companion,
+                property.stable_declaration,
+                property.getter.external_identity,
+                property.is_const || property.metadata_constant_read,
+                span,
+            );
+        }
+        self.record_associated_property_read(expression, property);
+    }
+
     /// kotlinc's `SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC`: a class extending another
     /// class uses a protected member of that superclass's companion object, which the platform
     /// compiles only when the member is also a static member of the superclass. A use through a
@@ -711,6 +734,29 @@ impl<'a> Checker<'a> {
         );
         self.diags.error(span, message);
         true
+    }
+
+    /// Report an access that resolved to a Java field behind the Kotlin property `shadowing`
+    /// hides, unless the language admits the field access.
+    pub(super) fn report_java_field_shadowed(
+        &mut self,
+        name: &str,
+        shadowing: crate::symbol_resolver::ShadowingKotlinProperty,
+        span: Span,
+    ) {
+        if self
+            .file
+            .language
+            .proper_field_access_behind_kotlin_property
+        {
+            return;
+        }
+        let ty = self.diagnostic_type_name(shadowing.ty, &[shadowing.ty]);
+        let keyword = if shadowing.mutable { "var" } else { "val" };
+        let report = crate::diagnostic_wording::java_field_shadowed_by_kotlin_property(&format!(
+            "{keyword} {name}: {ty}"
+        ));
+        self.diags.report_error(span, report);
     }
 
     /// Render an already-established semantic property-access rejection. The caller owns receiver

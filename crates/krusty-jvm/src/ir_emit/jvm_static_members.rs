@@ -90,6 +90,29 @@ pub(crate) fn singleton_static_owner(ir: &IrFile, function: u32) -> Option<TypeN
     .then_some(owner)
 }
 
+/// The outer class whose static proxy every call of `function` goes through: a protected,
+/// non-inline `@JvmStatic` member of a companion this file declares, or an accessor of such a
+/// property. The companion's own method is protected in the companion class, which a subclass of
+/// the outer class in another package cannot call, so kotlinc's `JvmStaticInCompanionLowering`
+/// makes every call of it a call of the outer class's static proxy.
+pub(crate) fn protected_companion_static_proxy(ir: &IrFile, function: u32) -> Option<TypeName> {
+    let declaration = ir.functions.get(function as usize)?;
+    if declaration.is_static
+        || ir.method_visibility(function) != krusty::types::Visibility::Protected
+        || ir.inline_fns.contains(&function)
+    {
+        return None;
+    }
+    let companion = declaration.dispatch_receiver?;
+    let outer = ir
+        .classes
+        .iter()
+        .find(|class| class.companion_class == Some(companion))?;
+    companion_bridge_functions(ir, outer)
+        .contains(&function)
+        .then_some(outer.fq_name)
+}
+
 /// [`singleton_static_owner`] for a member another source file of this module declares.
 pub(crate) fn module_singleton_static_owner(
     ir: &IrFile,
@@ -142,6 +165,112 @@ pub(crate) fn module_singleton_static_accessor(
         .get(&owner)
         .expect("a referenced object member publishes its owner's singleton shape");
     classifier.companion_owner.is_none().then_some(owner)
+}
+
+/// `access` of the `side` accessor of `companion`'s property `property`, called through the outer
+/// class's static proxy when that accessor is protected and `@JvmStatic`
+/// ([`protected_companion_static_proxy`]); otherwise `access` unchanged.
+pub(crate) fn protected_companion_accessor_access(
+    ir: &IrFile,
+    companion: &IrClass,
+    property: u32,
+    side: PropertyAccessorSide,
+    access: krusty::jvm::inline::PropertyAccess,
+) -> krusty::jvm::inline::PropertyAccess {
+    use krusty::jvm::inline::PropertyAccess;
+    let PropertyAccess::Accessor {
+        name,
+        descriptor,
+        is_static: false,
+        ..
+    } = &access
+    else {
+        return access;
+    };
+    let Some(declaration) = companion.properties.get(property as usize) else {
+        return access;
+    };
+    let visibility = match side {
+        PropertyAccessorSide::Getter => declaration.visibility,
+        PropertyAccessorSide::Setter => declaration.setter_visibility,
+    };
+    let accessor = match side {
+        PropertyAccessorSide::Getter => declaration.getter,
+        PropertyAccessorSide::Setter => declaration.setter,
+    };
+    let Some(outer) = ir
+        .classes
+        .iter()
+        .find(|class| class.companion_class == Some(companion.fq_name))
+    else {
+        return access;
+    };
+    if visibility != krusty::types::Visibility::Protected
+        || accessor.is_some_and(|function| ir.inline_fns.contains(&function))
+        || !property_declares_jvm_static(companion, declaration, side)
+    {
+        return access;
+    }
+    PropertyAccess::Accessor {
+        owner: outer.fq_name,
+        name: name.clone(),
+        descriptor: descriptor.clone(),
+        is_static: true,
+        is_interface: false,
+        static_receiver: None,
+    }
+}
+
+/// [`protected_companion_static_proxy`] for a companion function another source file of this
+/// module declares.
+pub(crate) fn module_protected_companion_static_proxy(
+    ir: &IrFile,
+    target: krusty::fir::CallableId,
+) -> Option<TypeName> {
+    let callable = ir.referenced_module_callables.get(&target)?;
+    let declares = callable
+        .annotations
+        .iter()
+        .any(|annotation| annotation.identity.matches(JVM_STATIC));
+    if callable.visibility != krusty::types::Visibility::Protected
+        || callable.flags.has(krusty::fir::DeclarationFlags::INLINE)
+        || !declares
+    {
+        return None;
+    }
+    ir.referenced_module_classifiers
+        .get(&callable.owner?)?
+        .companion_owner
+}
+
+/// [`protected_companion_static_proxy`] for the `side` accessor of a companion property another
+/// source file of this module declares.
+pub(crate) fn module_protected_companion_accessor_proxy(
+    ir: &IrFile,
+    target: krusty::fir::PropertyId,
+    side: PropertyAccessorSide,
+) -> Option<TypeName> {
+    let property = ir.referenced_module_properties.get(&target)?;
+    let (visibility, accessor_annotations) = match side {
+        PropertyAccessorSide::Getter => (property.visibility, &property.getter_annotations),
+        PropertyAccessorSide::Setter => (property.setter_visibility, &property.setter_annotations),
+    };
+    let declares = property
+        .property_annotations
+        .iter()
+        .any(|annotation| annotation.matches(JVM_STATIC))
+        || accessor_annotations
+            .iter()
+            .any(|annotation| annotation.identity.matches(JVM_STATIC));
+    if visibility != krusty::types::Visibility::Protected
+        || property.flags.has(krusty::fir::DeclarationFlags::INLINE)
+        || !declares
+    {
+        return None;
+    }
+    ir.referenced_module_classifiers
+        .get(&property.owner?)?
+        .companion_owner
 }
 
 /// Whether `receiver` of a static object member's call runs no code beyond naming the object,
@@ -844,8 +973,54 @@ impl Emitter<'_> {
         }
     }
 
-    /// Call `fid`, a named object's `@JvmStatic` member of this file: `invokestatic` the member,
-    /// or its static `$default` stub when the call omits an argument.
+    /// Evaluate and discard the companion receiver of a call redirected to `outer`'s static proxy.
+    /// kotlinc's `JvmStaticInCompanionLowering` keeps the receiver as a statement before the static
+    /// call, so another class still reads the companion instance. Inside `outer` the companion
+    /// read, like a receiver that runs no code, emits nothing, while a receiver that runs code
+    /// (`receiver().f()`) is still evaluated.
+    pub(super) fn emit_evaluated_companion_receiver(
+        &mut self,
+        receiver: ExprId,
+        outer: TypeName,
+        code: &mut CodeBuilder,
+    ) {
+        let elided = if self.is_inside(outer) {
+            receiver_is_inert(self.ir, receiver)
+        } else {
+            self.operand_runs_no_code(receiver)
+        };
+        if !elided {
+            self.emit_value(receiver, code);
+            code.pop();
+        }
+    }
+
+    /// Discard the companion receiver of a read of a protected `@JvmStatic` companion property
+    /// through `outer`'s static proxy. Outside `outer` it is evaluated like a call's receiver;
+    /// inside `outer` kotlinc reads the outer class's backing field directly and drops the
+    /// receiver expression, even one that runs code.
+    pub(super) fn emit_companion_property_receiver(
+        &mut self,
+        receiver: ExprId,
+        outer: TypeName,
+        code: &mut CodeBuilder,
+    ) {
+        if !self.is_inside(outer) {
+            self.emit_evaluated_companion_receiver(receiver, outer, code);
+        }
+    }
+
+    fn is_inside(&self, outer: TypeName) -> bool {
+        matches!(
+            self.static_owner,
+            Some(crate::private_static_access::StaticOwner::Class(owner)) if owner == outer
+        )
+    }
+
+    /// Call `fid`, a named object's `@JvmStatic` member of this file, or a companion's member
+    /// called through its outer class's [`protected_companion_static_proxy`]: `invokestatic` the
+    /// member, or its static `$default` stub when the call omits an argument. A companion call
+    /// that omits an argument is not redirected: it calls the companion's own `$default` stub.
     pub(super) fn emit_singleton_static_call(
         &mut self,
         e: ExprId,
@@ -856,8 +1031,9 @@ impl Emitter<'_> {
     ) {
         let declaration = &self.ir.functions[fid as usize];
         let name = declaration.name.clone();
-        let owner = declaration
-            .dispatch_receiver
+        let proxy = protected_companion_static_proxy(self.ir, fid);
+        let owner = proxy
+            .or(declaration.dispatch_receiver)
             .expect("a static object member keeps its declaring object")
             .render();
         let parameters = jvm_function_params(self.ir, fid);
@@ -878,7 +1054,11 @@ impl Emitter<'_> {
             ));
             return;
         }
-        self.emit_discarded_static_receiver(receiver, code);
+        if let Some(outer) = proxy {
+            self.emit_evaluated_companion_receiver(receiver, outer, code);
+        } else {
+            self.emit_discarded_static_receiver(receiver, code);
+        }
         let (name, descriptor, argument_words) = if args.iter().any(Option::is_none) {
             if bridged {
                 self.run.set_emit_error(format!(
@@ -916,7 +1096,8 @@ impl Emitter<'_> {
         code.invokestatic(method, argument_words, physical_call_result_words(result));
     }
 
-    /// Call a named object's `@JvmStatic` member declared in another file of this module.
+    /// Call a named object's `@JvmStatic` member declared in another file of this module, or a
+    /// companion member of another file through its outer class's static proxy.
     pub(super) fn emit_module_singleton_static_call(
         &mut self,
         e: ExprId,
@@ -930,10 +1111,15 @@ impl Emitter<'_> {
             result,
             receiver,
             args,
+            companion_proxy,
         } = call;
         let parameters = jvm_tys(parameters);
         let result = self.physical_call_result(e, jvm_declared_ty(result));
-        self.emit_discarded_static_receiver(receiver, code);
+        if companion_proxy {
+            self.emit_evaluated_companion_receiver(receiver, owner, code);
+        } else {
+            self.emit_discarded_static_receiver(receiver, code);
+        }
         if let Err(mismatch) = self.emit_call_descriptor_operands(e, 0, args, &parameters, code) {
             self.bail_descriptor_arity(&mismatch, result, code);
             return;
@@ -954,4 +1140,7 @@ pub(super) struct ModuleStaticCall<'a> {
     pub(super) result: &'a Ty,
     pub(super) receiver: ExprId,
     pub(super) args: &'a [ExprId],
+    /// The call goes through the outer class's [`protected_companion_static_proxy`] rather than
+    /// a named object's own static member.
+    pub(super) companion_proxy: bool,
 }

@@ -11,6 +11,7 @@ pub(super) struct ImplicitPropertyWriteResolution {
     pub(super) setter: Option<crate::symbol_resolver::ResolvedPropertySetter>,
     extension: Option<ResolvedPropertyAccess>,
     stable_declaration: Option<crate::fir::DeclarationId>,
+    pub(super) shadowing_kotlin_property: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
 }
 
 pub(super) enum PropertyWriteSelection {
@@ -143,6 +144,7 @@ impl Checker<'_> {
                 setter: None,
                 extension: None,
                 stable_declaration: property.stable_declaration,
+                shadowing_kotlin_property: None,
             }));
         }
         let selected = self
@@ -168,6 +170,7 @@ impl Checker<'_> {
                 return Err(candidates);
             }
             let selected_ty = selected.ty;
+            let shadowing_kotlin_property = selected.shadowing_kotlin_property;
             let Some(property) = selected.property else {
                 return Ok(None);
             };
@@ -203,6 +206,7 @@ impl Checker<'_> {
                 setter,
                 extension: None,
                 stable_declaration: property.stable_declaration,
+                shadowing_kotlin_property,
             }));
         }
         let type_variables = self.postponed_type_variables_in(receiver.ty);
@@ -233,6 +237,7 @@ impl Checker<'_> {
                     context_args,
                 }),
                 stable_declaration: None,
+                shadowing_kotlin_property: None,
             }));
         }
         Ok(None)

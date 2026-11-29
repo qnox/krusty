@@ -710,12 +710,11 @@ impl JvmLibraries {
         // name + descriptor, never a `getX` guess, so `@JvmName` and value-class mangling
         // (`getMinutes-UwyO8pc`) are carried verbatim.
         //
-        let bytecode_public = |jvm_name: &str, desc: &str| {
+        let declared = |jvm_name: &str, desc: &str| {
             class
                 .methods
                 .iter()
                 .find(|method| method.name == jvm_name && method.descriptor == desc)
-                .map(|method| method.is_public())
         };
         for function in self.cp.class_members(&class).class_functions.iter() {
             if function.kotlin_name != name
@@ -735,13 +734,13 @@ impl JvmLibraries {
             let Some(desc) = function.jvm_desc else {
                 continue;
             };
-            let Some(bytecode_public) = bytecode_public(&function.jvm_name, desc) else {
+            let Some(method) = declared(&function.jvm_name, desc) else {
                 continue;
             };
             let function_inline = metadata_inline(
                 function.is_inline(),
                 function.has_reified_type_params(),
-                bytecode_public,
+                method.is_public(),
             );
             let Some((params, physical_ret)) = parse_method_desc(desc) else {
                 continue;
@@ -822,9 +821,10 @@ impl JvmLibraries {
             let Some(getter_sig) = property.getter.as_ref() else {
                 continue;
             };
-            let Some(getter_public) = bytecode_public(&getter_sig.name, &getter_sig.desc) else {
+            let Some(get) = declared(&getter_sig.name, &getter_sig.desc) else {
                 continue;
             };
+            let getter_public = inline_capability::accessor_is_callable(get, property.visibility);
             let getter_inline = property_getter_inline(property.getter_inline, getter_public);
             let Some((mut getter_params, getter_ret)) = parse_method_desc(&getter_sig.desc) else {
                 continue;
@@ -861,7 +861,7 @@ impl JvmLibraries {
                 }
             };
             let setter = property.setter.as_ref().and_then(|setter_sig| {
-                let setter_public = bytecode_public(&setter_sig.name, &setter_sig.desc)?;
+                let setter_public = declared(&setter_sig.name, &setter_sig.desc)?.is_public();
                 let setter_inline = property_accessor_inline(setter_public);
                 let (params, ret) = parse_method_desc(&setter_sig.desc)?;
                 (params.len() == 2 && ret == Ty::Unit).then(|| {
@@ -2659,7 +2659,7 @@ impl JvmLibraries {
                 };
                 let Some(getter_public) = ci
                     .method(&getter.name, &getter.desc)
-                    .map(|method| method.is_public())
+                    .map(|method| inline_capability::accessor_is_callable(method, mp.visibility))
                 else {
                     continue;
                 };
