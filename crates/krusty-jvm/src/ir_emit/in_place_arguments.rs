@@ -70,7 +70,7 @@ impl EmittedShape for Emitter<'_> {
 fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
     matches!(
         operation,
-        IrIntrinsic::ArrayGet
+        IrIntrinsic::ArrayGet { .. }
             | IrIntrinsic::ArraySet
             | IrIntrinsic::ArraySize
             | IrIntrinsic::StringGet

@@ -1489,7 +1489,13 @@ impl Body<'_> {
     /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws as any other
     /// cast to a non-null type does. A cast to a class with a physical layout or to `String` then
     /// reads the checked reference as that structure.
-    pub(super) fn cast(&mut self, arg: u32, target: Ty, non_null: bool) -> Result<(), Unsupported> {
+    pub(super) fn cast(
+        &mut self,
+        arg: u32,
+        target: Ty,
+        null: super::exceptions::NullOperand,
+    ) -> Result<(), Unsupported> {
+        let non_null = null != super::exceptions::NullOperand::Passes;
         let tested = target.non_null();
         let structure = if tested.is_array() {
             // An array's values are its array form's objects, even where a library also
@@ -1508,9 +1514,7 @@ impl Body<'_> {
         self.reference_type_test(tested, true)?;
         self.throw_class_cast_unless()?;
         self.code.local_get(value);
-        if non_null {
-            self.require_cast_nonnull_reference(REFERENCE)?;
-        }
+        self.reject_null(REFERENCE, null)?;
         if let Some(structure) = structure {
             self.code.ref_cast(!non_null, HeapType::Concrete(structure));
         } else if tested == Ty::String {

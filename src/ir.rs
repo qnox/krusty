@@ -92,6 +92,8 @@ pub use coroutine_runtime::IrCoroutineRuntime;
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;
+mod klib_checks;
+pub use klib_checks::{IrKlibChecks, IrTypeCheck};
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
@@ -460,6 +462,9 @@ pub enum IrExpr {
         /// What a cast checks at run time when `type_operand` is a type parameter: its erasure,
         /// recorded by the checker. `None` for every other operation.
         erased: Option<Ty>,
+        /// What the operation checks on each KLIB platform, recorded by
+        /// [`IrFile::record_klib_checks`].
+        klib: IrKlibChecks<IrTypeCheck>,
     },
     /// `IrWhile` loop. `update` (if present) runs after `body` each iteration, at the `continue`
     /// target — it carries a `for`-loop's increment so `continue` advances the loop rather than
@@ -864,6 +869,9 @@ pub enum IrExpr {
         /// Parallel to `elements`; a set entry contributes an array rather than one scalar element.
         spreads: Vec<bool>,
         elements: Vec<ExprId>,
+        /// Where a spread's elements are taken when the array is filled, after the last element,
+        /// rather than when the spread is reached ([`IrFile::record_klib_checks`]).
+        spreads_read_when_filled: IrKlibChecks<bool>,
     },
     /// Allocate an uninitialized array of `size` elements (`anewarray` for a reference element,
     /// `newarray` for a primitive) — the sized constructor `Array<T>(n) { … }` / `arrayOfNulls<T>(n)`

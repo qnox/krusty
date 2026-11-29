@@ -10,7 +10,6 @@ use crate::callable_references::{AccessorShape, PropertyAccess};
 use crate::encode::{CompositeType, SubType};
 use crate::function_value_names;
 use crate::objects::immutable;
-use krusty::kotlin_version::Quirk;
 
 /// The class of a new function value, the entry its table names and how many operands that entry
 /// takes after the value itself.
@@ -828,36 +827,30 @@ impl Body<'_> {
 
     /// `value as F` for a function type `F`: the value, which must be a function value invoked
     /// with `F`'s arguments. A suspend function type is invoked with its caller's continuation as
-    /// one more argument, so `suspend () -> R` and `(Continuation<R>) -> Any?` share a shape. As
-    /// kotlinc-wasm casts ([`Quirk::SuspendFunctionCastChecksSuspendInterface`]), a cast to it also
-    /// asks for the `SuspendFunctionN` interface, as `is` does; the JVM erases it to `FunctionN+1`.
-    /// A value that is not one throws `ClassCastException`; `null` passes a nullable target and
-    /// fails a non-null one as any other cast to a non-null type does.
+    /// one more argument, so `suspend () -> R` and `(Continuation<R>) -> Any?` share a shape. The
+    /// cast asks the value for the function interface common lowering recorded on it
+    /// ([`krusty::ir::IrTypeCheck::function_interface`]). A value that is not one throws
+    /// `ClassCastException`; `null` passes a nullable target and fails a non-null one as any other
+    /// cast to a non-null type does.
     pub(super) fn function_cast(
         &mut self,
         arg: u32,
-        target: Ty,
-        non_null: bool,
+        null: super::exceptions::NullOperand,
+        check: krusty::ir::IrTypeCheck,
     ) -> Result<(), Unsupported> {
-        let TyKind::Fun(signature) = target.non_null().kind() else {
-            return Err("a function cast to a type that is not a function type".into());
-        };
-        let arity = signature.params.len() + usize::from(signature.suspend);
-        let checks_suspension = signature.suspend
-            && self
-                .ir
-                .reference
-                .has(Quirk::SuspendFunctionCastChecksSuspendInterface);
+        let non_null = null != super::exceptions::NullOperand::Passes;
         let interfaces = &mut self.runtime.objects.interfaces;
-        let test = if checks_suspension {
-            interfaces.suspend_function_test(self.module, arity)
-        } else {
-            interfaces.function_test(self.module, arity)
+        let test = match check.function_interface {
+            Some(krusty::ir::TypeCheckRole::FunctionOfArity(arity)) => {
+                interfaces.function_test(self.module, usize::from(arity))
+            }
+            Some(krusty::ir::TypeCheckRole::SuspendFunctionOfArity(arity)) => {
+                interfaces.suspend_function_test(self.module, usize::from(arity) + 1)
+            }
+            _ => return Err("a function cast without its checked function interface".into()),
         };
         self.value(arg, Ty::obj_name(krusty::types::wk::any()))?;
-        if non_null {
-            self.require_cast_nonnull_reference(REFERENCE)?;
-        }
+        self.reject_null(REFERENCE, null)?;
         let value = self.local(REFERENCE);
         self.code.local_tee(value);
         if !non_null {

@@ -6,7 +6,6 @@ use krusty::ir::IrCatch;
 use krusty::types::TypeName;
 
 use super::*;
-use krusty::kotlin_version::Quirk;
 use krusty::libraries::RuntimeExceptionKind;
 
 /// Whether `classifier` is one of the exception classes the runtime lays out itself.
@@ -206,27 +205,21 @@ impl Body<'_> {
         self.require_nonnull_as(reference, RuntimeExceptionKind::NullPointer)
     }
 
-    /// [`Self::require_nonnull_reference`] for a cast to a non-null type. kotlinc-wasm rejects a
-    /// null there as a value of the wrong type, with `ClassCastException`
-    /// ([`Quirk::NullCastToNonNullTypeIsClassCast`]); the JVM throws the NPE.
-    pub(super) fn require_cast_nonnull_reference(
+    /// Reject the `null` reference on the stack as `null` decides, keeping the value.
+    pub(super) fn reject_null(
         &mut self,
         reference: ValType,
+        null: NullOperand,
     ) -> Result<(), Unsupported> {
-        let kind = if self.null_cast_is_class_cast() {
-            RuntimeExceptionKind::ClassCast
-        } else {
-            RuntimeExceptionKind::NullPointer
-        };
-        self.require_nonnull_as(reference, kind)
-    }
-
-    /// Whether a `null` cast to a non-null type is rejected as a value of the wrong type, as
-    /// kotlinc-wasm rejects it ([`Quirk::NullCastToNonNullTypeIsClassCast`]).
-    pub(super) fn null_cast_is_class_cast(&self) -> bool {
-        self.ir
-            .reference
-            .has(Quirk::NullCastToNonNullTypeIsClassCast)
+        match null {
+            NullOperand::Passes => Ok(()),
+            NullOperand::NullPointer => {
+                self.require_nonnull_as(reference, RuntimeExceptionKind::NullPointer)
+            }
+            NullOperand::ClassCast => {
+                self.require_nonnull_as(reference, RuntimeExceptionKind::ClassCast)
+            }
+        }
     }
 
     fn require_nonnull_as(
@@ -697,5 +690,30 @@ impl Body<'_> {
             self.code.unreachable();
         }
         Ok(())
+    }
+}
+
+/// What a cast does with a `null` operand: its operator decides whether it rejects one, and what
+/// common lowering recorded whether that is a `ClassCastException`, as kotlinc-wasm throws, or the
+/// JVM's `NullPointerException` ([`krusty::ir::IrTypeCheck::null_is_class_cast`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NullOperand {
+    Passes,
+    NullPointer,
+    ClassCast,
+}
+
+impl NullOperand {
+    /// What the type operation `op`, with the check recorded for Kotlin/Wasm, does with `null`. A
+    /// non-null `as` rejects it; a coercion rejects it only where kotlinc-wasm casts a generic
+    /// declaration's result to the call's non-null substitution.
+    pub(super) fn of(op: IrTypeOp, check: krusty::ir::IrTypeCheck) -> Self {
+        match op {
+            IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion if check.null_is_class_cast => {
+                Self::ClassCast
+            }
+            IrTypeOp::CastNonNull => Self::NullPointer,
+            _ => Self::Passes,
+        }
     }
 }

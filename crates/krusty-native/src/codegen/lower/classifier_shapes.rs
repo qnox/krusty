@@ -489,10 +489,9 @@ pub(super) fn class_runtime_interface_descriptors(
         .chain(local_interfaces.iter().copied())
         .flat_map(|classifier| ir.classes[classifier as usize].supertypes.iter())
         .flat_map(|supertype| {
-            let suspension =
-                super::platform_behavior::continuation_supertype_suspend_arity(ir, *supertype)
-                    .map(TypeCheckRole::SuspendFunctionOfArity);
-            ir.type_check_role(*supertype).into_iter().chain(suspension)
+            ir.type_check_role(*supertype)
+                .into_iter()
+                .chain(ir.native_continuation_supertype_role(*supertype))
         });
     for descriptor in function_supertype_descriptors(function_roles) {
         if !descriptors.contains(&descriptor) {

@@ -715,6 +715,7 @@ fn carrier_expression(
             array_type,
             spreads: vec![false; elements.len()],
             elements,
+            spreads_read_when_filled: Default::default(),
         });
         ir.set_logical_type(array, array_type);
         // kotlinc's constructor takes the field captures first, then the context array.
@@ -954,7 +955,7 @@ fn realize_own_invoke(
             let any = Ty::nullable(Ty::obj("kotlin/Any"));
             let element = ir.add_expr(IrExpr::Call {
                 callee: Box::new(krusty::ir::Callee::Intrinsic {
-                    operation: krusty::ir::IrIntrinsic::ArrayGet,
+                    operation: krusty::ir::IrIntrinsic::array_get(),
                     ret: any,
                 }),
                 dispatch_receiver: Some(array),

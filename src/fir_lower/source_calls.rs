@@ -1516,6 +1516,7 @@ impl BodyLowering<'_> {
                     array_type: *array_type,
                     spreads,
                     elements,
+                    spreads_read_when_filled: Default::default(),
                 }))
             }
             FirAnnotationDefaultValue::Annotation {

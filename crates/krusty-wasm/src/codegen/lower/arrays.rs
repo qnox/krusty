@@ -8,7 +8,6 @@
 use crate::array_objects::{ArrayForm, ElementRead, STORAGE_FIELD, VIEW_FIELD};
 use krusty::backend::BackendCompilerIntrinsic;
 use krusty::ir::{IrCheckedOperation, IrPropertyDispatch};
-use krusty::kotlin_version::Quirk;
 use krusty::libraries::RuntimeExceptionKind;
 
 mod content_hash;
@@ -110,13 +109,20 @@ impl Body<'_> {
         array: Ty,
         spreads: &[bool],
         elements: &[u32],
+        reads_when_filled: bool,
     ) -> Result<(), Unsupported> {
         let (form, element_ty) = self.array_form(array)?;
         if spreads.len() != elements.len() {
             return Err("a malformed array literal's spread inventory".into());
         }
         if spreads.contains(&true) {
-            return self.spread_array_literal(form, element_ty, spreads, elements);
+            return self.spread_array_literal(
+                form,
+                element_ty,
+                spreads,
+                elements,
+                reads_when_filled,
+            );
         }
         for &element in elements {
             self.value(element, element_ty)?;
@@ -129,25 +135,23 @@ impl Body<'_> {
     }
 
     /// An array literal with spreads (`arrayOf(*a, x, *b)`). Each operand is evaluated in source
-    /// order, and the result is then allocated at the summed length and filled from those parts. As
-    /// kotlinc-wasm builds it ([`Quirk::ArrayLiteralReadsSpreadsWhenFilled`]), a spread array's
-    /// elements are taken when the result is filled, after the last operand: a later operand that
-    /// writes to an earlier spread array changes the result. Otherwise they are taken when the spread
-    /// is reached, as the JVM's spread builder takes them.
+    /// order, and the result is then allocated at the summed length and filled from those parts.
+    /// Where common lowering recorded that the literal reads its spreads when filled
+    /// ([`krusty::ir::IrExpr::Vararg::spreads_read_when_filled`]), a spread array's elements are
+    /// taken after the last operand: a later operand that writes to an earlier spread array
+    /// changes the result. Otherwise they are taken when the spread is reached, as the JVM's spread
+    /// builder takes them.
     fn spread_array_literal(
         &mut self,
         form: ArrayForm,
         element_ty: Ty,
         spreads: &[bool],
         elements: &[u32],
+        reads_when_filled: bool,
     ) -> Result<(), Unsupported> {
         let storage = form.storage;
         let element_carrier =
             carrier(element_ty)?.ok_or_else(|| "an array element without a carrier".to_string())?;
-        let reads_when_filled = self
-            .ir
-            .reference
-            .has(Quirk::ArrayLiteralReadsSpreadsWhenFilled);
         let mut parts = Vec::with_capacity(elements.len());
         for (&element, &spread) in elements.iter().zip(spreads) {
             if !spread {
@@ -374,7 +378,15 @@ impl Body<'_> {
         Ok(())
     }
 
-    pub(super) fn array_get(&mut self, receiver: u32, index: u32) -> Result<(), Unsupported> {
+    /// `array[index]`. Where common lowering recorded that the read casts the element to the
+    /// array's non-null element type, as kotlinc-wasm reads it, a `null` that an unchecked cast let
+    /// into the array is a `ClassCastException` here.
+    pub(super) fn array_get(
+        &mut self,
+        receiver: u32,
+        index: u32,
+        element_null_is_class_cast: bool,
+    ) -> Result<(), Unsupported> {
         let (array, form, stored) = self.array_operand(receiver)?;
         let element = array
             .non_null()
@@ -396,16 +408,9 @@ impl Body<'_> {
         // String or a scalar. Preserve that distinction so the ordinary coercion emits the
         // required concrete GC cast or unboxing.
         self.coerce_emitted_value(stored, element)?;
-        // kotlinc-wasm casts the element an `Array<T>` holds to the read's type, so a `null` that
-        // an unchecked cast let into an array of a non-null type is rejected where it is read
-        // ([`Quirk::NullCastToNonNullTypeIsClassCast`]).
-        let checked = !element.is_nullable()
-            && !element.non_null().is_ty_param()
-            && !matches!(element.non_null().kind(), TyKind::Intersection(_))
-            && self.null_cast_is_class_cast();
         match carrier(element)? {
-            Some(reference @ ValType::Ref { .. }) if checked => {
-                self.require_cast_nonnull_reference(reference)
+            Some(reference @ ValType::Ref { .. }) if element_null_is_class_cast => {
+                self.reject_null(reference, super::exceptions::NullOperand::ClassCast)
             }
             _ => Ok(()),
         }

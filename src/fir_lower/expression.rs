@@ -988,6 +988,7 @@ impl BodyLowering<'_> {
                     array_type: expression.ty.get(),
                     spreads: vec![false; elements.len()],
                     elements,
+                    spreads_read_when_filled: Default::default(),
                 })
             }
             FirExprKind::FunctionInvoke {

@@ -163,25 +163,25 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     }
 
     /// An array written out element by element — `arrayOf(a, b)`, and the array a `vararg`
-    /// parameter is passed as.
+    /// parameter is passed as. `reads_when_filled` is what common lowering recorded for
+    /// kotlinc-native ([`krusty::ir::IrExpr::Vararg::spreads_read_when_filled`]).
     pub(super) fn vararg(
         &mut self,
         array: Ty,
         spreads: &[bool],
         elements: &[u32],
+        reads_when_filled: bool,
     ) -> Result<Option<Value>, Unsupported> {
         let shape = self.array_shape(array)?;
         let spread = spreads.iter().any(|spread| *spread);
 
         // Elements first, then the allocation: an element that allocates must not leave a
         // half-built array for a collection to find. A SPREAD element is the array it spreads,
-        // which crosses as a reference whatever the elements are. As kotlinc-native builds the
-        // array (`ArrayLiteralReadsSpreadsWhenFilled`), its elements are the ones it holds
-        // when the result is filled, after the last element: a later element that writes to an
-        // earlier spread array changes the result. Otherwise they are the ones it holds when it is
-        // reached, so a spread that a later element could still change is copied there; the copy is
-        // complete before the next element runs.
-        let reads_when_filled = self.array_literal_reads_spreads_when_filled();
+        // which crosses as a reference whatever the elements are. Where the literal reads its
+        // spreads when filled, its elements are the ones it holds after the last element: a later
+        // element that writes to an earlier spread array changes the result. Otherwise they are
+        // the ones it holds when it is reached, so a spread that a later element could still
+        // change is copied there; the copy is complete before the next element runs.
         let descriptor = self.data_address(shape.descriptor);
         let mut values = Vec::with_capacity(elements.len());
         for (position, (value, spread)) in elements.iter().zip(spreads).enumerate() {

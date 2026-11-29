@@ -51,7 +51,6 @@ mod maps;
 mod module_abi;
 mod object_entries;
 mod objects;
-mod platform_behavior;
 mod ranges;
 mod references;
 mod reified_templates;
@@ -1990,6 +1989,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 arg,
                 type_operand,
                 erased,
+                klib,
             } => {
                 if matches!(
                     op,
@@ -2012,6 +2012,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         type_operand,
                         erased,
                         self.file.ir.declaration_result_coercions.contains(&id),
+                        klib.native.function_interface,
                     )
                 }
             }
@@ -2087,7 +2088,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 array_type,
                 spreads,
                 elements,
-            } => self.vararg(array_type, &spreads, &elements),
+                spreads_read_when_filled,
+            } => self.vararg(
+                array_type,
+                &spreads,
+                &elements,
+                spreads_read_when_filled.native,
+            ),
             IrExpr::Lambda { .. } | IrExpr::CallableReference(_) => self.lambda(id),
             IrExpr::InvokeFunction {
                 func,

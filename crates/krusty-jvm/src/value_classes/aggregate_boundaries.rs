@@ -27,6 +27,7 @@ pub(super) fn record(
             array_type,
             elements,
             spreads,
+            ..
         } => Some((elements.clone(), spreads.clone(), Some(*array_type), false)),
         _ => None,
     };

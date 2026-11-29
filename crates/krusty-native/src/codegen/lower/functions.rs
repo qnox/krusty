@@ -417,11 +417,15 @@ impl<'a> FileLowering<'a> {
                 }
                 Some(source_arity)
             } else {
-                super::platform_behavior::continuation_function_suspend_arity(
-                    self.ir,
-                    &body.params[captures.len()..],
-                )
-                .map(usize::from)
+                match self
+                    .ir
+                    .native_continuation_suspend_role(&body.params[captures.len()..])
+                {
+                    Some(krusty::ir::TypeCheckRole::SuspendFunctionOfArity(arity)) => {
+                        Some(usize::from(arity))
+                    }
+                    _ => None,
+                }
             };
             if let IrExpr::Lambda {
                 arity: declared, ..

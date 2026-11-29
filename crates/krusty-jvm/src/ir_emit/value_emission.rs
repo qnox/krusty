@@ -826,7 +826,7 @@ impl super::Emitter<'_> {
                             Err(error) => self.run.set_emit_error(error.to_string()),
                         }
                     }
-                    krusty::ir::IrIntrinsic::ArrayGet => {
+                    krusty::ir::IrIntrinsic::ArrayGet { .. } => {
                         let result = self.value_ty(e);
                         self.emit_array_get(dispatch_receiver.unwrap(), args[0], result, code)
                     }
@@ -1690,6 +1690,7 @@ impl super::Emitter<'_> {
                 array_type,
                 elements,
                 spreads,
+                ..
             } => {
                 let marker = self.ir.reified_markers.arrays.get(&e).cloned();
                 let array = vararg::NewArray {
