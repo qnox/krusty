@@ -1975,6 +1975,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             index,
             self.file.ir.classes[class as usize].fields[index as usize].ty,
         );
+        // An unsigned array's one value is the signed array its runtime view retains, which the
+        // view holds apart from the layout this class declares for it.
+        if self.unsigned_array_carrier(classifier).is_some()
+            && model::value_field(self.file.ir, class)? == index
+        {
+            return self.unsigned_storage_read(receiver, ty);
+        }
         if let Some(value) = self.frame_field_read(receiver, class, index, ty)? {
             return Ok(Some(value));
         }
