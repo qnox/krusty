@@ -1000,7 +1000,6 @@ extensionProperties/genericContextOverride.kt
 extensionProperties/inClassWithPrivateSetter.kt
 extensionProperties/kt9897.kt
 extensionProperties/kt9897_topLevel.kt
-fakeOverride/kt40180_2.kt
 fakeOverride/kt40180_3.kt
 fakeOverride/privateFakeOverrides0.kt
 fakeOverride/privateFakeOverrides1.kt

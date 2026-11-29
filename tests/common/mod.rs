@@ -2575,7 +2575,7 @@ public class JavaRunner {
                 }
                 ByteArrayOutputStream jerr = new ByteArrayOutputStream();
                 JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
-                // `driver` is one or more `.java` paths joined by the platform path separator.
+                // `driver` is any javac options, then `.java` paths, joined by the path separator.
                 String[] srcs = driver.split(File.pathSeparator);
                 ArrayList<String> jargs = new ArrayList<>();
                 jargs.add("-cp"); jargs.add(cp);
@@ -2856,18 +2856,18 @@ pub fn java_interop_box(tag: &str, java_sources: &[(&str, &str)], use_src: &str)
 /// — for the conformance harness that is a SKIP, not a failure.
 #[allow(dead_code)]
 pub fn javac_compile(sources: &[(String, String)], cp_jars: &[PathBuf]) -> Option<JavacOutput> {
-    javac_compile_proc(sources, cp_jars, &[])
+    javac_compile_proc(sources, cp_jars, &[], &[])
 }
 
-/// [`javac_compile`] with annotation processors: `proc_path` entries (dirs or jars, each carrying
-/// `META-INF/services/javax.annotation.processing.Processor`) go on javac's `-processorpath`, and
-/// javac runs its own multi-round APT loop in-process — generated sources are compiled in the same
-/// invocation and their classes come back with the rest.
+/// [`javac_compile`] with annotation processors and javac `options`: `proc_path` entries (each
+/// carrying `META-INF/services/javax.annotation.processing.Processor`) go on `-processorpath`, and
+/// javac runs its multi-round APT loop in-process, compiling generated sources in the same call.
 #[allow(dead_code)]
 pub fn javac_compile_proc(
     sources: &[(String, String)],
     cp_jars: &[PathBuf],
     proc_path: &[PathBuf],
+    options: &[&str],
 ) -> Option<JavacOutput> {
     if sources.is_empty() {
         return None;
@@ -2877,7 +2877,7 @@ pub fn javac_compile_proc(
     let outdir = root.join("classes");
     std::fs::create_dir_all(&srcdir).ok()?;
     std::fs::create_dir_all(&outdir).ok()?;
-    let mut paths: Vec<String> = Vec::new();
+    let mut paths: Vec<String> = options.iter().map(|option| option.to_string()).collect();
     for (name, text) in sources {
         // Leaf name only — javac requires the file name to match the public class it declares.
         let leaf = name.rsplit('/').next().unwrap_or(name);
