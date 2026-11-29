@@ -616,7 +616,16 @@ pub(super) fn declare(
         .filter(|(_, property)| !(property.is_const && companion_of_interface(ir, c)))
         .map(|(index, property)| (index as u32, property))
         .collect();
-    owner_statics.sort_by_key(|(index, property)| (property.line, property.source_order, *index));
+    // kotlinc declares a block property's storage before the statics its companion object's
+    // properties keep on the class, each group in source order.
+    owner_statics.sort_by_key(|(index, property)| {
+        (
+            !ir.companion_blocks.is_storage(*index),
+            property.line,
+            property.source_order,
+            *index,
+        )
+    });
     // On a named object, generated storage (a `$cachedSerializer$delegate`) follows every declared
     // field.
     let (generated, declared): (Vec<_>, Vec<_>) =
