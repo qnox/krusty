@@ -66,6 +66,7 @@ impl IrFile {
                     let (op, type_operand) = (*op, *type_operand);
                     let check = |suspend_checked: bool, null_is_class_cast: bool| IrTypeCheck {
                         function_interface: self.cast_function_interface(
+                            id,
                             op,
                             type_operand,
                             suspend_checked,
@@ -145,12 +146,17 @@ impl IrFile {
 
     fn cast_function_interface(
         &self,
+        id: ExprId,
         op: IrTypeOp,
         target: Ty,
         suspend_checked: bool,
     ) -> Option<TypeCheckRole> {
-        if !matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull) {
-            return None;
+        match op {
+            IrTypeOp::Cast | IrTypeOp::CastNonNull => {}
+            IrTypeOp::ImplicitCoercion if self.declaration_result_coercions.contains(&id) => {
+                return self.read_function_interface(target);
+            }
+            _ => return None,
         }
         match self.type_check_role(target)? {
             role @ TypeCheckRole::FunctionOfArity(_) => Some(role),
@@ -159,6 +165,17 @@ impl IrFile {
                 arity.checked_add(1).map(TypeCheckRole::FunctionOfArity)
             }
             TypeCheckRole::MutableCollection(_) => None,
+        }
+    }
+
+    /// The function interface a read of an erased generic value at `ty` checks: a generic
+    /// declaration's result coerced to its substitution, or a value written through an erased
+    /// accessor. kotlinc-native checks the `FunctionN` of an ordinary function type there and
+    /// nothing for a suspend one, which no explicit `as` asked for.
+    pub fn read_function_interface(&self, ty: Ty) -> Option<TypeCheckRole> {
+        match self.type_check_role(ty)? {
+            role @ TypeCheckRole::FunctionOfArity(_) => Some(role),
+            TypeCheckRole::SuspendFunctionOfArity(_) | TypeCheckRole::MutableCollection(_) => None,
         }
     }
 
@@ -302,6 +319,35 @@ mod tests {
             record(Ty::intersection(&[bound, Ty::obj("kotlin/Comparable")])),
             [false, false]
         );
+    }
+
+    #[test]
+    fn a_generic_result_checks_only_an_ordinary_function_interface() {
+        let record = |target: Ty| {
+            let mut ir = IrFile::default();
+            let operand = ir.add_expr(IrExpr::Const(IrConst::Null));
+            let coercion =
+                ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target));
+            let other = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target));
+            ir.declaration_result_coercions.insert(coercion);
+            ir.record_klib_checks();
+            [coercion, other].map(|id| match ir.expr(id) {
+                IrExpr::TypeOp { klib, .. } => {
+                    (klib.native.function_interface, klib.wasm.function_interface)
+                }
+                _ => panic!("a type operation stays a type operation"),
+            })
+        };
+        let read = Some(TypeCheckRole::FunctionOfArity(1));
+        assert_eq!(
+            record(function(vec![Ty::Int], false)),
+            [(read, read), (None, None)]
+        );
+        assert_eq!(
+            record(function(vec![Ty::Int], true)),
+            [(None, None), (None, None)]
+        );
+        assert_eq!(record(Ty::String), [(None, None), (None, None)]);
     }
 
     #[test]

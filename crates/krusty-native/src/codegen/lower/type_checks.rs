@@ -424,7 +424,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         } else {
             ty
         };
-        let Some(descriptor) = self.checked_cast_target(ty, Self::read_function_interface(ty))?
+        let Some(descriptor) =
+            self.checked_cast_target(ty, self.file.ir.read_function_interface(ty))?
         else {
             return Ok(value);
         };
@@ -456,20 +457,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.file.import_data(symbol).map(Some)
             }
             Some(TypeCheckRole::MutableCollection(_)) | None => self.file.type_descriptor(ty),
-        }
-    }
-
-    /// The function interface a read of a generic value at `ty` asks for: the `FunctionN` of an
-    /// ordinary function type. A cast written in the source asks what common lowering recorded
-    /// on it instead.
-    fn read_function_interface(ty: Ty) -> Option<TypeCheckRole> {
-        match ty.non_null().kind() {
-            krusty::types::TyKind::Fun(signature) if !signature.suspend => {
-                u8::try_from(signature.params.len())
-                    .ok()
-                    .map(TypeCheckRole::FunctionOfArity)
-            }
-            _ => None,
         }
     }
 
@@ -589,7 +576,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 type_operand,
                 None,
                 false,
-                Self::read_function_interface(type_operand),
+                function_interface,
             );
         }
         match op {
