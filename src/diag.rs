@@ -224,6 +224,16 @@ pub struct DiagSink {
     /// JVM multifile class declaring the same method. They render last, unlocated, as kotlinc
     /// reports its backend's module-wide errors.
     pub module_errors: Vec<String>,
+    /// Pass-1 failures that recorded no source diagnostic of their own. A failure that a source
+    /// error explains stays silent; when none does, `report_unexplained_failures` names each one
+    /// so the compilation never fails without saying where.
+    unexplained_failures: Vec<UnexplainedFailure>,
+}
+
+struct UnexplainedFailure {
+    file: u32,
+    span: Span,
+    reason: String,
 }
 
 impl DiagSink {
@@ -234,7 +244,39 @@ impl DiagSink {
             authoritative_ranges: None,
             module_diagnostics: Vec::new(),
             module_errors: Vec::new(),
+            unexplained_failures: Vec::new(),
         }
+    }
+
+    /// Remember that Pass 1 gave up at `span` of `file` without reporting why.
+    pub fn record_unexplained_failure(&mut self, file: u32, span: Span, reason: impl Into<String>) {
+        let reason = reason.into();
+        if !self
+            .unexplained_failures
+            .iter()
+            .any(|known| known.file == file && known.span == span && known.reason == reason)
+        {
+            self.unexplained_failures
+                .push(UnexplainedFailure { file, span, reason });
+        }
+    }
+
+    /// Report every recorded unexplained failure, unless a source error already explains the
+    /// compilation's failure. Returns whether anything was reported.
+    pub fn report_unexplained_failures(&mut self) -> bool {
+        if self.has_errors() {
+            self.unexplained_failures.clear();
+            return false;
+        }
+        let failures = std::mem::take(&mut self.unexplained_failures);
+        let reported = !failures.is_empty();
+        let restore = self.current_file;
+        for failure in failures {
+            self.current_file = failure.file;
+            self.error(failure.span, format!("internal error: {}", failure.reason));
+        }
+        self.current_file = restore;
+        reported
     }
 
     /// Report a warning about the module's configuration, once however many units report it.
@@ -695,6 +737,46 @@ pub fn line_col(src: &str, offset: u32) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unexplained_failures_are_reported_once_in_record_order_when_no_error_exists() {
+        let mut sink = DiagSink::new();
+        sink.record_unexplained_failure(2, Span::new(4, 9), "first");
+        sink.record_unexplained_failure(2, Span::new(4, 9), "first");
+        sink.record_unexplained_failure(0, Span::new(1, 2), "second");
+        sink.set_file(7);
+
+        assert!(sink.report_unexplained_failures());
+
+        let reported = sink
+            .diags
+            .iter()
+            .map(|diagnostic| (diagnostic.file, diagnostic.span, diagnostic.msg.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reported,
+            [
+                (2, Span::new(4, 9), "internal error: first"),
+                (0, Span::new(1, 2), "internal error: second"),
+            ]
+        );
+        assert!(!sink.report_unexplained_failures());
+        assert_eq!(sink.diags.len(), 2);
+    }
+
+    #[test]
+    fn unexplained_failures_stay_silent_beside_a_source_error() {
+        let mut sink = DiagSink::new();
+        sink.record_unexplained_failure(0, Span::new(1, 2), "hidden");
+        sink.error(Span::new(5, 6), "real error");
+
+        assert!(!sink.report_unexplained_failures());
+
+        assert_eq!(sink.diags.len(), 1);
+        assert_eq!(sink.diags[0].msg, "real error");
+        assert!(!sink.report_unexplained_failures());
+        assert_eq!(sink.diags.len(), 1);
+    }
 
     #[test]
     fn line_col_basic() {
