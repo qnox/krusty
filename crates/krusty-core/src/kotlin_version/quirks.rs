@@ -214,6 +214,22 @@ quirks! {
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Output,
     }
+    /// A fragment's session silently ignores a `-Xfragment-dependency` it cannot load as a KLIB,
+    /// such as a JVM class directory or a missing path. From 2.5 that path is the fragment's JVM
+    /// classpath, kept out of the fragments that do not refine it.
+    FragmentSessionIgnoresNonKlibDependency {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+    }
+    /// With one session per fragment, a common fragment's session has a standard library only when
+    /// a fragment dependency is the standard library's common KLIB, so `Int` is an unresolved
+    /// reference in it. From 2.5 the session reads the standard library from the JVM classpath.
+    FragmentSessionLacksJvmStandardLibrary {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+    }
     /// The Kotlin/Native and Kotlin/Wasm standard library's `ArrayList.addAll` makes room for the
     /// new elements before it reads the argument, so a range of the list being appended to is
     /// invalidated first: `list.addAll(list.subList(0, 2))` raises
