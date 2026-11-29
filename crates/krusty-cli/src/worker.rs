@@ -799,6 +799,7 @@ impl WorkerSetup {
     pub fn from_startup(arguments: &[String]) -> Result<Self, String> {
         let mut setup = Self::default();
         let mut builder = Vec::new();
+        let mut worker_inputs = Vec::new();
         let mut arguments = arguments.iter();
         while let Some(argument) = arguments.next() {
             let mut value = || {
@@ -811,11 +812,14 @@ impl WorkerSetup {
                 "--persistent_worker" => {}
                 "--kotlinc-arg" => setup.kotlinc_args.push(value()?),
                 "--jps-builder" => builder.push(value()?),
+                "--worker-input" => worker_inputs.push(value()?),
                 other => return Err(format!("unknown worker startup argument `{other}`")),
             }
         }
         if !builder.is_empty() {
-            setup.handoff = Some(Handoff::new(builder)?);
+            setup.handoff = Some(Handoff::new(builder, worker_inputs)?);
+        } else if !worker_inputs.is_empty() {
+            return Err("--worker-input needs --jps-builder".to_string());
         }
         Ok(setup)
     }
@@ -2076,6 +2080,8 @@ mod tests {
             "java",
             "--jps-builder",
             "builder.jar",
+            "--worker-input",
+            "krusty.bin",
             "--persistent_worker",
         ]))
         .unwrap();
@@ -2083,7 +2089,9 @@ mod tests {
             setup,
             WorkerSetup {
                 kotlinc_args: args(&["-no-stdlib"]),
-                handoff: Some(Handoff::new(args(&["java", "builder.jar"])).unwrap()),
+                handoff: Some(
+                    Handoff::new(args(&["java", "builder.jar"]), args(&["krusty.bin"])).unwrap()
+                ),
             }
         );
         assert_eq!(
@@ -2093,6 +2101,10 @@ mod tests {
         assert_eq!(
             WorkerSetup::from_startup(&args(&["--jps-builder"])),
             Err("--jps-builder needs a value".to_string())
+        );
+        assert_eq!(
+            WorkerSetup::from_startup(&args(&["--worker-input", "krusty.bin"])),
+            Err("--worker-input needs --jps-builder".to_string())
         );
         assert_eq!(
             WorkerSetup::from_startup(&args(&["--srcs"])),
@@ -2133,11 +2145,14 @@ mod tests {
         let setup = WorkerSetup {
             kotlinc_args: Vec::new(),
             handoff: Some(
-                Handoff::new(args(&[
-                    "sh",
-                    "-c",
-                    r"cat >/dev/null; printf '\012\010\000\022\006built\n'",
-                ]))
+                Handoff::new(
+                    args(&[
+                        "sh",
+                        "-c",
+                        r"cat >/dev/null; printf '\012\010\000\022\006built\n'",
+                    ]),
+                    Vec::new(),
+                )
                 .unwrap(),
             ),
         };

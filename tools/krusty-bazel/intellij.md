@@ -242,7 +242,9 @@ compiler plugin in either the stubs or compile phase. Anything else stays on the
 
 The action sets `JAVA_HOME` from the build's tool Java runtime and, like `JvmCompile`, declares
 none of the runtime's files: bazel lists tools among a work request's inputs, and the JPS builder
-refuses a request with any input that is not the target's own. It starts the worker with
+refuses a request with any input that is not the target's own. For the same reason the worker
+starts with `--worker-input` naming the krusty executable, an input of every request, which a
+handoff leaves out. It also starts the worker with
 `--kotlinc-arg -no-stdlib`. The module classpath already contains `kotlin-stdlib`; the copied
 binary cannot walk up to a Kotlin distribution of its own. It also passes
 `-Xkotlin-reference-version` with the build's own Kotlin release (`_KOTLIN_VERSION` in

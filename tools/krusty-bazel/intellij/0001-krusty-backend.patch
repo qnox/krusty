@@ -95,7 +95,7 @@ index e68fed938..7a2f1436c 100644
  load("//:rules/impl/builder-args.bzl", "init_builder_args")
  load("//:rules/impl/compiler-plugins.bzl", "collect_compiler_plugins_for_export", "compiler_plugins_from", "exported_compiler_plugins_from")
  load("//:rules/resource.bzl", "ResourceGroupInfo")
-@@ -234,30 +235,76 @@ def _run_jvm_builder(
+@@ -234,30 +235,79 @@ def _run_jvm_builder(
  
      java_runtime = ctx.attr._tool_java_runtime[java_common.JavaRuntimeInfo]
  
@@ -151,6 +151,9 @@ index e68fed938..7a2f1436c 100644
 +        ]
 +        for part in [java_runtime.java_executable_exec_path] + jvm_builder_command:
 +            krusty_startup += ["--jps-builder", part]
++        # The krusty executable is an input of every request, and the JPS builder refuses any
++        # input that is not the target's own, so a handoff leaves it out.
++        krusty_startup += ["--worker-input", ctx.file._krusty.path]
 +        ctx.actions.run(
 +            mnemonic = "KrustyCompile",
 +            env = {
