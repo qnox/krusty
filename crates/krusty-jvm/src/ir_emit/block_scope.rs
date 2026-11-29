@@ -395,8 +395,9 @@ impl Emitter<'_> {
             if let Some(result) = copied_frame_result {
                 self.close_provider_result_frame(result, code);
             }
-            if function_bracket {
-                return_from_copied_function(code);
+            // The optimizer that removes the jump runs only over a method the transformer takes.
+            if self.transformer_owns_method() && self.opens_same_module_function_frame(block) {
+                self.return_from_copied_function(value, code);
             }
             self.close_scope_locals(code, false);
             if function_bracket {
@@ -993,10 +994,7 @@ impl Emitter<'_> {
     ///
     /// Returns whether it anchored that line.
     fn close_copied_function_inline_frame(&mut self, block: u32, code: &mut CodeBuilder) -> bool {
-        if code.is_dead()
-            || self.ir.inline_copy_provenance(block).is_none()
-            || !self.opens_function_frame(block)
-        {
+        if code.is_dead() || !self.closes_copied_function_frame(block) {
             return false;
         }
         let Some(line) = self.ir.source_line(block).filter(|line| *line != 0) else {
@@ -1005,6 +1003,51 @@ impl Emitter<'_> {
         self.mark_expression_line(block, line, code);
         code.nop();
         true
+    }
+
+    fn closes_copied_function_frame(&self, block: u32) -> bool {
+        self.ir.inline_copy_provenance(block).is_some() && self.opens_function_frame(block)
+    }
+
+    /// kotlinc's inliner replaces a copied callee's return with `nop; goto end`
+    /// (`MethodInliner.processReturns`). The return keeps its line, the returned expression's
+    /// last, so a multi-line body ends on that line. The jump ends the coroutine transformer's
+    /// search for the line after a suspension point (`nextDefinitelyHitLineNumber`); the optimizer
+    /// then removes it.
+    fn return_from_copied_function(&mut self, value: Option<u32>, code: &mut CodeBuilder) {
+        if code.is_dead() {
+            return;
+        }
+        // A nested copied call returns its own value: this frame's return is that call's. An
+        // inlined lambda's invocation is a call of the callee's own, whose line its frame's close
+        // already restored, so the return stays on it.
+        let mut returned = value;
+        while let Some(IrExpr::Block {
+            stmts,
+            value: Some(inner),
+        }) = returned
+            .filter(|&expression| !self.closes_copied_function_frame(expression))
+            .map(|expression| self.ir.expr(expression))
+        {
+            if self.opens_spliced_lambda_frame(stmts) {
+                returned = None;
+                break;
+            }
+            returned = Some(*inner);
+        }
+        if let Some((returned, line)) = returned.and_then(|returned| {
+            self.ir
+                .end_line(returned)
+                .or_else(|| self.ir.source_line(returned))
+                .filter(|line| *line != 0)
+                .map(|line| (returned, line))
+        }) {
+            self.mark_expression_line(returned, line, code);
+        }
+        code.nop();
+        let end = code.new_label();
+        code.goto(end);
+        code.bind(end);
     }
 
     /// Whether `block`, a same-module inline function's expansion, is entered with an empty
@@ -2166,19 +2209,6 @@ mod tests {
         assert_eq!(slots, HashMap::from_iter([(5, int(4)), (6, int(3))]));
         assert_eq!(unassigned, HashSet::default());
     }
-}
-
-/// kotlinc's inliner replaces a copied callee's return with `nop; goto end`
-/// (`MethodInliner.processReturns`). The jump ends the coroutine transformer's search for the
-/// line after a suspension point (`nextDefinitelyHitLineNumber`); the optimizer then removes it.
-fn return_from_copied_function(code: &mut CodeBuilder) {
-    if code.is_dead() {
-        return;
-    }
-    code.nop();
-    let end = code.new_label();
-    code.goto(end);
-    code.bind(end);
 }
 
 /// Open a bracket FixStack saves the caller's operand stack across. Its analysis clears the stack at
