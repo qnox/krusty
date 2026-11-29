@@ -2815,6 +2815,7 @@ impl SignatureConstraintExtractor {
     /// [`Quirk::NotNullOperatorDropsIntersectionApproximation`]: crate::kotlin_version::Quirk::NotNullOperatorDropsIntersectionApproximation
     fn not_null_operator(file: &File, value: SigExprId) -> SigExpr {
         if file
+            .language
             .reference
             .has(crate::kotlin_version::Quirk::NotNullOperatorDropsIntersectionApproximation)
         {

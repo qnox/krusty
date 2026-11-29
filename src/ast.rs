@@ -1940,9 +1940,6 @@ pub struct File {
     /// in the structural alias tables rather than `Decl`; this exact owner set lets semantic annotation
     /// resolution use file scope without guessing from names or source text.
     pub type_alias_declaration_starts: crate::fx_hash::HashSet<u32>,
-    /// What this file's compilation reproduces of kotlinc, projected from its language features so
-    /// every later phase reads it from the file instead of a process setting.
-    pub reference: crate::kotlin_version::ReferenceProfile,
 }
 
 impl File {
