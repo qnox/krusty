@@ -2818,42 +2818,6 @@ impl Classpath {
         })
     }
 
-    fn class_entry_indices(&self, tree: &PackageTree, internal: &str) -> Vec<usize> {
-        let mut indices = tree.jars_for_class(internal);
-        indices.extend(tree.incomplete_entries.iter().copied());
-        indices.sort_unstable();
-        indices.dedup();
-        indices
-    }
-
-    fn class_entry_indices_name(&self, tree: &PackageTree, internal: TypeName) -> Vec<usize> {
-        let mut indices = tree.jars_for_class_name(internal);
-        indices.extend(tree.incomplete_entries.iter().copied());
-        indices.sort_unstable();
-        indices.dedup();
-        indices
-    }
-
-    /// Whether the compiled class `owner` has a static field named one of `fields` or a static
-    /// method named one of `methods` that is not private. A companion property's backing field is a
-    /// private static field of the containing class, which exposes nothing.
-    pub(crate) fn has_static_member(
-        &self,
-        owner: TypeName,
-        fields: &[String],
-        methods: &[String],
-    ) -> bool {
-        self.find_name(owner).is_some_and(|class| {
-            class.fields.iter().any(|field| {
-                field.access & crate::jvm::classfile::ACC_STATIC != 0
-                    && !field.is_private()
-                    && fields.contains(&field.name)
-            }) || class.methods.iter().any(|method| {
-                method.is_static() && !method.is_private() && methods.contains(&method.name)
-            })
-        })
-    }
-
     pub fn find_name(&self, internal: TypeName) -> Option<std::sync::Arc<ClassInfo>> {
         // The front end names built-in types in Kotlin terms (`kotlin/Any`); a classpath artifact is
         // a real JVM class, so map to the JVM name (`java/lang/Object`) before looking it up. The parsed

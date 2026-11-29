@@ -13,6 +13,26 @@ use crate::jvm::metadata::{FunctionName, KotlinMembers, PackageMemberNames};
 use crate::types::{Ty, TypeName, Visibility};
 
 impl Classpath {
+    /// Whether the compiled class `owner` has a static field named one of `fields` or a static
+    /// method named one of `methods` that is not private. A companion property's backing field is a
+    /// private static field of the containing class, which exposes nothing.
+    pub(crate) fn has_static_member(
+        &self,
+        owner: TypeName,
+        fields: &[String],
+        methods: &[String],
+    ) -> bool {
+        self.find_name(owner).is_some_and(|class| {
+            class.fields.iter().any(|field| {
+                field.access & crate::jvm::classfile::ACC_STATIC != 0
+                    && !field.is_private()
+                    && fields.contains(&field.name)
+            }) || class.methods.iter().any(|method| {
+                method.is_static() && !method.is_private() && methods.contains(&method.name)
+            })
+        })
+    }
+
     /// The functions, properties, and constructors `class` declares. When they do not decode, the
     /// failure is recorded and the lookup sees none, as it sees nothing once any class load fails.
     pub fn class_members<'a>(&self, class: &'a ClassInfo) -> &'a KotlinMembers {

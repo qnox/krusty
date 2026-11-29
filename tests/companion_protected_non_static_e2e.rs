@@ -232,3 +232,64 @@ fn without_its_feature_a_static_field_exposes_no_companion_member() {
         ]
     );
 }
+
+// PLATFORM-SPECIFIC: Kotlin/JVM rejects this inherited companion use, and the KLIB targets
+// accept the same source. Compare each target against its own reference compiler.
+#[test]
+fn inherited_protected_companion_access_matches_each_reference_target() {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+
+    const SOURCE: &str = "open class Base {
+    companion object {
+        protected fun secret(): String = \"OK\"
+    }
+}
+
+class Sub : Base() {
+    fun read(): String = secret()
+}
+
+fun box(): String = Sub().read()
+";
+    let sources = [("Use.kt", SOURCE)];
+    let jvm = common::compiler_diagnostics(&sources, &[]);
+    common::expect_identical_rejection(&jvm, "inherited protected companion access");
+    assert_eq!(
+        common::compiler_errors(&jvm.reference_stderr),
+        [common::CompilerError {
+            file: "Use.kt".to_owned(),
+            line: 8,
+            column: 26,
+            message: "using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.".to_owned(),
+        }]
+    );
+
+    for (target, semantics) in [
+        (CompilationTarget::Native, KlibStdlibSemantics::Native),
+        (CompilationTarget::WasmJs, KlibStdlibSemantics::Wasm),
+        (CompilationTarget::WasmWasi, KlibStdlibSemantics::Wasm),
+    ] {
+        let accepted = common::CompilerOutcome {
+            accepted: true,
+            errors: Vec::new(),
+        };
+        let reference = common::reference_outcome(target, &sources, &[]);
+        let Some(reference) = reference else {
+            assert_eq!(target, CompilationTarget::Native);
+            continue;
+        };
+        assert_eq!(reference, accepted, "{target:?} reference");
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
+            .unwrap_or_else(|| panic!("{target:?} stdlib is required"));
+        let libraries =
+            KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
+                .unwrap_or_else(|error| panic!("{target:?} stdlib: {error}"));
+        let records = common::front_end_diagnostic_records_with_provider(
+            SOURCE,
+            krusty::frontend::PlatformProvider::new(target, Box::new(libraries.for_compilation())),
+            &krusty::features::LangFeatures::from_environment(),
+        );
+        assert!(records.is_empty(), "{target:?} diagnostics: {records:?}");
+    }
+}
