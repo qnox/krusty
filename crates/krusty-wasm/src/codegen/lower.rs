@@ -708,7 +708,7 @@ fn expression_type(
         }
         // A `when` without an `else` branch, such as a guard a counted loop's lowering adds, is a
         // statement: no branch's value can be its own.
-        IrExpr::When { branches }
+        IrExpr::When { branches, .. }
             if ir.checked_type(id).is_none()
                 && branches.iter().all(|(condition, _)| condition.is_some()) =>
         {
@@ -1276,7 +1276,7 @@ impl<'a> Body<'a> {
                 }
                 self.control_transfer(exceptions::Transfer::Return, None)?;
             }
-            IrExpr::When { branches } => self.when(id, &branches)?,
+            IrExpr::When { branches, .. } => self.when(id, &branches)?,
             IrExpr::While {
                 cond,
                 body,
@@ -1323,7 +1323,7 @@ impl<'a> Body<'a> {
                 }
                 _ => return Err(format!("negation of `{}`", describe(ty))),
             },
-            IrExpr::StringConcat(parts) => {
+            IrExpr::StringConcat(parts, ..) => {
                 for (position, part) in parts.iter().enumerate() {
                     self.string_of(*part)?;
                     if position > 0 {

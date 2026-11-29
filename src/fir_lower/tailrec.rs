@@ -162,7 +162,7 @@ impl Edge {
                 *value = Some(step);
             }
             Edge::Branch(when, index) => {
-                let IrExpr::When { branches } = &mut ir.exprs[when as usize] else {
+                let IrExpr::When { branches, .. } = &mut ir.exprs[when as usize] else {
                     unreachable!("a branch edge names a when")
                 };
                 branches[index].1 = step;
@@ -312,7 +312,7 @@ fn tail_calls(ir: &IrFile, roots: &[ExprId], frame: &Frame, unit: bool) -> TailC
                         self.visit(value, tail, Some(Edge::BlockValue(expression)));
                     }
                 }
-                IrExpr::When { branches } => {
+                IrExpr::When { branches, .. } => {
                     for (index, (condition, result)) in branches.clone().into_iter().enumerate() {
                         if let Some(condition) = condition {
                             self.visit(condition, false, None);

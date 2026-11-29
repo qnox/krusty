@@ -66,7 +66,10 @@ impl super::IrFile {
             has_else || result == Ty::Unit,
             "a `when` without an `else` is a `Unit` statement, not a {result:?}"
         );
-        let when = self.add_expr(IrExpr::When { branches });
+        let when = self.add_expr(IrExpr::When {
+            branches,
+            origin: crate::ir::IrWhenOrigin::Synthesized,
+        });
         if has_else {
             self.whens.exhaustive.insert(when, result);
         }
@@ -89,7 +92,7 @@ impl super::IrFile {
     pub fn unrecorded_when_result(&self) -> Option<ExprId> {
         self.exprs.iter().enumerate().find_map(|(id, expression)| {
             let id = ExprId::try_from(id).expect("too many expressions");
-            let IrExpr::When { branches } = expression else {
+            let IrExpr::When { branches, .. } = expression else {
                 return None;
             };
             (branches.iter().any(|(condition, _)| condition.is_none())

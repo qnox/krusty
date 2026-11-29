@@ -826,7 +826,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }
         | IrExpr::SetField { .. }

@@ -729,6 +729,7 @@ mod tests {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         };
         let source = ir.add_expr(IrExpr::Call {
             callee: Box::new(source_callee.clone()),

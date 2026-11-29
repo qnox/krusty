@@ -178,7 +178,7 @@ fn specialize_typed_expression(
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }

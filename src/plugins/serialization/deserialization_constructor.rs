@@ -186,6 +186,7 @@ fn missing_field_check(
         });
         ir.add_expr(IrExpr::When {
             branches: vec![(Some(missing), reported)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         })
     } else {
         multi_mask_check(ir, serializer_id, cached_descriptor, required_masks)
@@ -274,6 +275,7 @@ fn multi_mask_check(
     });
     ir.add_expr(IrExpr::When {
         branches: vec![(Some(missing), reported)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     })
 }
 

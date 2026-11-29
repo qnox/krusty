@@ -865,7 +865,9 @@ impl BodyFirChecker<'_> {
                 })
             };
             let operation = match selected_intrinsic.expect("matched intrinsic") {
-                crate::libraries::CompilerIntrinsic::StringPlus => FirIntrinsic::StringPlus,
+                crate::libraries::CompilerIntrinsic::StringPlus => FirIntrinsic::StringPlus {
+                    operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                },
                 crate::libraries::CompilerIntrinsic::NullableAnyToString => {
                     FirIntrinsic::NullableAnyToString
                 }
@@ -2086,7 +2088,11 @@ impl BodyFirChecker<'_> {
             return Ok(FirExprKind::Call(FirCall {
                 target: FirCallTarget::Intrinsic {
                     operation: match primitive_operation.expect("matched intrinsic") {
-                        crate::libraries::CompilerIntrinsic::StringPlus => FirIntrinsic::StringPlus,
+                        crate::libraries::CompilerIntrinsic::StringPlus => {
+                            FirIntrinsic::StringPlus {
+                                operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                            }
+                        }
                         crate::libraries::CompilerIntrinsic::StringGet => FirIntrinsic::StringGet,
                         crate::libraries::CompilerIntrinsic::NullableAnyToString => {
                             FirIntrinsic::NullableAnyToString

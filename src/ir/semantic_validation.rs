@@ -394,7 +394,7 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }

@@ -477,6 +477,7 @@ fn realize_expressions(
                     substitutions: substitutions.to_vec(),
                     defaults: Vec::new(),
                     extension_receiver_parameter,
+                    relational_operator: false,
                 }),
                 dispatch_receiver: *receiver,
                 args: arguments.to_vec(),
@@ -506,6 +507,7 @@ fn realize_expressions(
                 substitutions,
                 defaults,
                 extension_receiver_parameter,
+                ..
             } = &**call_callee =>
             {
                 (
@@ -560,7 +562,7 @@ fn realize_expressions(
             };
             let parts = vec![*receiver, argument];
             ir.ext_call_source_receiver.remove(&expression);
-            ir.exprs[index] = IrExpr::StringConcat(parts);
+            ir.exprs[index] = IrExpr::StringConcat(parts, krusty::ir::IrConcatForm::Template);
             continue;
         }
         // A builtin scalar member (`Int.times`, `Boolean.not()`) is a selected Kotlin declaration
