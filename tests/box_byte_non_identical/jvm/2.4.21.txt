@@ -1652,7 +1652,6 @@ nameBasedDestructuring/shortFormFromSmartCast.kt
 nameBasedDestructuring/shortFormLoopsAndLambdas.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
-nullCheckOptimization/kt22410.kt
 objectExpression/expr2.kt
 objects/anonymousObjectPropertyInitialization.kt
 objects/companionObjectAccess/companionObjectInitOrderWithSuperclass.kt
@@ -2219,7 +2218,6 @@ reified/reifiedIntersectionType.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt
-reified/safecast.kt
 reified/sameIndexRecursive.kt
 reified/spreads.kt
 reified/vararg.kt
