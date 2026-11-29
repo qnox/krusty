@@ -7,16 +7,35 @@
 //! invocation is a returnable block returning the property reference. One that does not (any
 //! producer before Kotlin 2.4.20, or `-Xklib-ir-inliner=disabled`) leaves each caller calling the
 //! helper, which its metadata does not publish, with the lambda; the intrinsic's receiver is the
-//! lambda's invocation until the call is expanded. The program itself is portable; the JVM oracle
-//! runs it against the atomicfu runtime before the Native consumer runs the dependency's serialized
-//! bodies.
+//! lambda's invocation until the call is expanded. A reference atomic is an `Any?` field whose
+//! reads reach the atomic's declared type without a cast, and a producer without rich callable
+//! references in KLIBs references each field by a plain property reference.
+//!
+//! The program is the shared `multimodule/atomicfuDependencyFields.kt` regression, which every
+//! lane runs from krusty's own library. This leaf builds the library with kotlinc-native instead,
+//! under each producer configuration, and runs the consumer against the bodies it serialized; the
+//! JVM oracle runs the program against the atomicfu runtime first.
 
 use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
-const LIBRARY: &str = include_str!("fixtures/klib_atomicfu/Library.kt");
-const CONSUMER: &str = include_str!("fixtures/klib_atomicfu/Consumer.kt");
+const PROGRAM: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
+
+/// The program's library and consumer sources, by file stem.
+fn modules() -> [(String, String); 2] {
+    let modules = krusty::conformance::split_modules(PROGRAM).expect("a two-module program");
+    let [library, consumer] = modules.as_slice() else {
+        panic!("the program declares a library and its consumer");
+    };
+    let only = |module: &krusty::conformance::ModuleBlock| {
+        let [file] = module.files.as_slice() else {
+            panic!("module {} declares one file", module.name);
+        };
+        file.clone()
+    };
+    [only(library), only(consumer)]
+}
 
 #[test]
 fn dependency_atomicfu_helpers_update_the_field_their_inlined_lambda_references() {
@@ -26,6 +45,17 @@ fn dependency_atomicfu_helpers_update_the_field_their_inlined_lambda_references(
 #[test]
 fn dependency_atomicfu_helper_calls_update_the_field_their_lambda_references() {
     atomicfu_consumer_runs(&["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A producer that neither inlines before it serializes nor writes rich callable references, as
+/// a Kotlin 2.2 producer made kotlinx-coroutines' published KLIBs, serializes each field
+/// reference as a plain property reference.
+#[test]
+fn dependency_atomicfu_plain_property_references_update_their_field() {
+    atomicfu_consumer_runs(&[
+        "-Xklib-ir-inliner=disabled",
+        "-XXLanguage:-IrRichCallableReferencesInKlibs",
+    ]);
 }
 
 /// Produce the atomicfu library with `producer_arguments`, then compile and run the consumer
@@ -38,12 +68,18 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
         );
         return;
     };
+    let [(library_stem, library), (consumer_stem, consumer)] = modules();
+    let (library_file, consumer_file) =
+        (format!("{library_stem}.kt"), format!("{consumer_stem}.kt"));
     let runtime =
         krusty::toolchain::atomicfu_runtime_jar().expect("the atomicfu runtime is provisioned");
     assert_eq!(
         common::kotlinc_box_files_result_with_classpath(
-            &[("Library.kt", LIBRARY), ("Consumer.kt", CONSUMER)],
-            "fixture.ConsumerKt",
+            &[
+                (library_file.as_str(), library.as_str()),
+                (consumer_file.as_str(), consumer.as_str()),
+            ],
+            "MainKt",
             &[runtime],
         ),
         "OK",
@@ -57,8 +93,8 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
             .unwrap_or_else(|reason| panic!("{reason}"))
             .expect("Native has an atomicfu runtime KLIB");
     let work = common::scratch_dir().expect("allocate atomicfu producer directory");
-    let source = work.join("Library.kt");
-    std::fs::write(&source, LIBRARY).unwrap();
+    let source = work.join(&library_file);
+    std::fs::write(&source, &library).unwrap();
     let library = work.join("counter");
     let output = std::process::Command::new(root.join("bin/kotlinc-native"))
         .arg(format!("-Xplugin={}", plugin.display()))
@@ -87,7 +123,7 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
     .expect("read the atomicfu dependency declarations");
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
-        &[krusty::source::SourceInput::kotlin(CONSUMER).with_file_stem("Consumer")],
+        &[krusty::source::SourceInput::kotlin(&consumer).with_file_stem(&consumer_stem)],
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
@@ -101,7 +137,7 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
         .verified();
     let artifacts = krusty::compiler::emit_analyzed(
         analysis,
-        &["Consumer".to_owned()],
+        std::slice::from_ref(&consumer_stem),
         &backend,
         "consumer",
         &mut diags,
