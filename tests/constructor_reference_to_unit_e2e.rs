@@ -29,6 +29,9 @@ fn constructor_reference_to_unit_is_an_adapted_reference_class() {
             "ConstructorReferenceToUnitKt",
             "ConstructorReferenceToUnitKt$box$1",
             "ConstructorReferenceToUnitKt$box$2",
+            "ConstructorReferenceToUnitKt$box$3",
+            "Outer",
+            "Outer$Inner",
             "Plain",
             "WithDefault",
         ]
