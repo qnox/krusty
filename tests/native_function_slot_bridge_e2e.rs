@@ -167,6 +167,96 @@ fn two_function_types_through_named_interfaces_each_reach_their_own_body() {
     every_backend_agrees_with_kotlinc("TwoFunctionTypesThroughInterfaces", source);
 }
 
+/// Three arities, with every operand a reference, a machine value, and a mix, so the one class
+/// holds a direct body in one number and converting stand-ins in others.
+#[test]
+fn three_arities_mix_direct_bodies_and_stand_ins() {
+    let source = "class Many : () -> String, (Int) -> String, (String, Int, Boolean) -> String {\n\
+         \x20   override fun invoke(): String = \"a\"\n\
+         \x20   override fun invoke(p1: Int): String = \"n\" + (p1 + 1)\n\
+         \x20   override fun invoke(p1: String, p2: Int, p3: Boolean): String =\n\
+         \x20       if (p3) p1 + p2 else \"no\"\n\
+         }\n\
+         fun box(): String {\n\
+         \x20   val m = Many()\n\
+         \x20   val f0: () -> String = m\n\
+         \x20   val f1: (Int) -> String = m\n\
+         \x20   val f3: (String, Int, Boolean) -> String = m\n\
+         \x20   if (f0() != \"a\") return \"fail arity 0\"\n\
+         \x20   if (f1(41) != \"n42\") return \"fail arity 1\"\n\
+         \x20   if (f3(\"b\", 2, true) != \"b2\") return \"fail arity 3\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    every_backend_agrees_with_kotlinc("ThreeFunctionArities", source);
+}
+
+/// A subclass that becomes a function of another arity than its superclass, and overrides the
+/// superclass's own: each call reaches the most derived body of its arity.
+#[test]
+fn a_subclass_adds_an_arity_and_overrides_another() {
+    let source = "open class A : (Int) -> String {\n\
+         \x20   override fun invoke(p: Int): String = \"a\" + (p + 1)\n\
+         \x20   open fun member(): String = \"A\"\n\
+         }\n\
+         class B : A(), () -> String {\n\
+         \x20   override fun invoke(p: Int): String = \"b\" + (p + 10)\n\
+         \x20   override fun invoke(): String = \"B\"\n\
+         \x20   override fun member(): String = \"b\"\n\
+         }\n\
+         fun box(): String {\n\
+         \x20   val unary: (Int) -> String = B()\n\
+         \x20   val nullary: () -> String = B()\n\
+         \x20   val base: A = B()\n\
+         \x20   if (unary(1) != \"b11\") return \"fail unary\"\n\
+         \x20   if (nullary() != \"B\") return \"fail nullary\"\n\
+         \x20   if (base.member() != \"b\") return \"fail member through the base\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    every_backend_agrees_with_kotlinc("SubclassAddsFunctionArity", source);
+}
+
+/// Several function types alongside a lambda of a third arity in the same program: the lambda's
+/// table and the class's agree on the number each arity is read from.
+#[test]
+fn lambdas_and_multi_function_classes_share_the_numbers() {
+    let source = "class Pair2 : (String) -> String, (String, String) -> String {\n\
+         \x20   override fun invoke(p1: String): String = p1 + \"1\"\n\
+         \x20   override fun invoke(p1: String, p2: String): String = p1 + p2\n\
+         }\n\
+         fun twice(f: (String) -> String, s: String): String = f(f(s))\n\
+         fun both(f: (String, String) -> String): String = f(\"O\", \"K\")\n\
+         fun box(): String {\n\
+         \x20   val p = Pair2()\n\
+         \x20   if (twice(p, \"x\") != \"x11\") return \"fail unary\"\n\
+         \x20   if (twice({ it + \"!\" }, \"x\") != \"x!!\") return \"fail lambda\"\n\
+         \x20   if (both(p) != \"OK\") return \"fail binary\"\n\
+         \x20   return both { a, b -> a + b }\n\
+         }\n";
+    every_backend_agrees_with_kotlinc("LambdasAndMultiFunctionClasses", source);
+}
+
+/// A lambda wider than the 22 operands `Function22` declares is a `FunctionN`, whose `invoke` every
+/// wide arity shares one number for.
+#[test]
+fn a_lambda_wider_than_22_operands_is_called_through_the_wide_number() {
+    let params = (1..=23)
+        .map(|n| format!("p{n}: Int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let types = ["Int"; 23].join(", ");
+    let args = (1..=23)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "fun box(): String {{\n\
+         \x20   val f: ({types}) -> Int = {{ {params} -> p23 + p1 }}\n\
+         \x20   return if (f({args}) == 24) \"OK\" else \"fail\"\n\
+         }}\n"
+    );
+    every_backend_agrees_with_kotlinc("WideLambda", &source);
+}
+
 /// A function type of more than 22 parameters has no `Function23` or wider to declare `invoke` on,
 /// so nothing records which method is the function's body, and a call through the type would reach
 /// an empty function slot. It declines rather than choosing a method by its name.
