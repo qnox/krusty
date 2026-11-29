@@ -208,7 +208,6 @@ impl IrCallableReference {
     /// adaptation.
     pub fn is_adapted(&self) -> bool {
         self.suspend_conversion()
-            || self.unit_conversion()
             || self
                 .adaptation
                 .as_deref()
@@ -223,22 +222,12 @@ impl IrCallableReference {
         ) && !self.declaration_suspend
     }
 
-    /// Whether the function type returns Unit where the declaration returns a value, which
-    /// adapts a reference even when it maps every argument through unchanged.
-    pub fn unit_conversion(&self) -> bool {
-        matches!(
-            self.function_type.non_null().kind(),
-            crate::types::TyKind::Fun(signature) if signature.ret == Ty::Unit
-        ) && self.declaration_result != Ty::Unit
-    }
-
     /// The conversion bits an adapted reference reports: vararg (1), suspend (2) and Unit (4).
     /// kotlinc reports a vararg conversion only for a function; a constructor reference
     /// collecting its inputs into a vararg keeps the plain flag.
     pub fn adaptation_flags(&self) -> u8 {
         let constructor = matches!(self.target, IrCallableReferenceTarget::Constructor { .. });
-        let mut flags =
-            (u8::from(self.suspend_conversion()) << 1) | (u8::from(self.unit_conversion()) << 2);
+        let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
             let vararg_conversion = adaptation.vararg_conversion() && !constructor;
             let unit_conversion =
@@ -255,9 +244,7 @@ impl IrCallableReference {
     /// declaration. `None` for a reference that is not adapted.
     pub fn adaptation_identity(&self) -> Option<String> {
         use crate::fir::FirAdaptedReferenceArgument as Argument;
-        let Some(adaptation) = self.adaptation.as_deref() else {
-            return self.unit_conversion().then(|| "u".to_owned());
-        };
+        let adaptation = self.adaptation.as_deref()?;
         if !adaptation.changes_invocation(self.declaration_result) {
             return None;
         }
