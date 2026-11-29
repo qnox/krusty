@@ -1980,6 +1980,24 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Ok(vec![crate::fir::ResolvedTy::new(shape).ok()].into_boxed_slice());
             }
         }
+        // The implicit receivers' member levels precede the top-level family on the tower, so a
+        // bare call shapes its postponed arguments from a receiver's applicable member before
+        // any same-named top-level function (`error<T> { ... }` inside a class declaring
+        // `error`, against `kotlin.error(Any)`).
+        if !spelling.contains('.') {
+            if let Ok(expectations) = self.bare_member_call_expectations(
+                scope,
+                spelling,
+                arguments,
+                &resolved_type_arguments,
+                trailing_lambda,
+                refresh_typed_postponed,
+                expected.map(crate::fir::ResolvedTy::get),
+                demand,
+            ) {
+                return Ok(expectations);
+            }
+        }
         type TopLevelCallExpectation = (Vec<Ty>, Vec<Option<usize>>, crate::libraries::CallSig);
         let parameters_and_slots: Result<TopLevelCallExpectation, _> =
             self.with_resolver(scope, |resolver| {
@@ -2190,18 +2208,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         demand,
                     );
                 }
-                if let Ok(expectations) = self.bare_member_call_expectations(
-                    scope,
-                    spelling,
-                    arguments,
-                    &resolved_type_arguments,
-                    trailing_lambda,
-                    refresh_typed_postponed,
-                    expected.map(crate::fir::ResolvedTy::get),
-                    demand,
-                ) {
-                    return Ok(expectations);
-                } else {
+                {
                     // The final call-selection tower next considers callables contributed by the
                     // lexically enclosing classifier. In particular, an enum's implicit
                     // `values`/`valueOf` functions are visible inside its companion even though
