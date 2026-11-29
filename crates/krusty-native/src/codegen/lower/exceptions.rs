@@ -780,7 +780,7 @@ impl BodyLowering<'_, '_, '_> {
         let descriptor =
             super::super::super::intrinsics::throwable_descriptor(check.exception().classifier())
                 .ok_or("a divisor exception without a runtime descriptor")?;
-        let zero = self.builder.ins().icmp_imm(IntCC::Equal, divisor, 0);
+        let zero = self.builder.ins().icmp_imm_u(IntCC::Equal, divisor, 0);
         let fail = self.builder.create_block();
         let proceed = self.builder.create_block();
         self.builder.ins().brif(zero, fail, &[], proceed, &[]);
