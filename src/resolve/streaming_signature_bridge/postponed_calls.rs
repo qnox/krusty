@@ -202,19 +202,15 @@ impl ProductionSignatureSemantics<'_> {
             type_arguments,
             trailing_lambda,
         } = call;
-        let candidates = callables.functions().to_vec();
-        let shared = Self::probe_call_arguments(&candidates, arguments, trailing_lambda).and_then(
-            |(kinds, slots)| {
+        let shared = Self::probe_call_arguments(callables.functions(), arguments, trailing_lambda)
+            .and_then(|(kinds, slots)| {
                 let projected = self.project_postponed_callables(
                     scope,
                     receiver,
-                    callables,
+                    callables.clone(),
                     crate::symbol_resolver::FamilyArguments::Shared(&kinds),
                 );
                 use crate::symbol_resolver::CandidateSelection;
-                let all_typed = arguments
-                    .iter()
-                    .all(crate::fir::SigCallArgumentProbe::is_typed);
                 let parameters = match resolver.select_receiver_function_with_params_tracking(
                     receiver,
                     spelling,
@@ -225,7 +221,9 @@ impl ProductionSignatureSemantics<'_> {
                 ) {
                     CandidateSelection::Selected((_, parameters, _)) => parameters,
                     // Typed arguments need no shape: an ambiguous family leaves a nested call open.
-                    CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
+                    CandidateSelection::Ambiguous if arguments.iter().all(|a| a.is_typed()) => {
+                        return Some(Default::default());
+                    }
                     _ => self.common_postponed_parameters(
                         resolver,
                         arguments,
@@ -238,12 +236,11 @@ impl ProductionSignatureSemantics<'_> {
                     )?,
                 };
                 Some((parameters, slots))
-            },
-        );
+            });
         let (parameters, slots) = match shared {
             Some(shared) => shared,
             None => (
-                self.common_candidate_mapped_parameters(resolver, &candidates, call)?,
+                self.common_candidate_mapped_parameters(resolver, callables.functions(), call)?,
                 (0..arguments.len()).map(Some).collect(),
             ),
         };
@@ -359,11 +356,10 @@ impl ProductionSignatureSemantics<'_> {
                             type_arguments,
                             projected.callables(),
                         );
-                        match shapes.len() {
-                            0 => return Some(Vec::new()),
-                            1 => shapes.pop()?,
-                            _ => return None,
+                        if shapes.len() > 1 {
+                            return None;
                         }
+                        shapes.pop().unwrap_or_default()
                     }
                 };
                 let mut source_parameters = vec![Ty::obj("kotlin/Any"); arguments.len()];

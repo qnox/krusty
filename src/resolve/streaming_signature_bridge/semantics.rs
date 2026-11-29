@@ -2205,9 +2205,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         demand,
                     );
                 }
-                // Final selection next considers callables of the lexically enclosing classifier
-                // (an enum's implicit `values`/`valueOf` inside its companion); shape the
-                // postponed arguments from the same candidates, or materialization rejects the call.
+                // Final selection next considers the enclosing classifier's callables (an enum's
+                // `values`/`valueOf` in its companion); shape postponed arguments from them too.
                 for classifier in self.lexical_classifier_callable_owners(scope) {
                     if let Ok(expectations) = self.classifier_call_argument_expectations(
                         ClassifierCallee(scope, classifier, spelling),
