@@ -407,15 +407,12 @@ pub(super) fn compile_multifile(
     // cannot be ordered first — fall back to the KOTLIN-FIRST pipeline: signature stubs → krusty →
     // real javac.
     let mut java_classes: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut declared_java: Vec<(String, Vec<u8>)> = Vec::new();
     if !java_blocks.is_empty() {
-        match common::javac_compile(&java_blocks, cp_jars) {
-            Some((javadir, classes)) => {
-                // The classes were read into memory (BoxRunner loads from bytes, and krusty sees
-                // them as an overlay on the shared jar classpath), so the scratch tree can go now.
-                if let Some(root) = javadir.parent() {
-                    let _ = fs::remove_dir_all(root);
-                }
-                java_classes = classes;
+        match javac_first(&java_blocks, cp_jars) {
+            Some(classes) => {
+                java_classes = classes.shipped;
+                declared_java = classes.declared;
             }
             None => {
                 let sources = UnitSources {
@@ -439,11 +436,43 @@ pub(super) fn compile_multifile(
         java: &[],
         compiled_java: &java_blocks,
     };
-    let compiled =
-        compile_blocks_mixed(src, sources, cp_jars, &[], jdk_modules, None, &java_classes);
+    let compiled = compile_blocks_mixed(
+        src,
+        sources,
+        cp_jars,
+        &[],
+        jdk_modules,
+        None,
+        &declared_java,
+    );
     let mut out = compiled?;
     out.extend(java_classes);
     Ok(out)
+}
+
+/// A unit's Java compiled by javac before its Kotlin, read into memory (BoxRunner loads from bytes).
+struct JavacFirst {
+    /// The classes as kotlinc's box infrastructure's javac emits them: these ship and are scored.
+    shipped: Vec<(String, Vec<u8>)>,
+    /// The same Java compiled with `-parameters`: krusty's overlay. kotlinc reads the Java sources,
+    /// parameter names included, and these class files carry the names the sources declare.
+    declared: Vec<(String, Vec<u8>)>,
+}
+
+/// Compile `java` against `cp` ahead of the Kotlin, or `None` when javac rejects it on its own
+/// (the Java references Kotlin declarations, so it cannot be ordered first).
+fn javac_first(java: &[(String, String)], cp: &[PathBuf]) -> Option<JavacFirst> {
+    let read = |compiled: Option<common::JavacOutput>| {
+        let (dir, classes) = compiled?;
+        if let Some(root) = dir.parent() {
+            let _ = fs::remove_dir_all(root);
+        }
+        Some(classes)
+    };
+    Some(JavacFirst {
+        shipped: read(common::javac_compile(java, cp))?,
+        declared: read(common::javac_compile_proc(java, cp, &[], &["-parameters"]))?,
+    })
 }
 
 /// Kotlin-first mixed compilation for a test whose Java references Kotlin declarations. Kotlin and
@@ -779,11 +808,11 @@ fn compile_module_units(
                 &[],
             )?
         } else {
-            match common::javac_compile(java_files, &cp) {
-                Some((javadir, java_classes)) => {
-                    if let Some(root) = javadir.parent() {
-                        let _ = fs::remove_dir_all(root);
-                    }
+            match javac_first(java_files, &cp) {
+                Some(JavacFirst {
+                    shipped: java_classes,
+                    declared,
+                }) => {
                     // A Java-only module has no Kotlin to compile.
                     let mut kotlin = if files.is_empty() {
                         Vec::new()
@@ -804,7 +833,7 @@ fn compile_module_units(
                             &friend_paths,
                             jdk_modules,
                             None,
-                            &java_classes,
+                            &declared,
                         )?
                     };
                     kotlin.extend(java_classes);
