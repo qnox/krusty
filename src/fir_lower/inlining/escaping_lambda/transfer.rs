@@ -1802,11 +1802,19 @@ fn lambda_implementations(ir: &crate::ir::IrFile, root: ExprId) -> Vec<(ExprId, 
         if !seen.insert(expression) {
             continue;
         }
-        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+        if let IrExpr::Lambda {
+            impl_fn, captures, ..
+        } = ir.expr(expression)
+        {
             implementations.push((expression, *impl_fn));
+            // A lambda's inline body is a copy of the lambda's own implementation body. The
+            // closures nested in it belong to that lambda, which plans them from its own body, so
+            // naming them here would claim them for the enclosing function as well.
+            pending.extend(captures.iter().copied());
+        } else {
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
         }
         enqueue_local_delegate_plan_bodies(ir, expression, &mut pending, &mut plans);
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     implementations
 }
@@ -1938,7 +1946,6 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         | IrCheckedOperation::RangeConstruction { .. }
         | IrCheckedOperation::RangeContains { .. }
         | IrCheckedOperation::ComparableRangeContains { .. }
-        | IrCheckedOperation::IllegalProgressionStep { .. }
         | IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
@@ -1952,21 +1959,23 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
 /// Static signature slots are not a reason to copy.
 /// [`crate::inline_expansion::specialize_inline_copy`] applies
 /// the same split when the copy is built, so detection does not clone the expression to compare it.
-fn node_uses_binding(expression: &IrExpr, bindings: &HashMap<String, Ty>) -> bool {
+pub(in super::super) fn node_uses_binding(
+    expression: &IrExpr,
+    bindings: &HashMap<String, Ty>,
+) -> bool {
     match expression {
-        IrExpr::TypeOp { type_operand, .. } => uses_binding(*type_operand, bindings),
+        IrExpr::TypeOp { type_operand, .. } => {
+            crate::inline_expansion::type_operation_reifies(*type_operand, bindings)
+        }
         IrExpr::KClassLiteral { classifier, .. } => {
             classifier.is_some_and(|ty| uses_binding(ty, bindings))
         }
         IrExpr::Call {
             callee: call_callee,
             ..
-        } if let Callee::Intrinsic {
-            operation: crate::ir::IrIntrinsic::TypeOf { ty },
-            ..
-        } = &**call_callee =>
-        {
-            uses_binding(*ty, bindings)
+        } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
+            crate::inline_expansion::intrinsic_type_operand(*operation)
+                .is_some_and(|ty| uses_binding(ty, bindings))
         }
         _ => false,
     }

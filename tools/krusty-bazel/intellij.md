@@ -46,7 +46,7 @@ can link against. `tests/jvm_default_mode_e2e.rs` carries the differential for e
 A value krusty cannot emit fails the action rather than producing a different artifact than the
 target asked for. Today that includes `x_lambdas` / `x_sam_conversions = "class"`, an
 `api_version`/`language_version` other than 2.4, a `-XXLanguage` feature outside the modelled set,
-`--warn` other than `off`, `--x_explicit_api` other than `disable`, `--src-jars`, and any unknown
+`--warn` other than `off` or `report` (the compilers' default), `--x_explicit_api` other than `disable`, `--src-jars`, and any unknown
 worker option.
 
 ## Wiring
@@ -240,7 +240,11 @@ is applied to an intellij-community checkout and leaves `jvm_library` in place. 
 if any, are compiled by javac inside the same action), no source jars, and no build-supplied
 compiler plugin in either the stubs or compile phase. Anything else stays on the JPS builder.
 
-The action sets `JAVA_HOME` from the build's tool Java runtime and starts the worker with
+The action sets `JAVA_HOME` from the build's tool Java runtime and, like `JvmCompile`, declares
+none of the runtime's files: bazel lists tools among a work request's inputs, and the JPS builder
+refuses a request with any input that is not the target's own. For the same reason the worker
+starts with `--worker-input` naming the krusty executable, an input of every request, which a
+handoff leaves out. It also starts the worker with
 `--kotlinc-arg -no-stdlib`. The module classpath already contains `kotlin-stdlib`; the copied
 binary cannot walk up to a Kotlin distribution of its own. It also passes
 `-Xkotlin-reference-version` with the build's own Kotlin release (`_KOTLIN_VERSION` in
@@ -259,9 +263,11 @@ krusty: target '//platform/eel:eel' is left to the JPS builder: krusty reported 
 
 The reason keeps the failure's kind, so a krusty bug stays visible: `krusty failed with an internal
 error` (a panic), `krusty does not implement everything the target uses` (a native plugin's
-refusal), `krusty rejects the command line`, or `krusty reported errors`. CI checks that the
-patch applies at `1608e029bb2c`, the last revision built with Kotlin 2.4.20 exactly
-(`scripts/check-intellij-patch.sh`). Further checkout fixes (a module dependency the compiler cannot see, a
+refusal), `krusty rejects the command line`, or `krusty reported errors`. The patches target
+`954412bd36b1`, the last revision on a 2.4 Kotlin release (2.4.21-RC). `0000-kotlin-2.4.21.patch`
+moves every Kotlin artifact the build downloads, and `_KOTLIN_VERSION` with them, to 2.4.21, the
+release krusty supports, with that release's checksums. CI checks that the patches apply there in
+order and leave no 2.4.21-RC artifact (`scripts/check-intellij-patch.sh`). Further checkout fixes (a module dependency the compiler cannot see, a
 repository that fails to fetch) are additional patches in the same directory, applied in name
 order by `scripts/intellij-krusty.sh`.
 

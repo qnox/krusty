@@ -33,6 +33,10 @@ impl Checker<'_> {
         };
         match interfaces {
             Some(interfaces) if interfaces.len() == cl.interface_delegations.len() => interfaces,
+            // Only diagnostic recovery checks a classifier whose header did not finalize every
+            // delegation (or did not finalize at all): an unresolved supertype was already
+            // reported, and that error explains the module. Anywhere else the header is complete.
+            _ if self.diags.has_errors() => Vec::new(),
             Some(interfaces) => {
                 self.diags.error(
                     cl.span,

@@ -23,6 +23,7 @@ mod context_clause;
 mod debug_lines;
 mod declaration_bodies;
 mod declaration_modifiers;
+mod declaration_names;
 mod declaration_stream;
 mod destructuring;
 mod enum_entries;
@@ -36,6 +37,7 @@ mod label_syntax;
 mod lambda_literals;
 mod lexical_type_parameters;
 mod line_breaks;
+mod missing_tokens;
 mod nesting;
 mod primary_constructor_parameters;
 mod properties;
@@ -970,8 +972,7 @@ impl<'a> Parser<'a> {
         if self.eat(k) {
             true
         } else {
-            self.diags
-                .error(self.tok().span, format!("expected {what}"));
+            self.report_missing_token(what);
             false
         }
     }
@@ -3752,19 +3753,6 @@ impl<'a> Parser<'a> {
             .insert(statement.0, target);
         statement
     }
-
-    fn ident_or_error(&mut self, what: &str) -> String {
-        self.declaration_name_span = self.tok().span;
-        if self.at(TokenKind::Ident) {
-            let n = self.text().to_string();
-            self.bump();
-            n
-        } else {
-            self.diags
-                .error(self.tok().span, format!("expected {what}"));
-            "<error>".to_string()
-        }
-    }
 }
 
 // ---- precedence ----
@@ -6282,7 +6270,7 @@ typealias Box<@Marker T> = List<T>
         let tokens = lex(source, &mut diagnostics);
         let _ = parse(source, &tokens, &mut diagnostics);
         assert_eq!(diagnostics.diags.len(), 1);
-        assert_eq!(diagnostics.diags[0].msg, "expected '='");
+        assert_eq!(diagnostics.diags[0].msg, "syntax error: Expecting '='.");
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
             "List"

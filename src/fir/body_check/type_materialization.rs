@@ -287,6 +287,20 @@ impl BodyFirChecker<'_> {
             {
                 Some(crate::fir::FirSourceForm::PropertyRead)
             }
+            FirExprKind::Block { .. }
+                if self
+                    .file
+                    .incdec_accesses
+                    .get(&source)
+                    .is_some_and(|access| {
+                        matches!(
+                            self.file.stmt(access.store),
+                            crate::ast::Stmt::AssignIndex { .. }
+                        )
+                    }) =>
+            {
+                Some(crate::fir::FirSourceForm::IndexedUpdate)
+            }
             _ => None,
         }
     }

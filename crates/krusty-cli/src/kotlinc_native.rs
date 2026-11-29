@@ -20,8 +20,11 @@ use krusty_native::{NativeCompileOptions, NativeProduct, NativeSource, NativeTar
 use crate::cli::LanguageArgument;
 
 /// The shared compiler arguments other than the language settings that a native compilation
-/// honors: the multiplatform fragment structure and the opt-ins.
+/// honors: the multiplatform fragment structure, the opt-ins and the compiler plugins.
 const SHARED_ARGUMENTS: &[&str] = &[
+    "-Xplugin",
+    "-Xcompiler-plugin",
+    "-P",
     "-Xfragments",
     "-Xfragment-sources",
     "-Xfragment-refines",
@@ -40,13 +43,15 @@ Options:
     -target <target> -> native target to compile to (linux_x64, linux_arm64) [host]
     -module-name <name> -> the program's module name [the output's file name]
     -no-default-libs -> don't link the libraries from dist/klib automatically
+    -Xplugin=<jar>,<jar>, -P plugin:<id>:<key>=<value> -> compiler plugins, run as krusty's own
+        implementations of them
     -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, instead of
         reproducing them (krusty's own)
     -Xjvm-platform-behavior[=<quirk>,...] -> behave as kotlinc on the JVM where kotlinc-native
         differs from it, or only in the quirks named (krusty's own)
     -help, -h -> usage info
-The language settings, -opt-in, -Xmulti-platform and the -Xfragments structure are read as
-kotlinc reads them.
+The language settings, -opt-in, -Xmulti-platform, the -Xfragments structure and the compiler
+plugin options are read as kotlinc reads them.
 ";
 
 /// What a `kotlinc-native` command line asks for.
@@ -177,6 +182,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut options = NativeCompileOptions::new(sources, target);
     options.features = read.language_settings.features.with_fixes(fixes);
     options.libraries = libraries;
+    options.plugins = read.plugins;
     options.output = output;
     options.module_name = module_name;
     // `-nopack` only shapes a library; a program has no packed form to decline.

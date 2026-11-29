@@ -228,10 +228,16 @@ impl BodyLowering<'_> {
                 nested,
                 step,
                 last_element,
+                failure,
             } => IrProgressionSource::Step {
                 nested: Box::new(self.progression_source(nested)?),
                 step: self.expression(*step)?,
                 last_element: runtime_function(last_element),
+                failure: crate::ir::IrRuntimeConstruction {
+                    classifier: failure.classifier,
+                    constructor: failure.constructor,
+                    parameters: failure.parameters.to_vec(),
+                },
             },
             FirProgressionSource::Reversed(nested) => {
                 IrProgressionSource::Reversed(Box::new(self.progression_source(nested)?))

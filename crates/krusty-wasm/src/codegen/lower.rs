@@ -643,14 +643,6 @@ fn expression_type(
         {
             Ty::Unit
         }
-        IrExpr::Checked(checked_op)
-            if matches!(
-                &**checked_op,
-                krusty::ir::IrCheckedOperation::IllegalProgressionStep { .. }
-            ) =>
-        {
-            return Ok(None)
-        }
         IrExpr::Variable { .. }
         | IrExpr::SetValue { .. }
         | IrExpr::SetStatic { .. }
@@ -1721,7 +1713,19 @@ impl<'a> Body<'a> {
                 dispatch_receiver,
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
-                self.intrinsic(*operation, dispatch_receiver, &args)?
+                if operation.enum_reflection_classifier().is_some_and(|classifier| {
+                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                }) {
+                    // Only a reified declaration's own template reads the constants of its
+                    // unsubstituted parameter. It keeps the arguments' effects, then traps as a
+                    // template's type test does.
+                    for argument in args {
+                        self.statement(argument)?;
+                    }
+                    self.code.unreachable();
+                } else {
+                    self.intrinsic(*operation, dispatch_receiver, &args)?
+                }
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
@@ -1858,12 +1862,6 @@ impl<'a> Body<'a> {
                 self.no_such_enum_constant(classifier, name)?
             }
             IrExpr::Throw { operand } => self.throw_value(operand)?,
-            IrExpr::Checked(ref checked_op)
-                if let krusty::ir::IrCheckedOperation::IllegalProgressionStep { step } =
-                    &**checked_op =>
-            {
-                self.illegal_progression_step(*step)?
-            }
             IrExpr::Vararg {
                 array_type,
                 spreads,
@@ -2737,7 +2735,6 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::RangeConstruction { .. } => "RangeConstruction",
         IrCheckedOperation::RangeContains { .. } => "RangeContains",
         IrCheckedOperation::ComparableRangeContains { .. } => "ComparableRangeContains",
-        IrCheckedOperation::IllegalProgressionStep { .. } => "IllegalProgressionStep",
         IrCheckedOperation::AtomicField { .. } => "AtomicField",
         IrCheckedOperation::FieldDesignation { .. } => "FieldDesignation",
         IrCheckedOperation::AtomicFieldThrough { .. } => "AtomicFieldThrough",
