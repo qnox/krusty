@@ -431,7 +431,7 @@ impl Checker<'_> {
         let type_args = type_arguments.arguments;
         let explicit_bounds = type_arguments.bounds;
         let semantic = overload.semantic_signature();
-        if !type_args.is_empty() && semantic.formals.len() != type_args.len() {
+        if !semantic.admits_explicit_type_arguments(type_args.len()) {
             return false;
         }
         // A spread may already be typed as its element (`*xs: String`) or may still carry the
@@ -1439,7 +1439,7 @@ impl Checker<'_> {
         .collect::<Vec<_>>();
         // EXPLICIT type arguments must match the overload's formal count exactly (kotlinc
         // rejects a partial list), so a mismatching overload cannot be the called one.
-        if !type_args.is_empty() && semantic.formals.len() != type_args.len() {
+        if !semantic.admits_explicit_type_arguments(type_args.len()) {
             return None;
         }
         let whole_arrays = named_whole_array_varargs(&argument_map, arg_names, &o.call_sig);

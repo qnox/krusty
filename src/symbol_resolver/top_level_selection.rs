@@ -175,6 +175,11 @@ impl SymbolResolver<'_> {
             .filter(|(candidate, ..)| {
                 include_invisible || self.non_member_callable_accessible(candidate)
             })
+            // Explicit type arguments apply only to a declaration with that many type parameters.
+            .filter(|(o, ..)| {
+                o.semantic_signature()
+                    .admits_explicit_type_arguments(type_args.len())
+            })
             .filter(|(o, args, _)| top_level_exact_parameters_admit(o, args, type_args))
             .filter_map(|(o, args, call)| {
                 self.instantiate(name, o, args, call, type_args, expected)
