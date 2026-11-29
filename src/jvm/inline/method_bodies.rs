@@ -118,6 +118,19 @@ pub trait MethodBodies {
         false
     }
 
+    /// The outer class whose static proxy realizes the companion method `owner.name descriptor`
+    /// when that method is protected: the companion's own method is not callable from a subclass
+    /// of the outer class in another package, so kotlinc calls the outer class's static proxy of a
+    /// protected `@JvmStatic` member instead. `None` for any other method.
+    fn companion_static_proxy(
+        &self,
+        _owner: TypeName,
+        _name: &str,
+        _descriptor: &str,
+    ) -> Option<TypeName> {
+        None
+    }
+
     /// Decode a selected property read into its exact accessor or field realization.
     fn property_read_access(&self, _owner: TypeName, _property: &str) -> Option<PropertyAccess> {
         None

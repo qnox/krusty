@@ -323,7 +323,6 @@ collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
 companion/genericLambdaOnStringCompanion.kt
-companion/protectedConstValFromSuperCompanion.kt
 companionBlocksAndExtensions/callableReferences_block.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
 companionBlocksAndExtensions/companionExtensionsWithContext.kt

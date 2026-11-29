@@ -74,7 +74,9 @@ use generic_signatures::{
     concrete_generic_ret, mark_receiver_fun_params, parse_field_gsig, suspend_return_from_gsig,
 };
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
-use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
+use inline_capability::{
+    accessor_is_callable, metadata_inline, property_accessor_inline, property_getter_inline,
+};
 use java_nullability::{
     java_field_type, java_result_enhancement, java_type_nullability, supertype_template_nullability,
 };
@@ -824,7 +826,14 @@ impl JvmLibraries {
             let Some(getter_sig) = property.getter.as_ref() else {
                 continue;
             };
-            let Some(getter_public) = bytecode_public(&getter_sig.name, &getter_sig.desc) else {
+            let Some(getter_public) = class
+                .methods
+                .iter()
+                .find(|method| {
+                    method.name == getter_sig.name && method.descriptor == getter_sig.desc
+                })
+                .map(|method| accessor_is_callable(method, property.visibility))
+            else {
                 continue;
             };
             let getter_inline = property_getter_inline(property.getter_inline, getter_public);
@@ -2661,7 +2670,7 @@ impl JvmLibraries {
                 };
                 let Some(getter_public) = ci
                     .method(&getter.name, &getter.desc)
-                    .map(|method| method.is_public())
+                    .map(|method| accessor_is_callable(method, mp.visibility))
                 else {
                     continue;
                 };
