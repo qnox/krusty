@@ -18,6 +18,8 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::type_name;
 
+use super::local_values::IS_VAR;
+
 /// A function and the arena that holds its types, values and expressions.
 pub struct KlibFunction {
     pub arena: KlibIrArena,
@@ -165,7 +167,10 @@ impl Builder {
                     .as_ref()
                     .map(|initializer| self.expression(initializer, function))
                     .transpose()?;
-                let base = self.base(KlibIrSymbolKind::Variable);
+                let mut base = self.base(KlibIrSymbolKind::Variable);
+                if variable.mutable {
+                    base.flags |= IS_VAR;
+                }
                 self.values.push(Value {
                     symbol: base.symbol.clone(),
                     ty,
@@ -360,6 +365,10 @@ mod tests {
         };
         let variable = arena.variable(*variable);
         assert_eq!(variable.name, "x");
+        assert_eq!(
+            variable.base.flags,
+            crate::klib_lowering::local_values::IS_VAR
+        );
         let initializer = arena.expr(variable.initializer.unwrap());
         assert_eq!(
             initializer.kind,
