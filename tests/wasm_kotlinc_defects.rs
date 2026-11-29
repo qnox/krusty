@@ -66,3 +66,63 @@ fn a_list_appending_a_range_of_itself_raises_as_kotlinc_wasm_does() {
         std::fs::remove_dir_all(work).unwrap();
     }
 }
+
+#[test]
+fn integer_division_by_zero_obeys_the_wasm_message_profile() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt").replacen(
+        "fun box()",
+        "fun observed()",
+        1,
+    );
+    let stem = "wasmIntegerDivisionByZeroMessage";
+    let quirk = Quirk::WasmIntegerDivisionByZeroHasPlatformMessage;
+    let named = format!("-Xjvm-platform-behavior={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let default_features = LangFeatures::from_environment();
+        let default_message = if default_features.reference().has(quirk) {
+            "Division by zero"
+        } else {
+            "/ by zero"
+        };
+        for (suffix, features, expected) in [
+            ("default", default_features.clone(), default_message),
+            ("jvm", default_features.with_fixes(fixes), "/ by zero"),
+        ] {
+            let program = format!(
+                "{source}\nfun box(): String {{ val seen = observed(); \
+                 return if (seen == {expected:?}) \"OK\" else \"message: \" + seen }}\n"
+            );
+            let inputs = [(stem.to_owned(), program.clone())];
+            let compiled = super::box_lane::compile_with_features(
+                &inputs,
+                &program,
+                lane.test_target(),
+                &backend,
+                "box",
+                super::DECLINE_PREFIX,
+                &features,
+            )
+            .unwrap();
+            assert_eq!(
+                lane.run_artifacts(&work, stem, suffix, &program, compiled),
+                Outcome::Pass,
+                "{} {suffix} divide-by-zero message",
+                target.name()
+            );
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}

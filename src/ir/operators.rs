@@ -223,7 +223,6 @@ mod cast_operator_tests {
             (IrBinOp::Div, 7, 8, Some(check))
         );
         assert_eq!(check.exception(), RuntimeExceptionKind::Arithmetic);
-        assert_eq!(check.message(), "/ by zero");
         assert_eq!(
             ZeroDivisorCheck::for_primitive(PrimitiveBinaryIntrinsic::Divide, Ty::Double),
             None

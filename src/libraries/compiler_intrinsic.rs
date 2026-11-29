@@ -39,8 +39,21 @@ impl ZeroDivisorCheck {
         crate::libraries::RuntimeExceptionKind::Arithmetic
     }
 
-    pub fn message(self) -> &'static str {
-        "/ by zero"
+    pub fn native_message(
+        self,
+        profile: crate::kotlin_version::ReferenceProfile,
+    ) -> Option<&'static str> {
+        use crate::kotlin_version::Quirk;
+        (!profile.has(Quirk::NativeIntegerDivisionByZeroHasNoMessage)).then_some("/ by zero")
+    }
+
+    pub fn wasm_message(self, profile: crate::kotlin_version::ReferenceProfile) -> &'static str {
+        use crate::kotlin_version::Quirk;
+        if profile.has(Quirk::WasmIntegerDivisionByZeroHasPlatformMessage) {
+            "Division by zero"
+        } else {
+            "/ by zero"
+        }
     }
 }
 

@@ -785,7 +785,10 @@ impl BodyLowering<'_, '_, '_> {
         let proceed = self.builder.create_block();
         self.builder.ins().brif(zero, fail, &[], proceed, &[]);
         self.continue_in(fail);
-        let message = self.string_literal(check.message().as_bytes())?;
+        let message = match check.native_message(self.file.ir.reference) {
+            Some(message) => self.string_literal(message.as_bytes())?,
+            None => self.builder.ins().iconst(types::I64, 0),
+        };
         self.raise(descriptor, message)?;
         self.continue_in(proceed);
         Ok(())

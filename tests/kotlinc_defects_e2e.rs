@@ -170,10 +170,29 @@ fun box(): String {
 }
 "#;
 
+const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
+    include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
+
 /// The program that shows `quirk`, for a defect or a platform behavior. Every quirk is named, so a
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
+            platforms: &[Platform::Native],
+            fixed_on: &[Platform::Jvm],
+            source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
+            java: &[],
+            with_defect: Outcome::Answer("<null>".to_string()),
+            fixed: Outcome::Answer("/ by zero".to_string()),
+        }),
+        Quirk::WasmIntegerDivisionByZeroHasPlatformMessage => Some(Defect {
+            platforms: &[Platform::WasmJs, Platform::WasmWasi],
+            fixed_on: &[Platform::Jvm],
+            source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
+            java: &[],
+            with_defect: Outcome::Answer("Division by zero".to_string()),
+            fixed: Outcome::Answer("/ by zero".to_string()),
+        }),
         Quirk::VarargReferenceTakesTypeVariableInputAsElement => Some(Defect {
             platforms: &[Platform::Jvm],
             fixed_on: &[],

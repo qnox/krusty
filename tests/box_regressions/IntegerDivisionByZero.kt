@@ -11,26 +11,29 @@ fun divisor(): Int {
     return 0
 }
 
-inline fun throwsArithmetic(block: () -> Any): String? =
+inline fun throwsArithmetic(block: () -> Any): Boolean =
     try {
         block()
-        null
+        false
     } catch (e: ArithmeticException) {
-        e.message
+        true
     }
 
+fun divideInt(a: Int, b: Int) = a / b
+fun remainderLong(a: Long, b: Long) = a % b
+
 fun box(): String {
-    if (throwsArithmetic { 5 / zeroInt() } != "/ by zero") return "Int div"
-    if (throwsArithmetic { 5 % zeroInt() } != "/ by zero") return "Int rem"
-    if (throwsArithmetic { 5L / zeroLong() } != "/ by zero") return "Long div"
-    if (throwsArithmetic { 5L % zeroLong() } != "/ by zero") return "Long rem"
-    if (throwsArithmetic { 5.toByte() / zeroInt().toByte() } != "/ by zero") return "Byte div"
-    if (throwsArithmetic { 5.toShort() % zeroInt().toShort() } != "/ by zero") return "Short rem"
-    if (throwsArithmetic { dividend().div(divisor()) } != "/ by zero") return "member div"
+    if (!throwsArithmetic { 5 / zeroInt() }) return "Int div"
+    if (!throwsArithmetic { 5 % zeroInt() }) return "Int rem"
+    if (!throwsArithmetic { 5L / zeroLong() }) return "Long div"
+    if (!throwsArithmetic { 5L % zeroLong() }) return "Long rem"
+    if (!throwsArithmetic { 5.toByte() / zeroInt().toByte() }) return "Byte div"
+    if (!throwsArithmetic { 5.toShort() % zeroInt().toShort() }) return "Short rem"
+    if (!throwsArithmetic { dividend().div(divisor()) }) return "member div"
     if (evaluation != 12) return "operand evaluation: $evaluation"
     if (7 / 3 != 2 || 7 % 3 != 1) return "nonzero divisor"
-    if (Int.MIN_VALUE / -1 != Int.MIN_VALUE) return "MIN_VALUE / -1"
-    if (Long.MIN_VALUE % -1L != 0L) return "MIN_VALUE % -1"
+    if (divideInt(Int.MIN_VALUE, -1) != Int.MIN_VALUE) return "MIN_VALUE / -1"
+    if (remainderLong(Long.MIN_VALUE, -1L) != 0L) return "MIN_VALUE % -1"
     if ((0.0 / 0.0).isNaN().not()) return "floating zero divisor"
     return "OK"
 }

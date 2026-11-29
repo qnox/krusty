@@ -133,22 +133,22 @@ impl Body<'_> {
         check: krusty::ir::ZeroDivisorCheck,
     ) -> Result<(), Unsupported> {
         let identity = check.exception().classifier();
-        // With no library providing the exception class, the machine division still traps.
         if self.classifiers.classifier(identity).is_none() {
-            return Ok(());
+            return Err("the checked divisor exception has no authenticated ArithmeticException representation".into());
         }
+        let is_zero = match operand {
+            ValType::I64 => EQZ64,
+            ValType::I32 => EQZ32,
+            _ => return Err("a checked divisor with a non-integer carrier".into()),
+        };
         let structure = self
             .runtime
             .exception_class(self.module, self.classifiers, identity)?;
         let divisor = self.local(operand);
         self.code.local_tee(divisor);
-        self.code.op(if operand == ValType::I64 {
-            EQZ64
-        } else {
-            EQZ32
-        });
+        self.code.op(is_zero);
         self.code.if_(BlockType::Empty);
-        self.string_constant(check.message());
+        self.string_constant(check.wasm_message(self.ir.reference));
         let message = self.local(STRING);
         self.code.local_set(message);
         self.runtime.exceptions.construct_class(
