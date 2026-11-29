@@ -361,12 +361,6 @@ extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
-fp/remainderMixedFpInfinitiesNans.kt
-fp/remainderMixedFpSubnormalDivisor.kt
-fp/remainderMixedIntFp.kt
-fp/remainderMixedLongFpLargeRatio.kt
-fp/remainderVsModDouble.kt
-fp/remainderVsModFloat.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 funInterface/equality/localFunctionReferences.kt

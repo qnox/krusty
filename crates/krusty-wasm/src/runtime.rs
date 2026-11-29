@@ -40,6 +40,7 @@ use super::encode::{
     BlockType, Code, CompositeType, FieldType, Function, HeapType, Module, StorageType, ValType,
 };
 use super::exception_transport::ExceptionTransport;
+use super::floating_remainder::FloatingRemainder;
 use super::function_values::FunctionShapes;
 use super::hashing::Hashing;
 use super::host::Host;
@@ -95,6 +96,8 @@ pub(super) struct Runtime {
     pub(super) char_sequence_appends: CharSequenceAppends,
     /// Kotlin's `hashCode()` rules.
     pub(super) hashing: Hashing,
+    /// Kotlin's `%` on `Float` and `Double`.
+    pub(super) floating_remainder: FloatingRemainder,
     pub(super) exceptions: ExceptionTransport,
     /// `toString()` of a runtime reference, and `kotlin.Any`'s and `kotlin.Throwable`'s defaults.
     pub(super) object_strings: ObjectStrings,
@@ -170,6 +173,7 @@ impl Runtime {
             CallableReferences::declare(module, &objects, object_equals, references);
         let string_concat = module.declare();
         let hashing = Hashing::declare(module);
+        let floating_remainder = FloatingRemainder::declare(module);
         let class_tokens = ClassTokens::declare(
             module,
             &mut objects,
@@ -209,6 +213,7 @@ impl Runtime {
                 host.target() == crate::target::WasmTarget::Wasi,
             ),
             hashing,
+            floating_remainder,
             class_tokens,
             js_functions: Default::default(),
             exceptions,
@@ -234,6 +239,7 @@ impl Runtime {
         runtime.define_string_or_null(module);
         runtime.define_write_string(module, host);
         runtime.define_division(module);
+        runtime.floating_remainder.define(module);
         runtime.define_object_strings(module);
         runtime.define_reference_array_to_string(module, array_to_string);
         runtime

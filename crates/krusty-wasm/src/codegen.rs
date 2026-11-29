@@ -1017,13 +1017,26 @@ mod tests {
     fn an_unsupported_construct_declines_the_whole_compilation_by_name() {
         let (outputs, diagnostics) = compile(
             WasmTarget::Js,
-            "fun box(): String { var s = 0.0f; s %= 2f; return \"OK\" }",
+            "fun box(): String { var s = 1u; s /= 2u; return \"OK\" }",
         );
         assert_eq!(outputs, Vec::<Artifact>::new());
         assert_eq!(
             diagnostics,
-            ["krusty: the wasm backend does not support the operator Rem on `kotlin.Float` yet"]
+            ["krusty: the wasm backend does not support an ordinary operator on `kotlin.UInt` yet"]
         );
+    }
+
+    #[test]
+    fn a_floating_remainder_compiles_on_both_targets() {
+        for target in WasmTarget::ALL {
+            let (outputs, diagnostics) = compile(
+                target,
+                "fun box(): String { var f = 5.5f; f %= 2f; var d = 5.5; d %= 2.0; \
+                 return if (f == 1.5f && d == 1.5) \"OK\" else \"fail\" }",
+            );
+            assert_eq!(diagnostics, Vec::<String>::new());
+            assert!(!outputs.is_empty());
+        }
     }
 
     #[test]
