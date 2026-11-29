@@ -284,6 +284,15 @@ impl IrFile {
         self.positions.settle(expression).factory_line = Some(line);
     }
 
+    /// Give `target`, the operation a representation wrapper moved out of `source`, the factory
+    /// call line `source` kept: the moved vararg is still the factory's, and the wrapper's store
+    /// still sits on the call's line.
+    pub fn share_factory_line(&mut self, source: ExprId, target: ExprId) {
+        if let Some(line) = self.factory_line(source) {
+            self.set_factory_line(target, line);
+        }
+    }
+
     /// Give `expression` the source line `line` unless it already has one.
     pub fn set_source_line_if_absent(&mut self, expression: ExprId, line: u32) {
         self.positions
