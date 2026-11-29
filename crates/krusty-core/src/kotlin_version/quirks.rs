@@ -293,7 +293,7 @@ quirks! {
     /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm
     /// one traps, where the JVM throws a catchable `NullPointerException`. On Kotlin/Wasm every
     /// source cast rejects the `null` first, so only kotlinc's own code reaches such a receiver. A
-    /// platform quirk; krusty-native reproduces it, krusty-wasm does not yet.
+    /// platform quirk, which krusty-native and krusty-wasm reproduce.
     NullReceiverIsNotChecked {
         since: None,
         fixed_in: None,

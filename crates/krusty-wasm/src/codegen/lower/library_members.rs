@@ -412,8 +412,10 @@ impl Body<'_> {
                 },
             )?;
         }
-        self.runtime
-            .null_receiver_throws(self.module, self.classifiers)?;
+        if !self.null_receiver_is_not_checked() {
+            self.runtime
+                .null_receiver_throws(self.module, self.classifiers)?;
+        }
         self.value(receiver, objects::any())?;
         for (&arg, &param) in args.iter().zip(params) {
             self.argument(arg, param)?;
