@@ -181,9 +181,10 @@ fun box(): String {
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
-/// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer()`,
-/// and each of two others calls its own dependency's. kotlinc-native orders the final module's
-/// libraries `first, viaFirst, second, viaSecond`, so both calls reach `second`'s.
+/// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
+/// under different parameter names, and each of two others calls its own dependency's by name.
+/// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
+/// both calls reach `second`'s.
 const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
     include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
 
