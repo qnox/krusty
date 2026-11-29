@@ -163,12 +163,14 @@ fn table(
             }
         };
         for (key, identity, frame) in members {
-            // A member the provider declares without a body of its own, such as the `equals`,
-            // `hashCode` or `toString` a value class is declared to have, occupies the
-            // `kotlin.Any` slot it overrides and publishes no declaration of its own.
-            let slot = match physical.declarations.get(&identity) {
-                Some(&slot) => slot,
-                None => overridden_any_slot(classes, key)
+            // A member that overrides `equals`, `hashCode` or `toString` occupies the fixed
+            // `kotlin.Any` slot its provider's override edge names; a value class publishes no
+            // declaration of its own for them. Every other member takes its published slot.
+            let slot = match overridden_any_slot(classes, key) {
+                Some(slot) => slot,
+                None => *physical
+                    .declarations
+                    .get(&identity)
                     .ok_or("an inherited declaration without its producer slot binding")?,
             };
             let entry = entries
