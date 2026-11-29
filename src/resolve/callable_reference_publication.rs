@@ -218,6 +218,28 @@ impl Checker<'_> {
             property.getter_visibility,
             property.setter_visibility,
         );
+        if property.extension_facade.is_none() {
+            if let Some(shadowing) = self
+                .resolver()
+                .select_member_property_applicable_where(receiver, &property.name, |candidate| {
+                    (candidate.context_count == 0).then(|| {
+                        (
+                            self.receiver_property_visible(
+                                candidate.visibility,
+                                candidate.owner,
+                                receiver,
+                                candidate.getter.external_identity,
+                            ),
+                            0,
+                        )
+                    })
+                })
+                .and_then(|selected| selected.shadowing_kotlin_property)
+            {
+                let span = self.member_name_span(expression, &property.name);
+                self.report_java_field_shadowed(&property.name, shadowing, span);
+            }
+        }
         if property.context_count > 0 && !self.file.language.callable_references_to_contextual {
             return Some(
                 self.report_context_property_reference(

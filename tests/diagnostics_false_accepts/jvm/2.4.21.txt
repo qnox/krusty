@@ -938,7 +938,6 @@ compiler/testData/diagnostics/tests/properties/assignToStarProjectedType.kt
 compiler/testData/diagnostics/tests/properties/extensionPropertyMustHaveAccessorsOrBeAbstract3.kt
 compiler/testData/diagnostics/tests/properties/inferenceFromGetters/cantBeInferred.kt
 compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndCompanionProperty.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaProtectedFieldAndKotlinInvisiblePropertyReference.kt
 compiler/testData/diagnostics/tests/properties/kt47621.kt
 compiler/testData/diagnostics/tests/properties/lateinitOnTopLevel.kt
 compiler/testData/diagnostics/tests/publishedApi.kt
