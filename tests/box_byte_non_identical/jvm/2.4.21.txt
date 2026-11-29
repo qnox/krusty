@@ -25,7 +25,6 @@ annotations/instances/repeatableInstantiation.kt
 annotations/instances/typeAliasesAndGenericsInterop.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/intrinsicConstEvaluationInSources.kt
-annotations/parameters.kt
 annotations/recursiveAnnotationWithVarargAndDefaultValue.kt
 annotations/recursiveAnnotationWithVarargAndWithoutDefaultValue.kt
 annotations/selfReferentialAnnotation.kt
@@ -231,7 +230,6 @@ casts/asUnit.kt
 casts/castToDefinitelyNotNullType.kt
 casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
 casts/functions/asFunKBig.kt
-casts/functions/reifiedAsFunKBig.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/functions/reifiedSafeAsFunKBig.kt
 casts/functions/reifiedSafeAsFunKSmall.kt
@@ -251,7 +249,6 @@ casts/mutableCollections/weirdMutableCasts.kt
 casts/unitAsSafeAny.kt
 classDelegation/generic.kt
 classDelegation/method.kt
-classLiteral/bound/primitives.kt
 classLiteral/bound/sideEffect.kt
 classes/comanionObjectFieldVsClassField.kt
 classes/defaultObjectSameNamesAsInOuter.kt
@@ -1479,10 +1476,8 @@ jdk/kt1397.kt
 jsAstOptimizations/inlineEmptyFunction.kt
 kclass/kclass1.kt
 ktype/ktype1_basics1.kt
-ktype/ktype1_inner.kt
 ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
-ktype/nonReified_recursionInReified.kt
 ktype/nonReified_reifiedUpperBound.kt
 labels/propertyAccessorFunctionLiteral.kt
 labels/propertyAccessorInnerExtensionFun.kt
@@ -1938,17 +1933,13 @@ ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeLiteral.kt
 ranges/unsigned/outOfBoundsInMixedContains.kt
-reflection/classLiterals/genericClass.kt
 reflection/classLiterals/lambdaClass.kt
-reflection/classLiterals/simpleClassLiteral.kt
 reflection/classes/localClassSimpleName.kt
-reflection/classes/multiplatformKClassCreation.kt
 reflection/constructors/constructorName.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/functions/simpleNames.kt
 reflection/kClassCompanion.kt
 reflection/noReflectAtRuntime/methodsFromAny/delegatedProperty.kt
-reflection/noReflectAtRuntime/simpleClassLiterals.kt
 reflection/typeOf/localClass.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
