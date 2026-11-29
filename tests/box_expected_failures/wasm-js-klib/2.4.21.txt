@@ -378,7 +378,6 @@ function/defaults7.kt
 function/defaultsWithVarArg2.kt
 function/eqeq.kt
 function/localFunction.kt
-function/sum.kt
 functions/bigArity/subclass.kt
 functions/kt1199.kt
 ieee754/equalsNaN_properIeeeComparisons.kt
