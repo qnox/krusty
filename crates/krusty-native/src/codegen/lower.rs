@@ -14,6 +14,7 @@ use krusty::fx_hash::HashMap;
 
 mod arithmetic;
 mod arrays;
+use arrays::IndexCheck;
 mod boxed;
 mod c_abi;
 mod calls;
