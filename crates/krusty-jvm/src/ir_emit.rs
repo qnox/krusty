@@ -4431,6 +4431,10 @@ struct Emitter<'a> {
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
+    /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
+    /// declares it inside the guard's null-test condition, so its initializer is emitted with
+    /// `isInsideCondition` set.
+    guard_receiver_declaration: Option<ExprId>,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
@@ -4565,6 +4569,7 @@ impl<'a> Emitter<'a> {
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
+            guard_receiver_declaration: None,
             copied_operand_binding: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
