@@ -250,7 +250,7 @@ pub(super) struct DeclinedRead {
 /// The type a value of type `ty` is proven to have once it is known not to be null: `T?` is `T`,
 /// and a type parameter whose upper bound admits null (`V : S?`) is its definitely-non-null
 /// `V & Any`. A type that already excludes null proves nothing new.
-fn proven_non_null(ty: Ty) -> Option<Ty> {
+pub(super) fn proven_non_null(ty: Ty) -> Option<Ty> {
     match ty.kind() {
         TyKind::Nullable(inner) => Some(inner),
         TyKind::TyParam(..) if ty.upper_bound_admits_null() => Some(ty.definitely_non_null()),

@@ -54,8 +54,12 @@ impl Checker<'_> {
                 ..
             }
         ) {
-            if let Some(narrowed) = stable_ty.filter(|stable| !nullable && stable.is_nullable()) {
-                out.push((path, narrowed.non_null()));
+            if !nullable {
+                out.extend(
+                    stable_ty
+                        .and_then(super::safe_call_flow::proven_non_null)
+                        .map(|narrowed| (path, narrowed)),
+                );
             }
             return;
         }
