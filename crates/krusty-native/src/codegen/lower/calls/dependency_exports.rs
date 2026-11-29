@@ -40,7 +40,22 @@ impl BodyLowering<'_, '_, '_> {
                 .as_deref()
                 .unwrap_or(&realization.params);
             let declared_ret = realization.declared_ret.unwrap_or(realization.ret);
-            if params.as_slice() != declared_params || *ret != declared_ret {
+            // A type parameter the declaring interface erases to a reference is applied at another
+            // reference type (`ClosedRange<String>.start`): the frame is the declared one. A
+            // scalar, or a reference applied where the declaration has a scalar, needs a bridge.
+            let same_frame = |applied: Ty, declared: Ty| {
+                applied == declared
+                    || (declared.non_null().is_ty_param()
+                        && self.file.carrier(applied) == Carrier::Ref
+                        && self.file.carrier(declared) == Carrier::Ref)
+            };
+            if params.len() != declared_params.len()
+                || !params
+                    .iter()
+                    .zip(declared_params)
+                    .all(|(applied, declared)| same_frame(*applied, *declared))
+                || !same_frame(*ret, declared_ret)
+            {
                 return Err("a dependency interface property requiring an accessor bridge".into());
             }
             if access.arguments.len() != params.len() {

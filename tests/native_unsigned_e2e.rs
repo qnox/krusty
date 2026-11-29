@@ -7,9 +7,7 @@
 //! each would pass by accident if the value were simply carried as the signed number — and each was
 //! why the whole family was declined until it could be answered.
 
-use super::common::{
-    expect_box_ok_with_stdlib, expect_native_box, expect_native_decline, kotlinc_box_result,
-};
+use super::common::{expect_box_ok_with_stdlib, expect_native_box, kotlinc_box_result};
 
 #[test]
 fn an_unsigned_value_renders_as_the_value_and_not_as_its_bits() {
@@ -399,20 +397,16 @@ fn a_signed_value_converts_to_an_unsigned_one_by_its_own_signedness() {
     );
 }
 
-/// A FLOAT converted to an unsigned type still declines on this path: the e2e Native inputs here
-/// do not realize `toUInt` for a `Double`. That is a gap of this path, not a rule. The conversion's
-/// result, saturating at zero for a negative, is pinned where the library body does run:
-/// `box_regressions/floatToUnsignedSaturates.kt` passes on the JVM and every KLIB lane.
+/// A FLOAT converted to an unsigned type runs the library body of `toUInt`, saturating at zero for
+/// a negative. The JVM oracle accepts the program first.
 #[test]
-fn a_float_converted_to_an_unsigned_type_is_declined() {
-    expect_native_decline(
-        "fun box(): String {\n\
+fn a_float_converted_to_an_unsigned_type_saturates_at_zero() {
+    let program = "fun box(): String {\n\
          \x20   val d: Double = -1.5\n\
          \x20   return if (d.toUInt() == 0u) \"OK\" else \"fail\"\n\
-         }\n",
-        "FloatToUnsigned",
-        "kotlin.doubleToUInt",
-    );
+         }\n";
+    expect_box_ok_with_stdlib(program, "FloatToUnsignedOracle");
+    expect_native_box(program, "FloatToUnsigned", "OK");
 }
 
 /// An unsigned array renders as the value class it is, `UIntArray(storage=[…])`: the storage is
