@@ -3768,9 +3768,12 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
 
     fn inherits_classifier_callables(&self, internal: TypeName) -> bool {
         // A mapped Kotlin classifier is a Kotlin declaration realized by a JDK class: it has no
-        // Java statics to inherit.
+        // Java statics to inherit. A Java interface's statics stay on the interface: `Facet.marker()`
+        // is never `Impl.marker()` or an unqualified `marker()` inside an implementor.
         self.cp.find_name(internal).is_some_and(|classifier| {
-            !classifier.meta.is_present() && classifier.this_class == internal
+            !classifier.meta.is_present()
+                && classifier.this_class == internal
+                && !classifier.is_interface()
         })
     }
 

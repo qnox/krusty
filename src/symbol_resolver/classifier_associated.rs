@@ -134,10 +134,16 @@ impl SymbolResolver<'_> {
             .collect()
     }
 
-    /// `owner`'s own classifier statics named `name` that are accessible here. They belong to the
-    /// static scope of every subclass, as the static scope's associated declarations do.
+    /// `owner`'s own classifier statics named `name` that are accessible here. A supertype's
+    /// statics belong to a subclass's static scope only where the provider says they are
+    /// inherited: a Java class's are, a Java interface's are not (`Facet.marker()` stays
+    /// qualified).
     fn classifier_statics_of(&self, owner: TypeName, name: &str, rank: u32) -> Vec<FunctionInfo> {
-        let Some(classifier) = self.src.classifier(owner) else {
+        let Some(classifier) = self
+            .src
+            .classifier(owner)
+            .filter(|_| rank == 0 || self.lib.inherits_classifier_callables(owner))
+        else {
             return Vec::new();
         };
         classifier
