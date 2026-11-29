@@ -109,7 +109,7 @@ impl Emitter<'_> {
         // receiverless outer-field bridge; an implicit `this` runs no code and remains omitted.
         if lookup_owner != access_owner {
             if use_ == PropertyReceiverUse::ProxyRead {
-                self.emit_evaluated_companion_receiver(receiver, access_owner, code);
+                self.emit_companion_property_receiver(receiver, access_owner, code);
                 return;
             }
             if use_ == PropertyReceiverUse::Write

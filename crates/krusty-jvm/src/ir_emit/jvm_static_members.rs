@@ -975,27 +975,52 @@ impl Emitter<'_> {
 
     /// Evaluate and discard the companion receiver of a call redirected to `outer`'s static proxy.
     /// kotlinc's `JvmStaticInCompanionLowering` keeps the receiver as a statement before the static
-    /// call, so another class still reads the companion instance; inside `outer` that read, like a
-    /// receiver that runs no code, emits nothing.
+    /// call, so another class still reads the companion instance. Inside `outer` the companion
+    /// read, like a receiver that runs no code, emits nothing, while a receiver that runs code
+    /// (`receiver().f()`) is still evaluated.
     pub(super) fn emit_evaluated_companion_receiver(
         &mut self,
         receiver: ExprId,
         outer: TypeName,
         code: &mut CodeBuilder,
     ) {
-        let inside_outer = matches!(
-            self.static_owner,
-            Some(crate::private_static_access::StaticOwner::Class(owner)) if owner == outer
-        );
-        if !inside_outer && !self.operand_runs_no_code(receiver) {
+        let elided = if self.is_inside(outer) {
+            receiver_is_inert(self.ir, receiver)
+        } else {
+            self.operand_runs_no_code(receiver)
+        };
+        if !elided {
             self.emit_value(receiver, code);
             code.pop();
         }
     }
 
+    /// Discard the companion receiver of a read of a protected `@JvmStatic` companion property
+    /// through `outer`'s static proxy. Outside `outer` it is evaluated like a call's receiver;
+    /// inside `outer` kotlinc reads the outer class's backing field directly and drops the
+    /// receiver expression, even one that runs code.
+    pub(super) fn emit_companion_property_receiver(
+        &mut self,
+        receiver: ExprId,
+        outer: TypeName,
+        code: &mut CodeBuilder,
+    ) {
+        if !self.is_inside(outer) {
+            self.emit_evaluated_companion_receiver(receiver, outer, code);
+        }
+    }
+
+    fn is_inside(&self, outer: TypeName) -> bool {
+        matches!(
+            self.static_owner,
+            Some(crate::private_static_access::StaticOwner::Class(owner)) if owner == outer
+        )
+    }
+
     /// Call `fid`, a named object's `@JvmStatic` member of this file, or a companion's member
     /// called through its outer class's [`protected_companion_static_proxy`]: `invokestatic` the
-    /// member, or its static `$default` stub when the call omits an argument.
+    /// member, or its static `$default` stub when the call omits an argument. A companion call
+    /// that omits an argument is not redirected: it calls the companion's own `$default` stub.
     pub(super) fn emit_singleton_static_call(
         &mut self,
         e: ExprId,
