@@ -187,6 +187,15 @@ quirks! {
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Output,
     }
+    /// A class's `Companion` field leads its field table, before the instance fields, and the
+    /// statics hoisted from its companion object follow the instance fields. From 2.5 kotlinc
+    /// writes the field table in program order: the `Companion` field and the companion's hoisted
+    /// statics stand where the `companion object` is declared among the class's properties.
+    CompanionFieldLeadsFieldTable {
+        since: None,
+        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        kind: Output,
+    }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
     JvmTargetsEndAt26 {

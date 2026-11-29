@@ -223,6 +223,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("ggc".to_string()),
         }),
         Quirk::ClassStaticsInitializeBeforeCompanionBody
+        | Quirk::CompanionFieldLeadsFieldTable
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::JvmTargetsEndAt26
         | Quirk::FunctionReferenceNumbersBoundReceiver

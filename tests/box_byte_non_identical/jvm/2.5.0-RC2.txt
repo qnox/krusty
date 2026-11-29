@@ -168,12 +168,8 @@ callableReference/adaptedReferences/referenceToVarargWithDefaults.kt
 callableReference/adaptedReferences/suspendConversion/adaptedWithCoercionToUnit.kt
 callableReference/adaptedReferences/suspendConversion/adaptedWithDefaultArguments.kt
 callableReference/adaptedReferences/suspendConversion/adaptedWithVarargs.kt
-callableReference/adaptedReferences/suspendConversion/bound.kt
-callableReference/adaptedReferences/suspendConversion/boundExtension.kt
 callableReference/adaptedReferences/suspendConversion/crossInline.kt
-callableReference/adaptedReferences/suspendConversion/extensionFunction.kt
 callableReference/adaptedReferences/suspendConversion/extensionFunctionAsASuperType.kt
-callableReference/adaptedReferences/suspendConversion/extensionTypeProperty.kt
 callableReference/adaptedReferences/suspendConversion/inlineAdaptedWithCoercionToUnit.kt
 callableReference/adaptedReferences/suspendConversion/inlineAdaptedWithDefaultArguments.kt
 callableReference/adaptedReferences/suspendConversion/inlineAdaptedWithVarargs.kt
@@ -187,11 +183,8 @@ callableReference/adaptedReferences/suspendConversion/inlineWithExtensionFunctio
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionProperty.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithParameters.kt
 callableReference/adaptedReferences/suspendConversion/isAs.kt
-callableReference/adaptedReferences/suspendConversion/nullableParameter.kt
 callableReference/adaptedReferences/suspendConversion/propertyReferenceToSuspendFunction.kt
-callableReference/adaptedReferences/suspendConversion/simple.kt
 callableReference/adaptedReferences/suspendConversion/withContextParameterAsAPropertyType.kt
-callableReference/adaptedReferences/suspendConversion/withContextParameters.kt
 callableReference/adaptedReferences/suspendConversion/withContextParametersAsASupertype.kt
 callableReference/adaptedReferences/suspendConversion/withParameters.kt
 callableReference/adaptedReferences/suspendUnitConversion.kt
@@ -273,7 +266,6 @@ callableReference/property/extensionPropertyReferenceWithExplicitType.kt
 callableReference/property/extensionPropertyWithExtensionType.kt
 callableReference/property/inEnum.kt
 callableReference/property/invokePropertyReference.kt
-callableReference/property/kClassInstanceIsInitializedFirst.kt
 callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
@@ -331,7 +323,6 @@ classes/kt343.kt
 classes/kt471.kt
 classes/kt496.kt
 classes/kt500.kt
-classes/kt504.kt
 classes/kt5347.kt
 classes/kt633.kt
 classes/kt723.kt
@@ -353,7 +344,6 @@ closures/captureInSuperConstructorCall/outerCapturedInInlineLambda.kt
 closures/captureInSuperConstructorCall/outerCapturedInInlineLambda2.kt
 closures/captureInSuperConstructorCall/outerEnumEntryCapturedInLambdaInInnerClass.kt
 closures/captureInSuperConstructorCall/properValueCapturedByClosure1.kt
-closures/captureInSuperConstructorCall/properValueCapturedByClosure2.kt
 closures/captureInSuperConstructorCall/referenceToCapturedVariablesInMultipleLambdas.kt
 closures/captureOuterProperty/captureFunctionInProperty.kt
 closures/captureOuterProperty/inProperty.kt
@@ -379,9 +369,6 @@ closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/localClassFunClosure.kt
 closures/localFunctionInInitBlock.kt
 closures/subclosuresWithinInitializers.kt
-collectionLiterals/genericCollection.kt
-collectionLiterals/multipleOfOverloads.kt
-collectionLiterals/nonGenericCollection.kt
 collectionLiterals/resolvesToOperator.kt
 collectionLiterals/sequenceOperatorOf.kt
 collectionLiterals/stdlibSequence.kt
@@ -405,7 +392,6 @@ companionBlocksAndExtensions/generics.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
 companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
 companionBlocksAndExtensions/initializersBlocksAndObject.kt
-companionBlocksAndExtensions/initializersCompanionObjectInitMigration.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterface.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterfaceWithDefaultMember.kt
 companionBlocksAndExtensions/initializersEnumTriggeredByCompanionBlockMember.kt
@@ -439,7 +425,6 @@ companionBlocksAndExtensions/membersWithNameOfEnumSpecial.kt
 companionBlocksAndExtensions/multipleBlocks.kt
 companionBlocksAndExtensions/propertyDelegation_block.kt
 companionBlocksAndExtensions/propertyDelegation_extensions.kt
-companionBlocksAndExtensions/resolutionPriority.kt
 companionBlocksAndExtensions/suspend.kt
 companionBlocksAndExtensions/throwingInitializers.kt
 companionBlocksAndExtensions/throwingInitializersCompanionExtensions.kt
@@ -448,11 +433,9 @@ companionBlocksAndExtensions/typeAlias.kt
 compileKotlinAgainstKotlin/adaptedSuspendFunctionReference.kt
 compileKotlinAgainstKotlin/coroutinesBinary.kt
 compileKotlinAgainstKotlin/doublyNestedClass.kt
-compileKotlinAgainstKotlin/inlineClasses/inlineClassFromBinaryDependencies.kt
 compileKotlinAgainstKotlin/inlineClasses/inlineClassInlineProperty.kt
 compileKotlinAgainstKotlin/inlineClasses/oldMangling/useOldMangling.kt
 compileKotlinAgainstKotlin/inlineClasses/privateCompanionObjectValInDifferentModule.kt
-compileKotlinAgainstKotlin/inlineClasses/privateConstructorWithPrivateFieldUsingTypeTable.kt
 compileKotlinAgainstKotlin/inlineClasses/suspendFunWithDefaultMangling.kt
 compileKotlinAgainstKotlin/internalSetterOverridden.kt
 compileKotlinAgainstKotlin/jvm8/defaults/interop/enableAgainstNoCompatibility.kt
@@ -743,7 +726,6 @@ coroutines/featureIntersection/tailrec/whenWithIs.kt
 coroutines/functionReference_Function_SuspendFunction_casts.kt
 coroutines/functionReference_eqeq_name.kt
 coroutines/functionReference_invokeAsFunction.kt
-coroutines/functionReference_lambdaAsSuspendLambda.kt
 coroutines/functionReference_simple.kt
 coroutines/generate.kt
 coroutines/generatedCodeMarkers/simple.kt
@@ -1012,14 +994,12 @@ coroutines/simpleWithDefaultValue.kt
 coroutines/simpleWithHandleResult.kt
 coroutines/stackUnwinding/exception.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
-coroutines/stackUnwinding/rethrowInFinally.kt
 coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
 coroutines/stackUnwinding/simple.kt
 coroutines/stackUnwinding/suspendInCycle.kt
 coroutines/statementLikeLastExpression.kt
 coroutines/stopAfter.kt
 coroutines/suspendCallsInArguments.kt
-coroutines/suspendConversion.kt
 coroutines/suspendConversion/intersectionTypeToSubtypeConversion.kt
 coroutines/suspendConversion/onArgument.kt
 coroutines/suspendConversion/onInlineArgument.kt
@@ -1136,7 +1116,6 @@ defaultArguments/captureInTailrec.kt
 defaultArguments/constructor/anonymousObjectAsDefaultParam.kt
 defaultArguments/constructor/doubleDefArgs1InnerClass.kt
 defaultArguments/constructor/enumWithTwoDoubleDefArgs.kt
-defaultArguments/constructor/kt3060.kt
 defaultArguments/defaultArgumentsInFunctionWithExpressionAsBody.kt
 defaultArguments/function/defaultLambdaInline.kt
 defaultArguments/function/extentionFunctionDouble.kt
@@ -1204,7 +1183,6 @@ delegatedProperty/provideDelegate/inClass.kt
 delegatedProperty/provideDelegate/inferenceFromReceiver2.kt
 delegatedProperty/provideDelegate/inlineProvideDelegate.kt
 delegatedProperty/provideDelegate/kt16441.kt
-delegatedProperty/provideDelegate/kt18902.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/provideDelegate/local.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver.kt
@@ -1355,9 +1333,6 @@ extensionFunctions/kt23675.kt
 extensionFunctions/kt3298.kt
 extensionFunctions/kt4228.kt
 extensionFunctions/kt5467.kt
-extensionFunctions/suspendConversionForExtensionFunAsAFunType.kt
-extensionFunctions/suspendConversionForExtensionFunAsAPropertyType.kt
-extensionFunctions/suspendConversionForExtensionFunAsASuperType.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithAnonymousExtensionFun.kt
 extensionProperties/extensionPropertyWithAnonymousExtensionFunWithTypeParam.kt
@@ -1371,7 +1346,6 @@ fakeOverride/kt40180_2.kt
 fakeOverride/kt40180_3.kt
 fakeOverride/privateFakeOverrides0.kt
 fakeOverride/privateFakeOverrides1.kt
-fieldRename/constructorAndClassObject.kt
 finally/decrementInFinally.kt
 finally/kt3867.kt
 finally/kt3894.kt
@@ -1465,7 +1439,6 @@ funInterface/subtypeOfFunctionalTypeToFunInterfaceConversion.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
-function/defaults.kt
 function/eqeq.kt
 function/localFunction2.kt
 function/manglingImportedFromObjectWithNI.kt
@@ -1491,7 +1464,6 @@ functions/invoke/kt3190.kt
 functions/kt1199.kt
 functions/kt1413.kt
 functions/kt2481.kt
-functions/kt2716.kt
 functions/kt47449.kt
 functions/kt47527.kt
 functions/kt58825_arrayOverloads.kt
@@ -1607,7 +1579,6 @@ inference/tryCatchAtAssignmentWithSmartCast.kt
 inference/varargInConstructor.kt
 inference/whenAtAssignmentWithSmartCast.kt
 inference/whenAtAssignmentWithSmartCastInsideCapturedLambda.kt
-initializers/initializers0.kt
 initializers/initializers5.kt
 initializers/initializers9.kt
 initializers/throw1.kt
@@ -1723,8 +1694,6 @@ inlineClasses/callableReferences/inlineClassInternalPrimaryVal.kt
 inlineClasses/callableReferences/inlineClassInternalPrimaryValGeneric.kt
 inlineClasses/callableReferences/inlineClassPrimaryConstructor.kt
 inlineClasses/callableReferences/inlineClassPrimaryConstructorGeneric.kt
-inlineClasses/callableReferences/inlineClassPrivatePrimaryVal.kt
-inlineClasses/callableReferences/inlineClassPrivatePrimaryValGeneric.kt
 inlineClasses/callableReferences/inlineClassTypeTopLevelVar.kt
 inlineClasses/callableReferences/inlineClassTypeTopLevelVarGeneric.kt
 inlineClasses/callableReferences/kt37986.kt
@@ -1760,24 +1729,6 @@ inlineClasses/classInInlineClassInitGeneric.kt
 inlineClasses/constructorCallableReference.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
 inlineClasses/contextParameterPropertyDeserialization.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassCompanionMethod.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassCompanionMethod2.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassCompanionMethod2Generic.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassCompanionMethodGeneric.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassConstructorFromCompanion.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassConstructorFromCompanionGeneric.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassMethodFromCompanion.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassMethodFromCompanion2.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassMethodFromCompanion2Generic.kt
-inlineClasses/contextsAndAccessors/accessPrivateInlineClassMethodFromCompanionGeneric.kt
-inlineClasses/contextsAndAccessors/kt26858.kt
-inlineClasses/contextsAndAccessors/kt26858Generic.kt
-inlineClasses/contextsAndAccessors/kt30780.kt
-inlineClasses/contextsAndAccessors/kt30780Generic.kt
-inlineClasses/contextsAndAccessors/toPrivateCompanionFun.kt
-inlineClasses/contextsAndAccessors/toPrivateCompanionFunGeneric.kt
-inlineClasses/contextsAndAccessors/toPrivateCompanionVal.kt
-inlineClasses/contextsAndAccessors/toPrivateCompanionValGeneric.kt
 inlineClasses/correctBoxingForBranchExpressions.kt
 inlineClasses/correctBoxingForBranchExpressionsGeneric.kt
 inlineClasses/crossinlineWithInlineClassInParameter.kt
@@ -1822,7 +1773,6 @@ inlineClasses/hiddenConstructor/sealedClassConstructor.kt
 inlineClasses/hiddenConstructor/sealedClassConstructorGeneric.kt
 inlineClasses/initBlock.kt
 inlineClasses/initBlockGeneric.kt
-inlineClasses/initInCompanion.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
@@ -1893,7 +1843,6 @@ inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
 inlineClasses/passInlineClassWithSpreadOperatorToVarargs.kt
 inlineClasses/passInlineClassWithSpreadOperatorToVarargsGeneric.kt
-inlineClasses/privateConstructorFunInterfaceMultiModule.kt
 inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
 inlineClasses/propertyDelegation/captureLocalVarDelegatedToInlineClass.kt
 inlineClasses/propertyDelegation/captureLocalVarDelegatedToInlineClassGeneric.kt
@@ -1902,8 +1851,6 @@ inlineClasses/propertyDelegation/delegateCompanionVarToInlineClassGeneric.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClass.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClassGeneric.kt
 inlineClasses/propertyDelegation/delegatedPropertyOfInlineClassTypeGeneric.kt
-inlineClasses/referToPropertyInCompanionObjectOfInlineClass.kt
-inlineClasses/referToPropertyInCompanionObjectOfInlineClassGeneric.kt
 inlineClasses/removeInInlineCollectionOfInlineClassAsInt.kt
 inlineClasses/result/inlineMethodOnResult.kt
 inlineClasses/result/returnGenericMultiModule.kt
@@ -1928,8 +1875,6 @@ inlineClasses/unboxNullableValueOfInlineClassWithNullablePrimitiveUnderlyingType
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
-inlineClasses/unboxValueFromPlatformType.kt
-inlineClasses/unboxValueFromPlatformTypeGeneric.kt
 inlineClasses/valueClassInValueClass.kt
 inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
 inlineClasses/whenWithSubject.kt
@@ -2109,7 +2054,6 @@ multiplatform/k2/defaultArguments/parametersInArgumentValues.kt
 multiplatform/k2/defaultArguments/suspend.kt
 multiplatform/k2/defaultArguments/withTypeParameter.kt
 multiplatform/k2/delegation/delegationToExpectInterfaceWithOverride_noNewMembers.kt
-multiplatform/k2/expectStatic.kt
 multiplatform/k2/fullValueClasses/expectBasicAndFullValueClasses.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflict.kt
@@ -2142,7 +2086,6 @@ objects/companionObjectAccess/companionObjectInitOrderWithSuperinterface.kt
 objects/companionObjectAccess/kt27117.kt
 objects/companionObjectAccess/kt27117_lv12.kt
 objects/companionObjectAccess/kt27117_lv13.kt
-objects/companionObjectAccess/privateCompanionObjectAccessedFromInitBlock.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/flist.kt
 objects/initializerBlockResetToDefault.kt
@@ -2150,7 +2093,6 @@ objects/interfaceCompanionObjectReference.kt
 objects/kt11117.kt
 objects/kt2663.kt
 objects/kt2663_3.kt
-objects/kt535.kt
 objects/localFunctionInObjectInitializer_kt4516.kt
 objects/objectInLocalAnonymousObject.kt
 objects/objectInitialization_kt5523.kt
@@ -2214,7 +2156,6 @@ primitiveTypes/numberToChar/superCallToNumber.kt
 primitiveTypes/reassignDestructured.kt
 private/arrayConvention.kt
 private/kt9855.kt
-privateConstructors/captured.kt
 properties/accessToPrivateProperty.kt
 properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/anyPropertyWithValueClassExplicitBackingField.kt
@@ -2238,13 +2179,10 @@ properties/companionPrivateField.kt
 properties/companionPrivateFieldInsideLambda.kt
 properties/complexPropertyInitializer.kt
 properties/const/intermoduleInlineConst.kt
-properties/const/kt52970.kt
 properties/kt1159.kt
 properties/kt2892.kt
 properties/kt3118.kt
-properties/kt3551.kt
 properties/kt3556.kt
-properties/kt4252_2.kt
 properties/kt4373.kt
 properties/lateinit/accessorExceptionPublic.kt
 properties/lateinit/local/capturedLocalLateinit.kt
@@ -2253,7 +2191,6 @@ properties/lateinit/local/uninitializedCapturedMemberAccess.kt
 properties/lateinit/local/uninitializedCapturedRead.kt
 properties/lateinit/local/uninitializedMemberAccess.kt
 properties/lateinit/local/uninitializedRead.kt
-properties/lateinit/privateVarInCompanion.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
 properties/privatePropertyInConstructor.kt
@@ -2583,16 +2520,12 @@ regressions/castReceiverUsesTarget.kt
 regressions/closureWriteConformingSmartCast.kt
 regressions/closureWriteConformingSmartCastStringBuilder.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
-regressions/collectionLiteralIndexedStoreFactory.kt
 regressions/commonSupertypeContravariant.kt
 regressions/companionAssociatedPropertyCompoundAssignment.kt
 regressions/companionBlockClassInitialization.kt
 regressions/companionBlockFunctionValueClassResult.kt
 regressions/companionBlockProgramOrder.kt
 regressions/companionBlockProgramOrderAcrossFiles.kt
-regressions/companionConstructorInitialization.kt
-regressions/companionConstructorRecursion.kt
-regressions/companionInitializedByHolderConstruction.kt
 regressions/concreteAccessorOverrideOfGenericMember.kt
 regressions/conditionalArgumentBranchView.kt
 regressions/constructorReferenceDeclaredSignature.kt
@@ -2645,7 +2578,6 @@ regressions/functionTypesAcrossModules.kt
 regressions/functionValueStrings.kt
 regressions/generatedValueClassMembers.kt
 regressions/genericExtensionPropertyLosesToConcrete.kt
-regressions/genericOverloadsDifferByParameterFormal.kt
 regressions/genericPrimitiveIdentity.kt
 regressions/genericReferenceOverloadSpecificity.kt
 regressions/genericVarargReferenceArrayKinds.kt
@@ -2685,7 +2617,6 @@ regressions/interfacePrivateCompanionBlockFirstUse.kt
 regressions/interfacePrivateCompanionBlockFirstUseMainFirst.kt
 regressions/interfacePrivateCompanionBlockProperties.kt
 regressions/intersectionArgumentFixedByInvariantSibling.kt
-regressions/invisibleConstructorYieldsToCompanionInvoke.kt
 regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
 regressions/klibIndicesBounds.kt
 regressions/knownPrimaryConstructorRoles.kt
@@ -2704,7 +2635,6 @@ regressions/lambdaTailGuardIntersectionPublishesAny.kt
 regressions/lambdaTailSmartCastPublishedType.kt
 regressions/libraryArrayLoops.kt
 regressions/libraryClassInheritedDefaults.kt
-regressions/libraryClassSubclass.kt
 regressions/libraryInterfaceTypeTests.kt
 regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
@@ -2741,7 +2671,6 @@ regressions/multimodule/dependencyInterfaceAppliedAbi.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/dependencyMemberContractInitialization.kt
 regressions/multimodule/dependencyObjectLiteralSuperclass.kt
-regressions/multimodule/dependencyPrivateCompanionMembers.kt
 regressions/multimodule/dependencySuspendFunctionBodies.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
 regressions/multimodule/genericElvisNullProof.kt
@@ -2790,9 +2719,7 @@ regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/overloadedExtensionReferenceArgument.kt
 regressions/primitiveArrayStorage.kt
 regressions/primitiveTypeTests.kt
-regressions/privateConstantInitializerReads.kt
 regressions/projectedDefinitelyNonNullMember.kt
-regressions/propertyAnnotationMarkerAccess.kt
 regressions/propertyInitializedByFunctionOfSameName.kt
 regressions/propertyReferenceGetAndName.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
@@ -2811,7 +2738,6 @@ regressions/safeCallLambdaImplicitLabel.kt
 regressions/safeCastNonNullSmartCast.kt
 regressions/samConvertedReference.kt
 regressions/scalarTypeTests.kt
-regressions/singletonConstantStorage.kt
 regressions/sizedArrayAllocation.kt
 regressions/sourceExceptionSubclasses.kt
 regressions/sourceKCallableNameAcrossFiles.kt
@@ -2915,7 +2841,6 @@ sam/topLevelConversions.kt
 sealed/delegatingConstructor.kt
 sealed/multipleFiles_enabled.kt
 sealed/sealedInSameFile.kt
-secondaryConstructors/accessToCompanion.kt
 secondaryConstructors/callFromLocalSubClass.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/fieldInitializerOptimization.kt
@@ -2943,7 +2868,6 @@ specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 specialBuiltins/removeSetInt.kt
 statics/incInClassObject.kt
-statics/inheritedPropertyInClassObject.kt
 strictEquals/abstractBound.kt
 strictEquals/crossModuleInheritance.kt
 strictEquals/delegated.kt
@@ -2981,7 +2905,6 @@ super/superConstructor/objectExtendsLocalInner.kt
 suspendConversion/basicSuspendConversion.kt
 suspendConversion/basicSuspendConversionDefault.kt
 suspendConversion/chainedFunSuspendConversionForSimpleExpression.kt
-suspendConversion/conversionOfInterfaceInheritingFunctionN.kt
 suspendConversion/overloadResolutionBySuspendModifier.kt
 suspendConversion/severalConversionsInOneCall.kt
 suspendConversion/suspendAndFunConversionInDisabledMode.kt
@@ -2991,7 +2914,6 @@ suspendConversion/suspendConversionNullableNpe.kt
 suspendConversion/suspendConversionNullableNpe2.kt
 suspendConversion/suspendConversionOnVarargElements.kt
 suspendConversion/suspendConversionWithFunInterfaces.kt
-syntheticAccessors/accessorForGenericConstructor.kt
 syntheticAccessors/accessorForPrivatePropertyReference.kt
 syntheticAccessors/functionsWithDefaultValues/extensionFunction.kt
 syntheticAccessors/functionsWithDefaultValues/extensionFunctionCrossModuleCase.kt
