@@ -942,7 +942,6 @@ compiler/testData/diagnostics/tests/companionExtensions/companionExtensionOnObje
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionShadowedByMember.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionWinsOverCompanionObjectMember.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionsOnEnums.kt
-compiler/testData/diagnostics/tests/companionExtensions/companionExtensionsOnJava.kt
 compiler/testData/diagnostics/tests/companionExtensions/companionExtensionsWithoutLf.kt
 compiler/testData/diagnostics/tests/companionExtensions/conflictingDeclarations.kt
 compiler/testData/diagnostics/tests/companionExtensions/constUsage.kt
