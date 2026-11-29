@@ -2366,7 +2366,6 @@ compiler/testData/diagnostics/tests/generics/projectionsScope/typeMismatchConven
 compiler/testData/diagnostics/tests/generics/projectionsScope/typeParameterBounds.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/varargs.kt
 compiler/testData/diagnostics/tests/generics/protectedSuperCall.kt
-compiler/testData/diagnostics/tests/generics/starProjections/foldRecursiveTypesToStarProjection.kt
 compiler/testData/diagnostics/tests/generics/starProjections/invalid.kt
 compiler/testData/diagnostics/tests/generics/tpAsReified/CapturedAsReified.kt
 compiler/testData/diagnostics/tests/generics/tpAsReified/ClassDereference.kt
@@ -2692,7 +2691,6 @@ compiler/testData/diagnostics/tests/inference/incorporation/insideOtherConstrain
 compiler/testData/diagnostics/tests/inference/inferInFunctionLiterals.kt
 compiler/testData/diagnostics/tests/inference/inferInFunctionLiteralsWithReturn.kt
 compiler/testData/diagnostics/tests/inference/intersectionTypesInConstraints.kt
-compiler/testData/diagnostics/tests/inference/intersectionWithEnum.kt
 compiler/testData/diagnostics/tests/inference/invokeLambdaAsFunction.kt
 compiler/testData/diagnostics/tests/inference/kt11963.kt
 compiler/testData/diagnostics/tests/inference/kt12399.kt
@@ -2922,21 +2920,13 @@ compiler/testData/diagnostics/tests/inference/recursiveLocalFuns/recursiveFun.kt
 compiler/testData/diagnostics/tests/inference/recursiveLocalFuns/recursiveLambda.kt
 compiler/testData/diagnostics/tests/inference/recursiveLocalFuns/selfCall.kt
 compiler/testData/diagnostics/tests/inference/recursiveTypes/kt61717.kt
-compiler/testData/diagnostics/tests/inference/recursiveTypes/multirecursion.kt
 compiler/testData/diagnostics/tests/inference/recursiveTypes/nestedClassesWithSelfTypes.kt
-compiler/testData/diagnostics/tests/inference/recursiveTypes/recursiveInvIn.kt
-compiler/testData/diagnostics/tests/inference/recursiveTypes/recursiveInvOut.kt
-compiler/testData/diagnostics/tests/inference/recursiveTypes/recursiveOutIn.kt
-compiler/testData/diagnostics/tests/inference/recursiveTypes/recursiveOutInv.kt
-compiler/testData/diagnostics/tests/inference/recursiveTypes/recursiveOutOut.kt
-compiler/testData/diagnostics/tests/inference/recursiveTypes/recursiveTypes.kt
 compiler/testData/diagnostics/tests/inference/recursiveTypes/selfTypes/enabledInferenceOnSelfTypes/basicInferenceForImplicitSelfType.kt
 compiler/testData/diagnostics/tests/inference/recursiveTypes/selfTypes/enabledInferenceOnSelfTypes/enumExtensionFunction.kt
 compiler/testData/diagnostics/tests/inference/recursiveTypes/selfTypes/enabledInferenceOnSelfTypes/overridingJKCases.kt
 compiler/testData/diagnostics/tests/inference/recursiveTypes/selfTypes/enabledInferenceOnSelfTypes/whereAndWithCases.kt
 compiler/testData/diagnostics/tests/inference/recursiveTypes/selfTypes/enabledInferenceOnSelfTypes/writerAppenderExampleRecursive.kt
 compiler/testData/diagnostics/tests/inference/recursiveTypes/starProjectionOfRecursiveTypeParameterAsReifiedTypeArgument.kt
-compiler/testData/diagnostics/tests/inference/recursiveTypes/twoTypeConstructors.kt
 compiler/testData/diagnostics/tests/inference/regressions/classSubstitutedWithOwnFunctionTypeParameter.kt
 compiler/testData/diagnostics/tests/inference/regressions/functionalSuperTypeOfIntersectionType.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt1029.kt
