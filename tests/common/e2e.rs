@@ -278,7 +278,7 @@ pub fn expect_identical_rejection(result: &CompilerDiagnosticResult, tag: &str) 
 }
 
 /// Compare CLI diagnostics in their original emission order, including module diagnostics,
-/// source excerpts, and carets. Only the scratch path and krusty's exact error footer differ.
+/// source excerpts, and carets. Only the scratch path differs.
 pub fn assert_same_cli_diagnostic_stream(
     krusty: &std::process::Output,
     reference_code: i32,
@@ -308,10 +308,8 @@ pub fn assert_same_cli_diagnostic_stream(
         }
     };
     let actual = normalize(&String::from_utf8_lossy(&krusty.stderr));
-    let trailer = format!("krusty: {} error(s)\n", compiler_errors(&actual).len());
-    let actual = actual.strip_suffix(trailer.as_str()).unwrap_or(&actual);
     assert_eq!(
-        (krusty.status.code(), actual),
+        (krusty.status.code(), actual.as_str()),
         (Some(reference_code), normalize(reference_stderr).as_str()),
         "{arguments:?}"
     );
@@ -544,14 +542,10 @@ fn krusty_cli_diagnostics_in_process(
         diags
             .module_diagnostics
             .retain(|diagnostic| diagnostic.severity == Severity::Error);
-        let count = diags.error_count();
         return (
             1,
             String::new(),
-            format!(
-                "{}krusty: {count} error(s)\n",
-                diags.render_all(&rendered_files, krusty::diag::DiagnosticNames::Hidden)
-            ),
+            diags.render_all(&rendered_files, krusty::diag::DiagnosticNames::Hidden),
         );
     }
     let emitted = outputs
