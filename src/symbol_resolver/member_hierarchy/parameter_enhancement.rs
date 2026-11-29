@@ -8,13 +8,17 @@
 //! it, and the overridden declarations must agree: parameters are contravariant, so one nullable
 //! declaration keeps the Java parameter flexible.
 //!
+//! An inherited Java member also meets the declarations of the same slot that the receiver inherits
+//! at the same distance from another classifier: kotlinc's intersection override of the pair
+//! overrides both, so they qualify its parameters as an overridden declaration does.
+//!
 //! A parameter whose declared head is a type variable of the overridden owner reads that variable
 //! through the supertype edges between the overriding class and the owner. An edge a Java class
 //! declares writes its arguments flexibly (`KG<String!>`), so the occurrence is not rigid and
 //! contributes no qualifier; a Kotlin class's edge states its arguments, and keeps the argument
 //! rigid.
 
-use super::result_enhancement::{head_qualifier, overrides, NullabilityQualifier};
+use super::result_enhancement::{head_qualifier, intersects, overrides, NullabilityQualifier};
 use crate::fx_hash::HashSet;
 use crate::libraries::{FunctionInfo, FunctionSet};
 use crate::symbol_source::SymbolSource;
@@ -91,8 +95,12 @@ fn parameter_qualifier(
         .copied()
         .unwrap_or(false);
     let qualifier = head_qualifier(parameter, declared_flexible)?;
+    // An intersection sibling is not reached from the implementation's class but from the
+    // receiver, whose own edge to it states the argument: a flexible edge already leaves the
+    // receiver's view of the parameter flexible.
     if qualifier == NullabilityQualifier::NotNull
         && head_is_owner_variable(inherited, index)
+        && !intersects(source, implementation, inherited)
         && !reaches_rigidly(source, implementation, inherited)
     {
         return None;
@@ -170,7 +178,10 @@ pub(super) fn enhance_overriding_flexible_parameters(
         }
         let overridden = declarations
             .iter()
-            .filter(|inherited| overrides(source, implementation, inherited))
+            .filter(|inherited| {
+                overrides(source, implementation, inherited)
+                    || intersects(source, implementation, inherited)
+            })
             .collect::<Vec<_>>();
         for index in flexible {
             let qualifiers = overridden
@@ -188,7 +199,8 @@ pub(super) fn enhance_overriding_flexible_parameters(
                     .then(|| {
                         (
                             inherited.semantic_params()[index],
-                            reaches_rigidly(source, implementation, inherited),
+                            intersects(source, implementation, inherited)
+                                || reaches_rigidly(source, implementation, inherited),
                         )
                     })
                 }) else {
