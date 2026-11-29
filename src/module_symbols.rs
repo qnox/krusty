@@ -1294,7 +1294,11 @@ fn source_property(
         producer: crate::libraries::PropertyProducer::KotlinAccessor,
         read_stability: crate::libraries::PropertyReadStability::from_declaration(
             property.setter_name.is_some(),
-            property.has_custom_getter,
+            if property.has_custom_getter {
+                crate::libraries::PropertyGetterKind::Unavailable
+            } else {
+                crate::libraries::PropertyGetterKind::Default
+            },
             !is_final,
             !property.context_params.is_empty(),
         ),

@@ -4,6 +4,7 @@
 //! property, its member extensions, then extension properties. The rest of this boundary exposes
 //! the semantic type, visibility check, and external-property identity consumed after selection.
 
+use super::scope::PropertyPathStability;
 use super::*;
 
 pub(super) struct PropertyReadMemberSelection {
@@ -28,7 +29,7 @@ pub(super) struct PropertyReadMemberSelection {
     pub(super) stable_declaration: Option<crate::fir::DeclarationId>,
     pub(super) access: Option<(Visibility, TypeName)>,
     /// Whether a second read through the same receiver returns the same value.
-    pub(super) stable_read: bool,
+    pub(super) read_stability: PropertyPathStability,
 }
 
 pub(super) enum PropertyReadAmbiguity {
@@ -151,7 +152,7 @@ impl Checker<'_> {
                         source_member: Some(local.source_member),
                         stable_declaration: local.stable_declaration,
                         access: Some((local.visibility, local.owner)),
-                        stable_read: false,
+                        read_stability: PropertyPathStability::Unstable,
                     },
                 ))));
             }
@@ -274,15 +275,20 @@ impl Checker<'_> {
                         .as_ref()
                         .and_then(|property| property.stable_declaration),
                     access: (visibility != Visibility::Public).then_some((visibility, owner)),
-                    stable_read: selected_property.as_ref().is_some_and(|property| {
-                        let receiver_final = receiver
-                            .obj_internal()
-                            .and_then(|owner| self.resolver().classifier(owner))
-                            .is_some_and(|class| class.is_final());
-                        property
-                            .read_stability
-                            .permits(receiver_final, self.file.smart_cast_value_class_components)
-                    }),
+                    read_stability: selected_property.as_ref().map_or(
+                        PropertyPathStability::Unstable,
+                        |property| {
+                            let receiver_final = receiver
+                                .obj_internal()
+                                .and_then(|owner| self.resolver().classifier(owner))
+                                .is_some_and(|class| class.is_final());
+                            PropertyPathStability::for_read(
+                                property.read_stability,
+                                receiver_final,
+                                self.file.smart_cast_value_class_components,
+                            )
+                        },
+                    ),
                 }));
                 // kotlinc's tower does not stop at an invisible member: a visible candidate at a
                 // later level wins, and the member is reported only when no level has one.
