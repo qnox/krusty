@@ -1793,6 +1793,8 @@ pub(super) fn member_property_modifiers(
         delegated,
         lateinit: flags.has(DeclarationFlags::LATEINIT),
         member_kind: crate::ir::IrMemberKind::Declaration,
+        getter_inline: false,
+        setter_inline: false,
     }
 }
 

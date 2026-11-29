@@ -22,6 +22,9 @@ pub enum FirSourceForm {
     /// A number conversion source wrote as a property read (`'a'.code`). The checker accepts a
     /// conversion only as a `toInt()`-style call.
     PropertyRead,
+    /// The block of an indexed `++`/`--` (`a[i]++`). kotlinc's raw FIR builder writes that update
+    /// as a block of its own statements, which a block it stands in as a statement splices in.
+    IndexedUpdate,
 }
 
 impl FirBody {

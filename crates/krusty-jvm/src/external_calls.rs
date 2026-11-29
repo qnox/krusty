@@ -1303,6 +1303,11 @@ fn realize_expressions(
                 let position = callable.context_count.min(args.len());
                 args.insert(position, receiver);
                 extension_receiver_at = Some(position as u32);
+                // `KClass<T>.java` is kotlinc's `JavaClassProperty` intrinsic, which marks its line
+                // before its receiver.
+                if is_java_class_property(&callable.physical_owner, &physical_name, &descriptor) {
+                    default_call_operands.record_intrinsic_call(expression);
+                }
                 **callee = Callee::Static {
                     owner: callable.physical_owner,
                     name: physical_name.clone(),
@@ -2096,6 +2101,14 @@ fn align_inline_modifiers(
     }
     roles.resize(argument_count, InlineParameterModifier::None);
     Some(roles.into_boxed_slice())
+}
+
+/// Whether the selected physical callee is the standard library's `KClass<T>.java` getter,
+/// kotlinc's `JavaClassProperty` intrinsic.
+fn is_java_class_property(owner: &krusty::types::TypeName, name: &str, descriptor: &str) -> bool {
+    *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
+        && name == "getJavaClass"
+        && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
 }
 
 #[cfg(test)]
