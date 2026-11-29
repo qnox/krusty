@@ -263,6 +263,8 @@ pub struct MemberExtProp {
     /// Setter function id, for a `var`.
     pub setter: Option<u32>,
     pub visibility: crate::types::Visibility,
+    /// The setter's own visibility (`private set`); the property's when it declares none.
+    pub setter_visibility: crate::types::Visibility,
     /// Declaration-owned generic parameters. Source names are metadata payload; semantic names are
     /// the stable identities used by `receiver` and `ty`.
     pub type_params: Vec<IrTypeParameter>,
