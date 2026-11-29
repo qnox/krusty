@@ -1732,7 +1732,9 @@ impl Emitter<'_> {
             };
             // A call inside another expansion's copy is inlined once more for each enclosing
             // expansion; kotlinc suffixes its values with one more `$iv` per level.
-            let name = if local.name.starts_with("$i$f$") || local.name.starts_with("$i$a$") {
+            // Numbered scopes carry their declaration-site names already, so only the suffix
+            // scheme gains the extra levels, and its exemption is the one `prepare` makes.
+            let name = if self.inline_scopes.is_some() || local.name.starts_with("$i$f$") {
                 local.name.clone()
             } else {
                 format!("{}{}", local.name, "$iv".repeat(enclosing_frames))
