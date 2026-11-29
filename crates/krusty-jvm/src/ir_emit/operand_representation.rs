@@ -191,7 +191,8 @@ impl Emitter<'_> {
         else {
             return false;
         };
-        crate::call_result_boundaries::emits_as_call(self.ir, call)
+        (crate::call_result_boundaries::emits_as_call(self.ir, call)
+            || crate::reified_operations::returns_reified_safe_cast(self.ir, call))
             && self.transformed_result(call).is_none()
     }
 

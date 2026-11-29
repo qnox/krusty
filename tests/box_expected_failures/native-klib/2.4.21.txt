@@ -19,7 +19,6 @@ basics/k42000_crossmodule.kt
 basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
-basics/unchecked_cast1.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
 basics/unchecked_cast13.kt
@@ -281,7 +280,6 @@ delegatedProperty/provideDelegate/memberExtension.kt
 delegatedProperty/useKPropertyLater.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
-elvis/ofNonNullableResultType.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 enum/enumEntryMembers.kt
@@ -538,7 +536,6 @@ topLevelInitializtion/failInInitializer2.kt
 topLevelInitializtion/failInInitializer3.kt
 topLevelInitializtion/failInInitializer4.kt
 traits/kt5393_property.kt
-traits/multiple.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithThreeTypeParameters.kt
 typeErasure/funWithReifiedTypeParameterInlinesFunWithTwoTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt

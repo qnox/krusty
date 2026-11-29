@@ -76,7 +76,6 @@ basics/k42000_1.kt
 basics/k42000_2.kt
 basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
-basics/unchecked_cast1.kt
 basics/unchecked_cast6.kt
 basics/unit4.kt
 bce/bceCases.kt
@@ -1639,7 +1638,6 @@ nameBasedDestructuring/shortFormFromSmartCast.kt
 nameBasedDestructuring/shortFormLoopsAndLambdas.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
-nullCheckOptimization/kt22410.kt
 objectExpression/expr2.kt
 objects/anonymousObjectPropertyInitialization.kt
 objects/companionObjectAccess/companionObjectInitOrderWithSuperclass.kt
@@ -2205,7 +2203,6 @@ reified/reifiedIntersectionType.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt
-reified/safecast.kt
 reified/sameIndexRecursive.kt
 reified/spreads.kt
 reified/vararg.kt
@@ -2313,7 +2310,6 @@ traits/doubleGenericDiamond.kt
 traits/interfaceWithNonAbstractFunIndirect.kt
 traits/interfaceWithNonAbstractFunIndirectGeneric.kt
 traits/kt2399.kt
-traits/multiple.kt
 traits/receiverOfIntersectionType.kt
 traits/traitImplDelegationWithCovariantOverride.kt
 traits/traitWithPrivateExtension.kt

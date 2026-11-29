@@ -170,6 +170,7 @@ mod cast_erasure;
 mod cast_narrowing;
 mod catch_flow;
 mod checker_module_symbols;
+mod scope_type_parameter_bounds;
 use checker_module_symbols::CheckerModuleSymbols;
 mod checker_symbol_queries;
 mod class_body_bindings;
@@ -2608,6 +2609,11 @@ pub enum ExprLowering {
         target: Ty,
         same_erased_upper_bound: bool,
     },
+    /// Runtime plan of a checked cast `x as T` or `x as? T`. `erased` is the erasure the cast
+    /// checks when `T` is a type parameter.
+    RuntimeCast {
+        erased: Option<Ty>,
+    },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
     /// parameters, result, and suspend bit); `result` is the same shape with only the extension
@@ -3713,55 +3719,6 @@ impl CheckerScope<'_> {
     fn reified_tparam(&self, name: &str) -> Option<Ty> {
         self.tparam_binding(name)
             .and_then(|(parameter, _, reified)| reified.then_some(parameter))
-    }
-
-    /// Bounds beyond the first for whichever in-scope parameter has `bound` as its first. A type
-    /// parameter reaches the body already erased to its first bound, so that erasure — not the
-    /// parameter's name — is what a member lookup has in hand; this maps back from it.
-    fn tparam_extra_bounds(&self, bound: Ty) -> Vec<Ty> {
-        if let TyKind::TyParam(identity, _) | TyKind::Var(identity, _) = bound.non_null().kind() {
-            for rung in self.classifier_rungs() {
-                let mut matched = None;
-                rung.own_bindings(Ns::Classifier, |_, binding| {
-                    if let ScopeBinding::TypeParam {
-                        bound,
-                        extra_bounds,
-                        ..
-                    } = binding
-                    {
-                        if bound.non_null().ty_param_name() == Some(identity.as_str()) {
-                            matched = Some(extra_bounds.clone());
-                        }
-                    }
-                });
-                if let Some(bounds) = matched {
-                    return bounds;
-                }
-            }
-            return Vec::new();
-        }
-        let Some(want) = bound.obj_internal() else {
-            return Vec::new();
-        };
-        self.classifier_rungs()
-            .map(|rung| {
-                let mut out = Vec::new();
-                rung.own_bindings(Ns::Classifier, |_, binding| {
-                    if let ScopeBinding::TypeParam {
-                        bound,
-                        extra_bounds,
-                        ..
-                    } = binding
-                    {
-                        if bound.obj_internal() == Some(want) {
-                            out.extend(extra_bounds.iter().copied());
-                        }
-                    }
-                });
-                out
-            })
-            .find(|bounds: &Vec<Ty>| !bounds.is_empty())
-            .unwrap_or_default()
     }
 }
 
@@ -41421,6 +41378,9 @@ impl<'a> Checker<'a> {
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
+            let erased = self.runtime_cast_erasure(scope, tt, nullable);
+            self.expr_lowers
+                .insert(e, ExprLowering::RuntimeCast { erased });
             if nullable {
                 Ty::nullable(tt)
             } else {

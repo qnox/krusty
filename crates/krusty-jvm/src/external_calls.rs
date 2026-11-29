@@ -1055,11 +1055,11 @@ fn realize_expressions(
                 // The instruction returns the cast's type, so the cast is nothing more: kotlinc
                 // drops it, and its null check with it.
                 if let Some((cast, _)) = polymorphic_casts.get(&expression) {
-                    ir.exprs[*cast as usize] = IrExpr::TypeOp {
-                        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                        arg: expression,
-                        type_operand: polymorphic.result,
-                    };
+                    ir.exprs[*cast as usize] = IrExpr::type_op(
+                        krusty::ir::IrTypeOp::ImplicitCoercion,
+                        expression,
+                        polymorphic.result,
+                    );
                 }
             }
             polymorphic_result = Some(polymorphic.result);

@@ -1,7 +1,7 @@
 //! Physical JVM emission of one common-IR value node.
 
 use crate::value_classes::instance_representation;
-use krusty::ir::{Callee, IrExpr};
+use krusty::ir::{Callee, IrExpr, IrTypeOp};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -1634,8 +1634,7 @@ impl super::Emitter<'_> {
                 }
             }
             IrExpr::ReifiedTypeOp {
-                cast,
-                negated,
+                op,
                 arg,
                 name,
                 erased,
@@ -1652,8 +1651,13 @@ impl super::Emitter<'_> {
                         super::semantic_scalar_adapter(semantic, physical),
                     );
                 }
-                // kotlinc's reified is/as placeholder: marker(3) + instanceof, marker(1) + checkcast.
-                code.push_int(if *cast { 1 } else { 3 }, self.cw);
+                let mode = match op {
+                    IrTypeOp::Cast | IrTypeOp::CastNonNull => 1,
+                    IrTypeOp::SafeCast => 2,
+                    IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => 3,
+                    IrTypeOp::ImplicitCoercion => unreachable!("coercions cannot be reified"),
+                };
+                code.push_int(mode, self.cw);
                 code.push_string(name, self.cw);
                 let m = self.cw.methodref(
                     "kotlin/jvm/internal/Intrinsics",
@@ -1662,13 +1666,13 @@ impl super::Emitter<'_> {
                 );
                 code.invokestatic(m, 2, 0);
                 let ci = self.cw.class_ref(&erased.render());
-                if *cast {
-                    code.checkcast(ci);
-                } else {
+                if mode == 3 {
                     code.instance_of(ci);
-                    if *negated {
+                    if *op == IrTypeOp::NotInstanceOf {
                         self.emit_negated_instance_result(code);
                     }
+                } else {
+                    code.checkcast(ci);
                 }
             }
             IrExpr::EnumValueOf {

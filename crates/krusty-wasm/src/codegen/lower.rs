@@ -1158,7 +1158,17 @@ impl<'a> Body<'a> {
 
     /// Emit `id`, leaving its value on the stack when it has one.
     fn expression(&mut self, id: u32) -> Result<(), Unsupported> {
-        let node = self.ir.expr(id).clone();
+        // The checker recorded the runtime target of a cast to a type parameter. Use it for both
+        // the cast and the instance test that guards a lowered safe cast.
+        let node = match self.ir.expr(id).clone() {
+            IrExpr::TypeOp {
+                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::InstanceOf),
+                arg,
+                erased: Some(erased),
+                ..
+            } => IrExpr::type_op(op, arg, erased),
+            node => node,
+        };
         if let Some(result) = self.class_is_instance_expression(id, &node) {
             return result;
         }

@@ -76,9 +76,11 @@ pub(crate) use expression_copy::{
 };
 mod expression_provenance;
 pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+mod cast_erasure;
 pub mod field_flags;
 pub mod fields;
 mod function_scope;
+pub use cast_erasure::cast_erasure;
 mod generic_signature;
 pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
@@ -451,6 +453,9 @@ pub enum IrExpr {
         op: IrTypeOp,
         arg: ExprId,
         type_operand: Ty,
+        /// What a cast checks at run time when `type_operand` is a type parameter: its erasure,
+        /// recorded by the checker. `None` for every other operation.
+        erased: Option<Ty>,
     },
     /// `IrWhile` loop. `update` (if present) runs after `body` each iteration, at the `continue`
     /// target — it carries a `for`-loop's increment so `continue` advances the loop rather than
@@ -742,12 +747,9 @@ pub enum IrExpr {
         /// retains the original expression's result representation for the backend wrapper.
         kclass: bool,
     },
-    /// A reified `is`/`as` inside an EMITTED `inline fun <reified T>` body:
-    /// `reifiedOperationMarker(3|1, name)` then `instanceof`/`checkcast` against the erasure —
-    /// kotlinc's placeholder pair, patched at inline time. `negated` inverts the instanceof result.
+    /// The JVM marker and erased placeholder of a reified type operation in a compiled inline body.
     ReifiedTypeOp {
-        cast: bool,
-        negated: bool,
+        op: IrTypeOp,
         arg: ExprId,
         name: String,
         erased: TypeName,
@@ -2859,19 +2861,6 @@ impl IrFile {
             defaults: Box::new([]),
             default_prefix_count: 0,
         })
-    }
-
-    /// Preserve the source meaning of a value-class construction after the JVM pass replaces its
-    /// generic `New` node with a target helper call. The safety gate uses this pass-produced fact instead
-    /// of trusting generated method names, which are neither semantic identities nor reserved names.
-    pub fn record_erased_value_construction(
-        &mut self,
-        expression: ExprId,
-        owner: TypeName,
-        underlying: Ty,
-    ) {
-        self.erased_value_constructions
-            .insert(expression, (owner, underlying));
     }
 
     /// The in-IR (same-file) `ClassId` for `internal`, or `None` when the name is an external/other-module

@@ -45,12 +45,10 @@ basics/kt7972.kt
 basics/statements0.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
-basics/unchecked_cast1.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast12.kt
 basics/unchecked_cast13.kt
 basics/unchecked_cast2.kt
-basics/unchecked_cast4.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 basics/unchecked_cast7.kt
@@ -120,7 +118,6 @@ casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/reifiedIsWithMutable.kt
 casts/mutableCollections/reifiedSafeAsWithMutable.kt
 casts/mutableCollections/safeAsWithMutable.kt
-casts/nullableSafeCastToTypeParameterWithInterfaceUpperBound.kt
 casts/wasmCastMessages.kt
 classDelegation/multipleModules.kt
 classes/kt2566_2.kt
@@ -353,7 +350,6 @@ delegatedProperty/simpleVar.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
-elvis/ofNonNullableResultType.kt
 elvis/primitive.kt
 enum/defaultCtor/constructorWithVararg.kt
 enum/defaultCtor/entryClassConstructorWithVarargs.kt
@@ -426,7 +422,6 @@ inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/Int.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
-inference/safeCastWithElvis.kt
 initializers/files/globalNotInitedAfterAccessingClassInternals.kt
 initializers/object.kt
 initializers/static_arrays.kt
@@ -492,7 +487,6 @@ intrinsics/throwableParamOrder.kt
 intrinsics/tostring.kt
 intrinsics/trimMarginWithBlankString.kt
 ir/recursiveGeneric.kt
-ir/recursiveGeneric2.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
 jdk/noStringToCharArray.kt
@@ -688,7 +682,6 @@ syntheticAccessors/kt9958.kt
 syntheticAccessors/kt9958Interface.kt
 syntheticAccessors/protectedMemberReferenceAccessor/kt46597_property.kt
 traits/kt5393_property.kt
-traits/multiple.kt
 try/finally5.kt
 try/finally6.kt
 try/finally7.kt

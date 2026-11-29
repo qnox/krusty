@@ -20,6 +20,7 @@
 //! reference binds for the property's context parameters are fields of the object after its
 //! receiver; its descriptor lists their offsets, which equality and hashing read.
 
+use super::type_checks::ErasureOwner;
 use super::*;
 use krusty::fir::FirPropertyReferenceTarget;
 
@@ -880,7 +881,8 @@ impl<'a> FileLowering<'a> {
                     }
                     Access::TopLevel { property } => {
                         let ty = body.top_level_written_ty(&property)?;
-                        let written = body.check_erased_value(params[2], ty)?;
+                        let written =
+                            body.check_erased_value(params[2], ty, ErasureOwner::default())?;
                         let Some(value) = body.convert(written, Some(any()), ty)? else {
                             return Err(declined!("a `Unit` value assigned to `{name}`"));
                         };
@@ -890,7 +892,11 @@ impl<'a> FileLowering<'a> {
                         let ty = body.written_property_ty(class, index)?;
                         let object = receiver(body, params, receiver_offset);
                         body.null_check(object)?;
-                        let written = body.check_erased_value(params[2], ty)?;
+                        let owner = ErasureOwner {
+                            function: None,
+                            class: Some(body.file.ir.classes[class as usize].fq_name),
+                        };
+                        let written = body.check_erased_value(params[2], ty, owner)?;
                         let Some(value) = body.convert(written, Some(any()), ty)? else {
                             return Err(declined!("a `Unit` value assigned to `{name}`"));
                         };
@@ -910,7 +916,14 @@ impl<'a> FileLowering<'a> {
                             .last()
                             .copied()
                             .ok_or_else(|| format!("a setter of `{name}` without a value"))?;
-                        let written = body.check_erased_value(params[2], written_ty)?;
+                        let written = body.check_erased_value(
+                            params[2],
+                            written_ty,
+                            ErasureOwner {
+                                function: Some(setter),
+                                class: None,
+                            },
+                        )?;
                         body.accessor_of(setter, object, Some(written))?;
                     }
                     Access::ContextAccessor {
@@ -929,7 +942,14 @@ impl<'a> FileLowering<'a> {
                             .last()
                             .copied()
                             .ok_or_else(|| format!("a setter of `{name}` without a value"))?;
-                        let written = body.check_erased_value(params[2], written_ty)?;
+                        let written = body.check_erased_value(
+                            params[2],
+                            written_ty,
+                            ErasureOwner {
+                                function: Some(setter),
+                                class: None,
+                            },
+                        )?;
                         let contexts = bound_contexts(body, params[0], context_offset, contexts);
                         body.context_accessor_of(setter, owner, object, &contexts, Some(written))?;
                     }
