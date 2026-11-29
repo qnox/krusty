@@ -1085,6 +1085,11 @@ impl<'p, B> Scope<'p, B> {
         self.flow.borrow_mut().locals.insert(name.to_string(), ty);
     }
 
+    /// Let a new lexical proof take precedence over this edge's earlier read fact.
+    pub(super) fn clear_local_flow_fact(&self, name: &str) {
+        self.flow.borrow_mut().locals.remove(name);
+    }
+
     /// Record the straight-line read type of `name` for the rest of THIS scope, or with `None`
     /// drop it.
     ///

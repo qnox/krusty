@@ -105,3 +105,36 @@ fn a_plain_assignment_in_a_loop_ends_the_smart_cast_at_its_entry() {
     assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 2);
     common::expect_identical_rejection(&result, "plain assignment in a loop");
 }
+
+#[test]
+fn function_return_uses_the_assigned_value_after_a_smart_cast() {
+    const SRC: &str = "fun result(input: (() -> String)?): () -> String {\n\
+        \x20 var f = input\n\
+        \x20 if (f != null) {\n\
+        \x20   f = null\n\
+        \x20   return f\n\
+        \x20 }\n\
+        \x20 return { \"OK\" }\n\
+        }\n";
+    let result = common::compiler_diagnostics(
+        &[("Main.kt", SRC)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 1);
+    common::expect_identical_rejection(&result, "function return after a null assignment");
+}
+
+#[test]
+fn a_non_null_assertion_replaces_an_assignment_read_fact() {
+    const SRC: &str = "fun size(p: String?, q: String?): Int {\n\
+        \x20 var x = p\n\
+        \x20 if (x != null) {\n\
+        \x20   x = q\n\
+        \x20   x!!\n\
+        \x20   return x.length\n\
+        \x20 }\n\
+        \x20 return 0\n\
+        }\n\
+        fun box(): String = if (size(\"a\", \"abc\") == 3) \"OK\" else \"wrong size\"\n";
+    common::expect_box_same_as_kotlinc(SRC, "AssertionAfterAssignment");
+}

@@ -13266,76 +13266,24 @@ impl<'a> Checker<'a> {
                 self.check_loop_jump(self.file.stmt_spans[s.0 as usize], label.as_deref())
             }
             Stmt::Return(e, label) => self.stmt_return(scope, s, e, label),
-            Stmt::While { cond, body, label } => {
-                self.clear_narrowings_a_loop_invalidates(scope, &[cond, body]);
-                let ct = self.expr(scope, cond);
-                self.expect_assignable(Ty::Boolean, ct, self.span(cond), "while condition");
-                // `while (x != null) …` — the condition holds on body entry, so narrow stable
-                // bindings exactly like an `if` then-branch (kotlinc does the same).
-                let (casts, declined) = self.condition_narrowings(scope, cond, true);
-                let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::And, .. });
-                {
-                    let body_scope = scope.child(ScopeKind::Block);
-                    let scope = &body_scope;
-                    self.apply_narrowings(scope, &casts, &declined, compound);
-                    self.apply_condition_exclusions(scope, cond, true);
-                    self.check_loop_body(scope, body, &label);
-                }
-                // A write in the body reaches every exit, and the condition's own proof sits in
-                // the enclosing scope, so the continuation loses what the loop writes.
-                self.clear_narrowings_a_loop_invalidates(scope, &[cond, body]);
-            }
-            Stmt::DoWhile { body, cond, label } => {
-                self.clear_narrowings_a_do_while_invalidates(scope, body, cond);
-                // Unlike a while body, a do-while block and its condition share one lexical scope:
-                // `do { val x = ... } while (x)` is legal Kotlin. Keep that scope alive through
-                // condition checking instead of rebuilding declarations from typed syntax.
-                let do_scope = scope.child(ScopeKind::Block);
-                let body_shape = self.file.expr(body).clone();
-                if let Some(label) = &label {
-                    self.loop_labels.push(label.clone());
-                }
-                self.loop_depth += 1;
-                match body_shape {
-                    Expr::Block { stmts, trailing } => {
-                        self.discarded_exprs.insert(body);
-                        self.expr_inner_block_in_scope(
-                            &do_scope, body, None, false, stmts, trailing,
-                        );
-                        self.report_unbound_call_result_type_parameter(&do_scope, body);
-                    }
-                    _ => {
-                        self.expr_statement(&do_scope, body);
-                    }
-                }
-                let ct = self.expr(&do_scope, cond);
-                self.expect_assignable(Ty::Boolean, ct, self.span(cond), "do-while condition");
-                self.loop_depth -= 1;
-                if label.is_some() {
-                    self.loop_labels.pop();
-                }
-                self.clear_narrowings_a_do_while_invalidates(scope, body, cond);
-            }
+            Stmt::While { cond, body, label } => self.stmt_while(scope, cond, body, label),
+            Stmt::DoWhile { body, cond, label } => self.stmt_do_while(scope, body, cond, label),
             Stmt::For {
                 name,
                 range,
                 body,
                 label,
-            } => {
-                self.clear_narrowings_a_loop_invalidates(scope, &[body]);
-                self.stmt_for(scope, s, name, range, body, label);
-                self.clear_narrowings_a_loop_invalidates(scope, &[body]);
-            }
+            } => self.check_loop_with_writes(scope, &[body], |checker| {
+                checker.stmt_for(scope, s, name, range, body, label)
+            }),
             Stmt::ForEach {
                 name,
                 iterable,
                 body,
                 label,
-            } => {
-                self.clear_narrowings_a_loop_invalidates(scope, &[body]);
-                self.stmt_for_each(scope, s, name, iterable, body, label);
-                self.clear_narrowings_a_loop_invalidates(scope, &[body]);
-            }
+            } => self.check_loop_with_writes(scope, &[body], |checker| {
+                checker.stmt_for_each(scope, s, name, iterable, body, label)
+            }),
             Stmt::Expr(e) => {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any
@@ -26643,18 +26591,6 @@ impl<'a> Checker<'a> {
         r
     }
 
-    fn check_loop_body(&mut self, scope: &CheckerScope<'_>, body: ExprId, label: &Option<String>) {
-        if let Some(label) = label {
-            self.loop_labels.push(label.clone());
-        }
-        self.loop_depth += 1;
-        self.expr_statement(scope, body);
-        self.loop_depth -= 1;
-        if label.is_some() {
-            self.loop_labels.pop();
-        }
-    }
-
     fn check_loop_jump(&mut self, span: Span, label: Option<&str>) {
         if let Some(label) = label {
             if !self
@@ -39223,7 +39159,7 @@ impl<'a> Checker<'a> {
         if !matches!(self.file.expr(expression), Expr::Name(_)) {
             return None;
         }
-        if let Some((_, local)) = self
+        if let Some((name, local)) = self
             .expr_access_path(expression)
             .filter(|path| path.segments.is_empty())
             .and_then(|path| match path.root {
@@ -39231,7 +39167,7 @@ impl<'a> Checker<'a> {
                 _ => None,
             })
         {
-            let nominal = local.ty;
+            let nominal = self.local_narrowing(scope, &name).unwrap_or(local.ty);
             let stable_reference = (!local.is_var)
                 .then_some(local.callable_reference_type)
                 .flatten();
