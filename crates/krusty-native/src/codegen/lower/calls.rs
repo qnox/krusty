@@ -326,6 +326,9 @@ impl BodyLowering<'_, '_, '_> {
                         self.file.ir.functions[*function as usize].name
                     ));
                 };
+                if let (Callee::Local(function), None) = (callee, dispatch_receiver) {
+                    self.initialize_own_file_for_function(*function)?;
+                }
                 let func_ref = self.func_ref(id);
                 let call = self.emit_call(func_ref, &arguments)?;
                 Ok(self.builder.inst_results(call).first().copied())

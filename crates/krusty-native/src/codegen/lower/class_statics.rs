@@ -304,6 +304,25 @@ impl BodyLowering<'_, '_, '_> {
         }
     }
 
+    /// Initialize this file before a call of its own top-level function `function`, as a call
+    /// from another file does through its export. A class member or lifted local function calls
+    /// the same function directly, and no earlier access need have run the file.
+    pub(super) fn initialize_own_file_for_function(
+        &mut self,
+        function: FunId,
+    ) -> Result<(), Unsupported> {
+        let top_level = self
+            .file
+            .ir
+            .package_functions
+            .iter()
+            .any(|declared| declared.function == function);
+        if top_level {
+            self.initialize_own_file()?;
+        }
+        Ok(())
+    }
+
     /// Run this file's initialization, which does nothing once it has run.
     fn initialize_own_file(&mut self) -> Result<(), Unsupported> {
         let init = self.file.file_init.ok_or_else(|| {

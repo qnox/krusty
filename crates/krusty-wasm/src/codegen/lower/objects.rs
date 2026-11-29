@@ -1382,6 +1382,9 @@ impl Body<'_> {
                 setter
             }
         };
+        if dispatch_receiver.is_none() {
+            self.initialize_storage_owner(target)?;
+        }
         self.code.call(entry);
         Ok(())
     }

@@ -1367,6 +1367,9 @@ impl<'a> Body<'a> {
                 for (parameter, &arg) in args.iter().enumerate() {
                     self.function_argument(*function, parameter as u32, arg)?;
                 }
+                if matches!(&**call_callee, Callee::Local(_)) {
+                    self.initialize_own_file_for_function(*function);
+                }
                 let function = self.emitted_function(*function)?;
                 self.code.call(function);
             }

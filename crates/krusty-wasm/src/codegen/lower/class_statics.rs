@@ -469,6 +469,28 @@ impl Body<'_> {
             .copied()
     }
 
+    /// Run this file's initializer before a call of its own top-level function `function`, as
+    /// a call from another file does. A class member or lifted local function calls the same
+    /// function, and no earlier access need have run the file.
+    pub(super) fn initialize_own_file_for_function(&mut self, function: krusty::ir::FunId) {
+        let top_level = self
+            .ir
+            .package_functions
+            .iter()
+            .any(|declared| declared.function == function);
+        if !top_level {
+            return;
+        }
+        if let Some(files) = self
+            .class_initializers
+            .files
+            .as_ref()
+            .filter(|files| files.lazy)
+        {
+            self.code.call(files.own);
+        }
+    }
+
     /// Initialize the class that owns static `index`, before that static is read or written.
     pub(super) fn initialize_static_owner(&mut self, index: u32) -> Result<(), Unsupported> {
         match self.class_initializers.plan.access_activation(index) {
