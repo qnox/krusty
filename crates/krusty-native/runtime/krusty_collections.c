@@ -377,8 +377,12 @@ kt_int kt_collection_size(KRef collection) {
     return held;
 }
 
+/* The runtime's own collections: its lists, its list iterators, its sets and map views, and the
+   unsigned array views, which implement `Collection` through the array protocol and carry no
+   interface table to dispatch a member through. */
 kt_boolean kt_is_runtime_collection(KRef value) {
     return kt_is_runtime_list(value) || kt_is_list_iterator(value) ||
+           (value != NULL && kt_unsigned_array_carrier(value->header.type) != NULL) ||
            kt_map_collection_size(value) >= 0;
 }
 

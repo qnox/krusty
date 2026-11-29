@@ -481,3 +481,29 @@ fn an_unsigned_array_renders_as_a_value_class_over_its_signed_storage() {
     expect_box_ok_with_stdlib(source, "UnsignedArraySignedStorage");
     expect_native_box(source, "UnsignedArraySignedStorage", "OK");
 }
+
+/// An unsigned array is a `Collection<UInt>`: a program holding it as one asks its size, emptiness
+/// and membership, iterates it as an `Iterable`, and tests it with `is Collection`. The program is
+/// checked by kotlinc and krusty's JVM first.
+#[test]
+fn an_unsigned_array_answers_collection_members_through_its_interface() {
+    let source = "@file:OptIn(ExperimentalUnsignedTypes::class)\n\
+         fun box(): String {\n\
+         \x20   val c: Collection<UInt> = uintArrayOf(4000000000u, 2u, 1u)\n\
+         \x20   if (c.size != 3) return \"fail size: ${c.size}\"\n\
+         \x20   if (c.isEmpty()) return \"fail isEmpty\"\n\
+         \x20   if (!c.contains(2u) || c.contains(5u)) return \"fail contains\"\n\
+         \x20   val any: Any = c\n\
+         \x20   if (any !is Collection<*> || any !is Iterable<*>) return \"fail is\"\n\
+         \x20   var sum = 0uL\n\
+         \x20   for (x in c as Iterable<UInt>) sum += x\n\
+         \x20   return if (sum == 4000000003uL) \"OK\" else \"fail sum: $sum\"\n\
+         }\n";
+    assert_eq!(
+        kotlinc_box_result(source),
+        "OK",
+        "UnsignedArrayCollectionMembers: kotlinc"
+    );
+    expect_box_ok_with_stdlib(source, "UnsignedArrayCollectionMembers");
+    expect_native_box(source, "UnsignedArrayCollectionMembers", "OK");
+}
