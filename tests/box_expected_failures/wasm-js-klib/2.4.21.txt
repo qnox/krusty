@@ -124,7 +124,6 @@ classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
 closures/kt11634_4.kt
-collectionLiterals/stdlibCollections.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
@@ -134,7 +133,6 @@ companionBlocksAndExtensions/initializersEnumImplementingInterface.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterfaceWithDefaultMember.kt
 companionBlocksAndExtensions/initializersInheritanceMixedWithObject.kt
 companionBlocksAndExtensions/initializersTriggeredByObject.kt
-constants/comparisonFalse.kt
 constants/kt9532.kt
 contextParameters/contextualCallableReference.kt
 contextParameters/explicitPassing.kt
@@ -352,7 +350,6 @@ enum/enumNestedObjectInit.kt
 enum/enumNestedObjectInitCrossModule.kt
 enum/sortEnumEntries.kt
 evaluate/intrinsicConst/charConstructor.kt
-evaluate/intrinsicConst/constTrim.kt
 evaluate/ubyteOperations.kt
 evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionDifferentReceivers.kt
@@ -477,7 +474,6 @@ innerClass/noPrimaryConstructor.kt
 innerClass/secondaryConstructor.kt
 intrinsics/throwableParamOrder.kt
 intrinsics/tostring.kt
-intrinsics/trimMarginWithBlankString.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
@@ -652,7 +648,6 @@ strings/charSequenceSubSequence.kt
 strings/kt13213.kt
 strings/kt13213a.kt
 strings/kt86478_stringBuilderSetLength.kt
-strings/trimOptimization.kt
 super/basicproperty.kt
 super/enclosedVar.kt
 super/innerClassLabeledSuperProperty.kt
