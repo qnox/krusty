@@ -265,7 +265,6 @@ classes/kt2566_2.kt
 classes/kt343.kt
 classes/kt471.kt
 classes/kt496.kt
-classes/kt500.kt
 classes/kt5347.kt
 classes/kt633.kt
 classes/kt723.kt
@@ -1208,8 +1207,6 @@ inlineClasses/anonymousObjectAsDefaultParamSingleFile.kt
 inlineClasses/boundCallableReferencePassedToInlineFunction.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
-inlineClasses/boxNullableForFakeOverrideGeneric.kt
-inlineClasses/boxNullableForFakeOverrideGeneric2.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingType.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingTypeGeneric.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingTypeGeneric2.kt
