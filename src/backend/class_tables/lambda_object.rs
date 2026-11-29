@@ -25,6 +25,9 @@ use super::{Slot, Unsupported};
 pub enum LambdaEntry {
     /// The converted member, which the lambda answers with the member's own carriers.
     Lambda,
+    /// A declaration the converted member overrides at other carriers (a generic parent's erased
+    /// member), which the lambda answers at that declaration's carriers.
+    LambdaAt(CallableId),
     /// A default body of this file, or a bridge to one.
     Body(Slot),
     /// A default body another file of the module declares, which that file defines under the
@@ -115,10 +118,21 @@ pub fn lambda_object(
         // The converted member's family is one member: where the converted member itself stands
         // as it is, the lambda answers. Otherwise the number holds the plan's default.
         let lambda = method.is_some_and(|method| planned.contains(&(method, None)));
+        // Where the converted member stands only through a bridge from a declaration it
+        // overrides, the lambda answers at that declaration's carriers.
+        let lambda_at = method.and_then(|method| {
+            planned
+                .iter()
+                .find_map(|&(callable, bridged)| match bridged {
+                    Some(PlanKey::Callable(declared)) if callable == method => Some(declared),
+                    _ => None,
+                })
+        });
         let outside_plan = planned.is_empty();
         planned.retain(|(callable, _)| defaults.contains(callable));
         let entry = match planned.as_slice() {
             _ if lambda => LambdaEntry::Lambda,
+            [] if let Some(declared) = lambda_at => LambdaEntry::LambdaAt(declared),
             // A member the conversion's contract does not name, a property accessor or a member
             // no implementor overrides (a private one): the object inherits its body as every
             // implementor of the interface does.

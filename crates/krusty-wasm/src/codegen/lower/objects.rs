@@ -628,6 +628,17 @@ impl Body<'_> {
         Ok(InterfaceCall { member, params })
     }
 
+    /// The member numbered `number` an object a lambda becomes implements, at the carriers of the
+    /// declaration standing there.
+    pub(super) fn sam_numbered_member(
+        &mut self,
+        number: u32,
+        params: Vec<Ty>,
+        result: Ty,
+    ) -> Result<MemberRef, Unsupported> {
+        Ok(self.numbered_member(number, params, result)?.member)
+    }
+
     /// The member a SAM conversion implements: the interface function `method`, with its declared
     /// parameters (after the receiver) and result.
     pub(super) fn sam_member(
