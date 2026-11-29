@@ -2229,7 +2229,6 @@ sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/funInterfaceExtendsSuspendFunction.kt
 sam/funInterfaceExtendsSuspendFunction2.kt
-sam/kt59858.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 sam/topLevelConversions.kt
