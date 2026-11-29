@@ -286,6 +286,9 @@ impl Backend for WasmBackend {
             decline(state, "a local delegated property".to_string());
             return Vec::new();
         };
+        // The common realizations above add type operations; record what each KLIB platform
+        // checks on them.
+        file.ir.record_klib_checks();
         let library = library_behavior::of(file.ir.reference);
         let started = state
             .started

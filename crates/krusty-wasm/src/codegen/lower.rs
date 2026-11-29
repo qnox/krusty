@@ -1500,9 +1500,9 @@ impl<'a> Body<'a> {
                 let (Some(receiver), [index]) = (dispatch_receiver, args.as_slice()) else {
                     return Err("an authenticated array read with malformed operands".into());
                 };
-                // A dependency's `Array<T>.get` is a generic declaration: the coercion of its
-                // result to the call's substitution carries the read's recorded null check.
-                self.array_get(receiver, *index, false)?;
+                let array = self.type_of(receiver)?.ok_or("an array read without its type")?;
+                let checked = self.ir.array_read_null_check(array).wasm;
+                self.array_get(receiver, *index, checked)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,

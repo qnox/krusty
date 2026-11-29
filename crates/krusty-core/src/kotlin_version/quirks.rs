@@ -288,15 +288,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
     }
-    /// Kotlin/Native checks no receiver for `null`: a member call, property access or array access
-    /// on a `null` that an unchecked cast let through as a non-null type reads through address
-    /// zero, so the program dies of a segmentation fault where the JVM throws a catchable
-    /// `NullPointerException`. A platform quirk, which only the Native backend tests.
+    /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
+    /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
+    /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm
+    /// one traps, where the JVM throws a catchable `NullPointerException`. On Kotlin/Wasm every
+    /// source cast rejects the `null` first, so only kotlinc's own code reaches such a receiver. A
+    /// platform quirk; krusty-native reproduces it, krusty-wasm does not yet.
     NullReceiverIsNotChecked {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
-        platforms: [Native],
+        platforms: [Native, WasmJs, WasmWasi],
     }
     /// Kotlin/Native initializes each class alone, on entry to its own constructor, after the
     /// constructor's arguments (KT-86521). A superclass's `companion { }` statics and companion

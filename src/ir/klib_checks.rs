@@ -102,15 +102,11 @@ impl IrFile {
                     }
                 ) =>
                 {
-                    // kotlinc-wasm casts the element an `Array<T>` holds to the read's type.
-                    let checked = dispatch_receiver
+                    let element_null_is_class_cast = dispatch_receiver
                         .and_then(|array| self.checked_type(array))
-                        .and_then(|array| array.non_null().array_read_elem())
-                        .is_some_and(rejects_null_at);
-                    let element_null_is_class_cast = IrKlibChecks {
-                        native: checked && null_cast.native,
-                        wasm: checked && null_cast.wasm,
-                    };
+                        .map_or(IrKlibChecks::default(), |array| {
+                            self.array_read_null_check(array)
+                        });
                     if let IrExpr::Call { callee, .. } = &mut self.exprs[position] {
                         if let Callee::Intrinsic {
                             operation:
@@ -126,6 +122,24 @@ impl IrFile {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Where a read of an element of `array` casts it to the array's element type, rejecting a
+    /// `null` that an unchecked cast let into an array of a non-null type with
+    /// `ClassCastException`, as kotlinc-wasm reads it ([`Quirk::NullCastToNonNullTypeIsClassCast`]).
+    /// An [`IrIntrinsic::ArrayGet`] carries this; a target that realizes a dependency's `get` as
+    /// the same read asks it here.
+    pub fn array_read_null_check(&self, array: Ty) -> IrKlibChecks<bool> {
+        let checked = array
+            .non_null()
+            .array_read_elem()
+            .is_some_and(rejects_null_at);
+        let null_cast =
+            IrKlibChecks::reproducing(self.reference, Quirk::NullCastToNonNullTypeIsClassCast);
+        IrKlibChecks {
+            native: checked && null_cast.native,
+            wasm: checked && null_cast.wasm,
         }
     }
 
