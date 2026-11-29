@@ -1665,7 +1665,7 @@ impl BodyFirChecker<'_> {
             return self.array_operation(expression, arguments, kind);
         }
         if selected.callable.compiler_intrinsic == Some(crate::libraries::CompilerIntrinsic::TypeOf)
-            && !self.file.recursive_type_of
+            && !self.file.language.recursive_type_of
         {
             let ty = self
                 .info
@@ -1722,7 +1722,7 @@ impl BodyFirChecker<'_> {
         )?;
         let selected_intrinsic = super::compiler_intrinsics::selected_top_level(
             selected.callable.compiler_intrinsic,
-            self.file.assertions,
+            self.file.language.assertions,
             selected.callable.name.as_str(),
         )
         .or(reified_enum_operation);
