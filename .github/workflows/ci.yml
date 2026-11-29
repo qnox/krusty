@@ -805,10 +805,13 @@ jobs:
           set -euo pipefail
           source scripts/test-gate-defaults.sh
           source scripts/test-deadline.sh
+          source scripts/phase-timing.sh
+          source scripts/quiet-test-binary.sh
+          phase_log_prefix=e2e
           chmod +x e2e-bin krusty
           export KRUSTY_BIN="$PWD/krusty"
           # One thread per CPU, as many as memory holds: four on the 8 GB runners were OOM-killed.
-          run_with_deadline "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048)"
+          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048)"
       - name: save recorded kotlinc bytes
         if: steps.recorded-mode.outputs.write == '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -828,11 +831,14 @@ jobs:
           set -euo pipefail
           source scripts/test-gate-defaults.sh
           source scripts/test-deadline.sh
+          source scripts/phase-timing.sh
+          source scripts/quiet-test-binary.sh
+          phase_log_prefix=e2e
           export KRUSTY_BIN="$PWD/krusty"
           ignored_tests="$(./e2e-bin plugin_host_compiler_e2e:: --ignored --list --format=terse)"
           printf '%s\n' "$ignored_tests"
           grep -q ': test$' <<< "$ignored_tests"
-          run_with_deadline "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin plugin_host_compiler_e2e:: --include-ignored --test-threads=1
+          run_test_binary plugin-host-compiler "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin plugin_host_compiler_e2e:: --include-ignored --test-threads=1
       - *save-plugin-host-runtime
       - &save-maven-deps
         name: check for new Maven artifacts
