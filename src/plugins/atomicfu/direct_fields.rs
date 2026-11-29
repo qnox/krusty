@@ -9,7 +9,8 @@
 //! Every operation captures its receiver and its arguments, in call order, before it reads or
 //! writes the field. `compareAndSet(0, nextValue())` therefore calls `nextValue` when the
 //! comparison fails, and `addAndGet` / `getAndSet` observe a field an argument has already
-//! mutated.
+//! mutated. On Native, `addAndGet` then evaluates a copy of its delta again to form its result, as
+//! kotlinc-native does ([`IrFile::reproduces_native_atomic_add_and_get_delta_copy`]).
 
 use super::source_facts::{
     AtomicOp, AtomicValue, DirectAtomic, DirectOperation, FieldRepresentation,
@@ -78,7 +79,8 @@ impl Lowering<'_> {
         let instance = self.capture(receiver, class_ty);
         let source_arguments = self.operation.arguments.clone();
         let arguments = source_arguments
-            .into_iter()
+            .iter()
+            .copied()
             .map(|argument| {
                 let stored = self.stored(argument);
                 self.capture(stored, storage)
@@ -101,8 +103,11 @@ impl Lowering<'_> {
                 let previous = self.exchange(instance, arguments[0]);
                 Some(self.loaded(previous))
             }
-            AtomicOp::GetAndAdd => Some(self.adjust(instance, arguments[0], false)),
-            AtomicOp::AddAndGet => Some(self.adjust(instance, arguments[0], true)),
+            AtomicOp::GetAndAdd => Some(self.update(instance, arguments[0], IrBinOp::Add, None)),
+            AtomicOp::AddAndGet => {
+                let result_delta = self.add_and_get_result_delta(source_arguments[0], arguments[0]);
+                Some(self.update(instance, arguments[0], IrBinOp::Add, Some(result_delta)))
+            }
             AtomicOp::GetAndIncrement => Some(self.step(instance, false, true)),
             AtomicOp::IncrementAndGet => Some(self.step(instance, true, true)),
             AtomicOp::GetAndDecrement => Some(self.step(instance, false, false)),
@@ -160,8 +165,17 @@ impl Lowering<'_> {
         }
     }
 
-    fn adjust(&mut self, instance: u32, delta: u32, returns_new: bool) -> u32 {
-        self.update(instance, delta, IrBinOp::Add, returns_new)
+    /// What `addAndGet` adds to the previous value for its result: the delta it captured, or on
+    /// Native a copy of the delta's expression, evaluated after the update as kotlinc-native's
+    /// `getAndAdd(delta) + delta` evaluates it.
+    fn add_and_get_result_delta(&mut self, source: u32, captured: u32) -> u32 {
+        let copies_delta = self.representation == FieldRepresentation::NativeAtomic
+            && self.ir.reproduces_native_atomic_add_and_get_delta_copy();
+        if copies_delta {
+            crate::ir::clone::clone_expression_with_own_lambdas(self.ir, source)
+        } else {
+            captured
+        }
     }
 
     /// An increment adds one. A decrement subtracts one from a plain field and adds minus one
@@ -172,10 +186,12 @@ impl Lowering<'_> {
             (false, FieldRepresentation::WasmValue) => (self.unit(1), IrBinOp::Sub),
             (false, FieldRepresentation::NativeAtomic) => (self.unit(-1), IrBinOp::Add),
         };
-        self.update(instance, delta, op, returns_new)
+        self.update(instance, delta, op, returns_new.then_some(delta))
     }
 
-    fn update(&mut self, instance: u32, delta: u32, op: IrBinOp, returns_new: bool) -> u32 {
+    /// Apply `delta` to the field. The result is the previous value, or, given `result_delta`, the
+    /// previous value combined with it.
+    fn update(&mut self, instance: u32, delta: u32, op: IrBinOp, result_delta: Option<u32>) -> u32 {
         let value_ty = self.operation.value.ty();
         match self.representation {
             FieldRepresentation::WasmValue => {
@@ -184,7 +200,7 @@ impl Lowering<'_> {
                 let updated = self.ir.add_arithmetic(op, previous, delta, value_ty);
                 let stored = self.write(instance, updated);
                 self.statements.push(stored);
-                if returns_new {
+                if result_delta.is_some() {
                     updated
                 } else {
                     previous
@@ -197,10 +213,11 @@ impl Lowering<'_> {
                     vec![delta],
                     value_ty,
                 );
-                if returns_new {
-                    self.ir.add_arithmetic(op, previous, delta, value_ty)
-                } else {
-                    previous
+                match result_delta {
+                    Some(result_delta) => {
+                        self.ir.add_arithmetic(op, previous, result_delta, value_ty)
+                    }
+                    None => previous,
                 }
             }
         }

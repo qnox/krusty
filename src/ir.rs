@@ -128,6 +128,7 @@ pub mod referenced_classifiers;
 mod references;
 mod reified_markers;
 mod reified_templates;
+mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
@@ -209,7 +210,7 @@ pub use overrides::{IrFunctionOverride, IrPropertyOverride};
 pub use package_declarations::{
     IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
 };
-pub use progression::{IrProgressionSource, IrRuntimeFunction};
+pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
     IrAccessorLines, IrCheckedProperty, IrInlinePropertySplice, IrInlineTypeSubstitution,
     IrMemberKind, IrModuleProperty, IrProperty, IrPropertyDeclarationSource, IrPropertyModality,

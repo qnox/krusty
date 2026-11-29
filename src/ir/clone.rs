@@ -480,7 +480,6 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
                 *start = map(*start);
                 *end = map(*end);
             }
-            IrCheckedOperation::IllegalProgressionStep { step } => *step = map(*step),
             IrCheckedOperation::AtomicField {
                 receiver, operands, ..
             } => {

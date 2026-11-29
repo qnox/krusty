@@ -75,6 +75,15 @@ pub struct FirRuntimeFunction {
     pub result: Ty,
 }
 
+/// A stdlib constructor a counted loop calls on its own (the `IllegalArgumentException(String)` a
+/// stepped loop throws with), as resolution selected it from the provider's declarations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FirRuntimeConstruction {
+    pub classifier: crate::types::TypeName,
+    pub constructor: super::ExternalCallableId,
+    pub parameters: Box<[Ty]>,
+}
+
 /// Where a counted loop's progression comes from, as kotlinc's `HeaderInfoBuilder` handlers see
 /// it. The checker builds this from the selected `kotlin.ranges` declarations; common lowering turns
 /// it into the loop's first, last and step.
@@ -103,6 +112,8 @@ pub enum FirProgressionSource {
         nested: Box<FirProgressionSource>,
         step: super::FirExprId,
         last_element: FirRuntimeFunction,
+        /// The constructor of the exception a step that is not positive fails with.
+        failure: FirRuntimeConstruction,
     },
     /// `nested.reversed()`.
     Reversed(Box<FirProgressionSource>),

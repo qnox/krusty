@@ -18,6 +18,7 @@
 pub mod atomicfu;
 pub mod class_metadata;
 pub mod cli;
+pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
