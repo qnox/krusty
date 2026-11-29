@@ -123,26 +123,10 @@ pub(super) struct JdAccessBridgeMember<'a> {
     pub(super) suspend: bool,
 }
 
-/// Emit the `access$<name>$jd` bridge for an `enable`-mode interface default method. An ordinary
-/// bridge marks the non-virtual call; coroutine lowering gives a suspend bridge's whole generated
-/// body the interface declaration line.
-pub(super) fn emit_jd_access_bridge(
-    cw: &mut ClassWriter,
-    interface: krusty::types::TypeName,
-    decl_line: u32,
-    member: JdAccessBridgeMember<'_>,
-) {
-    let target = InheritedMemberTarget {
-        params: member.param_tys,
-        ret: member.ret,
-        value_class_params: &[],
-        value_class_ret: None,
-    };
-    emit_specialized_jd_access_bridge(cw, interface, decl_line, member, target);
-}
-
-/// Emit the `access$<name>$jd` bridge an interface republishes an inherited default under: the
-/// bridge declares `member`'s shape and calls the default as `target` declares it.
+/// Emit an `enable`-mode interface's `access$<name>$jd` bridge: for its own default method, or the
+/// one it republishes an inherited default under. The bridge declares `member`'s shape and calls
+/// the default as `target` declares it; an ordinary bridge marks the non-virtual call, and
+/// coroutine lowering gives a suspend bridge's whole generated body the declaration line.
 pub(super) fn emit_specialized_jd_access_bridge(
     cw: &mut ClassWriter,
     interface: krusty::types::TypeName,
@@ -385,7 +369,6 @@ fn extends_target(
 /// The local-variable names of a protected property accessor's parameters: the setter's value is
 /// named as its declaration names it.
 fn protected_property_parameter_names(
-    quirks: krusty::kotlin_version::Quirks,
     property: &krusty::ir::IrModuleProperty,
     write: bool,
     accessor: &str,
@@ -395,14 +378,9 @@ fn protected_property_parameter_names(
     if write {
         let setter = property.setter_parameter.as_ref().map(std::slice::from_ref);
         names.push(setter.and_then(|identity| {
-            crate::parameter_names::resolved_local_variables(
-                quirks,
-                identity,
-                &[property.ty],
-                accessor,
-            )
-            .pop()
-            .flatten()
+            crate::parameter_names::resolved_local_variables(identity, &[property.ty], accessor)
+                .pop()
+                .flatten()
         }));
     }
     names
@@ -707,12 +685,8 @@ pub(super) fn cross_owner_member_calls(
                         if *write {
                             target_parameters.push(property.ty);
                         }
-                        let parameter_names = protected_property_parameter_names(
-                            ir.reference.quirks(),
-                            property,
-                            *write,
-                            &name,
-                        );
+                        let parameter_names =
+                            protected_property_parameter_names(property, *write, &name);
                         // A `@JvmField` property has no accessor: kotlinc's bridge reads or writes
                         // the field itself and is named after the accessor with a `$p` suffix.
                         let field = crate::module_calls::instance_jvm_field_owner(property)

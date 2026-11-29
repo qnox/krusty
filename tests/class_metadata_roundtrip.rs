@@ -54,6 +54,7 @@ fn class_info_within(
         kotlin_targets: Vec::new(),
         java_targets: Vec::new(),
         inner_classes: Vec::new(),
+        permitted_subclasses: Vec::<String>::new().into(),
         annotation_element_defaults: Vec::new(),
         inner_metadata: None,
     }
@@ -256,6 +257,10 @@ fn class_type_parameter_bound_and_variance_round_trip() {
     let parameter = krusty::ir::IrTypeParameter {
         name: "T".to_string(),
         semantic_name: "T".to_string(),
+        erased_upper_bound: krusty::ir::erased_upper_bound(&[(
+            Ty::obj("kotlin/CharSequence"),
+            true,
+        )]),
         bounds: vec![(Ty::obj("kotlin/CharSequence"), true)],
         variance: TypeVariance::Out,
         reified: false,
@@ -313,6 +318,7 @@ fn inner_member_metadata_maps_captured_and_own_type_parameters_to_distinct_ids()
     let own_parameter = krusty::ir::IrTypeParameter {
         name: "U".to_string(),
         semantic_name: own.clone(),
+        erased_upper_bound: krusty::ir::erased_upper_bound(&[(Ty::obj("kotlin/Any"), false)]),
         bounds: vec![(Ty::obj("kotlin/Any"), false)],
         variance: TypeVariance::Invariant,
         reified: false,
@@ -415,6 +421,7 @@ fn nested_inner_metadata_numbers_captures_from_outermost_to_innermost() {
     let own_parameter = krusty::ir::IrTypeParameter {
         name: "V".to_string(),
         semantic_name: own.clone(),
+        erased_upper_bound: krusty::ir::erased_upper_bound(&[(bound, false)]),
         bounds: vec![(bound, false)],
         variance: TypeVariance::Invariant,
         reified: false,

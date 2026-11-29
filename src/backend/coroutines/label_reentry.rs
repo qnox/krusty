@@ -358,11 +358,7 @@ impl Split<'_> {
 
         // The statement completes with the value where it held the call.
         let value = ir.add_expr(IrExpr::GetValue(result));
-        ir.exprs[leaf.call as usize] = IrExpr::TypeOp {
-            op: IrTypeOp::Cast,
-            arg: value,
-            type_operand: logical,
-        };
+        ir.exprs[leaf.call as usize] = IrExpr::type_op(IrTypeOp::Cast, value, logical);
         let completes = self.label_is(ir, 0);
         let complete = when(ir, vec![(Some(completes), leaf.stmt)]);
         Ok(ir.add_expr(IrExpr::Block {
@@ -406,7 +402,7 @@ fn bool_const(ir: &mut IrFile, value: bool) -> ExprId {
 }
 
 fn binary(ir: &mut IrFile, op: IrBinOp, lhs: ExprId, rhs: ExprId) -> ExprId {
-    ir.add_expr(IrExpr::PrimitiveBinOp { op, lhs, rhs })
+    ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
 }
 
 /// `lhs && rhs`, evaluating `rhs` only when `lhs` holds.

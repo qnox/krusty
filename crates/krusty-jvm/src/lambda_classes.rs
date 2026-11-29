@@ -1155,11 +1155,11 @@ fn realize_class(
                 }
                 value = *inner;
             }
-            let boxed = ir.add_expr(IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                arg: value,
-                type_operand: result,
-            });
+            let boxed = ir.add_expr(IrExpr::type_op(
+                krusty::ir::IrTypeOp::ImplicitCoercion,
+                value,
+                result,
+            ));
             ir.exprs[expression as usize] = IrExpr::Return(Some(boxed));
         }
     }
@@ -1409,7 +1409,7 @@ fn declare_class(
         sam,
         sam_reference,
     });
-    ir.add_class(class)
+    ir.add_generated_class(class)
 }
 
 /// A temporary identity for a specialized lambda class. `;` cannot occur in a JVM internal name,

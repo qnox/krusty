@@ -4,24 +4,25 @@
 //! compilers do not agree on everything a user can observe. kotlinc 2.4.20, for instance, rewords
 //! a batch of diagnostics and reports NO_VALUE_FOR_PARAMETER at a different position than 2.4.10.
 //! A behavior that differs between reference versions is a [`Quirk`]: its releases are recorded
-//! once, in the quirk table, and code tests the reproduced profile ([`ReferenceProfile::quirks`]) instead of
-//! comparing versions. Diagnostic wording lives in [`crate::diagnostic_wording`], keyed by version.
+//! once, in the quirk table, and code asks the compilation's profile ([`ReferenceProfile::has`]) instead
+//! of comparing versions. Diagnostic wording lives in [`crate::diagnostic_wording`], keyed by version.
 //!
 //! The reference profile is a value, never process state: [`ReferenceProfile`] pairs the release a
-//! compilation reproduces with its defects mode, and travels with the compilation's language
+//! compilation reproduces with its selected fixes, and travels with the compilation's language
 //! features. Several compilations with different profiles can therefore run in one process,
 //! concurrently. A driver chooses the release (a flag, [`REFERENCE_VERSION_VARIABLE`], or the newest
 //! manifest entry) and builds the profile once.
 //!
-//! A compilation reproduces its release's defects too, unless it asks krusty to fix them
-//! (`-Xfix-kotlinc-defects`, [`KotlincDefects::Fix`]).
+//! A compilation reproduces its release's defects and platform behaviors too, unless it asks
+//! krusty to fix them ([`QuirkFixes`]: `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior`).
 
 use std::fmt;
 use std::path::PathBuf;
 
 mod quirks;
 
-pub use quirks::{Quirk, Quirks};
+use quirks::Quirks;
+pub use quirks::{Quirk, QuirkFixes, QuirkKind, FIX_KOTLINC_DEFECTS, JVM_PLATFORM_BEHAVIOR};
 
 /// Where a release sits before its stable `major.minor.patch`.
 ///
@@ -50,9 +51,6 @@ pub struct KotlinVersion {
 impl KotlinVersion {
     /// The numeric boundary of the 2.5 release family, which a quirk fixed in 2.5 is bounded by.
     pub const V2_5_0: Self = Self::new(2, 5, 0);
-    pub const V2_4_0: Self = Self::new(2, 4, 0);
-    pub const V2_4_10: Self = Self::new(2, 4, 10);
-    pub const V2_4_20: Self = Self::new(2, 4, 20);
     pub const V2_4_21: Self = Self::new(2, 4, 21);
 
     /// Whether this is a pre-release (`-BetaN`, `-RC`, `-RCN`) rather than a stable release.
@@ -277,48 +275,50 @@ pub fn validate_release(version: KotlinVersion) -> Result<KotlinVersion, String>
     }
 }
 
-/// Whether a compilation reproduces the reference release's defects ([`Quirk::is_defect`]) or fixes
-/// them. kotlinc is the specification, so the default reproduces them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum KotlincDefects {
-    #[default]
-    Reproduce,
-    Fix,
-}
-
-/// What one compilation reproduces of kotlinc: its reference release and whether it keeps that
-/// release's defects. The quirk profile is derived once, so consumers test one bit.
+/// What one compilation reproduces of kotlinc: its reference release and the quirks of it the
+/// compilation fixes. The quirk profile is derived once, so consumers test one bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ReferenceProfile {
     release: KotlinVersion,
-    defects: KotlincDefects,
+    fixes: QuirkFixes,
     quirks: Quirks,
 }
 
 impl ReferenceProfile {
-    pub fn new(release: KotlinVersion, defects: KotlincDefects) -> Self {
+    pub fn new(release: KotlinVersion, fixes: QuirkFixes) -> Self {
         Self {
             release,
-            defects,
-            quirks: Quirks::of_release(release).under(defects),
+            fixes,
+            quirks: Quirks::of_release(release).under(fixes),
         }
     }
 
-    /// `release`, reproducing its defects.
+    /// `release`, reproducing every quirk it has.
     pub fn of_release(release: KotlinVersion) -> Self {
-        Self::new(release, KotlincDefects::Reproduce)
+        Self::new(release, QuirkFixes::NONE)
     }
 
     pub fn release(&self) -> KotlinVersion {
         self.release
     }
 
-    pub fn defects(&self) -> KotlincDefects {
-        self.defects
+    pub fn fixes(&self) -> QuirkFixes {
+        self.fixes
     }
 
-    pub fn quirks(&self) -> Quirks {
-        self.quirks
+    /// Whether this compilation reproduces `quirk`: its release has it and the selected fixes
+    /// leave it enabled. This is the one quirk query; a phase asks the profile it carries.
+    pub const fn has(&self, quirk: Quirk) -> bool {
+        self.quirks.has(quirk)
+    }
+
+    /// This profile with `quirk` on or off, so a test of a rule can compare the quirk's behavior
+    /// with the fixed one under an otherwise unchanged profile.
+    pub const fn with_quirk(self, quirk: Quirk, present: bool) -> Self {
+        Self {
+            quirks: self.quirks.with(quirk, present),
+            ..self
+        }
     }
 
     /// Whether the release is `version` or newer. A behavior difference is a [`Quirk`] instead;
@@ -327,14 +327,14 @@ impl ReferenceProfile {
         self.release >= version
     }
 
-    /// This profile's release, with `defects` instead.
-    pub fn with_defects(self, defects: KotlincDefects) -> Self {
-        Self::new(self.release, defects)
+    /// This profile's release, fixing `fixes` instead.
+    pub fn with_fixes(self, fixes: QuirkFixes) -> Self {
+        Self::new(self.release, fixes)
     }
 }
 
 impl Default for ReferenceProfile {
-    /// The newest release krusty models, reproducing its defects.
+    /// The newest release krusty models, reproducing every quirk it has.
     fn default() -> Self {
         Self::of_release(KotlinVersion::newest())
     }
@@ -440,31 +440,27 @@ mod tests {
     #[test]
     fn the_manifest_is_the_supported_set() {
         let supported = KotlinVersion::supported();
-        assert!(supported.contains(&KotlinVersion::V2_4_10));
-        assert!(supported.contains(&KotlinVersion::V2_4_20));
+        assert!(supported.contains(&KotlinVersion::V2_4_21));
         assert!(!supported.contains(&KotlinVersion::parse("2.5.0-Beta2").unwrap()));
         assert_eq!(KotlinVersion::newest(), *supported.last().unwrap());
         assert_eq!(
             manifest_versions("# c\n2.4.0 a\n\n2.4.10 b # note\n"),
-            [KotlinVersion::V2_4_0, KotlinVersion::V2_4_10]
+            [KotlinVersion::new(2, 4, 0), KotlinVersion::new(2, 4, 10)]
         );
     }
 
     #[test]
     fn a_release_reads_the_newest_record_at_or_below_it() {
-        static RECORDS: ReleaseRecords<&str> = ReleaseRecords::new(&[
-            (KotlinVersion::V2_4_0, "first"),
-            (KotlinVersion::V2_4_20, "second"),
-        ]);
+        static RECORDS: ReleaseRecords<&str> =
+            ReleaseRecords::new(&[(KotlinVersion::V2_4_21, "first")]);
         assert_eq!(RECORDS.check(), Ok(()));
-        assert_eq!(RECORDS.get(KotlinVersion::V2_4_0), Some(&"first"));
-        assert_eq!(RECORDS.get(KotlinVersion::V2_4_10), Some(&"first"));
-        assert_eq!(RECORDS.get(KotlinVersion::V2_4_20), Some(&"second"));
-        assert_eq!(RECORDS.get(KotlinVersion::newest()), Some(&"second"));
+        assert_eq!(RECORDS.get(KotlinVersion::V2_4_21), Some(&"first"));
+        assert_eq!(RECORDS.get(KotlinVersion::newest()), Some(&"first"));
         assert_eq!(
-            RECORDS.recorded_release(KotlinVersion::V2_4_10),
-            Some(KotlinVersion::V2_4_0)
+            RECORDS.recorded_release(KotlinVersion::V2_4_21),
+            Some(KotlinVersion::V2_4_21)
         );
+        assert_eq!(RECORDS.get(KotlinVersion::new(2, 4, 20)), None);
         assert_eq!(RECORDS.get(KotlinVersion::new(2, 4, 99)), None);
         assert_eq!(RECORDS.get(KotlinVersion::new(2, 3, 0)), None);
     }
@@ -472,25 +468,25 @@ mod tests {
     #[test]
     fn profiles_with_different_settings_coexist_in_one_process() {
         let newest = KotlinVersion::newest();
-        let reproduce = ReferenceProfile::new(newest, KotlincDefects::Reproduce);
-        let fix = ReferenceProfile::new(newest, KotlincDefects::Fix);
-        let older = ReferenceProfile::of_release(KotlinVersion::V2_4_0);
-        assert_eq!(reproduce.defects(), KotlincDefects::Reproduce);
-        assert_eq!(fix.defects(), KotlincDefects::Fix);
+        let defects = QuirkFixes::all(QuirkKind::Defect);
+        let reproduce = ReferenceProfile::new(newest, QuirkFixes::NONE);
+        let fix = ReferenceProfile::new(newest, defects);
+        assert_eq!(reproduce.fixes(), QuirkFixes::NONE);
+        assert_eq!(fix.fixes(), defects);
         assert_eq!(reproduce.release(), fix.release());
-        assert_eq!(older.release(), KotlinVersion::V2_4_0);
-        assert_eq!(fix.quirks(), reproduce.quirks().under(KotlincDefects::Fix));
-        assert_eq!(fix.with_defects(KotlincDefects::Reproduce), reproduce);
+        assert_eq!(fix.quirks, reproduce.quirks.under(defects));
+        assert_eq!(fix.with_fixes(QuirkFixes::NONE), reproduce);
     }
 
     #[test]
     fn the_environment_selects_the_target_and_defaults_to_the_newest() {
         assert_eq!(
-            target_from(Some("2.4.10".into())),
-            Ok(KotlinVersion::V2_4_10)
+            target_from(Some("2.4.21".into())),
+            Ok(KotlinVersion::V2_4_21)
         );
         assert_eq!(target_from(None), Ok(KotlinVersion::newest()));
         assert!(target_from(Some(String::new())).is_err());
+        assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());
         assert!(target_from(Some("2.5.0-Beta2".into())).is_err());
     }

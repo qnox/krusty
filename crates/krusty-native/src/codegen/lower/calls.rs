@@ -555,7 +555,10 @@ impl BodyLowering<'_, '_, '_> {
                         params,
                         *ret,
                         defaults,
-                        dispatch_receiver,
+                        dispatch_receiver.map(|value| c_calls::CCallReceiver {
+                            value,
+                            declared: declared_receiver,
+                        }),
                         args,
                     );
                 }
@@ -683,9 +686,24 @@ impl BodyLowering<'_, '_, '_> {
                         {
                             return realized;
                         }
-                        if let Some(realized) =
-                            self.reference_delegate(realization.semantic_role, receiver, args, *ret)
-                        {
+                        // A collection interface member on an object any unit may have made:
+                        // the runtime's own collections answer through its entry point, and
+                        // every other object through the member's interface stub.
+                        if let Some(realized) = self.collection_interface_member(
+                            *target,
+                            signature,
+                            super::implementor_dispatch::InterfaceMemberCall {
+                                receiver,
+                                args,
+                                ret: *ret,
+                                physical: &realization.physical_params,
+                            },
+                            realization
+                                .owner_is_interface
+                                .then(|| realization.member_slot_identity())
+                                .flatten()
+                                .map(|identity| (identity, params.as_slice())),
+                        ) {
                             return realized;
                         }
                         if let Some(realized) =
@@ -922,8 +940,13 @@ impl BodyLowering<'_, '_, '_> {
                             };
                             return self.convert(produced, Some(answer), *ret);
                         }
-                        let Some(symbol) =
-                            super::super::super::intrinsics::runtime_member(signature)
+                        // `k.isInstance(value)`: the class descriptor tested against the value, the
+                        // test an `is` makes. The provider authenticated the declaration.
+                        let authenticated = (realization.compiler_operation()
+                            == Some(krusty::libraries::CompilerIntrinsic::ClassIsInstance))
+                        .then_some("kt_class_is_instance");
+                        let Some(symbol) = authenticated
+                            .or_else(|| super::super::super::intrinsics::runtime_member(signature))
                         else {
                             if realization.owner_is_interface {
                                 if let Some(identity) = realization.member_slot_identity() {

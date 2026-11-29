@@ -145,6 +145,20 @@ impl Ty {
         Ty(id)
     }
 
+    /// This type's outermost layer as the table holds it, for a reader that keeps a reference to
+    /// one of its parts.
+    pub fn interned_kind(self) -> &'static TyKind {
+        if self.0 < RESERVED {
+            static RESERVED: [TyKind; 18] = RESERVED_KINDS;
+            return &RESERVED[self.0 as usize];
+        }
+        let (segment, offset) = slot_position(self.0);
+        SLOTS[segment]
+            .get()
+            .and_then(|slots| slots[offset].get())
+            .expect("type ids come from Ty::intern")
+    }
+
     /// This type's outermost layer, for matching.
     #[inline]
     pub fn kind(self) -> TyKind {

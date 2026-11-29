@@ -82,8 +82,9 @@ fn render(ir: &IrFile, expression: ExprId) -> String {
             op,
             arg,
             type_operand,
+            ..
         } => format!("({} {op:?} {})", render(ir, *arg), ty(*type_operand)),
-        IrExpr::PrimitiveBinOp { op, lhs, rhs } => {
+        IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => {
             format!("({} {op:?} {})", render(ir, *lhs), render(ir, *rhs))
         }
         IrExpr::When { branches } => branches
@@ -155,6 +156,18 @@ fn fill(mask: u32, bit: i32, slot: u32, value: &str) -> String {
 }
 
 #[test]
+fn a_suspend_entry_frame_puts_the_masks_before_the_continuation() {
+    assert_eq!(
+        entry_frame(&["r", "p", "q"], false, ["m"]),
+        ["r", "p", "q", "m"]
+    );
+    assert_eq!(
+        entry_frame(&["r", "p", "k"], true, ["m"]),
+        ["r", "p", "m", "k"]
+    );
+}
+
+#[test]
 fn masks_take_one_word_per_32_parameters() {
     assert_eq!(mask_words(1), 1);
     assert_eq!(mask_words(32), 1);
@@ -186,6 +199,7 @@ fn an_exported_dependency_declaration_publishes_its_entry_without_a_caller() {
         &mut CheckedBackendCallables::default(),
         |function| function == exported_function,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&exported_function];
@@ -232,6 +246,7 @@ fn a_published_entry_takes_the_frame_and_one_mask_word_per_32_parameters() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&function];
@@ -303,6 +318,7 @@ fn a_default_reads_an_earlier_parameter_and_its_own_locals_move_past_the_masks()
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&function];
@@ -352,6 +368,7 @@ fn an_entry_receives_a_shared_cell_parameter_as_the_declaration_does() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&function];
@@ -395,6 +412,7 @@ fn a_call_site_passes_every_parameter_and_constant_mask_words() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&function];
@@ -417,6 +435,50 @@ fn a_call_site_passes_every_parameter_and_constant_mask_words() {
             fill(35, 2, 33, "\"x\""),
         )
     );
+}
+
+#[test]
+fn the_entry_of_a_suspend_function_is_a_suspend_function() {
+    let mut ir = IrFile::default();
+    let parameter = ir.add_expr(IrExpr::GetValue(0));
+    let returned = ir.add_expr(IrExpr::Return(Some(parameter)));
+    let function = declare(
+        &mut ir,
+        "pause",
+        vec![Ty::Int],
+        Ty::Int,
+        Some(returned),
+        None,
+    );
+    ir.suspend_funs.push(function);
+    let default = int(&mut ir, 3);
+    with_defaults(&mut ir, function, vec![Some(default)]);
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::LocalWithDefaults {
+            function,
+            defaults: Box::new([0]),
+        }),
+        dispatch_receiver: None,
+        args: Vec::new(),
+    });
+    let caller = declare(&mut ir, "caller", Vec::new(), Ty::Int, Some(call), None);
+    ir.suspend_funs.push(caller);
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    let entry = ir.default_entries[&function];
+    assert_eq!(body(&ir, caller), format!("fun{entry}(absent Int, 1)"));
+    assert_eq!(
+        body(&ir, entry),
+        format!("{{ {}; return fun{function}($0) }}", fill(1, 1, 0, "3"))
+    );
+    assert_eq!(ir.suspend_funs, vec![function, caller, entry]);
 }
 
 #[test]
@@ -458,6 +520,7 @@ fn a_member_entry_takes_the_receiver_and_dispatches_through_the_method() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&function];
@@ -549,6 +612,7 @@ fn an_actual_member_publishes_its_entry_under_its_expect() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     assert!(ir.default_entries.contains_key(&function));
@@ -631,6 +695,7 @@ fn a_value_class_member_entry_calls_the_member_directly() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&function];
@@ -701,6 +766,7 @@ fn an_inherited_default_calls_the_entry_of_its_provider_in_this_file() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     assert_eq!(ir.default_entries.len(), 1);
@@ -768,6 +834,7 @@ fn an_override_narrowing_its_providers_result_coerces_the_entry_value() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&provider];
@@ -819,6 +886,7 @@ fn an_actual_entry_is_keyed_by_its_expect_and_calls_the_actual() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let entry = ir.default_entries[&function];
@@ -937,6 +1005,7 @@ fn inherited_member_defaults_in_another_file_keep_receiver_out_of_masks() {
             &mut CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
 
         let IrExpr::Call {
@@ -1035,12 +1104,14 @@ fn cross_file_member_defaults_use_the_provider_frame_before_coercing_the_result(
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     let IrExpr::TypeOp {
         op: crate::ir::IrTypeOp::ImplicitCoercion,
         arg: call,
         type_operand,
+        ..
     } = ir.expr(site)
     else {
         panic!("the caller coerces the provider's result to its checked result");
@@ -1178,6 +1249,7 @@ fn shapes_this_lowering_cannot_realize_keep_their_checked_form() {
         &mut CheckedBackendCallables::default(),
         |_| false,
         |_| false,
+        &[],
     );
 
     assert_eq!(format!("{:?}", ir.exprs), before);
@@ -1252,7 +1324,7 @@ fn an_entry_keeps_the_checked_facts_frozen_for_its_defaults() {
     let mut facts = CheckedBackendCallables::freeze(&ir, &SingletonMember(target))
         .expect("the selected dependency member has a frozen fact");
 
-    realize(&mut ir, &mut facts, |_| false, |_| false);
+    realize(&mut ir, &mut facts, |_| false, |_| false, &[]);
 
     let entry = ir.default_entries[&function];
     assert_eq!(ir.default_entries.len(), 1);

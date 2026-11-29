@@ -4,6 +4,78 @@
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
+    /// An interface property without a concrete accessor export still dispatches through the
+    /// exact property identity its declaring module and every implementor published. Runtime
+    /// property operations have already had priority when this fallback is reached.
+    pub(in super::super) fn dependency_interface_property(
+        &mut self,
+        operation: &IrCheckedOperation,
+    ) -> Option<Result<Option<Value>, Unsupported>> {
+        let access = self.file.callables.dependency_accessor(operation)?;
+        let realization = access.callable;
+        if !access.dispatches()
+            || !realization.owner_is_interface
+            || !realization.is_member_function()
+        {
+            return None;
+        }
+        let identity = realization.dependency_callable.as_ref()?;
+        Some((|| {
+            // These properties may also be implemented by runtime-owned values. An unhandled
+            // runtime operation must decline rather than send those values to source-only stubs.
+            if !realization.builtin_implementations.is_empty() {
+                return Err(
+                    "an interface property with an unmodeled builtin implementation".into(),
+                );
+            }
+            let callee = access.callee().map_err(Unsupported::from)?;
+            let Callee::External { params, ret, .. } = &callee else {
+                unreachable!("a frozen dependency accessor is an external call")
+            };
+            // Until an accessor bridge carries distinct declaration and applied shapes, preserve
+            // the exact declared frame. The accessor adapter also rejects unchecked generic
+            // substitutions, rather than treating an erased reference as a scalar result.
+            let declared_params = realization
+                .declared_params
+                .as_deref()
+                .unwrap_or(&realization.params);
+            let declared_ret = realization.declared_ret.unwrap_or(realization.ret);
+            if params.as_slice() != declared_params || *ret != declared_ret {
+                return Err("a dependency interface property requiring an accessor bridge".into());
+            }
+            if access.arguments.len() != params.len() {
+                return Err("an interface property with an invalid accessor operand count".into());
+            }
+            let receiver = access
+                .receiver
+                .ok_or("an interface property without its receiver")?;
+            // A property's getter and setter use the property's canonical identity and distinct
+            // roles, exactly as the declaring interface and its implementations publish them.
+            let member = krusty::backend::interface_identity::property_member_identity(
+                identity,
+                access.writes(),
+            )
+            .ok_or("a dependency interface property without an accessor identity")?;
+            let signature = super::super::super::super::intrinsics::FunctionSignature::new(
+                super::super::super::super::intrinsics::DeclarationOwner::callable(
+                    realization.physical_owner,
+                    realization.declaration_owner,
+                ),
+                &realization.name,
+                &realization.params,
+                realization.ret,
+            );
+            self.dependency_interface_stub(
+                member,
+                signature,
+                receiver,
+                access.arguments,
+                params,
+                *ret,
+            )
+        })())
+    }
+
     /// A selected property's exact accessor export owns the access before target storage helpers.
     /// No accessor spelling, overload reconstruction, or second evaluation of operands is needed.
     pub(in super::super) fn emitted_dependency_property(
@@ -343,35 +415,41 @@ impl BodyLowering<'_, '_, '_> {
                 // A zero in each omitted slot and its bit in the mask; the entry evaluates the
                 // marked defaults in the declaring module, in declaration order.
                 let mut supplied = arguments.into_iter();
-                // A member's receiver leads the operands; the masks number the parameters after
-                // it.
+                // A member's receiver leads the operands and a suspend declaration's continuation
+                // ends them; the masks number the parameters between.
                 let receiver_operands = call.unmasked_receiver_operands();
+                let coroutine = abi_export.signature.has_coroutine_abi();
+                let parameters = declared.len() - receiver_operands - usize::from(coroutine);
                 let masks = krusty::backend::default_arguments::omission_masks(
-                    declared.len() - receiver_operands,
+                    parameters,
                     omitted.iter().map(|&position| position - receiver_operands),
                 );
-                let mut operands = Vec::with_capacity(declared.len() + masks.len());
+                let mut values = Vec::with_capacity(declared.len());
                 for (position, ty) in declared.iter().enumerate() {
                     if omitted.contains(&position) {
-                        operands.push(self.zero_of(*ty));
+                        values.push(self.zero_of(*ty));
                     } else {
-                        operands.push(supplied.next().expect("one value per supplied operand"));
+                        values.push(supplied.next().expect("one value per supplied operand"));
                     }
                 }
-                for mask in masks {
-                    operands.push(
+                let masks = masks
+                    .into_iter()
+                    .map(|mask| {
                         self.builder
                             .ins()
-                            .iconst(types::I32, i64::from(mask as i32)),
-                    );
-                }
-                let mut signature = declared.to_vec();
-                signature.extend(std::iter::repeat_n(
-                    Ty::Int,
-                    krusty::backend::default_arguments::mask_words(
-                        declared.len() - receiver_operands,
+                            .iconst(types::I32, i64::from(mask as i32))
+                    })
+                    .collect::<Vec<_>>();
+                let operands =
+                    krusty::backend::default_arguments::entry_frame(&values, coroutine, masks);
+                let signature = krusty::backend::default_arguments::entry_frame(
+                    declared,
+                    coroutine,
+                    std::iter::repeat_n(
+                        Ty::Int,
+                        krusty::backend::default_arguments::mask_words(parameters),
                     ),
-                ));
+                );
                 (entry.as_str(), signature, operands)
             }
             // An ordinary call to an overridable member runs the receiver's override.

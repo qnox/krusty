@@ -231,6 +231,9 @@ impl<'a> BodyLowering<'a> {
             });
         }
         let class_id = self.ir.add_class(declared);
+        // The object is typed as its bare class wherever this lowering constructs or receives it.
+        self.ir
+            .record_declared_class_self_type(class_name, Ty::obj_name(class_name));
         if let Some(provenance) = self.anonymous_object_provenance() {
             self.ir
                 .local_class_name_provenance
@@ -1100,6 +1103,9 @@ impl<'a> BodyLowering<'a> {
                     implementation_type: ty,
                     declared_receiver: None,
                     implementation_receiver: None,
+                    declared_contexts: Vec::new(),
+                    implementation_contexts: Vec::new(),
+                    declared_context_identities: Vec::new(),
                     overridden_setter_value: None,
                     implementation_mutable: false,
                     has_kotlin_superclass_override: false,

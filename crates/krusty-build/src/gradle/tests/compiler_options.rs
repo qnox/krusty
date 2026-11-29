@@ -4,14 +4,20 @@
 
 use super::*;
 
-/// How kotlinc fails a compile whose malformed value krusty rejected too.
-const KOTLINC_EXPLICIT_API_FAILURE: [&str; 2] = [
-    "A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
-    " > Unknown -Xexplicit-api value: sideways",
-];
-const KOTLINC_API_VERSION_FAILURE: [&str; 2] = [
+/// How kotlinc fails a compile whose malformed value krusty rejected too: the build tools API
+/// reports the value's error on the compiler's log and fails the work generically.
+const KOTLINC_COMPILATION_FAILURE: [&str; 2] = [
     "A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
     " > Compilation error. See log for more details",
+];
+/// How kotlinc fails a compile whose API version it no longer supports on Gradle 9, where KGP
+/// reports the diagnostic as a Gradle problem that fails the work. Older Gradle fails it
+/// generically, as [`KOTLINC_COMPILATION_FAILURE`].
+const KOTLINC_UNSUPPORTED_API_VERSION_PROBLEM: [&str; 4] = [
+    "A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
+    " > Kotlin compiler: UNSUPPORTED_LANGUAGE_VERSION",
+    "     Kotlin compiler error",
+    "       API version 1.9 is no longer supported; use version 2.0 or greater instead.",
 ];
 
 /// Run every compiler-option scenario against the compiler-slice `fixture`, whose `compiler/util`
@@ -104,13 +110,19 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
         );
     }
 
-    // `-Pkrusty.fixKotlincDefects=true` asks krusty to fix kotlinc's defects: the compile stays
-    // krusty's and carries krusty's own switch once, right after the reference version.
+    // `-Pkrusty.fixKotlincDefects=true` asks krusty to fix kotlinc's defects, and
+    // `-Pkrusty.jvmPlatformBehavior=<quirks>` to behave as the JVM in the quirks named: the compile
+    // stays krusty's and carries krusty's own switches once, right after the reference version.
     {
-        let case = "fix-kotlinc-defects";
+        let case = "fix-kotlinc-quirks";
+        let platform = "-Xjvm-platform-behavior=ArrayListAddAllGrowsBeforeReadingItsArgument";
         clear_invocation_log(log);
         build()
             .property("krusty.fixKotlincDefects", "true")
+            .property(
+                "krusty.jvmPlatformBehavior",
+                "ArrayListAddAllGrowsBeforeReadingItsArgument",
+            )
             .tasks([":compiler:util:compileKotlin"])
             .run()
             .unwrap_or_else(|error| panic!("{case}: {error}"));
@@ -118,46 +130,70 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
         let reference = format!("-Xkotlin-reference-version={}", fixture.kgp);
         assert_eq!(
             invocation
-                .windows(2)
-                .filter(|pair| pair == &[reference.as_str(), "-Xfix-kotlinc-defects"])
+                .windows(3)
+                .filter(|run| run == &[reference.as_str(), "-Xfix-kotlinc-defects", platform])
                 .count(),
             1,
             "{case}: {invocation:?}"
         );
-        assert_eq!(
-            invocation
-                .iter()
-                .filter(|argument| argument.as_str() == "-Xfix-kotlinc-defects")
-                .count(),
-            1,
-            "{case}: {invocation:?}"
-        );
+        for switch in ["-Xfix-kotlinc-defects", platform] {
+            assert_eq!(
+                invocation
+                    .iter()
+                    .filter(|argument| argument.as_str() == switch)
+                    .count(),
+                1,
+                "{case}: {switch}: {invocation:?}"
+            );
+        }
     }
 
-    // A compile left to kotlinc keeps kotlinc's defects, and the check says so.
+    // A compile left to kotlinc keeps kotlinc's quirks, and the check says so for each property.
     {
         let case = "jspecify-free-argument";
         clear_invocation_log(log);
+        match std::fs::remove_dir_all(kotlin_classes) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("{case}: cannot clear the Kotlin class output: {error}"),
+        }
         let output = build()
             .property("krusty.negative", case)
             .property("krusty.fixKotlincDefects", "true")
+            .property("krusty.jvmPlatformBehavior", "true")
             .tasks([":compiler:util:compileKotlin"])
             .run_output()
-            .unwrap_or_else(|error| panic!("{case} with defect fixes: {error}"));
+            .unwrap_or_else(|error| panic!("{case} with quirk fixes: {error}"));
+        let kept = output
+            .lines()
+            .filter(|line| line.starts_with("krusty: task ':compiler:util:compileKotlin' keeps "))
+            .collect::<Vec<_>>();
         assert_eq!(
-            output
-                .lines()
-                .filter(|line| *line
-                    == "krusty: task ':compiler:util:compileKotlin' keeps kotlinc's defects: \
-                        krusty.fixKotlincDefects applies only to compiles krusty runs")
-                .count(),
-            1,
+            kept,
+            [
+                "krusty: task ':compiler:util:compileKotlin' keeps kotlinc's defects: \
+                 krusty.fixKotlincDefects applies only to compiles krusty runs",
+                "krusty: task ':compiler:util:compileKotlin' keeps kotlinc's platform behavior: \
+                 krusty.jvmPlatformBehavior applies only to compiles krusty runs",
+            ],
             "{case}: {output}"
         );
-        assert!(
-            !log.exists(),
-            "kotlinc, not krusty, compiles a refused argument"
-        );
+        // Turning on the two properties can rebuild prerequisite modules with krusty.
+        let compiles = match read_invocation_log(log) {
+            Ok(log) => invocations(&log),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !log.exists() => {
+                Vec::new()
+            }
+            Err(error) => panic!("{case}: cannot read the invocation log: {error}"),
+        };
+        let util_compiles = compiles
+            .iter()
+            .filter(|arguments| has_pair(arguments, "-module-name", "kotlin-compiler-util"))
+            .count();
+        assert_eq!(util_compiles, 0, "{case}: {compiles:?}");
+        assert!(kotlin_classes
+            .join("org/jetbrains/kotlin/util/UtilKt.class")
+            .is_file());
     }
 
     // A Kotlin JVM target that differs from the Java one fails the build, as it does with
@@ -271,7 +307,7 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
     {
         let case = "explicit-api-bad-mode";
         let argument = "-Xexplicit-api=sideways";
-        let expected = "krusty: error: unknown value for parameter -Xexplicit-api: 'sideways'. \
+        let expected = "error: unknown value for parameter -Xexplicit-api: 'sideways'. \
                         Value should be one of {disable, strict, warning}";
         clear_invocation_log(log);
         clear_invocation_log(&fixture.probes);
@@ -300,7 +336,7 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
         );
         assert_eq!(
             task_failure(&rendered, ":compiler:util:compileKotlin"),
-            KOTLINC_EXPLICIT_API_FAILURE,
+            KOTLINC_COMPILATION_FAILURE,
             "{case}: {rendered}",
         );
         assert!(!log.exists(), "krusty never compiles {case}");
@@ -314,7 +350,7 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
 
     // Gradle forwards standard version values without duplicating kotlinc's
     // release-specific version table in the plugin. The shared compiler settings boundary
-    // rejects values unavailable in the selected 2.4.10 compiler after seeing the exact
+    // rejects values unavailable in the selected compiler after seeing the exact
     // standard argument.
     {
         let (case, option, kind) = ("old-api-version", "-api-version", "API");
@@ -330,15 +366,23 @@ pub(super) fn check(fixture: &IntegrationFixture, kotlin_classes: &Path) {
         assert_eq!(
             std::fs::read_to_string(refusals_record).expect("refusals record"),
             format!(
-                "krusty rejects the command line\nkrusty: error: unknown {kind} version: 1.9\n\
-                 Supported {kind} versions: 2.0 (deprecated), 2.1 (deprecated), 2.2, 2.3, 2.4, \
-                 2.5 (experimental)\n"
+                "krusty rejects the command line\nerror: {kind} version 1.9 is no longer \
+                 supported; use version 2.0 or greater instead.\n"
             ),
             "{case}: {rendered}",
         );
         assert_eq!(
             task_failure(&rendered, ":compiler:util:compileKotlin"),
-            KOTLINC_API_VERSION_FAILURE,
+            if gradle_version()
+                .split('.')
+                .next()
+                .and_then(|major| major.parse::<u32>().ok())
+                .is_some_and(|major| major >= 9)
+            {
+                &KOTLINC_UNSUPPORTED_API_VERSION_PROBLEM[..]
+            } else {
+                &KOTLINC_COMPILATION_FAILURE[..]
+            },
             "{case}: {rendered}",
         );
         assert!(!log.exists(), "krusty never compiles {case}");

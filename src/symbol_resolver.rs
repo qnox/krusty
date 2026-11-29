@@ -4,10 +4,9 @@
 //! it returns every overload with its raw signature and flags ([`crate::libraries::FunctionSet`]). It
 //! does no overload selection and no type-variable binding.
 //!
-//! [`SymbolResolver`] is the arg-dependent layer on top: given the actual argument types at a call site
-//! it selects the right overload and binds generic receiver/parameter/return types. It uses
-//! [`crate::libraries::SemanticPlatform`] for source-level library facts; backend descriptors and runtime
-//! ABI are not part of resolution.
+//! [`SymbolResolver`] selects the overload for a call site's actual argument types and binds generic
+//! receiver/parameter/return types, using [`crate::libraries::SemanticPlatform`] for source-level
+//! library facts; backend descriptors and runtime ABI are not part of resolution.
 use crate::libraries::{
     CallSig, Callables, FnKind, FunctionInfo, FunctionSet, GenericSig, LibraryCallable,
     LibraryMember, Origin, PropKind, PropertyInfo, PropertySet, SemanticPlatform,
@@ -15,7 +14,7 @@ use crate::libraries::{
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TyParamName, TypeName, Visibility};
 mod access_site;
-pub(crate) use access_site::MemberAccessSite;
+pub(crate) use access_site::{CallableAccessSite, ClassifierDenial};
 mod argument_compatibility;
 mod call_argument;
 mod callable_shapes;
@@ -23,6 +22,7 @@ mod candidate_access;
 mod classifier_associated;
 mod classifier_scope;
 mod classifier_static_scope;
+pub(crate) mod contextual_call_parameters;
 
 pub(crate) use classifier_scope::{
     classifier_candidates_at_import_level, classifier_precedence_levels,
@@ -46,6 +46,11 @@ mod member_specialization;
 mod overload_selection;
 mod postponed_lambda_selection;
 mod property_candidates;
+mod property_references;
+pub use property_references::ResolvedPropertyRef;
+use property_references::{
+    build_property_reference_from_declaration, select_extension_property_ref,
+};
 mod qualified_classifiers;
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};
@@ -128,8 +133,8 @@ use member_specialization::{
 #[cfg(test)]
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
-    best_by_args, extension_tower_rank, hides_members, CandidateSelectionWithTies,
-    ReceiverFunctionSelection, SelectedReceiverFunction,
+    best_by_args, callable_tower_rank, extension_tower_rank, hides_members, site_tower_rank,
+    CandidateSelectionWithTies, ReceiverFunctionSelection, SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
@@ -139,9 +144,7 @@ use overload_selection::{
     unique_most_specific_with_conflicts_and_ties, ExtCtx, IndexedConvention, OverloadCall,
     SelectionMode,
 };
-use property_candidates::{
-    retain_most_specific_properties, source_property_visible, specialize_property,
-};
+use property_candidates::source_property_visible;
 pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
@@ -806,8 +809,8 @@ pub struct SymbolResolver<'a> {
     type_variables: &'a [TyParamName],
     /// `+EagerLambdaAnalysis` in the calling file: a lambda's checked result decides applicability.
     eager_lambda_results: bool,
-    /// The access site's member visibility ([`MemberAccessSite`]), when the caller has a site.
-    member_access: Option<&'a dyn MemberAccessSite>,
+    /// The access site's callable visibility ([`CallableAccessSite`]), when the caller has a site.
+    callable_access: Option<&'a dyn CallableAccessSite>,
 }
 
 /// Which accessor a property selection will execute. Provider-normalized candidate availability
@@ -1010,7 +1013,7 @@ impl<'a> SymbolResolver<'a> {
             source: &self.src,
             type_variables: self.type_variables,
             eager_lambda_results: self.eager_lambda_results,
-            member_access: self.member_access,
+            callable_access: self.callable_access,
         }
     }
 
@@ -1271,73 +1274,23 @@ impl<'a> SymbolResolver<'a> {
         name: &str,
         access: PropertyAccess,
     ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        for symbols in self.symbol_levels_in_scope(name) {
-            match self.select_extension_property_from_callables(
-                receiver,
-                name,
-                access,
-                level_properties(&symbols),
-            )? {
-                Some(property) => return Ok(Some(property)),
-                None => continue,
+        let levels = self.symbol_levels_in_scope(name);
+        for symbols in &levels {
+            let visible = level_properties(symbols)
+                .filter(|property| source_property_visible(self.lib, property));
+            if let Some(property) =
+                self.select_extension_property_from_callables(receiver, name, access, visible)?
+            {
+                return Ok(Some(property));
             }
         }
-        Ok(None)
-    }
-
-    fn select_extension_property_from_callables<'p>(
-        &self,
-        receiver: Ty,
-        name: &str,
-        access: PropertyAccess,
-        properties: impl IntoIterator<Item = &'p PropertyInfo>,
-    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        let mut properties = properties.into_iter().peekable();
-        if properties.peek().is_none() {
+        if !self.visibility_suppressed {
             return Ok(None);
         }
-        let receiver_mro = self.receiver_mro(receiver);
-        let mut candidates = properties
-            .filter(|property| property.kind == PropKind::Extension)
-            .filter(|property| match access {
-                PropertyAccess::Read => property.readable(),
-                PropertyAccess::Write => property.write_selectable(),
-            })
-            .filter(|property| self.property_visible(property))
-            .filter(|property| {
-                generic_bounds_admit(
-                    &self.src,
-                    property.getter.generic_sig.as_deref(),
-                    receiver,
-                    &[],
-                    &[],
-                )
-            })
-            .filter_map(|property| {
-                let declared = property.receiver?;
-                let rank = receiver_mro.rank(&self.src, declared);
-                crate::trace_compiler!(
-                    "resolve",
-                    "extension property candidate name={name} receiver={receiver:?} declared={declared:?} setter={} source={:?} rank={rank:?}",
-                    property.setter.is_some(),
-                    property.source_key,
-                );
-                rank.map(|rank| (rank, property.clone()))
-            })
-            .collect::<Vec<_>>();
-        let Some(nearest) = candidates.iter().map(|(rank, _)| *rank).min() else {
-            return Ok(None);
-        };
-        candidates.retain(|(rank, _)| *rank == nearest);
-        retain_most_specific_properties(&self.src, &mut candidates);
-        match candidates.as_mut_slice() {
-            [(_, property)] => Ok(Some(specialize_property(
-                &self.src,
-                property.clone(),
-                receiver,
-            ))),
-            _ => Err(AmbiguousExtensionProperty),
-        }
+        // kotlinc's visibility error is one applicability group across the tower: once no level
+        // has a visible extension property, the invisible ones of every level compete together.
+        let all = levels.iter().flat_map(|symbols| level_properties(symbols));
+        self.select_extension_property_from_callables(receiver, name, access, all)
     }
 
     /// Classify one interned type identity. The type-side counterpart of [`resolve_symbol`].
@@ -1638,7 +1591,7 @@ impl<'a> SymbolResolver<'a> {
                     .map(|selected| {
                         self.materialize_member_function(ty, args, type_args, selected)
                     });
-                let member_dispatch = receiver_allows_member_dispatch(ty);
+                let member_dispatch = !self.can_be_null(ty);
                 let member_property = member_dispatch
                     .then(|| self.declared_member_property(ty, name, &callables))
                     .flatten();
@@ -1654,9 +1607,11 @@ impl<'a> SymbolResolver<'a> {
                 let write = writable_member_property
                     .as_ref()
                     .and_then(member_property_write_from_declaration);
-                let method_ref = member_dispatch
-                    .then(|| select_instance_reference_from_functions(ty, callables.functions()))
-                    .flatten();
+                let method_ref = select_instance_reference_from_functions(
+                    &SourceOracle(&self.src),
+                    ty,
+                    callables.functions(),
+                );
                 // A reference may name a property with context parameters: whether the language
                 // binds them is decided where the reference is checked, not by which declarations
                 // the family offers.
@@ -1667,7 +1622,12 @@ impl<'a> SymbolResolver<'a> {
                     .as_ref()
                     .filter(|_| ty.kotlin_class_internal() != Some(crate::types::wk::any()))
                     .and_then(|property| {
-                        build_property_reference_from_declaration(ty, name, property)
+                        build_property_reference_from_declaration(
+                            ty,
+                            name,
+                            property,
+                            callables.properties(),
+                        )
                     });
                 // The classpath EXTENSION callable for `recv.name(args)`: one extension selection (admits
                 // `@InlineOnly` splice candidates — a plain and an inline call resolve identically, only the
@@ -2797,17 +2757,8 @@ fn select_instance_member_ty(
 /// no call arguments to drive overload resolution. Returns the UNIQUE natural-shape overload of `name`
 /// on `internal`, or `None` when the member is absent or ambiguous. Defaults and varargs do not alter
 /// that natural shape: every declared parameter remains present and a vararg is its array parameter.
-fn receiver_allows_member_dispatch(receiver: Ty) -> bool {
-    match receiver.kind() {
-        TyKind::Nullable(_) | TyKind::Null => false,
-        TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => receiver_allows_member_dispatch(bound),
-        // Kotlin permits direct member calls on Java platform types despite uncertain nullability.
-        TyKind::PlatformNullable(_) => true,
-        _ => true,
-    }
-}
-
 pub(crate) fn select_instance_reference_from_functions(
+    oracle: &dyn crate::assignable::TypeOracle,
     recv: Ty,
     functions: &[FunctionInfo],
 ) -> Option<LibraryMember> {
@@ -2832,136 +2783,11 @@ pub(crate) fn select_instance_reference_from_functions(
     // (`A::equals`, `Int::toString`). Nullable and type-parameter receivers need kotlinc's null-guarded
     // realization (`null::toString`); decline only those semantic receiver shapes instead of deleting
     // the inherited declaration for every class and synthesizing its names in the checker.
-    if !receiver_allows_member_dispatch(recv) {
+    if crate::assignable::can_be_null(oracle, recv) {
         return None;
     }
     let ret = o.ret.apply(o.callable.ret);
     Some(o.member_with_return(ret))
-}
-
-#[derive(Clone, Debug)]
-pub struct ResolvedPropertyRef {
-    pub name: String,
-    pub getter: LibraryCallable,
-    pub setter: Option<LibraryCallable>,
-    pub getter_visibility: crate::types::Visibility,
-    pub setter_visibility: crate::types::Visibility,
-    /// Semantic receiver written at the reference site. The physical accessor may be inherited from
-    /// a different `getter.owner`; any platform reflection carrier is an emission concern.
-    pub reflection_owner: Ty,
-    pub prop_ty: Ty,
-    pub source_key: Option<(u32, u32)>,
-    /// Stable declaration identity for a property from the current compilation. Parser-arena
-    /// source keys remain a transient resolver detail and must not cross into checked FIR.
-    pub stable_declaration: Option<crate::fir::DeclarationId>,
-    /// `None` for an instance property; `Some(None)` for a same-file extension property;
-    /// `Some(Some(owner))` for an extension property emitted on another facade.
-    pub extension_facade: Option<Option<TypeName>>,
-    /// Leading context parameters of the declaration's accessors. A reference to a declaration
-    /// that has them can only be formed where `CallableReferencesToContextual` binds them.
-    pub context_count: usize,
-    /// Source names of those context parameters, for diagnostics only.
-    pub context_names: Vec<String>,
-}
-
-impl ResolvedPropertyRef {
-    /// The declared types of the leading context parameters. An extension property's accessors
-    /// list their receiver first in the semantic model, the contexts after it.
-    pub fn context_types(&self) -> &[Ty] {
-        let start = usize::from(self.extension_facade.is_some());
-        self.getter
-            .params
-            .get(start..start + self.context_count)
-            .unwrap_or_default()
-    }
-}
-
-fn select_extension_property_ref(property: PropertyInfo) -> Option<ResolvedPropertyRef> {
-    let name = property.name;
-    let source_key = property.source_key;
-    let getter_visibility = property.visibility;
-    let setter_visibility = property.setter_visibility;
-    let getter = property.getter;
-    crate::trace_compiler!(
-        "callable_ref",
-        "extension property target getter={}.{}{} params={:?} suspend={} default_call={} source={source_key:?}",
-        getter.owner,
-        getter.name,
-        getter.descriptor,
-        getter.params,
-        getter.suspend,
-        getter.default_call,
-    );
-    let context_count = property.context_count;
-    let context_names = property.context_param_names;
-    if getter.suspend || getter.default_call || getter.params.len() != context_count + 1 {
-        return None;
-    }
-    let setter = property.setter.filter(|setter| {
-        setter.params.len() == context_count + 2 && setter.physical_ret == Ty::Unit
-    });
-    let prop_ty = getter.ret;
-    let reflection_owner = *getter.params.first()?;
-    let facade = (!getter.owner.matches("")).then_some(getter.owner);
-    Some(ResolvedPropertyRef {
-        name,
-        extension_facade: Some(facade),
-        getter,
-        setter: setter.map(|setter| *setter),
-        getter_visibility,
-        setter_visibility,
-        reflection_owner,
-        prop_ty,
-        source_key,
-        stable_declaration: property.stable_declaration,
-        context_count,
-        context_names,
-    })
-}
-
-fn build_property_reference_from_declaration(
-    recv: Ty,
-    name: &str,
-    property: &PropertyInfo,
-) -> Option<ResolvedPropertyRef> {
-    if property.getter.suspend {
-        crate::trace_compiler!(
-            "resolve",
-            "property ref rejected {recv:?}.{name}: suspend getter"
-        );
-        return None;
-    }
-    let prop_ty = property.ty;
-    let getter_visibility = property.visibility;
-    let setter_visibility = property.setter_visibility;
-    let getter = property.getter.clone();
-    let setter = property.setter.clone().filter(|setter| {
-        setter.params.len() == property.context_count + 1 && setter.physical_ret == Ty::Unit
-    });
-    if getter.params.len() != property.context_count {
-        crate::trace_compiler!(
-            "resolve",
-            "property ref rejected {recv:?}.{name}: getter {}.{}{} is not a plain zero-argument accessor",
-            getter.owner.render(),
-            getter.name,
-            getter.descriptor,
-        );
-        return None;
-    }
-    Some(ResolvedPropertyRef {
-        name: property.name.clone(),
-        getter,
-        setter: setter.map(|setter| *setter),
-        getter_visibility,
-        setter_visibility,
-        reflection_owner: recv,
-        prop_ty,
-        source_key: property.source_key,
-        stable_declaration: property.stable_declaration,
-        extension_facade: None,
-        context_count: property.context_count,
-        context_names: property.context_param_names.clone(),
-    })
 }
 
 pub struct SelectedMemberProperty {
@@ -3110,7 +2936,7 @@ fn select_instance_info(
             source,
             type_variables: &[],
             eager_lambda_results: false,
-            member_access: None,
+            callable_access: None,
         },
     )
 }
@@ -4756,9 +4582,12 @@ mod tests {
         };
         let source = crate::symbol_source::CompositeSource::new(vec![&leaf_source, &base_source]);
         let callables = members_in_hierarchy(&source, Ty::obj("demo/Leaf"), "render");
-        let selected =
-            select_instance_reference_from_functions(Ty::obj("demo/Leaf"), callables.functions())
-                .expect("nearest override");
+        let selected = select_instance_reference_from_functions(
+            &SourceOracle(&source),
+            Ty::obj("demo/Leaf"),
+            callables.functions(),
+        )
+        .expect("nearest override");
 
         assert_eq!(selected.ret, Ty::String);
     }

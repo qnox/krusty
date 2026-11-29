@@ -27,7 +27,7 @@ use super::super::super::interface_dispatch::MemberRef;
 use super::super::super::objects::{slot_field, REFERENCE};
 use super::super::super::runtime::{Runtime, EQZ32, OR32};
 use super::super::classes::{Accessor, FileClasses};
-use super::super::interface_members::{accessor_types, member_signature};
+use super::super::interface_members::{member_signature, operand_accessor_types};
 use super::super::property_registry::{
     AccessorProperty, MemberProperty, MemberPropertyDefinition, TopLevelProperty,
 };
@@ -476,6 +476,20 @@ impl Body<'_> {
                     Some(*getter)
                 }
             }
+            // A member property declaring context parameters takes them as leading accessor
+            // operands, which dispatches the way a member extension's receiver does.
+            Some(IrLocalPropertyLayout::Member {
+                getter,
+                setter: property_setter,
+                context_parameters,
+                ..
+            }) if !context_parameters.is_empty() => {
+                if setter {
+                    *property_setter
+                } else {
+                    *getter
+                }
+            }
             _ => None,
         }
         .ok_or_else(|| "a member-extension property call with no recorded accessor".to_string())?;
@@ -662,15 +676,15 @@ impl Body<'_> {
         let Some(number) = self.numbers.number(key) else {
             return Ok(None);
         };
-        let ty = match self.ir.local_property_layouts.get(&property) {
+        let (context, ty) = match self.ir.local_property_layouts.get(&property) {
             Some(IrLocalPropertyLayout::Member {
                 ty,
                 context_parameters,
                 ..
-            }) if context_parameters.is_empty() => *ty,
+            }) => (context_parameters.as_slice(), *ty),
             // A member extension of an interface is called through its accessor's dispatch.
             Some(IrLocalPropertyLayout::MemberExtension { .. }) => return Ok(None),
-            Some(_) => return Err("an interface property with context parameters".to_string()),
+            Some(_) => return Err("an interface property with an unrecognized layout".to_string()),
             None => {
                 let reference = self
                     .ir
@@ -680,13 +694,10 @@ impl Body<'_> {
                 if reference.extension_receiver.is_some() {
                     return Ok(None);
                 }
-                if !reference.context_parameters.is_empty() {
-                    return Err("an interface property with context parameters".to_string());
-                }
-                reference.ty
+                (reference.context_parameters.as_slice(), reference.ty)
             }
         };
-        let (params, result) = accessor_types(ty, setter);
+        let (params, result) = operand_accessor_types(context.iter().copied(), ty, setter);
         self.numbered_member(number, params, result).map(Some)
     }
 
@@ -961,6 +972,12 @@ impl Body<'_> {
                             .dispatch_member_extension_property(
                                 class, *property, false, receiver, args,
                             ),
+                        Some(IrLocalPropertyLayout::Member {
+                            context_parameters, ..
+                        }) if !context_parameters.is_empty() => self
+                            .dispatch_member_extension_property(
+                                class, *property, false, receiver, args,
+                            ),
                         _ if args.is_empty() => self.property_read(None, *property, Some(receiver)),
                         _ => self.context_member_accessor(*property, false, receiver, args),
                     },
@@ -968,6 +985,12 @@ impl Body<'_> {
                         property,
                     )) => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
+                            .dispatch_member_extension_property(
+                                class, *property, true, receiver, args,
+                            ),
+                        Some(IrLocalPropertyLayout::Member {
+                            context_parameters, ..
+                        }) if !context_parameters.is_empty() => self
                             .dispatch_member_extension_property(
                                 class, *property, true, receiver, args,
                             ),
@@ -1291,12 +1314,60 @@ impl Body<'_> {
         if declaration.owner != Some(entry.owner)
             || declaration.ty != entry.ty
             || declaration.mutable != entry.setter.is_some()
-            || declaration.extension_receiver.is_some()
-            || !declaration.context_parameters.is_empty()
+            || *entry.parameters
+                != *krusty::backend::receiver_property_accessors::record_parameters(declaration)
         {
             return Err("a cross-file member property disagrees with its module record".into());
         }
         Ok(Some(entry))
+    }
+
+    /// An access to an extension or context property another file of the module declares: a call
+    /// of its getter or setter entry with the dispatch receiver of a member, then `declared` (its
+    /// context arguments, then its extension receiver), then a written value, in that order.
+    pub(super) fn module_receiver_property(
+        &mut self,
+        target: PropertyId,
+        dispatch_receiver: Option<u32>,
+        declared: &[u32],
+        value: Option<u32>,
+    ) -> Result<(), Unsupported> {
+        if self.ir.local_property_layouts.contains_key(&target) {
+            return Err("an extension or context property access left unrealized".to_string());
+        }
+        let (getter, setter, ty, parameters) = match dispatch_receiver {
+            Some(receiver) => {
+                let entry = self.module_member_property(target)?.ok_or_else(|| {
+                    "a cross-file member extension or context property with no module entry"
+                        .to_string()
+                })?;
+                self.value(receiver, Ty::obj_name(entry.owner))?;
+                (entry.getter, entry.setter, entry.ty, entry.parameters)
+            }
+            None => {
+                let entry = self.properties.accessor(target).ok_or_else(|| {
+                    "a cross-file extension or context property with no module entry".to_string()
+                })?;
+                (entry.getter, entry.setter, entry.ty, entry.parameters)
+            }
+        };
+        if parameters.len() != declared.len() {
+            return Err("a cross-file accessor call whose operands do not match its entry".into());
+        }
+        for (&operand, &parameter) in declared.iter().zip(parameters.iter()) {
+            self.argument(operand, parameter)?;
+        }
+        let entry = match value {
+            None => getter,
+            Some(value) => {
+                let setter = setter
+                    .ok_or_else(|| "a read-only cross-file property was written".to_string())?;
+                self.value(value, ty)?;
+                setter
+            }
+        };
+        self.code.call(entry);
+        Ok(())
     }
 
     /// The entries of a receiver-less property another file realizes through its accessors.
@@ -1401,11 +1472,12 @@ impl Body<'_> {
         self.laid_out_classes.published_structure(&identity)
     }
 
-    /// `x as C`: the value, cast to a class `C` with a physical layout, or to an interface of the
-    /// module or of a library. Kotlin checks the cast, so a value that is no `C` throws the
-    /// runtime `ClassCastException` through the Kotlin exception tag instead of trapping, and,
-    /// with `non_null`, a null throws the Kotlin NPE as any other cast to a non-null type does.
-    /// A class cast then reads the checked reference as the class's structure.
+    /// `x as C`: the value, cast to the classifier `C` — a class or an interface of the module or
+    /// of a library, an array type, `String` or `Any`, tested as `is C` tests it. Kotlin checks
+    /// the cast, so a value that is no `C` throws the runtime `ClassCastException` through the
+    /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws the Kotlin
+    /// NPE as any other cast to a non-null type does. A cast to a class with a physical layout or
+    /// to `String` then reads the checked reference as that structure.
     pub(super) fn cast(&mut self, arg: u32, target: Ty, non_null: bool) -> Result<(), Unsupported> {
         let tested = target.non_null();
         let structure = if tested.is_array() {
@@ -1430,6 +1502,8 @@ impl Body<'_> {
         }
         if let Some(structure) = structure {
             self.code.ref_cast(!non_null, HeapType::Concrete(structure));
+        } else if tested == Ty::String {
+            self.code.ref_cast(!non_null, STRING_HEAP);
         }
         Ok(())
     }
@@ -1446,21 +1520,47 @@ impl Body<'_> {
         interface.then_some(name)
     }
 
-    /// The library interface `ty` names, which no file of the program declares.
-    pub(super) fn library_interface_of_type(&self, ty: Ty) -> Option<TypeName> {
+    /// Whether a checked `as` to `target` tests the value against a classifier: a class, an
+    /// interface or an array type of the program or of a library, `String` and `Any` included.
+    /// The checker decided the cast is checked and against which type; the test itself is this
+    /// generator's, and a classifier it cannot test declines the cast rather than reading the
+    /// value unchecked. A number, a value class and `Unit` are carried as scalars or unboxed
+    /// values, which their own casts read.
+    pub(super) fn is_classifier_cast(&self, target: Ty) -> bool {
+        let tested = target.non_null();
+        if tested.is_array() {
+            return true;
+        }
+        let TyKind::Obj(name, _) = tested.kind() else {
+            return false;
+        };
+        matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
+            && tested != Ty::Unit
+            && self.classifiers.classifier(name).is_none_or(|fact| {
+                fact.value_declaration.is_none() && fact.value_underlying.is_none()
+            })
+    }
+
+    /// The library classifier `ty` names, which no file of the program declares and which has no
+    /// structure of its own to test: a library interface, or a library class whose instances are
+    /// the program's classes below it and the builtin values below it (`Number`, `StringBuilder`).
+    fn library_classifier_of_type(&self, ty: Ty) -> Option<TypeName> {
         let TyKind::Obj(name, _) = ty.non_null().kind() else {
             return None;
         };
         self.classifiers
             .classifier(name)
-            .is_some_and(|fact| !fact.source && fact.is_interface() && !fact.is_annotation())
+            .is_some_and(|fact| {
+                !fact.source && !fact.is_annotation() && fact.value_declaration.is_none()
+            })
             .then_some(name)
     }
 
-    /// Replace the reference on the stack with whether it is an instance of the library interface
-    /// `interface` — or null, when `nullable`. Its instances are the program's classes below it and
-    /// the builtin values its builtin subclasses carry (`crate::builtin_instances`).
-    fn library_interface_test(&mut self, interface: TypeName, nullable: bool) {
+    /// Replace the reference on the stack with whether it is an instance of the library
+    /// classifier `interface` — or null, when `nullable`. Its instances are the program's classes
+    /// below it, which record each classifier of their hierarchy, and the builtin values its
+    /// builtin subclasses carry (`crate::builtin_instances`).
+    fn library_classifier_test(&mut self, interface: TypeName, nullable: bool) {
         if let Some(arity) = self.function_arity(Ty::obj_name(interface)) {
             self.function_type_test(arity, nullable, false);
             return;
@@ -1568,7 +1668,11 @@ impl Body<'_> {
 
     /// Replace the reference on the stack with whether it is an instance of the reference type
     /// `tested` — or null, when `nullable`.
-    fn reference_type_test(&mut self, tested: Ty, nullable: bool) -> Result<(), Unsupported> {
+    pub(super) fn reference_type_test(
+        &mut self,
+        tested: Ty,
+        nullable: bool,
+    ) -> Result<(), Unsupported> {
         if let Some(arity) = self.function_arity(tested) {
             self.function_type_test(arity, nullable, self.is_suspend_function_type(tested));
             return Ok(());
@@ -1580,6 +1684,12 @@ impl Body<'_> {
             TyKind::Obj(name, _) if name == krusty::types::wk::any() => {
                 self.code.ref_test(nullable, HeapType::Eq);
             }
+            // A `KClass` is the runtime's class token: the one object a class literal evaluates
+            // to, so the test is its structure's.
+            TyKind::Obj(name, _) if name == krusty::types::wk::kclass() => {
+                let token = self.runtime.class_tokens.structure;
+                self.code.ref_test(nullable, HeapType::Concrete(token));
+            }
             TyKind::Obj(name, _)
                 if self
                     .classifiers
@@ -1589,6 +1699,14 @@ impl Body<'_> {
                 let structure =
                     self.runtime
                         .exception_class(self.module, self.classifiers, name)?;
+                self.code.ref_test(nullable, HeapType::Concrete(structure));
+            }
+            // `Unit` has no carrier, so its one instance is a struct of its own, boxed as the
+            // primitives are.
+            _ if tested == Ty::Unit
+                || matches!(tested.kind(), TyKind::Obj(name, _) if name == krusty::types::wk::unit()) =>
+            {
+                let structure = self.runtime.unit_structure(self.module);
                 self.code.ref_test(nullable, HeapType::Concrete(structure));
             }
             // Each array classifier is an object type of its own, so the test is its type's:
@@ -1606,8 +1724,8 @@ impl Body<'_> {
                 (None, Some(structure)) => {
                     self.code.ref_test(nullable, HeapType::Concrete(structure));
                 }
-                (None, None) => match self.library_interface_of_type(tested) {
-                    Some(interface) => self.library_interface_test(interface, nullable),
+                (None, None) => match self.library_classifier_of_type(tested) {
+                    Some(classifier) => self.library_classifier_test(classifier, nullable),
                     None => return self.cross_file_type_test(tested, nullable),
                 },
             },
@@ -1848,6 +1966,12 @@ pub(super) fn define_module_property_functions(
             .local_property_layouts
             .get(&definition.property)
             .ok_or_else(|| "a module member property with no local layout".to_string())?;
+        if !definition.entry.parameters.is_empty() {
+            super::accessor_property_entries::define_receiver_member(
+                context, classes, definition, layout, module, runtime,
+            )?;
+            continue;
+        }
         let IrLocalPropertyLayout::Member {
             class,
             owner,
@@ -2061,7 +2185,7 @@ fn coerce_property_entry(
 }
 
 /// Append the table reference and indirect call after the wrapper's receiver and value operands.
-fn emit_module_property_dispatch(
+pub(super) fn emit_module_property_dispatch(
     classes: &FileClasses,
     runtime: &Runtime,
     class: ClassId,

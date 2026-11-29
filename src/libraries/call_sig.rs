@@ -12,6 +12,11 @@ impl CallSig {
             only_input_type_formals: self.only_input_type_formals.clone(),
             reified_type_parameter_ordinals: self.reified_type_parameter_ordinals.clone(),
             param_names: self.param_names[start..].to_vec(),
+            declared_parameter_names: self
+                .declared_parameter_names
+                .get(start..)
+                .unwrap_or_default()
+                .to_vec(),
             parameter_identities: self
                 .parameter_identities
                 .get(start..)
@@ -64,6 +69,7 @@ impl CallSig {
             required: self.required.saturating_sub(start),
             vararg: self.vararg,
             vararg_index: self.vararg_index.and_then(|index| index.checked_sub(start)),
+            vararg_element_mapped_whole: self.vararg_element_mapped_whole,
         }
     }
 
@@ -85,6 +91,7 @@ impl CallSig {
             only_input_type_formals: self.only_input_type_formals.clone(),
             reified_type_parameter_ordinals: self.reified_type_parameter_ordinals.clone(),
             param_names: selected(&self.param_names, parameters),
+            declared_parameter_names: selected(&self.declared_parameter_names, parameters),
             parameter_identities: selected(&self.parameter_identities, parameters),
             exact_params: selected(&self.exact_params, parameters).into(),
             no_infer_params: selected(&self.no_infer_params, parameters).into(),
@@ -101,6 +108,7 @@ impl CallSig {
             param_defaults: param_defaults.into(),
             vararg: vararg_index.is_some(),
             vararg_index,
+            vararg_element_mapped_whole: self.vararg_element_mapped_whole,
         }
     }
 }

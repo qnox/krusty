@@ -107,7 +107,16 @@ impl BodyLowering<'_> {
             operands.push(self.typed(read, capture.ty));
             captures.push(capture);
         }
-        let header = closure_header(self.arena, function, self.header, &captures)?;
+        // The closure's parameters and result may name a class private to the body's library,
+        // as the body's own expressions do.
+        let mut types = self.header.type_parameters().clone();
+        super::super::private_signature_classes::bind_with(
+            &mut types,
+            self.arena,
+            function,
+            &|signature| self.linker.local_class(signature),
+        )?;
+        let header = closure_header(self.arena, function, types, &captures)?;
         if header.params()[captures.len()..] != *signature.params
             || header.result() != signature.ret
         {
@@ -207,6 +216,7 @@ impl BodyLowering<'_> {
                 };
                 bounds.push((bound, interface));
             }
+            let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
             parameters.push(IrTypeParameter {
                 name: crate::types::type_parameter_source_name(name).to_owned(),
                 semantic_name: name.to_owned(),
@@ -215,6 +225,7 @@ impl BodyLowering<'_> {
                 // A serialized body with a reified formal is declined where it is bound.
                 reified: false,
                 captured_from_enclosing: false,
+                erased_upper_bound,
             });
         }
         Ok(parameters)

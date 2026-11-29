@@ -73,7 +73,7 @@ jobs:
         run: if command -v just > /dev/null; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
       - &install-just
         if: steps.just-on-path.outputs.found != 'true'
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: just
       # Only the jobs ready when the run starts: everything after build-tool-bins is placed by its
@@ -218,6 +218,10 @@ jobs:
     # Linux runners (16 GB) had free slots.
     needs: [route]
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['plugin-host'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    permissions:
+      contents: read
+      # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -249,9 +253,16 @@ jobs:
           # change added is downloaded (Central answered 429 to a full download of ~190 MB).
           restore-keys: |
             plugin-host-${{ github.job }}-
+      # What the restored cache lacks comes from Maven Central through Infragnite's package cache
+      # (maven.infragnite.dev), which takes the cache token as a Basic password; Central answered
+      # 429 to direct downloads of a new pin.
+      - name: send the host's downloads through the package cache
+        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
       - name: plugin host tests
         # The real-download test provisions into the cache restored above, not a directory of its own.
-        run: KRUSTY_CACHE_DIR="$HOME/.cache/krusty" cargo test --profile gate -p krusty-plugin-host -- --include-ignored
+        run: |
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
+          KRUSTY_CACHE_DIR="$HOME/.cache/krusty" cargo test --profile gate -p krusty-plugin-host -- --include-ignored
       - &save-plugin-host-runtime
         name: save plugin host runtime
         if: github.ref == 'refs/heads/master' && steps.plugin-host-runtime.outputs.cache-hit != 'true'
@@ -675,11 +686,14 @@ jobs:
           toolchain: 1.100.0
       - *just-on-path
       - *install-just
-      # The last version listed stays JAVA_HOME, as in the ci job.
+      # The last version listed stays JAVA_HOME, as in the ci job. The JDK 8 home is the reference
+      # for the pre-module-image runtime archives, which tests/jdk8_runtime_archives_e2e.rs finds
+      # through JAVA_HOME_8_X64.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: |
+            8.0.512+9
             21.0.13+0.3.1
             25.0.5+0.3.1
       # The Wasm e2e programs run under Node.js, which runs WasmGC without flags from version 22.
@@ -775,6 +789,12 @@ jobs:
       - name: e2e
         env:
           RUST_MIN_STACK: "134217728"
+          # One box() call's deadline, as `just smoke` sets it. native_runtime_e2e's
+          # range_contains_unsigned walks about 430 million progression elements in kotlinc's JVM
+          # program: 0.45s alone on one core, 1.9s sharing it with three others and 3.8s with
+          # seven. Here it shares four cores with every test thread's compiles and other box()
+          # calls, and on 2026-11-28 it ran past the 10s default.
+          KRUSTY_BOX_TIMEOUT_MS: "60000"
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
           KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
@@ -1224,7 +1244,8 @@ jobs:
           KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE: "1"
         run: just conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
       # kotlinc's diagnostics test data, scored by false accepts against
-      # tests/diagnostics_false_accepts. Its kotlinc results are box reference compiles, restored
+      # tests/diagnostics_false_accepts and by reported diagnostics against
+      # tests/diagnostics_ledger_mismatches. Its kotlinc results are box reference compiles, restored
       # with the box references and saved with them after the JVM steps that fill that cache.
       # This job runs only on merge-queue branches and dispatched master runs, like the other lanes.
       # It runs after non-box conformance, and also when that step failed, so neither lane's
@@ -1525,7 +1546,7 @@ jobs:
         include:
           # Gradle maintains only the latest minor of the current major and of the previous one:
           # 9.9 and 8.14. Each lane runs that line's latest patch.
-          - { kotlin: 2.4.10, gradle: 8.14.8, suite: boundary }
+          - { kotlin: 2.4.21, gradle: 8.14.8, suite: boundary }
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['gradle'][format('{0}|{1}|{2}', matrix.kotlin, matrix.gradle, matrix.suite)] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
     permissions:
       contents: read
@@ -1963,7 +1984,7 @@ jobs:
       - name: publish this validated master commit
         id: tip
         run: scripts/release-publisher.sh check >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         if: steps.tip.outputs.publish == 'true'
         with:
           tool: just

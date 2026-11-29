@@ -32,8 +32,11 @@ mod enums;
 mod exceptions;
 mod function_values;
 mod generated_members;
+mod host_imports;
 mod intrinsic_operations;
+mod js_code_functions;
 pub(super) mod library_members;
+mod linear_memory;
 mod local_delegates;
 mod objects;
 mod scalar_instructions;
@@ -52,7 +55,9 @@ use tests::lower_alone;
 pub(super) use array_storage::realizes_storage_getter;
 pub(super) use exceptions::runtime_lays_out;
 pub(super) use scalar_instructions::is_scalar_operation;
-pub(super) use scalar_value_classes::runtime_value_declaration;
+pub(super) use scalar_value_classes::{
+    realizes_scalar_value_storage_getter, runtime_value_declaration,
+};
 pub(super) use shared_cells::parameter_carrier;
 
 pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerIntrinsic) -> bool {
@@ -78,6 +83,7 @@ pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerInt
         || matches!(
             operation,
             krusty::backend::BackendCompilerIntrinsic::ClassName(_)
+                | krusty::backend::BackendCompilerIntrinsic::ClassIsInstance
         )
 }
 
@@ -186,7 +192,7 @@ pub(super) fn lower_file(
             signatures.push(Some(super::classes::method_type(module, ir, id as FunId)?));
             continue;
         }
-        if function.body.is_none() {
+        if function.body.is_none() && !ir.host_imports.contains_key(&(id as FunId)) {
             return Err(format!("the bodiless function `{}`", function.name));
         }
         let params = function
@@ -300,6 +306,21 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        if let Some(import) = ir.host_imports.get(&(id as FunId)) {
+            host_imports::host_import(module, ir, id as FunId, index, signature, import)?;
+            continue;
+        }
+        if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
+            runtime.js_functions.import(
+                module,
+                (runtime.chars, runtime.string),
+                index,
+                signature,
+                js.code,
+                js.crossings,
+            );
+            continue;
+        }
         let Some(root) = function.body else {
             // An abstract member: its slot holds the trap, and nothing calls it directly.
             module.define(
@@ -1138,6 +1159,9 @@ impl<'a> Body<'a> {
     /// Emit `id`, leaving its value on the stack when it has one.
     fn expression(&mut self, id: u32) -> Result<(), Unsupported> {
         let node = self.ir.expr(id).clone();
+        if let Some(result) = self.class_is_instance_expression(id, &node) {
+            return result;
+        }
         if let Some(result) = self.library_member_expression(id, &node) {
             return result;
         }
@@ -1194,6 +1218,11 @@ impl<'a> Body<'a> {
                         // The nullable reference local's Wasm default is sufficient: every read
                         // is erased at an authenticated dependency call, and the exact singleton
                         // access was proved to have no initialization effect.
+                    } else if self.ir.deferred_local_types.contains_key(&id) {
+                        // A local declared without an initializer holds a target-neutral zero
+                        // that stands for its type's own: a Wasm local starts at it, whatever the
+                        // carrier, where the placeholder constant has no value of an unsigned
+                        // type's carrier.
                     } else if let Some(init) = init {
                         self.value(init, ty)?;
                         self.code.local_set(local);
@@ -1273,7 +1302,7 @@ impl<'a> Body<'a> {
                 let target = self.find_loop(label.as_deref())?.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs } => self.binary(id, op, lhs, rhs)?,
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => self.binary(id, op, lhs, rhs)?,
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
             IrExpr::RefGet { holder, elem } => self.shared_cell_read(holder, elem)?,
             IrExpr::RefSet {
@@ -1410,6 +1439,18 @@ impl<'a> Body<'a> {
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
                 self.direct_call(function, &frame, &args)?;
+            }
+            // Only a function whose whole body is the call realizes `js(…)`, by importing it.
+            IrExpr::Call {
+                callee: ref call_callee,
+                ..
+            } if let Callee::External { target, .. } = &**call_callee
+                && self.callables.callable(*target).is_some_and(|fact| {
+                    fact.compiler_operation()
+                        == Some(krusty::backend::BackendCompilerIntrinsic::JsCode)
+                }) =>
+            {
+                return Err("a `js(…)` call that is not its function's whole body".into());
             }
             // The target stdlib's own `typeOf` body only says it is a compiler intrinsic.
             IrExpr::Call {
@@ -1627,7 +1668,8 @@ impl<'a> Body<'a> {
                     .and_then(|fact| fact.compiler_operation())
                     .and_then(intrinsic_operations::member_operation) =>
             {
-                intrinsic_operations::string_get_frame(
+                intrinsic_operations::call_frame(
+                    operation,
                     params,
                     *ret,
                     defaults,
@@ -1684,42 +1726,34 @@ impl<'a> Body<'a> {
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
                 arg,
-                type_operand,
-            } if type_operand.non_null().is_array()
-                || self.class_structure(type_operand)?.is_some()
-                || self.interface_of_type(type_operand).is_some()
-                || self.library_interface_of_type(type_operand).is_some() =>
-            {
+                type_operand, ..
+            } if self.is_classifier_cast(type_operand) => {
                 self.cast(arg, type_operand, op == IrTypeOp::CastNonNull)?
             }
             // `as Int` and `as Int?` on a reference check it against the primitive's box.
             IrExpr::TypeOp {
                 op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
                 arg,
-                type_operand,
-            } if self.is_primitive_cast(arg, type_operand) => {
+                type_operand, .. } if self.is_primitive_cast(arg, type_operand) => {
                 self.checked_primitive_cast(arg, type_operand)?
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
                 arg,
-                type_operand,
-            } if matches!(type_operand.non_null().kind(), TyKind::Fun(_)) => {
+                type_operand, .. } if matches!(type_operand.non_null().kind(), TyKind::Fun(_)) => {
                 self.function_cast(arg, type_operand, op == IrTypeOp::CastNonNull)?
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf | IrTypeOp::SafeCast),
                 arg,
-                type_operand,
-            } => self.type_test(id, op, arg, type_operand)?,
+                type_operand, .. } => self.type_test(id, op, arg, type_operand)?,
             // A cast to a non-null type is the cast to its nullable form, then a null check: `as
             // String` on an `Any` reads the reference as the runtime's string and throws the
             // Kotlin NPE on `null`, as a cast to a class or an interface does.
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull),
                 arg,
-                type_operand,
-            } => {
+                type_operand, .. } => {
                 let source = self.carrier_of(arg)?;
                 // The checker widens a mixed operator's operand to the type the selected operator
                 // takes (`Int.plus(Long)` reads its receiver as a `Long`); only the instruction is
@@ -2080,6 +2114,42 @@ impl<'a> Body<'a> {
                     && context_arguments.is_empty() =>
             {
                 self.property_write(Some(id), *target, *dispatch_receiver, *value)?
+            }
+            // An extension or context property this file does not lay out: another file of the
+            // module declares it and exports its accessors' entries. A local one was realized as
+            // a call of its accessor before emission.
+            IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::PropertyRead {
+                    target,
+                    dispatch_receiver,
+                    extension_receiver,
+                    context_arguments,
+                    ..
+                } = &**checked_op =>
+            {
+                let declared = context_arguments
+                    .iter()
+                    .copied()
+                    .chain(*extension_receiver)
+                    .collect::<Vec<_>>();
+                self.module_receiver_property(*target, *dispatch_receiver, &declared, None)?
+            }
+            IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::PropertyWrite {
+                    target,
+                    dispatch_receiver,
+                    extension_receiver,
+                    context_arguments,
+                    value,
+                    ..
+                } = &**checked_op =>
+            {
+                let declared = context_arguments
+                    .iter()
+                    .copied()
+                    .chain(*extension_receiver)
+                    .collect::<Vec<_>>();
+                self.module_receiver_property(*target, *dispatch_receiver, &declared, Some(*value))?
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -2819,11 +2889,11 @@ mod tests {
             dispatch_receiver: None,
             args: Vec::new(),
         });
-        let coercion = ir.add_expr(IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg: call,
-            type_operand: Ty::String,
-        });
+        let coercion = ir.add_expr(IrExpr::type_op(
+            krusty::ir::IrTypeOp::ImplicitCoercion,
+            call,
+            Ty::String,
+        ));
         ir.call_declared_ret.insert(call, formal);
         ir.set_logical_type(coercion, Ty::String);
         assert_eq!(ir.checked_type(call), None);

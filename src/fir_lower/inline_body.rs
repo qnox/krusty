@@ -40,6 +40,25 @@ fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
     }
 }
 
+/// The closing-brace line of a lambda whose body is only its implicit `Unit` return. kotlinc marks
+/// that return on the brace, so the brace is the first line the inlined lambda has.
+fn empty_body_brace_line(ir: &crate::ir::IrFile, body: ExprId, lambda: ExprId) -> Option<u32> {
+    let empty = match ir.expr(body) {
+        IrExpr::UnitInstance => true,
+        IrExpr::Block { stmts, value } => {
+            stmts.is_empty()
+                && (*value).is_none_or(|value| matches!(ir.expr(value), IrExpr::UnitInstance))
+        }
+        _ => false,
+    };
+    if !empty {
+        return None;
+    }
+    ir.end_line(body)
+        .or_else(|| ir.end_line(lambda))
+        .filter(|line| *line != 0)
+}
+
 /// Whether a lambda body ends in the `Unit` its implicit return yields: the value itself, or the
 /// coercion `{ effects; Unit }`.
 fn ends_in_unit(ir: &crate::ir::IrFile, body: ExprId) -> bool {
@@ -197,15 +216,15 @@ impl BodyLowering<'_> {
                 }
                 crate::fir::FirInlineValue::Cause => return None,
             };
-            let operation = self.ir.add_expr(IrExpr::TypeOp {
-                op: if *negated {
+            let operation = self.ir.add_expr(IrExpr::type_op(
+                if *negated {
                     crate::ir::IrTypeOp::NotInstanceOf
                 } else {
                     crate::ir::IrTypeOp::InstanceOf
                 },
-                arg: argument,
-                type_operand: runtime.reified_runtime.get(),
-            });
+                argument,
+                runtime.reified_runtime.get(),
+            ));
             self.ir.set_logical_type(operation, Ty::Boolean);
             let expanded = self.wrap_call_statements(statements, operation);
             self.ir.set_logical_type(expanded, Ty::Boolean);
@@ -818,11 +837,11 @@ impl BodyLowering<'_> {
                     statements.push(cursor_declaration);
                 }
                 let cursor = self.ir.add_expr(IrExpr::GetValue(cursor_slot));
-                let condition = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: crate::ir::IrBinOp::Lt,
-                    lhs: cursor,
-                    rhs: size,
-                });
+                let condition = self.ir.add_expr(IrExpr::primitive_bin_op(
+                    crate::ir::IrBinOp::Lt,
+                    cursor,
+                    size,
+                ));
                 let receiver = self.ir.add_expr(IrExpr::GetValue(receiver_slot));
                 let cursor = self.ir.add_expr(IrExpr::GetValue(cursor_slot));
                 let element = match traversal {
@@ -913,11 +932,11 @@ impl BodyLowering<'_> {
             if let crate::fir::FirInlineIterationIndex::Checked { overflow } = index {
                 let current = self.ir.add_expr(IrExpr::GetValue(current_index_slot));
                 let zero = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-                let negative = self.ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: crate::ir::IrBinOp::Lt,
-                    lhs: current,
-                    rhs: zero,
-                });
+                let negative = self.ir.add_expr(IrExpr::primitive_bin_op(
+                    crate::ir::IrBinOp::Lt,
+                    current,
+                    zero,
+                ));
                 let overflow = self.external_inline_plan_call(overflow, |_, _| None)?;
                 body_statements.push(self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(negative), overflow)],
@@ -939,22 +958,22 @@ impl BodyLowering<'_> {
                 // is what the value-class representation boundary reads to unbox a value-class
                 // element here — while a scalar element's coercion unboxes directly.
                 let bound = if element_ty.get().is_reference() {
-                    let cast = self.ir.add_expr(IrExpr::TypeOp {
-                        op: crate::ir::IrTypeOp::Cast,
-                        arg: read,
-                        type_operand: element_ty.get(),
-                    });
-                    self.ir.add_expr(IrExpr::TypeOp {
-                        op: crate::ir::IrTypeOp::ImplicitCoercion,
-                        arg: cast,
-                        type_operand: element_ty.get(),
-                    })
+                    let cast = self.ir.add_expr(IrExpr::type_op(
+                        crate::ir::IrTypeOp::Cast,
+                        read,
+                        element_ty.get(),
+                    ));
+                    self.ir.add_expr(IrExpr::type_op(
+                        crate::ir::IrTypeOp::ImplicitCoercion,
+                        cast,
+                        element_ty.get(),
+                    ))
                 } else {
-                    self.ir.add_expr(IrExpr::TypeOp {
-                        op: crate::ir::IrTypeOp::ImplicitCoercion,
-                        arg: read,
-                        type_operand: element_ty.get(),
-                    })
+                    self.ir.add_expr(IrExpr::type_op(
+                        crate::ir::IrTypeOp::ImplicitCoercion,
+                        read,
+                        element_ty.get(),
+                    ))
                 };
                 let parameter_declaration = self.ir.add_expr(IrExpr::Variable {
                     index: it_slot,
@@ -1246,11 +1265,11 @@ impl BodyLowering<'_> {
             inline_return_frame: false,
         });
         let read = self.ir.add_expr(IrExpr::GetValue(result_slot));
-        let narrowed = self.ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::ImplicitCoercion,
-            arg: read,
-            type_operand: result_ty,
-        });
+        let narrowed = self.ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            read,
+            result_ty,
+        ));
         Some(self.ir.add_expr(IrExpr::Block {
             stmts: vec![declaration, carried],
             value: Some(narrowed),
@@ -1617,7 +1636,10 @@ impl BodyLowering<'_> {
         if let Some(line) = call_line {
             self.ir.set_statement_line(marker, line);
             if frame.inline_only
-                && (callable_reference || first_body_line(self.ir, template) == Some(line))
+                && (callable_reference
+                    || first_body_line(self.ir, template)
+                        .or_else(|| empty_body_brace_line(self.ir, template, lambda))
+                        == Some(line))
             {
                 self.ir.inline_synthetic_lines.insert(marker);
             }

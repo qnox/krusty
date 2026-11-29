@@ -2,9 +2,9 @@
 
 use super::{
     level_functions, level_properties, member_scope_receiver, members_in_hierarchy,
-    ranked_extension_candidates, receiver_allows_member_dispatch, supports_member_lookup,
-    Callables, CandidateSelection, FnKind, FunctionInfo, FunctionSet, InheritedNestedClassifier,
-    PropKind, PropertySet, SymbolResolver, Ty,
+    ranked_extension_candidates, supports_member_lookup, Callables, CandidateSelection, FnKind,
+    FunctionInfo, FunctionSet, InheritedNestedClassifier, PropKind, PropertySet, SymbolResolver,
+    Ty,
 };
 
 pub(crate) struct ReceiverCallableInventory {
@@ -22,14 +22,13 @@ impl SymbolResolver<'_> {
         // the receiver remains `Nothing` for flow typing and extension applicability, while member
         // inventory comes from the semantic top classifier. No runtime receiver conversion is
         // implied; checked FIR retains the original bottom-typed expression.
-        let member_scope_receiver = member_scope_receiver(receiver);
-        let members = if !member_scope_receiver.is_nullable()
-            && supports_member_lookup(member_scope_receiver)
-        {
-            members_in_hierarchy(&self.src, member_scope_receiver, name)
-        } else {
-            Callables::default()
-        };
+        let member_scope_receiver = member_scope_receiver(receiver.definitely_non_null());
+        let members =
+            if !self.can_be_null(receiver) && supports_member_lookup(member_scope_receiver) {
+                members_in_hierarchy(&self.src, member_scope_receiver, name)
+            } else {
+                Callables::default()
+            };
         let mut functions = members
             .functions()
             .iter()
@@ -198,9 +197,6 @@ impl SymbolResolver<'_> {
     /// The member function overloads `receiver.name` denotes: the accessible member part of
     /// [`SymbolResolver::select_symbol`]'s overload family, without selecting a call among them.
     pub(crate) fn member_overloads(&self, receiver: Ty, name: &str) -> Vec<FunctionInfo> {
-        if !receiver_allows_member_dispatch(receiver) {
-            return Vec::new();
-        }
         self.receiver_callable_inventory(receiver, name)
             .accessible
             .functions()

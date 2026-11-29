@@ -116,6 +116,7 @@ fn platform_compiler_configuration_for_release(
 /// | `// EXPLICIT_API_MODE: STRICT` | `-Xexplicit-api=strict` |
 /// | `// ALLOW_KOTLIN_PACKAGE`, or a `package kotlin…` declaration | `-Xallow-kotlin-package` |
 /// | `// JVM_TARGET: X` | `-jvm-target X` |
+/// | `// JDK_RELEASE: X` | `-Xjdk-release=X` |
 /// | `// ENABLE_JVM_PREVIEW` | `-Xjvm-enable-preview` |
 /// | `// STRING_CONCAT: X` | `-Xstring-concat=X` |
 /// | `// ASSERTIONS_MODE: X` | `-Xassertions=X` |
@@ -152,6 +153,11 @@ pub fn case_kotlinc_arguments(src: &str) -> Result<Vec<String>, String> {
         ));
     }
     Ok(configuration.arguments)
+}
+
+/// Whether kotlinc's `-Xjdk-release=<release>` is only valid with `-jvm-target 1.8`.
+fn release_requires_jvm_target_1_8(release: &str) -> bool {
+    matches!(release, "6" | "1.6" | "7" | "1.7")
 }
 
 fn case_cli_arguments(
@@ -198,8 +204,20 @@ fn case_cli_arguments(
         );
     }
     if target == super::TestTarget::Jvm {
-        if let Some(target) = last_value(src, "JVM_TARGET") {
+        let release = last_value(src, "JDK_RELEASE");
+        // kotlinc refuses a release below 8 unless the target is named, and names only 1.8 valid:
+        // JetBrains' test infrastructure sets the two settings directly, so the command line
+        // spells the one target those releases accept.
+        let target = last_value(src, "JVM_TARGET").or_else(|| {
+            release
+                .filter(|release| release_requires_jvm_target_1_8(release))
+                .map(|_| "1.8")
+        });
+        if let Some(target) = target {
             arguments.extend(["-jvm-target".to_string(), target.to_string()]);
+        }
+        if let Some(release) = release {
+            arguments.push(format!("-Xjdk-release={release}"));
         }
         if directive(src, "ENABLE_JVM_PREVIEW") {
             arguments.push("-Xjvm-enable-preview".to_string());
@@ -332,10 +350,8 @@ mod tests {
 
     #[test]
     fn symbolic_api_levels_use_the_selected_release_and_raise_the_implicit_language_level() {
-        for (compiler, latest) in [
-            (KotlinVersion::V2_4_10, LanguageVersion::V2_5),
-            (KotlinVersion::V2_4_20, LanguageVersion::V2_6),
-        ] {
+        let (compiler, latest) = (KotlinVersion::V2_4_21, LanguageVersion::V2_6);
+        {
             let configure = |src: &str| case_compiler_configuration_for_release(src, compiler);
             let levels = |api: LanguageVersion, language: LanguageVersion| {
                 vec![
@@ -426,6 +442,7 @@ mod tests {
                    // ALLOW_KOTLIN_PACKAGE\n\
                    // RETURN_VALUE_CHECKER_MODE: CHECKER\n\
                    // JVM_TARGET: 1.8\n\
+                   // JDK_RELEASE: 11\n\
                    // ENABLE_JVM_PREVIEW\n\
                    // STRING_CONCAT: inline\n\
                    // ASSERTIONS_MODE: always-enable\n\
@@ -445,11 +462,28 @@ mod tests {
                 "-Xallow-kotlin-package",
                 "-jvm-target",
                 "1.8",
+                "-Xjdk-release=11",
                 "-Xjvm-enable-preview",
                 "-Xstring-concat=inline",
                 "-Xassertions=always-enable",
                 "-Xwhen-expressions=indy",
             ]
+        );
+    }
+
+    #[test]
+    fn a_release_below_8_names_the_only_target_kotlinc_accepts_with_it() {
+        for (release, own_target) in [("6", None), ("7", None), ("6", Some("1.8"))] {
+            let target = own_target.map_or(String::new(), |t| format!("// JVM_TARGET: {t}\n"));
+            let src = format!("// JDK_RELEASE: {release}\n{target}fun box() = \"OK\"\n");
+            assert_eq!(
+                arguments(&src),
+                ["-jvm-target", "1.8", &format!("-Xjdk-release={release}")]
+            );
+        }
+        assert_eq!(
+            arguments("// JDK_RELEASE: 8\nfun box() = \"OK\"\n"),
+            ["-Xjdk-release=8"]
         );
     }
 

@@ -263,11 +263,11 @@ impl BodyLowering<'_> {
                     "an array factory is called with a dispatch receiver",
                 ))
             }
-            CommonPrimitive::Conversion => self.ir.add_expr(IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::ImplicitCoercion,
-                arg: receiver,
-                type_operand: primitive.ret,
-            }),
+            CommonPrimitive::Conversion => self.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::ImplicitCoercion,
+                receiver,
+                primitive.ret,
+            )),
             // The character at the index, as checked FIR lowers a source `String.get` call.
             CommonPrimitive::StringGet => {
                 let &[index] = operands.args.as_slice() else {
@@ -451,11 +451,11 @@ impl BodyLowering<'_> {
             ));
         };
         let receiver = self.operand(receiver, from)?;
-        Ok(self.ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::ImplicitCoercion,
-            arg: receiver,
-            type_operand: to,
-        }))
+        Ok(self.ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            receiver,
+            to,
+        )))
     }
 
     /// A primitive relation over two operands of one primitive type. On `Float` and `Double` that
@@ -469,11 +469,9 @@ impl BodyLowering<'_> {
         let (lhs, rhs) = binary_operands(access, ty)?;
         let lhs = self.operand(lhs, relation.operand)?;
         let rhs = self.operand(rhs, relation.operand)?;
-        Ok(self.ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: relation.operator,
-            lhs,
-            rhs,
-        }))
+        Ok(self
+            .ir
+            .add_expr(IrExpr::primitive_bin_op(relation.operator, lhs, rhs)))
     }
 
     /// `==` (`EQEQ`, or `ieee754equals` on two floating-point operands) or `===` (`EQEQEQ`), or
@@ -500,7 +498,7 @@ impl BodyLowering<'_> {
         };
         match (operator, mode) {
             (BuiltinOperator::Identical, _) => {
-                Ok(self.ir.add_expr(IrExpr::PrimitiveBinOp { op, lhs, rhs }))
+                Ok(self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs)))
             }
             (BuiltinOperator::Equals, EqualityMode::Ieee754) => Err(mismatch(
                 "`EQEQ` compares two operands of one floating-point type",
@@ -1152,11 +1150,11 @@ impl BodyLowering<'_> {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
         let matches = self.ir.instance_check(false, read, coroutine);
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
-        let receiver = self.ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::CastNonNull,
-            arg: read,
-            type_operand: coroutine,
-        });
+        let receiver = self.ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::CastNonNull,
+            read,
+            coroutine,
+        ));
         let receiver = self.typed(receiver, coroutine);
         let intercepted_type = linked.ret;
         let intercepted = self.linked_call_with_operands(
@@ -1889,11 +1887,11 @@ fn binary_operands(access: &KlibIrMemberAccess, ty: Ty) -> Lowered<(KlibIrExprId
 
 /// The type an argument for the parameter `declared` is checked against, where `parameter` is
 /// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
-/// class type parameter the receiver reads through an `in` projection (`E` on a
-/// `MutableCollection<in T>`) has a captured type. kotlinc approximates every occurrence of that
-/// captured type in the parameter to the type parameter's bound when it places the argument's
-/// implicit casts: at the top (`add(element: E)` takes an `Any?`) and inside the parameter type
-/// (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
+/// class type parameter the receiver reads through an `in` or a star projection (`E` on a
+/// `MutableCollection<in T>`, `T` on a `Comparable<*>`) has a captured type. kotlinc approximates
+/// every occurrence of that captured type in the parameter to the type parameter's bound when it
+/// places the argument's implicit casts: at the top (`add(element: E)` takes an `Any?`) and
+/// inside the parameter type (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
 fn argument_expectation(
     declared: Ty,
     parameter: Ty,
@@ -1901,7 +1899,12 @@ fn argument_expectation(
 ) -> Ty {
     let approximations = bindings
         .iter()
-        .filter(|(_, binding)| matches!(binding.kind(), crate::types::TyKind::InProjection(_)))
+        .filter(|(_, binding)| {
+            matches!(
+                binding.kind(),
+                crate::types::TyKind::InProjection(_) | crate::types::TyKind::StarProjection(_)
+            )
+        })
         .filter_map(|(name, _)| {
             let bound = declared.type_parameter_occurrence_bound(name)?;
             Some((name.clone(), bound.substitute_erased(bindings)))

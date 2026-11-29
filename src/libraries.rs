@@ -34,6 +34,7 @@ mod inline_kind;
 pub(crate) mod intrinsic_const_numeric;
 mod klib_body_accessor;
 mod klib_body_class;
+mod linear_memory;
 mod member_flags;
 mod member_records;
 mod metadata_normalization;
@@ -122,7 +123,7 @@ use crate::types::InlineParameterModifier;
 pub use crate::types::Visibility;
 use crate::types::{SemanticCallRole, SemanticCallableOwner, Ty, TyKind, TypeName, TypeNameList};
 pub(crate) use array_factories::kotlin_array_factory_kind;
-pub(crate) use class_name_property::realize_class_name_property;
+pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
     IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
@@ -140,6 +141,7 @@ pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
     KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField,
 };
+pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
 pub(crate) use metadata_normalization::{
     associated_function_parameter_identities, associated_property_parameter_identities,
@@ -1000,6 +1002,9 @@ pub struct LibraryCallable {
     /// Annotation class identities declared on this callable. Consumers decide which annotations
     /// affect resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// See [`LibraryMember::is_signature_polymorphic`]: the JVM resolves a call to this declaration
+    /// against the call site's descriptor.
+    pub signature_polymorphic: bool,
     /// The deprecation in effect for this dependency declaration, with the SYMBOL rendering a use's
     /// diagnostic names. A source declaration leaves it unset: its checked annotations state it.
     pub deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
@@ -1108,6 +1113,11 @@ pub struct CallSig {
     pub reified_type_parameter_ordinals: Vec<u32>,
     /// Parameter names, parallel to the logical params — maps named arguments (`f(x = 1)`) to positions.
     pub param_names: Vec<String>,
+    /// The names a Java declaration wrote for its parameters, parallel to the logical parameters;
+    /// empty when the declaring class states none. Java declarations accept no named arguments, so
+    /// these are NOT [`Self::param_names`]: they exist so a diagnostic can render the declaration
+    /// as its author spelled it, and nothing maps an argument through them.
+    pub declared_parameter_names: Vec<String>,
     /// Provider-published semantic identities parallel to the logical parameter list. Context
     /// roles are typed at the declaration boundary; consumers never rediscover them from `_`, an
     /// empty metadata name, or another spelling convention.
@@ -1152,6 +1162,14 @@ pub struct CallSig {
     /// True if a logical param is `vararg` (callers pack values into its array).
     pub vararg: bool,
     pub vararg_index: Option<usize>,
+    /// A callable-reference specialization's reading of the vararg, never published by a provider:
+    /// kotlinc mapped the reference's last input onto the vararg as its whole array, and then bound
+    /// the vararg's element type to that input
+    /// ([`Quirk::VarargReferenceTakesTypeVariableInputAsElement`], KT-90169). The adapter still
+    /// collects the input as one element, but the reference reports no vararg conversion.
+    ///
+    /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
+    pub vararg_element_mapped_whole: bool,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -1336,10 +1354,7 @@ pub fn map_call_args<T: Copy>(
     if errors.is_empty() {
         Ok(slots)
     } else {
-        Err(CallArgMappingFailure {
-            errors,
-            recovery_argument,
-        })
+        Err(CallArgMappingFailure { errors })
     }
 }
 
@@ -1905,6 +1920,17 @@ impl PropertyReadStability {
             Self::StableOnFinalReceiver
         } else {
             Self::Stable
+        }
+    }
+
+    /// What a module other than the declaring one may rely on: kotlinc treats another module's
+    /// property as unstable, except a final default-getter component of a value class, which it
+    /// smart-casts under `AllowSmartCastsOnValueClassUnderlyingProperties`.
+    pub(crate) fn across_modules(self, value_class_component: bool) -> Self {
+        if value_class_component && self == Self::Stable {
+            Self::ValueClassComponentOfOtherModule
+        } else {
+            Self::Unstable
         }
     }
 

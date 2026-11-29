@@ -569,6 +569,29 @@ impl crate::types::ClassifierFactSource for JvmLibraries {
         })
     }
 
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        let shape = SymbolSource::classifier(self, classifier)?;
+        if shape.kind != crate::libraries::TypeKind::Enum {
+            return None;
+        }
+        // An entry is a static field of the enum, so its annotations are its field's.
+        let mut annotated = self.cp.class_field_annotations(classifier)?;
+        Some(
+            shape
+                .enum_entries
+                .iter()
+                .map(|name| crate::types::EnumEntryFacts {
+                    name: name.clone(),
+                    annotations: annotated
+                        .iter_mut()
+                        .find(|field| field.name == *name)
+                        .map(|field| std::mem::take(&mut field.annotations))
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        )
+    }
+
     fn generated_serializer_singleton(&self, classifier: TypeName) -> Option<TypeName> {
         SymbolSource::generated_serializer_singleton(self, classifier)
     }
@@ -776,6 +799,7 @@ mod tests {
             descriptor: descriptor.to_string(),
             signature: None,
             parameter_nullability: Vec::new(),
+            parameter_names: Vec::new(),
             return_nullability: None,
             deprecated_hidden: false,
             deprecated_hidden_since: None,

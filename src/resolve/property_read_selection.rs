@@ -131,7 +131,7 @@ impl Checker<'_> {
         // The first candidate the use site cannot see. Each later level is still asked for a
         // visible one; this is the answer only when none has it, so its access is what is reported.
         let mut invisible = None;
-        if !receiver.is_nullable() {
+        if !crate::assignable::can_be_null(self, receiver) {
             let local = self.checked_body_local_property(receiver, name).cloned();
             if let Some(local) = local {
                 return Ok(Some(PropertyReadSelection::Member(Box::new(
@@ -163,7 +163,7 @@ impl Checker<'_> {
                         .ok()
                         .map(|_| {
                             (
-                                self.receiver_property_accessible(
+                                self.receiver_property_visible(
                                     property.visibility,
                                     property.owner,
                                     receiver,
@@ -286,7 +286,7 @@ impl Checker<'_> {
                 }));
                 // kotlinc's tower does not stop at an invisible member: a visible candidate at a
                 // later level wins, and the member is reported only when no level has one.
-                if self.hidden_property_read(&member, receiver).is_none() {
+                if self.property_read_visible(&member, receiver) {
                     return Ok(Some(member));
                 }
                 invisible = Some(member);
@@ -319,21 +319,19 @@ impl Checker<'_> {
                     }
                 }
             }
-            match self.member_extension_property(scope, receiver, name) {
-                Ok(Some(property)) => {
-                    let member_extension =
-                        PropertyReadSelection::MemberExtension(Box::new(property));
-                    if self
-                        .hidden_property_read(&member_extension, receiver)
-                        .is_none()
-                    {
-                        return Ok(Some(member_extension));
-                    }
-                    invisible.get_or_insert(member_extension);
+        }
+        // A member extension is selected by its own declared receiver, which may admit null
+        // (`val <S> S.p`), so a receiver that can be null still reaches this level.
+        match self.member_extension_property(scope, receiver, name) {
+            Ok(Some(property)) => {
+                let member_extension = PropertyReadSelection::MemberExtension(Box::new(property));
+                if self.property_read_visible(&member_extension, receiver) {
+                    return Ok(Some(member_extension));
                 }
-                Err(()) => return Err(PropertyReadAmbiguity::MemberExtension),
-                Ok(None) => {}
+                invisible.get_or_insert(member_extension);
             }
+            Err(()) => return Err(PropertyReadAmbiguity::MemberExtension),
+            Ok(None) => {}
         }
         // Extension properties are a lower scope-tower level than members. Do not even collect
         // them while a member declaration can win: an ambiguous or inapplicable extension family
@@ -364,7 +362,7 @@ impl Checker<'_> {
                 }),
                 (!type_variables.is_empty()).then_some(receiver),
             );
-            if self.hidden_property_read(&extension, receiver).is_none() {
+            if self.property_read_visible(&extension, receiver) {
                 return Ok(Some(extension));
             }
             invisible.get_or_insert(extension);
@@ -381,13 +379,13 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> bool {
-        if receiver.is_nullable() {
+        if crate::assignable::can_be_null(self, receiver) {
             return false;
         }
         let Some(member) = self.resolver().select_member_property(receiver, name) else {
             return false;
         };
-        let visible = self.receiver_property_accessible(
+        let visible = self.receiver_property_visible(
             member.visibility,
             member.owner,
             receiver,
@@ -404,6 +402,17 @@ impl Checker<'_> {
                         | PropertyReadSelection::Extension(..)
                 ))
             )
+    }
+
+    /// Whether the site can see a read's property, a `@Suppress` of the visibility errors
+    /// ignored. The read's tower passes over an invisible candidate for a visible one at a later
+    /// level; the suppression only lets the invisible one stand when no level has a visible one.
+    fn property_read_visible(&self, selection: &PropertyReadSelection, receiver: Ty) -> bool {
+        selection
+            .hidden_from(receiver, |visibility, owner, probed, callable| {
+                self.receiver_property_visible(visibility, owner, probed, callable)
+            })
+            .is_none()
     }
 
     pub(super) fn hidden_property_read(
@@ -461,12 +470,35 @@ impl Checker<'_> {
         )
     }
 
-    pub(super) fn report_accessor_ambiguity(&mut self, span: super::Span, candidates: Vec<String>) {
-        let mut message = "overload resolution ambiguity between candidates:".to_string();
-        for candidate in candidates {
-            message.push('\n');
-            message.push_str(&candidate);
+    /// Report the reason a property read selected no single declaration.
+    pub(super) fn report_property_read_ambiguity(
+        &mut self,
+        span: super::Span,
+        name: &str,
+        ambiguity: PropertyReadAmbiguity,
+    ) {
+        match ambiguity {
+            PropertyReadAmbiguity::MemberExtension => self.diags.error(
+                span,
+                format!("overload resolution ambiguity for member '{name}'"),
+            ),
+            PropertyReadAmbiguity::Extension => self.diags.error(
+                span,
+                format!("overload resolution ambiguity for extension property '{name}'"),
+            ),
+            PropertyReadAmbiguity::MissingContext => self
+                .diags
+                .error(span, format!("No context argument for '{name}' found.")),
+            PropertyReadAmbiguity::Accessors(candidates) => {
+                self.report_accessor_ambiguity(span, candidates)
+            }
         }
-        self.diags.error(span, message);
+    }
+
+    pub(super) fn report_accessor_ambiguity(&mut self, span: super::Span, candidates: Vec<String>) {
+        self.diags.report_error(
+            span,
+            crate::diagnostic_wording::overload_resolution_ambiguity(candidates),
+        );
     }
 }

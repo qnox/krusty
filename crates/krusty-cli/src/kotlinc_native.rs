@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use krusty::kotlin_version::KotlincDefects;
+use krusty::kotlin_version::QuirkFixes;
 use krusty_native::{NativeCompileOptions, NativeSource, NativeTarget};
 
 use crate::cli::LanguageArgument;
@@ -39,7 +39,10 @@ Options:
     -target <target> -> native target to compile to (linux_x64, linux_arm64) [host]
     -module-name <name> -> the program's module name [the output's file name]
     -no-default-libs -> don't link the libraries from dist/klib automatically
-    -Xfix-kotlinc-defects -> fix kotlinc's defects instead of reproducing them (krusty's own)
+    -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, instead of
+        reproducing them (krusty's own)
+    -Xjvm-platform-behavior[=<quirk>,...] -> behave as kotlinc on the JVM where kotlinc-native
+        differs from it, or only in the quirks named (krusty's own)
     -help, -h -> usage info
 The language settings, -opt-in, -Xmulti-platform and the -Xfragments structure are read as
 kotlinc reads them.
@@ -55,6 +58,8 @@ pub enum Invocation {
 
 /// Read the arguments that follow `krusty kotlinc-native`.
 pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
+    // The driver chooses the reproduced release once; its argument table reads every option.
+    let release = crate::cli::configured_reference()?;
     // The shared compiler arguments and the sources, in command-line order, for kotlinc's reader.
     let mut shared = Vec::new();
     let mut has_sources = false;
@@ -62,9 +67,13 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut output = None;
     let mut target = None;
     let mut module_name = None;
-    let mut defects = KotlincDefects::Reproduce;
+    let mut fixes = QuirkFixes::NONE;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
+        if let Some(requested) = QuirkFixes::from_argument(argument) {
+            fixes = fixes.union(requested?);
+            continue;
+        }
         let (name, joined) = match argument.split_once('=') {
             Some((name, value)) if name.starts_with('-') => (name, Some(value.to_string())),
             _ => (argument.as_str(), None),
@@ -104,12 +113,11 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             // krusty never links the platform libraries implicitly: a compilation is always what
             // `-no-default-libs` makes.
             "-no-default-libs" | "-nodefaultlibs" => {}
-            crate::cli::FIX_KOTLINC_DEFECTS if joined.is_none() => defects = KotlincDefects::Fix,
             other if other.starts_with('-') => {
                 let occupancy = if SHARED_ARGUMENTS.contains(&other) {
-                    crate::cli::argument_occupancy(argument)
+                    crate::cli::argument_occupancy(release, argument)
                 } else {
-                    crate::cli::language_argument(argument)
+                    crate::cli::language_argument(release, argument)
                 };
                 match occupancy {
                     Some(LanguageArgument::Alone) => shared.push(argument.clone()),
@@ -170,7 +178,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
         })
         .collect();
     let mut options = NativeCompileOptions::new(sources, target);
-    options.features = read.language_settings.features.with_defects(defects);
+    options.features = read.language_settings.features.with_fixes(fixes);
     options.libraries = libraries;
     options.output = output;
     options.module_name = module_name;
@@ -194,10 +202,7 @@ mod tests {
         .expect("parses") else {
             panic!("not a compilation");
         };
-        assert_eq!(
-            options.features.reference().defects(),
-            KotlincDefects::Reproduce
-        );
+        assert_eq!(options.features.reference().fixes(), QuirkFixes::NONE);
         let mut expected = NativeCompileOptions::new(
             vec![
                 NativeSource::plain(PathBuf::from("a.kt")),
@@ -243,22 +248,36 @@ mod tests {
     }
 
     #[test]
-    fn fixing_kotlinc_defects_is_asked_by_name() {
-        let Invocation::Compile(options) =
-            parse(&arguments("-Xfix-kotlinc-defects -target linux_x64 a.kt")).expect("parses")
-        else {
-            panic!("not a compilation");
+    fn fixing_kotlinc_quirks_is_asked_by_name() {
+        use krusty::kotlin_version::{Quirk, QuirkKind};
+        let fixes = |line: &str| {
+            let Invocation::Compile(options) = parse(&arguments(line)).expect("parses") else {
+                panic!("not a compilation");
+            };
+            options.features.reference().fixes()
         };
-        assert_eq!(options.features.reference().defects(), KotlincDefects::Fix);
         assert_eq!(
-            parse(&arguments(
-                "-Xfix-kotlinc-defects=true -target linux_x64 a.kt"
-            )),
-            Err(
-                "option -Xfix-kotlinc-defects is not supported by krusty kotlinc-native"
-                    .to_string()
-            )
+            fixes("-Xfix-kotlinc-defects -target linux_x64 a.kt"),
+            QuirkFixes::all(QuirkKind::Defect)
         );
+        assert_eq!(
+            fixes("-Xjvm-platform-behavior -Xfix-kotlinc-defects -target linux_x64 a.kt"),
+            QuirkFixes::all(QuirkKind::Defect).union(QuirkFixes::all(QuirkKind::PlatformBehavior))
+        );
+        let named = fixes(
+            "-Xjvm-platform-behavior=ArrayListAddAllGrowsBeforeReadingItsArgument \
+             -target linux_x64 a.kt",
+        );
+        assert!(named.fixes(Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument));
+        let Err(error) = parse(&arguments(
+            "-Xfix-kotlinc-defects=true -target linux_x64 a.kt",
+        )) else {
+            panic!("an unknown quirk is refused");
+        };
+        let refusal = QuirkFixes::from_argument("-Xfix-kotlinc-defects=true")
+            .expect("a fix argument")
+            .expect_err("no quirk is named true");
+        assert_eq!(error, refusal);
     }
 
     #[test]

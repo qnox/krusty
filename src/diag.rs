@@ -51,6 +51,9 @@ pub enum DiagnosticIdentity {
     /// A classifier or typealias applied with the wrong number of type arguments. The source
     /// occurrence identifies the report however many times its declaration's types are resolved.
     TypeArgumentCount { reference: Span },
+    /// One written parameter of an unshaped lambda may be reported by call rejection and by
+    /// checking the lambda itself. The first surviving report gives the parameter's diagnostic.
+    UninferrableLambdaParameter { lambda: Span, parameter: usize },
 }
 
 impl DiagnosticIdentity {
@@ -132,6 +135,59 @@ impl Diagnostic {
     /// The message as kotlinc prints it, with or without the diagnostic's name.
     pub fn message(&self, names: DiagnosticNames) -> Cow<'_, str> {
         render_message(self.name, &self.msg, names)
+    }
+}
+
+/// One kotlinc factory's report: its name and its rendered `renderMessage()`. A wording function
+/// that renders a factory's message returns it named, so its report cannot lose the name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedMessage {
+    pub name: DiagnosticName,
+    pub message: String,
+}
+
+/// kotlinc's `UNSUPPORTED_FEATURE` for a construct that needs the language feature `name`, or
+/// `None` when `features` enable it ([`crate::features::LangFeatures::unsupported_message`]).
+pub fn unsupported_feature(
+    features: &crate::features::LangFeatures,
+    feature: &str,
+) -> Option<NamedMessage> {
+    features
+        .unsupported_message(feature)
+        .map(|message| NamedMessage {
+            name: names::UNSUPPORTED_FEATURE,
+            message,
+        })
+}
+
+/// A diagnostic's message and, when its report names it, kotlinc's name for it.
+pub struct Finding {
+    pub name: Option<DiagnosticName>,
+    pub message: String,
+}
+
+impl From<String> for Finding {
+    fn from(message: String) -> Self {
+        Self {
+            name: None,
+            message,
+        }
+    }
+}
+
+impl From<NamedMessage> for Finding {
+    fn from(report: NamedMessage) -> Self {
+        Self {
+            name: Some(report.name),
+            message: report.message,
+        }
+    }
+}
+
+impl NamedMessage {
+    /// The text kotlinc prints for this message ([`render_message`]).
+    pub fn printed(&self, names: DiagnosticNames) -> Cow<'_, str> {
+        render_message(Some(self.name), &self.message, names)
     }
 }
 
@@ -291,6 +347,19 @@ impl DiagSink {
         });
     }
 
+    /// Report a factory's error under its name.
+    pub fn report_error(&mut self, span: Span, report: NamedMessage) {
+        self.error_named(span, report.name, report.message);
+    }
+
+    /// Report an error under the name its finding carries, or unnamed.
+    pub fn report_finding(&mut self, span: Span, finding: Finding) {
+        match finding.name {
+            Some(name) => self.error_named(span, name, finding.message),
+            None => self.error(span, finding.message),
+        }
+    }
+
     /// Report an error under its kotlinc name. `msg` is kotlinc's `renderMessage()`.
     pub fn error_named(&mut self, span: Span, name: DiagnosticName, msg: impl Into<String>) {
         if !self.accepts(span) {
@@ -339,10 +408,30 @@ impl DiagSink {
     }
 
     pub fn error_kind(&mut self, span: Span, kind: DiagnosticKind, msg: impl Into<String>) {
+        self.push_error_of_kind(span, kind, None, msg.into());
+    }
+
+    /// [`Self::error_kind`] under its kotlinc name. `msg` is kotlinc's `renderMessage()`.
+    pub fn error_named_kind(
+        &mut self,
+        span: Span,
+        kind: DiagnosticKind,
+        name: DiagnosticName,
+        msg: impl Into<String>,
+    ) {
+        self.push_error_of_kind(span, kind, Some(name), msg.into());
+    }
+
+    fn push_error_of_kind(
+        &mut self,
+        span: Span,
+        kind: DiagnosticKind,
+        name: Option<DiagnosticName>,
+        msg: String,
+    ) {
         if !self.accepts(span) {
             return;
         }
-        let msg = msg.into();
         crate::trace_compiler!(
             "diagnostic",
             "file={} span={span:?} kind={kind:?} message={msg}",
@@ -352,7 +441,7 @@ impl DiagSink {
             span,
             editor_span: None,
             severity: Severity::Error,
-            name: None,
+            name,
             kind,
             msg,
             identity: None,
@@ -366,32 +455,16 @@ impl DiagSink {
         identity: DiagnosticIdentity,
         msg: impl Into<String>,
     ) {
-        if !self.accepts(span) {
-            return;
-        }
-        let msg = msg.into();
-        crate::trace_compiler!(
-            "diagnostic",
-            "file={} span={span:?} kind={:?} identity={identity:?} message={msg}",
-            self.current_file,
-            DiagnosticKind::Compiler,
-        );
-        self.diags.push(Diagnostic {
-            span,
-            editor_span: None,
-            severity: Severity::Error,
-            name: None,
-            kind: DiagnosticKind::Compiler,
-            msg,
-            identity: Some(identity),
-            file: self.current_file,
-        });
+        self.error_with(span, None, Some(identity), msg);
     }
 
-    pub fn error_with_editor_span(
+    /// Report an error under its kotlinc name and with the identity that deduplicates it, each
+    /// where the report has one.
+    pub fn error_with(
         &mut self,
         span: Span,
-        editor_span: Span,
+        name: Option<DiagnosticName>,
+        identity: Option<DiagnosticIdentity>,
         msg: impl Into<String>,
     ) {
         if !self.accepts(span) {
@@ -400,7 +473,35 @@ impl DiagSink {
         let msg = msg.into();
         crate::trace_compiler!(
             "diagnostic",
-            "file={} span={span:?} editor_span={editor_span:?} kind={:?} message={msg}",
+            "file={} span={span:?} kind={:?} name={name:?} identity={identity:?} message={msg}",
+            self.current_file,
+            DiagnosticKind::Compiler,
+        );
+        self.diags.push(Diagnostic {
+            span,
+            editor_span: None,
+            severity: Severity::Error,
+            name,
+            kind: DiagnosticKind::Compiler,
+            msg,
+            identity,
+            file: self.current_file,
+        });
+    }
+
+    pub fn error_with_editor_span(
+        &mut self,
+        span: Span,
+        editor_span: Span,
+        finding: impl Into<Finding>,
+    ) {
+        if !self.accepts(span) {
+            return;
+        }
+        let Finding { name, message: msg } = finding.into();
+        crate::trace_compiler!(
+            "diagnostic",
+            "file={} span={span:?} editor_span={editor_span:?} kind={:?} name={name:?} message={msg}",
             self.current_file,
             DiagnosticKind::Compiler,
         );
@@ -408,7 +509,7 @@ impl DiagSink {
             span,
             editor_span: Some(editor_span),
             severity: Severity::Error,
-            name: None,
+            name,
             kind: DiagnosticKind::Compiler,
             msg,
             identity: None,
@@ -524,7 +625,47 @@ impl DiagSink {
 fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> String {
     let (line, col) = line_col(src, d.span.lo);
     let sev = severity_word(d.severity);
-    format!("{path}:{line}:{col}: {sev}: {}\n", d.message(names))
+    let mut out = format!("{path}:{line}:{col}: {sev}: {}\n", d.message(names));
+    out.push_str(&source_excerpt(src, d.span));
+    out
+}
+
+/// kotlinc's plain renderer prints the line a diagnostic starts on beneath its message, then a
+/// run of carets under its range: one caret per UTF-16 unit of a range that ends on that line, a
+/// single caret for an empty range or one that continues onto later lines. Columns count UTF-16
+/// units, as they do for the `line:column` prefix, and the indent is spaces even under a tab. A
+/// diagnostic on an empty line has no excerpt.
+fn source_excerpt(src: &str, span: Span) -> String {
+    let lo = char_boundary_at_or_before(src, span.lo as usize);
+    let starts = line_breaks::line_starts(src);
+    let start = starts[starts.partition_point(|&start| start as usize <= lo) - 1] as usize;
+    let end = src[lo..].find(['\n', '\r']).map_or(src.len(), |at| lo + at);
+    if start == end {
+        return String::new();
+    }
+    let units = |text: &str| text.chars().map(char::len_utf16).sum::<usize>();
+    let hi = span.hi as usize;
+    let width = if hi <= end {
+        units(&src[lo..char_boundary_at_or_before(src, hi).max(lo)]).max(1)
+    } else {
+        1
+    };
+    format!(
+        "{}\n{}{}\n",
+        &src[start..end],
+        " ".repeat(units(&src[start..lo])),
+        "^".repeat(width)
+    )
+}
+
+/// A byte offset into `src` moved back onto a character boundary. A span synthesized from a name's
+/// length rather than from source text can end inside a multi-byte character.
+fn char_boundary_at_or_before(src: &str, offset: usize) -> usize {
+    let mut at = offset.min(src.len());
+    while !src.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
 }
 
 fn severity_word(severity: Severity) -> &'static str {
@@ -534,12 +675,21 @@ fn severity_word(severity: Severity) -> &'static str {
     }
 }
 
-/// 1-based line and column for a byte offset. The column counts bytes from the line's start.
+/// 1-based line and column for a byte offset. The column counts UTF-16 units from the line's
+/// start, as kotlinc's does.
 pub fn line_col(src: &str, offset: u32) -> (usize, usize) {
     let off = offset.min(src.len() as u32);
     let starts = line_breaks::line_starts(src);
     let line = starts.partition_point(|&start| start <= off);
-    (line, (off - starts[line - 1]) as usize + 1)
+    let text = &src.as_bytes()[starts[line - 1] as usize..off as usize];
+    // One column per UTF-16 unit: a continuation byte adds none, and a four-byte sequence (its
+    // lead byte is `0xF0..`) is a surrogate pair.
+    let col = text
+        .iter()
+        .filter(|&&b| b & 0xC0 != 0x80)
+        .map(|&b| if b >= 0xF0 { 2 } else { 1 })
+        .sum::<usize>();
+    (line, col + 1)
 }
 
 #[cfg(test)]
@@ -657,8 +807,80 @@ mod tests {
         let r = s.render_all(&files, DiagnosticNames::Hidden);
         assert!(r.contains("A.kt:1:1: error: in A"), "got: {r}");
         assert!(r.contains("B.kt:2:2: error: in B"), "got: {r}");
-        // Exactly two lines — no duplication across files.
-        assert_eq!(r.lines().count(), 2, "got: {r}");
+        // Each diagnostic is followed by its own line and marker; nothing is duplicated.
+        assert_eq!(
+            r,
+            "A.kt:1:1: error: in A\nxyz\n^\nB.kt:2:2: error: in B\ncde\n ^\n"
+        );
+    }
+
+    fn rendered(src: &str, lo: u32, hi: u32) -> String {
+        let mut sink = DiagSink::new();
+        sink.error(Span::new(lo, hi), "boom");
+        sink.render_all(&[("F.kt", src)], DiagnosticNames::Hidden)
+    }
+
+    #[test]
+    fn underlines_a_range_on_one_line_with_a_caret_per_unit() {
+        assert_eq!(
+            rendered("val x = foo\n", 8, 11),
+            "F.kt:1:9: error: boom\nval x = foo\n        ^^^\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_range_and_one_that_spans_lines_get_a_single_caret() {
+        assert_eq!(
+            rendered("fun a() {\n", 9, 9),
+            "F.kt:1:10: error: boom\nfun a() {\n         ^\n"
+        );
+        assert_eq!(
+            rendered("val f = {\n  1\n}\n", 8, 17),
+            "F.kt:1:9: error: boom\nval f = {\n        ^\n"
+        );
+    }
+
+    #[test]
+    fn columns_count_utf16_units_and_a_tab_indents_with_a_space() {
+        // `é` is one unit and `😀` two, so `+` is column 14 although it is byte 17.
+        let src = "val é = \"😀\" + 2\n";
+        let at = src.find('+').unwrap() as u32;
+        assert_eq!(
+            rendered(src, at, at + 1),
+            "F.kt:1:14: error: boom\nval é = \"😀\" + 2\n             ^\n"
+        );
+        assert_eq!(
+            rendered("\tval x = 1\n", 9, 10),
+            "F.kt:1:10: error: boom\n\tval x = 1\n         ^\n"
+        );
+    }
+
+    #[test]
+    fn a_diagnostic_on_an_empty_line_has_no_excerpt() {
+        assert_eq!(rendered("\n", 0, 0), "F.kt:1:1: error: boom\n");
+    }
+
+    #[test]
+    fn a_line_ending_is_not_part_of_the_excerpt() {
+        assert_eq!(
+            rendered("fun b() = zzz\r\nfun c()\r\n", 10, 13),
+            "F.kt:1:11: error: boom\nfun b() = zzz\n          ^^^\n"
+        );
+    }
+
+    #[test]
+    fn a_lone_carriage_return_starts_the_excerpt_line() {
+        // kotlinc reads a lone `\r` as a line break, so `c` is on line 2 at column 2.
+        assert_eq!(rendered("a\rbc", 3, 4), "F.kt:2:2: error: boom\nbc\n ^\n");
+    }
+
+    #[test]
+    fn an_excerpt_span_ending_inside_a_multibyte_character_stays_on_its_boundary() {
+        // `é` is two bytes: a span synthesized as one byte wide ends inside it.
+        let mut s = DiagSink::new();
+        s.warning(Span::new(0, 1), "wide");
+        let r = s.render_all(&[("A.kt", "é f n")], DiagnosticNames::Hidden);
+        assert_eq!(r, "A.kt:1:1: warning: wide\né f n\n^\n");
     }
 
     #[test]

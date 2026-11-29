@@ -16,6 +16,14 @@ pub(super) struct AdaptedLocalReferenceShape {
     pub(super) bound_contexts: usize,
 }
 
+/// A local function specialized against a contextual callable shape: its parameters and result,
+/// and the call shape its reference adaptation is planned over.
+pub(super) struct SpecializedLocalReference {
+    pub(super) params: Vec<Ty>,
+    pub(super) ret: Ty,
+    pub(super) call_sig: CallSig,
+}
+
 impl Checker<'_> {
     /// Semantic callable shape of a local function reference. The lifted method signature keeps
     /// erased JVM parameter/return types in `params`/`ret`; source generic types live in
@@ -53,16 +61,21 @@ impl Checker<'_> {
         expected_params: &[Ty],
         expected_ret: Ty,
         bound_contexts: usize,
-    ) -> Option<(Vec<Ty>, Ty)> {
-        let Some(generic) = signature.generic_sig.as_ref() else {
-            return Some(Self::local_function_reference_shape(signature, receiver));
-        };
-        let call_sig = CallSig {
+    ) -> Option<SpecializedLocalReference> {
+        let mut call_sig = CallSig {
             param_defaults: signature.param_defaults,
             required: signature.required,
             vararg: signature.vararg(),
             vararg_index: signature.vararg_index,
             ..CallSig::default()
+        };
+        let Some(generic) = signature.generic_sig.as_ref() else {
+            let (params, ret) = Self::local_function_reference_shape(signature, receiver);
+            return Some(SpecializedLocalReference {
+                params,
+                ret,
+                call_sig,
+            });
         };
         let source = self.fed_source();
         let specialized = callable_reference_selection::specialize_generic_signature(
@@ -75,12 +88,17 @@ impl Checker<'_> {
                 ret: Some(expected_ret),
                 bound_contexts,
                 type_variable_inputs: self.active_reference_type_variable_inputs(),
-                quirks: self.file.reference.quirks(),
+                profile: self.file.reference,
             },
             |actual, bound| self.generic_bound_admits(actual, bound),
         )
         .ok()?;
-        Some((specialized.params, specialized.ret))
+        call_sig.vararg_element_mapped_whole = specialized.vararg_element_mapped_whole;
+        Some(SpecializedLocalReference {
+            params: specialized.params,
+            ret: specialized.ret,
+            call_sig,
+        })
     }
 
     /// How many leading context parameters a reference to a local function fills from its own
@@ -104,20 +122,17 @@ impl Checker<'_> {
         expected: &crate::types::FnSig,
     ) -> Option<AdaptedLocalReferenceShape> {
         let bound_contexts = self.local_reference_bound_contexts(signature);
-        let (params, ret) = self.contextual_local_function_reference_shape(
+        let SpecializedLocalReference {
+            params,
+            ret,
+            call_sig,
+        } = self.contextual_local_function_reference_shape(
             signature,
             None,
             &expected.params,
             expected.ret,
             bound_contexts,
         )?;
-        let call_sig = CallSig {
-            param_defaults: signature.param_defaults,
-            required: signature.required,
-            vararg: signature.vararg(),
-            vararg_index: signature.vararg_index,
-            ..CallSig::default()
-        };
         let plan = extension_reference_selection::checked_parameter_plan(
             &params,
             &call_sig,
@@ -270,25 +285,23 @@ impl Checker<'_> {
             }
             return realized;
         }
-        let message = if candidates.is_empty() {
-            format!("none of the local function candidates for '{name}' is applicable")
+        let span = self.member_name_span(expression, name);
+        if candidates.is_empty() {
+            self.diags.error(
+                span,
+                format!("none of the local function candidates for '{name}' is applicable"),
+            );
         } else {
-            let mut message = "overload resolution ambiguity between candidates:".to_string();
-            for index in maximal {
-                let Stmt::LocalFun(function) = self.file.stmt(candidates[index].0) else {
-                    unreachable!("a local reference candidate must be a local function")
-                };
-                message.push('\n');
-                message.push_str(&source_function_display(
-                    self.file,
-                    function,
-                    candidates[index].2,
-                ));
-            }
-            message
-        };
-        self.diags
-            .error(self.member_name_span(expression, name), message);
+            let message = crate::diagnostic_wording::overload_resolution_ambiguity(
+                maximal.into_iter().map(|index| {
+                    let Stmt::LocalFun(function) = self.file.stmt(candidates[index].0) else {
+                        unreachable!("a local reference candidate must be a local function")
+                    };
+                    source_function_display(self.file, function, candidates[index].2)
+                }),
+            );
+            self.diags.report_error(span, message);
+        }
         Ty::Error
     }
 }

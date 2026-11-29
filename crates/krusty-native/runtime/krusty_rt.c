@@ -1825,6 +1825,15 @@ static const KType *kt_class_described(KRef self) {
     return described;
 }
 
+/* `isInstance`: whether `value` is an instance of the class `self` stands for, the test an `is`
+   makes against the class's descriptor. `null` is an instance of no class. */
+kt_boolean kt_class_is_instance(KRef self, KRef value) {
+    if (value == NULL) {
+        return 0;
+    }
+    return kt_is_instance(value, kt_class_described(self));
+}
+
 /* `qualifiedName`: the name the descriptor publishes, which for a nested class is joined with
    dots (`pkg.Outer.Inner`), and `null` for a local class or an anonymous object, as in Kotlin. */
 KRef kt_class_qualified_name(KRef self) {
@@ -2069,20 +2078,17 @@ KRef kt_lazy_of(KRef initializer) {
 kt_boolean kt_lazy_is_initialized(KRef lazy) { return ((const KLazy *)lazy)->computed; }
 
 /* The value, computing it on the first ask. This is the one place the runtime CALLS back into
-   emitted code: the initializer is a `Function0`, and a function value answers `invoke` in the one
-   vtable slot it declares beyond `kotlin.Any`'s three. */
+   emitted code: the initializer is a `Function0`, called through the function protocol. */
 KRef kt_lazy_value(KRef lazy) {
     KLazy *self = (KLazy *)lazy;
     if (self->computed) {
         return self->value;
     }
     KRef initializer = self->initializer;
-    if (initializer == NULL || initializer->header.type->vtable == NULL ||
-        initializer->header.type->vtable_length <= KT_SLOT_INVOKE) {
+    if (initializer == NULL) {
         KT_FAIL("krusty: a lazy value has no initializer to run\n");
     }
-    KRef value =
-        ((KRef(*)(KRef))initializer->header.type->vtable[KT_SLOT_INVOKE])(initializer);
+    KRef value = kt_itf__1_function_0(initializer);
     /* An initializer that THREW produced no value. The lazy stays uncomputed and keeps its
        initializer, so the exception propagates and the next read runs it again, as Kotlin's does;
        caching what the aborted call returned would hand that back from every later read. */
@@ -2772,6 +2778,9 @@ kt_boolean kt_range_iterator_has_next(KRef iterator) {
     }
     if (kt_walk_is(iterator)) {
         return kt_walk_has_next(iterator);
+    }
+    if (!kt_is_range_iterator(iterator) && iterator->header.type->walk_has_next != NULL) {
+        return iterator->header.type->walk_has_next(iterator);
     }
     if (!kt_is_range_iterator(iterator)) {
         KT_FAIL("krusty: this value is no iterator\n");

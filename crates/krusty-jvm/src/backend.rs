@@ -282,7 +282,11 @@ fn run_backend_passes_after_plugins(
     }
     // A singleton or constant delegate is evaluated in place, with no `x$delegate` storage. Before
     // companion hoisting and delegate-field naming, which then see only the storage that remains.
-    crate::in_place_delegates::realize(ir, &facts.property_reference_delegates);
+    crate::in_place_delegates::realize(
+        ir,
+        &facts.property_reference_delegates,
+        &facts.property_realizations,
+    );
     // Companion backing-field hoisting is a JVM storage choice. Common IR retains the ordinary
     // property declaration and semantic initializer; this pass selects the outer-static realization.
     crate::companion::lower_companion_properties(

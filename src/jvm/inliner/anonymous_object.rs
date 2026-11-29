@@ -146,7 +146,7 @@ pub struct Regeneration<'a> {
     /// it must specialize them (kotlinc's `sameModule`).
     pub same_module: bool,
     /// The reference release's defects the copy reproduces.
-    pub quirks: crate::kotlin_version::Quirks,
+    pub reference: crate::kotlin_version::ReferenceProfile,
 }
 
 /// How a `$$forInline` method of the original becomes its copy's method with a state machine.
@@ -642,7 +642,7 @@ pub fn regenerate(
     // releases with `InlineObjectFieldKeepsOriginalNestedType` declare every field before they
     // regenerate the objects a method creates, so it keeps the original's.
     let fields_follow_nested_copies = !regeneration
-        .quirks
+        .reference
         .has(crate::kotlin_version::Quirk::InlineObjectFieldKeepsOriginalNestedType);
     for (index, (desc, signature)) in declared_fields
         .iter()

@@ -29,6 +29,7 @@ pub mod module_links;
 pub mod property_entries;
 pub mod property_reference_values;
 pub mod range_constructions;
+pub mod receiver_property_accessors;
 pub mod reference_names;
 mod source_class_members;
 pub use source_class_members::SourceMemberAnnotations;
@@ -219,6 +220,12 @@ pub trait Backend {
         false
     }
 
+    /// Whether a dependency-support body may call a bodyless `@WasmImport` declaration, which the
+    /// target imports from its host under the provider-authenticated names.
+    fn imports_wasm_functions(&self) -> bool {
+        false
+    }
+
     /// A positive target implementation of a provider-authenticated declaration. This does not
     /// authorize common folding or replace a retained dependency export.
     fn realizes_dependency_intrinsic(&self, _operation: BackendCompilerIntrinsic) -> bool {
@@ -237,6 +244,14 @@ pub trait Backend {
     /// object does not have and is never lowered.
     fn represents_dependency_classifier(&self, _classifier: DependencyClassifier) -> bool {
         false
+    }
+
+    /// [`represents_dependency_classifier`](Self::represents_dependency_classifier) as a value
+    /// common lowering keeps for the file, which is how it decides what the target lays out.
+    fn dependency_classifier_representation(
+        &self,
+    ) -> std::rc::Rc<dyn Fn(DependencyClassifier) -> bool> {
+        std::rc::Rc::new(|_| false)
     }
 
     /// The dependency classes this target lays out itself (each one it

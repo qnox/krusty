@@ -161,13 +161,13 @@ impl Backend for WasmBackend {
         &self,
         classifier: krusty::backend::DependencyClassifier,
     ) -> bool {
-        // `Unit`'s value is the runtime's own, as a source reference of it is. Every enum
-        // constant is laid out with the runtime's `kotlin.Enum` base, so its members are too.
-        classifier == krusty::types::wk::string()
-            || classifier == krusty::types::wk::kotlin_enum()
-            || classifier == krusty::types::wk::unit()
-            || lower::is_string_builder(classifier)
-            || lower::runtime_lays_out(classifier)
+        represents_dependency_classifier(classifier)
+    }
+
+    fn dependency_classifier_representation(
+        &self,
+    ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {
+        std::rc::Rc::new(represents_dependency_classifier)
     }
 
     /// The runtime's `StringBuilder` answers the `Appendable` and `CharSequence` members it
@@ -183,20 +183,28 @@ impl Backend for WasmBackend {
         true
     }
 
+    fn imports_wasm_functions(&self) -> bool {
+        true
+    }
+
     fn realizes_dependency_intrinsic(
         &self,
         operation: krusty::backend::BackendCompilerIntrinsic,
     ) -> bool {
         lower::is_direct_operation(operation)
+            || (operation == krusty::backend::BackendCompilerIntrinsic::JsCode
+                && self.target == WasmTarget::Js)
     }
 
-    /// An array classifier's `storage` property is this target's own array storage.
+    /// An array classifier's `storage` property is this target's own array storage, and an
+    /// value class's storage is the scalar it travels as.
     fn realizes_dependency_getter(
         &self,
         signature: krusty::backend::DependencyGetterSignature<'_>,
     ) -> bool {
         // An enum constant answers `kotlin.Enum`'s `name` and `ordinal` from its `$Enum` fields.
         lower::realizes_storage_getter(signature)
+            || lower::realizes_scalar_value_storage_getter(signature)
             || krusty::backend::enums::getter_base_member(signature).is_some()
     }
 
@@ -421,9 +429,14 @@ impl Backend for WasmBackend {
             .runtime
             .objects
             .finalize_interfaces(&mut started.module);
+        started
+            .runtime
+            .class_tokens
+            .finalize(&mut started.module, &mut started.runtime.objects);
         let start = started.module.declare();
         let ty = started.module.func_type(Vec::new(), Vec::new());
         let mut code = Code::default();
+        let mut locals = Vec::new();
         for initializer in &state.initializers {
             code.call(*initializer);
         }
@@ -432,30 +445,31 @@ impl Backend for WasmBackend {
                 code.call(entry);
             }
             Entry::Box => {
+                // What `box()` prints goes before the frame, so the answer is only its result.
+                locals.push(started.runtime.nullable_string_type());
+                code.call(entry)
+                    .call(started.runtime.string_or_null)
+                    .local_set(0);
                 let frame = BOX_RESULT_FRAME.encode_utf16().collect::<Vec<_>>();
                 started
                     .runtime
                     .string_constant(&mut started.module, &mut code, &frame);
                 code.call(started.runtime.write_string)
-                    .call(entry)
-                    .call(started.runtime.string_or_null)
+                    .local_get(0)
+                    .ref_as_non_null()
                     .call(started.runtime.write_string);
             }
         }
-        started.module.define(
-            start,
-            Function {
-                ty,
-                locals: Vec::new(),
-                code,
-            },
-        );
+        started.module.define(start, Function { ty, locals, code });
         started.module.export_function("_start", start);
         vec![
             (format!("{module_name}.wasm"), started.module.encode()),
             (
                 format!("{module_name}.mjs"),
-                started.host.loader(module_name).into_bytes(),
+                started
+                    .host
+                    .loader(module_name, &started.runtime.js_functions)
+                    .into_bytes(),
             ),
         ]
     }
@@ -470,6 +484,16 @@ const COUNTED_LOOPS: krusty::backend::counted_loops::CountedLoopPolicy =
         inlining: krusty::backend::counted_loops::HeaderInlining::None,
         until_steps: krusty::backend::counted_loops::UntilSteps::Built,
     };
+
+/// `Unit`'s value is the runtime's own, as a source reference of it is. Every enum constant is
+/// laid out with the runtime's `kotlin.Enum` base, so its members are too.
+fn represents_dependency_classifier(classifier: krusty::backend::DependencyClassifier) -> bool {
+    classifier == krusty::types::wk::string()
+        || classifier == krusty::types::wk::kotlin_enum()
+        || classifier == krusty::types::wk::unit()
+        || lower::is_string_builder(classifier)
+        || lower::runtime_lays_out(classifier)
+}
 
 #[cfg(test)]
 mod tests {

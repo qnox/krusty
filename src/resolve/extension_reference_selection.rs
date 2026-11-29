@@ -53,14 +53,16 @@ pub(super) fn select_extension_reference(
     receiver: Ty,
     unbound: bool,
     expected: Option<&'static FnSig>,
-    quirks: crate::kotlin_version::Quirks,
+    profile: crate::kotlin_version::ReferenceProfile,
     rules: &impl ExtensionReferenceRules,
 ) -> ExtensionReferenceChoice {
     let candidates = overloads
         .iter()
         .cloned()
         .filter_map(|function| {
-            applicable_extension(source, function, receiver, unbound, expected, quirks, rules)
+            applicable_extension(
+                source, function, receiver, unbound, expected, profile, rules,
+            )
         })
         .collect::<Vec<_>>();
     let Some(nearest) = candidates
@@ -123,7 +125,7 @@ fn applicable_extension(
     receiver: Ty,
     unbound: bool,
     expected: Option<&'static FnSig>,
-    quirks: crate::kotlin_version::Quirks,
+    profile: crate::kotlin_version::ReferenceProfile,
     rules: &impl ExtensionReferenceRules,
 ) -> Option<ApplicableExtension> {
     if !function.is_extension() {
@@ -163,7 +165,7 @@ fn applicable_extension(
             } else {
                 rules.type_variable_inputs()
             },
-            quirks,
+            profile,
         },
         |actual, bound| rules.bound_admits(actual, bound),
     )
@@ -280,12 +282,10 @@ pub(super) fn checked_parameter_plan(
             AdaptedRefArgument::Vararg {
                 values,
                 whole_array,
+                ..
             } => {
-                let target = if *whole_array {
-                    declared
-                } else {
-                    declared.array_read_elem().unwrap_or(declared)
-                };
+                let target =
+                    super::callable_reference_selection::vararg_input_type(declared, *whole_array);
                 if values.iter().any(|value| {
                     expected_params
                         .get(*value)

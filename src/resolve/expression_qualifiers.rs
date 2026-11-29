@@ -9,9 +9,10 @@
 //! ([`BoundQualifierSegment`]); the checks that later visit the chain, and the member selection
 //! through it, read that record instead of walking the chain again.
 
-use super::classifier_binding::SelectedTypeAlias;
+use super::classifier_binding::{QualifiedRoot, SelectedTypeAlias};
 use super::qualifiers::subpackage;
 use super::*;
+use crate::symbol_resolver::ClassifierDenial;
 use crate::symbol_source::SymbolNamespace;
 
 /// `FirStandaloneQualifierChecker`: a package qualifier that is not the explicit receiver of a
@@ -186,7 +187,33 @@ impl Checker<'_> {
             alias,
         };
         self.bound_qualifier_segments.insert(expression, segment);
+        if let QualifierBinding::Classifier(internal) = binding {
+            self.report_unexported_qualifier(expression, internal);
+        }
         segment
+    }
+
+    /// A classifier named as a qualifier is a reference to it: when its platform module does not
+    /// export its package, the whole written qualifier is the error site, as for a type reference.
+    /// Visibility denials are reported by the access checks of the use that follows.
+    fn report_unexported_qualifier(&mut self, expression: ExprId, internal: TypeName) {
+        let Some(denial @ ClassifierDenial::PackageNotExported { .. }) =
+            self.resolver().inaccessible_classifier_access(internal)
+        else {
+            return;
+        };
+        if self.suppresses_diagnostic(denial.suppression_name()) {
+            return;
+        }
+        let reference = self.span(expression);
+        self.diags.error_with_identity(
+            reference,
+            DiagnosticIdentity::ClassifierAccess {
+                reference,
+                classifier: internal,
+            },
+            inaccessible_classifier_message("", &denial),
+        );
     }
 
     /// The recorded qualifier of a written segment of a resolved receiver chain.
@@ -269,7 +296,8 @@ impl Checker<'_> {
         expression: Option<ExprId>,
         name: &str,
     ) -> Result<QualifierStep, QualifierError> {
-        let (selection, _, alias, _) = self.select_classifier_binding(scope, name);
+        let (selection, _, alias, _) =
+            self.select_classifier_binding_with(scope, name, QualifiedRoot::ReceiverRoot);
         let unresolved = || QualifierError::UnresolvedSegment {
             expression,
             name: name.to_string(),
@@ -457,10 +485,9 @@ impl Checker<'_> {
                 );
             }
         }
-        let message =
-            crate::diagnostic_wording::unresolved_reference_on(self.file.reference, name, None);
+        let message = crate::diagnostic_wording::unresolved_reference(name);
         self.diags
-            .error(self.member_name_span(callee, name), message);
+            .report_error(self.member_name_span(callee, name), message);
         Some(Ty::Error)
     }
 

@@ -458,19 +458,15 @@ impl ParcelRuntime {
         });
         let read = ir.add_expr(IrExpr::GetValue(temporary));
         let null = ir.add_expr(IrExpr::Const(IrConst::Null));
-        let is_null = ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::RefEq,
-            lhs: read,
-            rhs: null,
-        });
+        let is_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::RefEq, read, null));
         let absent = self.write_flag(ir, parcel, 0);
         let present = self.write_flag(ir, parcel, 1);
         let stored = ir.add_expr(IrExpr::GetValue(temporary));
-        let unboxed = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: stored,
-            type_operand: serializer.value.source(),
-        });
+        let unboxed = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            stored,
+            serializer.value.source(),
+        ));
         let written = self.write_value(ir, serializer.value, context, unboxed);
         let otherwise = ir.add_expr(IrExpr::Block {
             stmts: vec![present, written],
@@ -497,21 +493,13 @@ impl ParcelRuntime {
         // `if (parcel.readInt() == 0) null else read()`.
         let flag = self.read_value(ir, ParcelValue::Int, context);
         let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-        let absent = ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: IrBinOp::Eq,
-            lhs: flag,
-            rhs: zero,
-        });
+        let absent = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, flag, zero));
         let null = ir.add_expr(IrExpr::Const(IrConst::Null));
         let read = self.read_value(ir, serializer.value, context);
         // The member's result is the value itself, so boxing it to `ty` is the value's own box (an
         // unsigned integer's `box-impl`), not that of the signed type `Parcel` declares.
         ir.set_logical_type(read, serializer.value.source());
-        let boxed = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: read,
-            type_operand: ty,
-        });
+        let boxed = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, read, ty));
         ir.add_when(vec![(Some(absent), null), (None, boxed)], ty)
     }
 
@@ -564,11 +552,9 @@ impl ParcelRuntime {
                 let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
                 ir.add_when(vec![(Some(arg), one), (None, zero)], Ty::Int)
             }
-            ParcelValue::Short | ParcelValue::Char => ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg,
-                type_operand: Ty::Int,
-            }),
+            ParcelValue::Short | ParcelValue::Char => {
+                ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, arg, Ty::Int))
+            }
             _ => arg,
         };
         let member = value
@@ -596,11 +582,7 @@ impl ParcelRuntime {
             let creator = ir.add_expr(IrExpr::GetStatic(context.target(name).creator));
             let source = ir.add_expr(IrExpr::GetValue(parcel));
             let read = call(ir, &self.create_from_parcel, creator, vec![source]);
-            return ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::Cast,
-                arg: read,
-                type_operand: Ty::obj_name(name),
-            });
+            return ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, read, Ty::obj_name(name)));
         }
         let receiver = ir.add_expr(IrExpr::GetValue(parcel));
         let member = value.member().expect("a directly read value has a member");
@@ -630,17 +612,13 @@ impl ParcelRuntime {
             ParcelValue::Boolean => {
                 // `readInt() != 0`.
                 let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-                ir.add_expr(IrExpr::PrimitiveBinOp {
-                    op: IrBinOp::Ne,
-                    lhs: read,
-                    rhs: zero,
-                })
+                ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Ne, read, zero))
             }
-            ParcelValue::Short | ParcelValue::Char => ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg: read,
-                type_operand: value.signed().source(),
-            }),
+            ParcelValue::Short | ParcelValue::Char => ir.add_expr(IrExpr::type_op(
+                IrTypeOp::ImplicitCoercion,
+                read,
+                value.signed().source(),
+            )),
             _ => read,
         }
     }

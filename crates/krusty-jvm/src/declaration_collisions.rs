@@ -1869,6 +1869,10 @@ mod tests {
                 type_params: vec![krusty::ir::IrTypeParameter {
                     name: "T value".to_string(),
                     semantic_name: "T value".to_string(),
+                    erased_upper_bound: krusty::ir::erased_upper_bound(&[
+                        (bound, false),
+                        (comparable, true),
+                    ]),
                     bounds: vec![(bound, false), (comparable, true)],
                     variance: krusty::types::TypeVariance::Invariant,
                     reified: false,

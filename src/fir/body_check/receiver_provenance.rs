@@ -157,7 +157,12 @@ impl BodyFirChecker<'_> {
 
     fn extension_receiver_capture(&self) -> FirCapturedReceiver {
         if let Some(lambda) = self.body.source_lambda() {
-            return FirCapturedReceiver::Lambda(lambda.label().map(Box::<str>::from));
+            let label = lambda.label().map(Box::<str>::from);
+            return if lambda.suspend() {
+                FirCapturedReceiver::SuspendLambda(label)
+            } else {
+                FirCapturedReceiver::Lambda(label)
+            };
         }
         if let Some(name) = self.body.debug_name() {
             let owner = match self.body.local_callable() {

@@ -123,11 +123,11 @@ fn expr_diverges_by_handles_branches_and_custom_leaves() {
         stmts: vec![second],
         value: Some(unreachable_value),
     });
-    let coerced_divergent_block = f.add_expr(IrExpr::TypeOp {
-        op: IrTypeOp::ImplicitCoercion,
-        arg: divergent_value_block,
-        type_operand: Ty::Nothing,
-    });
+    let coerced_divergent_block = f.add_expr(IrExpr::type_op(
+        IrTypeOp::ImplicitCoercion,
+        divergent_value_block,
+        Ty::Nothing,
+    ));
 
     assert!(f.expr_diverges_by(exhaustive, &|_, _| false));
     assert!(!f.expr_diverges_by(non_exhaustive, &|_, _| false));
@@ -271,11 +271,7 @@ fn for_each_child_visits_every_direct_operand() {
     let mut f = IrFile::default();
     let lhs = f.add_expr(IrExpr::Const(IrConst::Int(1)));
     let rhs = f.add_expr(IrExpr::Const(IrConst::Int(2)));
-    let bin = f.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::Add,
-        lhs,
-        rhs,
-    });
+    let bin = f.add_expr(IrExpr::primitive_bin_op(IrBinOp::Add, lhs, rhs));
     let mut kids = Vec::new();
     for_each_child(&f.exprs, bin, &mut |c| kids.push(c));
     assert_eq!(kids, vec![lhs, rhs]);

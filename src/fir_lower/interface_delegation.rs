@@ -497,6 +497,9 @@ fn materialize_delegation(
                             implementation_type: ty,
                             declared_receiver: overridden.receiver.map(crate::fir::ResolvedTy::get),
                             implementation_receiver: extension_receiver,
+                            declared_contexts: Vec::new(),
+                            implementation_contexts: Vec::new(),
+                            declared_context_identities: Vec::new(),
                             overridden_setter_value: overridden.setter_value.clone(),
                             implementation_mutable: setter.is_some(),
                             has_kotlin_superclass_override: false,
@@ -673,11 +676,11 @@ fn delegated_call(
                 .map(|(ordinal, (declared, semantic))| {
                     let value = ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1));
                     if *semantic != declared.get() {
-                        ir.add_expr(IrExpr::TypeOp {
-                            op: IrTypeOp::ImplicitCoercion,
-                            arg: value,
-                            type_operand: declared.get(),
-                        })
+                        ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            value,
+                            declared.get(),
+                        ))
                     } else {
                         value
                     }
@@ -741,6 +744,11 @@ fn delegated_call(
         dispatch_receiver: Some(receiver),
         args: arguments,
     });
+    // The delegate is read from a field of its own static type, which the call dispatches through
+    // as a source call on that value does, whichever declaration it selects.
+    if let Some(class) = call.receiver.get().non_null().obj_internal() {
+        ir.dispatch_classes.insert(expression, class);
+    }
     match &call.target {
         ResolvedDelegatedCallTarget::Module {
             parameters, result, ..
@@ -754,11 +762,6 @@ fn delegated_call(
         ResolvedDelegatedCallTarget::External(_) => {
             ir.ext_call_source_receiver
                 .insert(expression, call.receiver.get());
-            // The delegate is read from a field of its own static type, which the call dispatches
-            // through as a source call on that value does.
-            if let Some(class) = call.receiver.get().non_null().obj_internal() {
-                ir.dispatch_classes.insert(expression, class);
-            }
             if let Some(declared) = call.declared_result {
                 ir.call_declared_ret.insert(expression, declared.get());
             }
@@ -772,11 +775,11 @@ fn delegated_call(
     }
     Ok(if physical_result != call.result.get() {
         // The declaration's result read at the forwarder's substitution, as at a source call.
-        let coercion = ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: expression,
-            type_operand: call.result.get(),
-        });
+        let coercion = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            expression,
+            call.result.get(),
+        ));
         ir.declaration_result_coercions.insert(coercion);
         coercion
     } else {
@@ -816,17 +819,21 @@ fn ir_type_parameters(
 ) -> Vec<crate::ir::IrTypeParameter> {
     parameters
         .iter()
-        .map(|parameter| crate::ir::IrTypeParameter {
-            name: parameter.name.to_string(),
-            semantic_name: parameter.semantic_name.to_string(),
-            bounds: parameter
+        .map(|parameter| {
+            let bounds: Vec<(crate::types::Ty, bool)> = parameter
                 .bounds
                 .iter()
                 .map(|bound| (bound.get(), false))
-                .collect(),
-            variance: crate::types::TypeVariance::Invariant,
-            reified: false,
-            captured_from_enclosing: false,
+                .collect();
+            crate::ir::IrTypeParameter {
+                name: parameter.name.to_string(),
+                semantic_name: parameter.semantic_name.to_string(),
+                erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
+                bounds,
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+            }
         })
         .collect()
 }

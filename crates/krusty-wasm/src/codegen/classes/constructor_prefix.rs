@@ -94,7 +94,9 @@ fn captured_receiver(ir: &IrFile, argument: &IrCtorArg, receiver: &IrCapturedRec
         IrCapturedReceiver::Context { types, index, .. } => {
             context_parameter(argument, types, *index)
         }
-        IrCapturedReceiver::Lambda(_) => receiver_lambda(argument),
+        IrCapturedReceiver::Lambda(_) | IrCapturedReceiver::SuspendLambda(_) => {
+            receiver_lambda(argument)
+        }
         IrCapturedReceiver::Callable { .. } => callable_receiver(argument),
     }
 }

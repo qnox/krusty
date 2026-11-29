@@ -416,7 +416,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             };
             format!("{short_circuit}{exhaustive}when[{branches}]")
         }
-        IrExpr::PrimitiveBinOp { op, lhs, rhs } => {
+        IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => {
             let negation = if ir.negations.contains(&expression) {
                 "negation "
             } else {
@@ -581,6 +581,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             op,
             arg,
             type_operand,
+            ..
         } => format!(
             "{}{op:?}<{}>({})",
             if ir.written_casts.contains(&expression) {

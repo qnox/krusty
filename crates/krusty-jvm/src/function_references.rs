@@ -19,15 +19,7 @@ pub(super) enum FunctionReferenceRealizationTarget {
 }
 
 fn adapted_flags(adaptation: &krusty::fir::FirReferenceAdaptation, declaration_result: Ty) -> i32 {
-    let vararg_conversion = adaptation.arguments.iter().any(|argument| {
-        matches!(
-            argument,
-            krusty::fir::FirAdaptedReferenceArgument::Vararg {
-                whole_array: false,
-                ..
-            }
-        )
-    });
+    let vararg_conversion = adaptation.vararg_conversion();
     let unit_conversion =
         adaptation.result_type.get() == Ty::Unit && declaration_result != Ty::Unit;
     i32::from(vararg_conversion)
@@ -215,6 +207,61 @@ struct AdapterSite {
     own_invoke: bool,
 }
 
+/// Parameter contracts and receiver evaluation of a carrier's specialized `invoke`.
+struct OwnInvokeParameters {
+    bound: bool,
+    spill_outer_receiver: bool,
+    checks: Vec<Option<krusty::ir::IrParameterCheck>>,
+}
+
+impl OwnInvokeParameters {
+    fn new(
+        reference: &krusty::ir::IrCallableReference,
+        signature: &krusty::types::FnSig,
+    ) -> Result<Self, FunctionReferenceRealizationTarget> {
+        let bound = reference.bound_receiver.is_some();
+        let constructor = matches!(
+            reference.target,
+            krusty::ir::IrCallableReferenceTarget::Constructor { .. }
+        );
+        let declared_parameters = if constructor {
+            // An unbound inner constructor passes its enclosing instance as the first invoke
+            // argument. A bound reference removes that slot from invoke, but it is still part
+            // of the constructor's recorded declaration signature.
+            let parameters = reference
+                .declaration_parameters
+                .get(usize::from(bound)..)
+                .filter(|parameters| parameters.len() == signature.params.len())
+                .ok_or(FunctionReferenceRealizationTarget::Invalid)?;
+            Some(parameters)
+        } else {
+            None
+        };
+        let checks = signature
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                // A Java platform constructor parameter remains flexible in this adapter even
+                // when the use site views the reference as a non-null function type.
+                let platform_parameter = declared_parameters.is_some_and(|parameters| {
+                    matches!(parameters[index].kind(), TyKind::PlatformNullable(_))
+                });
+                (!signature.suspend
+                    && !platform_parameter
+                    && ty.is_reference()
+                    && !ty.upper_bound_admits_null())
+                .then_some(krusty::ir::IrParameterCheck::NonNull)
+            })
+            .collect();
+        Ok(Self {
+            bound,
+            spill_outer_receiver: constructor && bound,
+            checks,
+        })
+    }
+}
+
 /// The class the first node of a source reference was realized as, with what a copy needs to
 /// instantiate it.
 struct SharedCarrier {
@@ -288,6 +335,9 @@ fn realize_adapter_reference(
     };
     let arity = u8::try_from(function_type.params.len())
         .map_err(|_| FunctionReferenceRealizationTarget::Invalid)?;
+    let own_invoke_parameters = own_invoke
+        .then(|| OwnInvokeParameters::new(&reference, function_type))
+        .transpose()?;
     // Values bound for context parameters live in the runtime's `boundContextArguments`, ahead
     // of the field captures.
     let bound_contexts = reference.bound_contexts as usize;
@@ -570,16 +620,16 @@ fn realize_adapter_reference(
             reflected_function,
             invoke_renamed: false,
         });
-        let class = ir.add_class(class);
-        if own_invoke {
+        let class = ir.add_generated_class(class);
+        if let Some(parameters) = own_invoke_parameters {
             realize_own_invoke(
                 ir,
                 expression,
                 class,
                 reference.adapter,
-                bound,
                 function_type,
                 adapter_owner,
+                parameters,
             );
         }
         if named == Some(internal) {
@@ -645,11 +695,11 @@ fn carrier_expression(
         let elements = constructor_arguments
             .drain(..bound_contexts)
             .map(|value| {
-                ir.add_expr(IrExpr::TypeOp {
-                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                    arg: value,
-                    type_operand: any,
-                })
+                ir.add_expr(IrExpr::type_op(
+                    krusty::ir::IrTypeOp::ImplicitCoercion,
+                    value,
+                    any,
+                ))
             })
             .collect::<Vec<_>>();
         let array = ir.add_expr(IrExpr::Vararg {
@@ -663,7 +713,16 @@ fn carrier_expression(
         capture_types.drain(..bound_contexts);
         capture_types.push(array_type);
     }
-    constructor_arguments.extend(bound_receiver);
+    // The runtime base class stores the bound receiver as an object, so the constructor takes it as
+    // one: a value read at an erased type (a generic call's result) is handed on without a cast to
+    // its own type, as kotlinc hands it, and a value-class receiver is bound as its box.
+    constructor_arguments.extend(bound_receiver.map(|receiver| {
+        ir.add_expr(IrExpr::type_op(
+            krusty::ir::IrTypeOp::ImplicitCoercion,
+            receiver,
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        ))
+    }));
     // The constructor's declared parameters say that a value-class receiver is bound as its box.
     match constructor_arguments.as_slice() {
         arguments if !arguments.is_empty() => {
@@ -771,10 +830,15 @@ fn realize_own_invoke(
     expression: usize,
     class: krusty::ir::ClassId,
     adapter: krusty::ir::FunId,
-    bound: bool,
     function_type: &krusty::types::FnSig,
     adapter_owner: Option<krusty::types::TypeName>,
+    parameters: OwnInvokeParameters,
 ) {
+    let OwnInvokeParameters {
+        bound,
+        spill_outer_receiver,
+        checks,
+    } = parameters;
     let internal = ir.classes[class as usize].fq_name;
     let Some(body) = ir.functions[adapter as usize].body else {
         return;
@@ -801,6 +865,19 @@ fn realize_own_invoke(
             _ => None,
         })
         .collect::<Vec<_>>();
+    let outer_receiver = spill_outer_receiver.then(|| {
+        let mut reads = stored_reads
+            .iter()
+            .filter(|(_, value)| *value == stored - 1);
+        let &(receiver, slot) = reads
+            .next()
+            .expect("an inner constructor reads its outer receiver");
+        assert!(
+            reads.next().is_none(),
+            "one outer receiver argument per construction"
+        );
+        (receiver, ir.functions[adapter as usize].params[slot])
+    });
     match stored {
         0 => krusty::ir::shift_value_indices(ir, body, 0, 1),
         1 => {}
@@ -875,11 +952,11 @@ fn realize_own_invoke(
                 args: vec![index],
             });
             ir.set_logical_type(element, any);
-            ir.exprs[current as usize] = IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                arg: element,
-                type_operand: context_types[value],
-            };
+            ir.exprs[current as usize] = IrExpr::type_op(
+                krusty::ir::IrTypeOp::ImplicitCoercion,
+                element,
+                context_types[value],
+            );
             continue;
         }
         let (field, coerced) = fields[value - bound_contexts];
@@ -894,13 +971,16 @@ fn realize_own_invoke(
         };
         ir.exprs[current as usize] = match coerced {
             // The runtime base class stores the bound receiver as an object.
-            Some(receiver_ty) => IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                arg: ir.add_expr(read),
-                type_operand: receiver_ty,
-            },
+            Some(receiver_ty) => IrExpr::type_op(
+                krusty::ir::IrTypeOp::ImplicitCoercion,
+                ir.add_expr(read),
+                receiver_ty,
+            ),
             None => read,
         };
+    }
+    if let Some((receiver, ty)) = outer_receiver {
+        spill_constructor_outer_receiver(ir, body, receiver, ty);
     }
     // kotlinc attributes the whole body to the reference's line, entered where the call's own
     // operands begin: at each parameter, temporary or captured value read, or at a constructed
@@ -964,22 +1044,14 @@ fn realize_own_invoke(
         if result == Ty::Unit && matches!(ir.exprs[value as usize], IrExpr::UnitInstance) {
             ir.exprs[current as usize] = IrExpr::Return(None);
         } else if result != function_type.ret {
-            let boxed = ir.add_expr(IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                arg: value,
-                type_operand: result,
-            });
+            let boxed = ir.add_expr(IrExpr::type_op(
+                krusty::ir::IrTypeOp::ImplicitCoercion,
+                value,
+                result,
+            ));
             ir.exprs[current as usize] = IrExpr::Return(Some(boxed));
         }
     }
-    // kotlinc checks no parameter of a suspend reference's `invoke`.
-    let param_checks = parameters
-        .iter()
-        .map(|ty| {
-            (!function_type.suspend && ty.is_reference() && !ty.upper_bound_admits_null())
-                .then_some(krusty::ir::IrParameterCheck::NonNull)
-        })
-        .collect();
     // kotlinc's reference lowering declares the `invoke` parameters itself.
     let identities = (0..parameters.len())
         .map(|ordinal| {
@@ -1010,7 +1082,7 @@ fn realize_own_invoke(
     function.ret = result;
     function.is_static = false;
     function.dispatch_receiver = Some(internal);
-    function.param_checks = param_checks;
+    function.param_checks = checks;
     ir.set_method_visibility(adapter, krusty::types::Visibility::Public);
     ir.synthetic_methods.remove(&adapter);
     ir.class_static_local_functions.remove(&adapter);
@@ -1035,6 +1107,24 @@ fn realize_own_invoke(
         .expect("the carrier was just built as a function reference");
     reference.local_target = None;
     reference.invoke = Some(adapter);
+}
+
+/// A bound inner constructor reads and casts its captured outer instance before allocation. The
+/// unnamed JVM temporary holds that value until the constructor consumes it.
+fn spill_constructor_outer_receiver(ir: &mut IrFile, body: ExprId, receiver: ExprId, ty: Ty) {
+    let slot = ir.next_value_slot();
+    let value = ir.add_expr(ir.expr(receiver).clone());
+    let declaration = ir.add_expr(IrExpr::Variable {
+        index: slot,
+        ty,
+        init: Some(value),
+        named: false,
+    });
+    ir.exprs[receiver as usize] = IrExpr::GetValue(slot);
+    let IrExpr::Block { stmts, .. } = &mut ir.exprs[body as usize] else {
+        unreachable!("constructor reference adapter has a block body");
+    };
+    stmts.insert(0, declaration);
 }
 
 pub(super) fn realize(

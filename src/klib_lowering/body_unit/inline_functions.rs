@@ -65,6 +65,7 @@ impl<'s> super::Linker<'_, 's> {
                             prepared_inline_header(
                                 selected,
                                 selected.type_parameters(),
+                                self.sources.declarations,
                                 arena,
                                 copy,
                             )?;
@@ -80,8 +81,13 @@ impl<'s> super::Linker<'_, 's> {
                 let selected = selected.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
                     "a call of a suspend inline function without a selected declaration",
                 ))?;
-                let header =
-                    prepared_inline_header(selected, selected.type_parameters(), arena, copy)?;
+                let header = prepared_inline_header(
+                    selected,
+                    selected.type_parameters(),
+                    self.sources.declarations,
+                    arena,
+                    copy,
+                )?;
                 self.declare_with_header(ir, identity, Some(selected), arena, copy, header)
             }
             (None, None) => self.declare_callee(ir, identity, selected, arena, declaration),
@@ -287,6 +293,7 @@ fn sign_type_parameters(
             };
             bounds.push((bound, interface));
         }
+        let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
         type_params.push(crate::ir::IrTypeParameter {
             name: serialized.name.clone(),
             semantic_name: semantic.as_str().to_owned(),
@@ -295,6 +302,7 @@ fn sign_type_parameters(
             variance: crate::types::TypeVariance::Invariant,
             reified: reified.contains(&(index as u32)),
             captured_from_enclosing: false,
+            erased_upper_bound,
         });
     }
     let declared = &ir.functions[function as usize];

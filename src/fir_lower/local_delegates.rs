@@ -165,11 +165,9 @@ impl BodyLowering<'_> {
         let mut body =
             self.local_delegate_call(declaration, call, delegate, dispatch, arguments, line)?;
         if result != Ty::Unit && call.result.get() != result {
-            body = self.ir.add_expr(IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg: body,
-                type_operand: result,
-            });
+            body = self
+                .ir
+                .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, body, result));
         }
         let mut parameters = Vec::new();
         let mut identities = Vec::new();
@@ -344,6 +342,25 @@ impl BodyLowering<'_> {
                 })
                 .ok_or(FirLoweringFailure::MissingCallable(target))??;
             return Ok(expression);
+        }
+        if matches!(call.target, FirCallTarget::External { .. }) {
+            let arguments = arguments
+                .iter()
+                .map(|&(argument, _)| argument)
+                .collect::<Vec<_>>();
+            return self
+                .external_delegate_call(
+                    call,
+                    super::external_delegate_calls::DelegateOperands {
+                        delegate,
+                        dispatch,
+                        arguments: &arguments,
+                    },
+                    Some(source_line),
+                )
+                .ok_or(FirLoweringFailure::InvalidLocalDelegatePlan(
+                    self.body.owner(),
+                ));
         }
         super::delegated_properties::delegated_call_with_dispatch(
             self.index,

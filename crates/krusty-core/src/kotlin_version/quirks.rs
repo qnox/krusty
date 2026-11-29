@@ -6,21 +6,28 @@
 //! as one [`Quirk`]: a named behavior with the range of releases that have it.
 //!
 //! The releases a quirk spans are recorded once, in the `quirks!` table below, and nowhere else. A
-//! release's whole profile is resolved once into a [`Quirks`] bit set ([`Quirks::of_release`]);
-//! a compilation reproduces its [`super::ReferenceProfile::quirks`], and consumers test one bit and never compare
-//! versions themselves.
+//! release's whole profile is resolved once into a private bit set held by its
+//! [`super::ReferenceProfile`]. Consumers ask the compilation's profile
+//! ([`super::ReferenceProfile::has`]) and never hold the bit set or compare versions themselves.
 //!
 //! - **A new quirk** is one entry in that table and one `has` test at the place that implements
-//!   the old behavior. Adding a release to the `kotlin-versions` manifest needs no edit here.
-//! - **A defect** is a quirk that makes kotlinc compile a program wrongly: it rejects valid code,
-//!   computes a wrong value, or binds a call the language rules bind otherwise. Every defect has a
-//!   program in `tests/kotlinc_defects_e2e.rs` that shows kotlinc still has it in the releases the
-//!   table names and that the fix mode fixes it. krusty reproduces
-//!   it by default, as it reproduces every quirk, and fixes it only when the compilation asks for
-//!   [`super::KotlincDefects::Fix`], which compiles as if the release did not have it: the behavior
-//!   of the release that fixed it, or of the language rule when none has yet. Output details
-//!   (metadata stamps, debug names, diagnostic wording) are quirks, not defects, and stay as the
-//!   release has them in either mode.
+//!   the old behavior, read from the compilation's profile. Adding a release to the `kotlin-versions` manifest needs no edit here.
+//! - **Every quirk has a [`QuirkKind`].** krusty reproduces every quirk by default, because kotlinc
+//!   is the specification, and a compilation fixes only the quirks its [`QuirkFixes`] name:
+//!   - **An output detail** (metadata stamps, debug names, diagnostic positions and wording) stays
+//!     as the release has it in every mode.
+//!   - **A defect** makes kotlinc compile a program wrongly: it rejects valid code, computes a
+//!     wrong value, or binds a call the language rules bind otherwise. `-Xfix-kotlinc-defects`
+//!     fixes it, compiling as the release that fixed it does, or as the language rule says when no
+//!     release has yet.
+//!   - **A platform behavior** is where kotlinc-native or kotlinc-wasm behaves differently from
+//!     kotlinc on the JVM: a class initializes in another order, or a library function answers
+//!     another value. `-Xjvm-platform-behavior` gives the JVM's behavior instead.
+//!
+//!   Each flag fixes every quirk of its kind, or only the quirks it names
+//!   (`-Xfix-kotlinc-defects=NameA,NameB`). Every defect and platform behavior has a program in
+//!   `tests/kotlinc_defects_e2e.rs` that shows kotlinc still has it in the releases the table
+//!   names and that its flag fixes it.
 //! - **Dropping an old release** from the manifest leaves quirks that no supported release has
 //!   anymore. `every_quirk_affects_a_supported_release` names them; deleting the entry makes the
 //!   compiler point at every consumer, whose quirk branch is then dead and goes with it.
@@ -61,12 +68,41 @@ const fn precedes(left: KotlinVersion, right: KotlinVersion) -> bool {
     left.patch < right.patch
 }
 
-/// Declares every [`Quirk`] with the releases that have it and whether it is a defect. Each entry
+/// What a [`Quirk`] is, which decides the flag that fixes it. See the module documentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QuirkKind {
+    /// An output detail, which every compilation reproduces.
+    Output,
+    /// A kotlinc defect, which `-Xfix-kotlinc-defects` fixes.
+    Defect,
+    /// A platform kotlinc's difference from the JVM's, which `-Xjvm-platform-behavior` fixes.
+    PlatformBehavior,
+}
+
+impl QuirkKind {
+    /// The compiler argument that fixes the quirks of this kind; `None` for an output detail.
+    pub const fn fix_argument(self) -> Option<&'static str> {
+        match self {
+            QuirkKind::Output => None,
+            QuirkKind::Defect => Some(FIX_KOTLINC_DEFECTS),
+            QuirkKind::PlatformBehavior => Some(JVM_PLATFORM_BEHAVIOR),
+        }
+    }
+}
+
+/// The argument that fixes kotlinc's defects ([`QuirkKind::Defect`]).
+pub const FIX_KOTLINC_DEFECTS: &str = "-Xfix-kotlinc-defects";
+
+/// The argument that gives the JVM's behavior where a platform's kotlinc differs from it
+/// ([`QuirkKind::PlatformBehavior`]).
+pub const JVM_PLATFORM_BEHAVIOR: &str = "-Xjvm-platform-behavior";
+
+/// Declares every [`Quirk`] with the releases that have it and its [`QuirkKind`]. Each entry
 /// documents the behavior the affected releases show, which is what a `has` test selects.
 macro_rules! quirks {
     ($(
         $(#[$doc:meta])*
-        $name:ident { since: $since:expr, fixed_in: $fixed_in:expr, defect: $defect:expr $(,)? }
+        $name:ident { since: $since:expr, fixed_in: $fixed_in:expr, kind: $kind:ident $(,)? }
     )*) => {
         /// One release-specific kotlinc behavior. See the module documentation.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,10 +121,17 @@ macro_rules! quirks {
                 }
             }
 
-            /// Whether this quirk is a defect, which [`super::KotlincDefects::Fix`] fixes.
-            pub const fn is_defect(self) -> bool {
+            /// What this quirk is.
+            pub const fn kind(self) -> QuirkKind {
                 match self {
-                    $(Quirk::$name => $defect,)*
+                    $(Quirk::$name => QuirkKind::$kind,)*
+                }
+            }
+
+            /// The quirk's name, as a fix argument names it.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Quirk::$name => stringify!($name),)*
                 }
             }
         }
@@ -96,86 +139,20 @@ macro_rules! quirks {
 }
 
 quirks! {
-    /// A delegate whose `getValue`/`setValue` resolves nowhere names only the candidates of the
-    /// earliest convention rung that contributed any (members, then member extensions, then
-    /// extensions). Later releases name every rung's candidates, members first.
-    DelegateFailureNamesFirstRungOnly {
-        since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: false,
-    }
-    /// `+UnitConversionsOnArbitraryExpressions` is known but converts no function value whose
-    /// result is not `Unit` (KT-84393).
-    UnitConversionRejectsNonUnitResult {
-        since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: true,
-    }
-    /// A suspend function declared to return `Unit` that forwards a tail call returns the callee's
-    /// result as it is, instead of adapting it to `Unit`.
-    SuspendUnitTailCallKeepsCalleeResult {
-        since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: false,
-    }
-    /// An anonymous context parameter is unnamed in the IR, so it gets no local-variable row; its
-    /// label reaches only reflection and null assertions.
-    AnonymousContextParameterIsNotLocal {
-        since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: false,
-    }
-    /// A repeated anonymous context label is numbered after `#` (`$context-String#1`) instead of
-    /// `$` (`$context-String$1`).
-    AnonymousContextOrdinalAfterHash {
-        since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: false,
-    }
-    /// `@Metadata.xi` of a `k=3` synthetic class holds the IR flags alone, without the class's
-    /// normalized visibility in bits 8–10.
-    SyntheticClassXiOmitsVisibility {
-        since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: false,
-    }
-    /// A synthetic annotation implementation stamps nullability on its constructor, `equals` and
-    /// `toString`.
-    AnnotationImplCarriesNullability {
-        since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: false,
-    }
     /// A `null` function value suspend-converted to a nullable suspend function type converts to an
     /// adapter whose `invoke` yields `null`, instead of staying `null` (KT-89451).
     NullFunctionValueConvertsToAdapter {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
-        defect: true,
-    }
-    /// A function value held by a type parameter with a nullable function bound, passed where a
-    /// suspend function type is expected, is not converted at all: the value is cast to the suspend
-    /// function's class, so `null` stays `null` and any other value throws `ClassCastException`.
-    TypeParameterFunctionValueSkipsSuspendConversion {
-        since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: true,
+        kind: Defect,
     }
     /// A `null` function value held by a type parameter with a nullable function bound, passed
     /// where a suspend function type is expected, converts to an adapter that invokes it without a
-    /// null check: calling it throws `NullPointerException`. Earlier releases do not convert the
-    /// value ([`Quirk::TypeParameterFunctionValueSkipsSuspendConversion`]).
+    /// null check: calling it throws `NullPointerException`.
     NullTypeParameterFunctionValueIsDereferenced {
-        since: Some(KotlinVersion::V2_4_20),
-        fixed_in: Some(KotlinVersion::V2_5_0),
-        defect: true,
-    }
-    /// A library compiled below language 2.3 stamps KLIB `metadata_version` `1.4.1` instead of the
-    /// language level's own (read off `kotlinc-native -p library -Xmetadata-klib`).
-    KlibLegacyMetadataVersionBelowLanguage23 {
         since: None,
-        fixed_in: Some(KotlinVersion::V2_4_20),
-        defect: false,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
     }
     /// A callable reference to a `vararg` function takes an expected input that the enclosing call
     /// declares as one of its own type variables (`f: (T) -> Int`) as one collected element, even
@@ -184,7 +161,7 @@ quirks! {
     VarargReferenceTakesTypeVariableInputAsElement {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
-        defect: true,
+        kind: Defect,
     }
     /// An explicit context argument of a contextual extension call is evaluated before the
     /// extension receiver, in the order the parameters are passed, although it is written after it.
@@ -192,7 +169,7 @@ quirks! {
     ContextArgumentEvaluatedBeforeExtensionReceiver {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
-        defect: true,
+        kind: Defect,
     }
     /// A copy of an inline function's anonymous object declares its fields before the objects its
     /// constructor and methods create are regenerated, so a field whose type is such an object
@@ -201,7 +178,7 @@ quirks! {
     InlineObjectFieldKeepsOriginalNestedType {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
-        defect: true,
+        kind: Defect,
     }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
@@ -210,18 +187,51 @@ quirks! {
     NotNullOperatorDropsIntersectionApproximation {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
-        defect: false,
+        kind: Output,
+    }
+    /// A `tailrec` function's recursive infix call or operator expression is reported at the infix
+    /// name or the operator token. From 2.5 the position is the start of the whole expression,
+    /// as wide as the function's name.
+    TailrecDotlessCallReportedAtOperator {
+        since: None,
+        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        kind: Output,
+    }
+    /// In a `tailrec` function a recursive call followed by `return Unit` is not a tail call:
+    /// reading the `Unit` object is an instruction after it. From 2.5 it is not.
+    TailrecUnitObjectReturnFollowsCall {
+        since: None,
+        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        kind: Output,
+    }
+    /// In a `tailrec` function with a non-null result, a recursive call that is the left operand of
+    /// `?:` in tail position is itself a tail call. From 2.5 an elvis operand never is.
+    TailrecElvisLeftOperandIsTail {
+        since: None,
+        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        kind: Output,
     }
     /// The Kotlin/Native and Kotlin/Wasm standard library's `ArrayList.addAll` makes room for the
     /// new elements before it reads the argument, so a range of the list being appended to is
     /// invalidated first: `list.addAll(list.subList(0, 2))` raises
     /// `ConcurrentModificationException` and leaves the list grown by two nulls. The JVM's reads
-    /// the argument first and appends the range. A library quirk, which only those platforms'
+    /// the argument first and appends the range. A library behavior, which only those platforms'
     /// backends test.
     ArrayListAddAllGrowsBeforeReadingItsArgument {
         since: None,
         fixed_in: None,
-        defect: true,
+        kind: PlatformBehavior,
+    }
+    /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
+    /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
+    /// `get(int)`) gets the builtin's entry under the Kotlin name, delegating to the renamed
+    /// method. The entry overrides the unrelated Java method, so a call to it reaches `charAt`, and
+    /// a class over a final one fails to load. The Java method is not the builtin's override, so a
+    /// subclass inherits it unchanged.
+    JavaRenamedBuiltinEntryOverridesJavaMember {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
     }
 }
 
@@ -229,14 +239,11 @@ const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);
 
 /// The quirks one release has: its whole profile, resolved once. Testing a member is one bit test.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Quirks(u64);
+pub(super) struct Quirks(u64);
 
 impl Quirks {
-    /// No quirks at all: the behavior of the newest kotlinc krusty models.
-    pub const NONE: Self = Self(0);
-
     /// Every quirk `release` has.
-    pub const fn of_release(release: KotlinVersion) -> Self {
+    pub(super) const fn of_release(release: KotlinVersion) -> Self {
         let mut bits = 0;
         let mut index = 0;
         while index < Quirk::ALL.len() {
@@ -249,36 +256,32 @@ impl Quirks {
         Self(bits)
     }
 
-    /// This profile as a compilation under `defects` reproduces it: unchanged, or without its
-    /// defects.
-    pub const fn under(self, defects: super::KotlincDefects) -> Self {
-        match defects {
-            super::KotlincDefects::Reproduce => self,
-            super::KotlincDefects::Fix => Self(self.0 & !Self::DEFECTS.0),
-        }
+    /// This profile as a compilation that fixes `fixes` reproduces it.
+    pub(super) const fn under(self, fixes: QuirkFixes) -> Self {
+        Self(self.0 & !fixes.0 .0)
     }
 
-    /// Every defect in the table.
-    const DEFECTS: Self = {
+    /// Every quirk of `kind` in the table.
+    const fn of_kind(kind: QuirkKind) -> Self {
         let mut bits = 0;
         let mut index = 0;
         while index < Quirk::ALL.len() {
-            if Quirk::ALL[index].is_defect() {
-                bits |= Self::bit(Quirk::ALL[index]);
+            let quirk = Quirk::ALL[index];
+            if quirk.kind() as u8 == kind as u8 {
+                bits |= Self::bit(quirk);
             }
             index += 1;
         }
         Self(bits)
-    };
+    }
 
     /// Whether this profile has `quirk`.
-    pub const fn has(self, quirk: Quirk) -> bool {
+    pub(super) const fn has(self, quirk: Quirk) -> bool {
         self.0 & Self::bit(quirk) != 0
     }
 
-    /// This profile with `quirk` on or off, so a test of a rule that takes a profile can compare
-    /// the quirk's behavior with the fixed one.
-    pub const fn with(self, quirk: Quirk, present: bool) -> Self {
+    /// This profile with `quirk` on or off.
+    pub(super) const fn with(self, quirk: Quirk, present: bool) -> Self {
         if present {
             Self(self.0 | Self::bit(quirk))
         } else {
@@ -286,16 +289,72 @@ impl Quirks {
         }
     }
 
-    /// The quirks in this profile, in declaration order.
-    pub fn iter(self) -> impl Iterator<Item = Quirk> {
-        Quirk::ALL
-            .iter()
-            .copied()
-            .filter(move |&quirk| self.has(quirk))
-    }
-
     const fn bit(quirk: Quirk) -> u64 {
         1 << quirk as u8
+    }
+}
+
+/// The quirks one compilation fixes instead of reproducing: none by default. Only defects and
+/// platform behaviors can be fixed; an output detail is always the release's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct QuirkFixes(Quirks);
+
+impl QuirkFixes {
+    /// Fix nothing: reproduce the release exactly.
+    pub const NONE: Self = Self(Quirks(0));
+
+    /// Fix every quirk of `kind`.
+    pub const fn all(kind: QuirkKind) -> Self {
+        match kind {
+            QuirkKind::Output => Self::NONE,
+            QuirkKind::Defect | QuirkKind::PlatformBehavior => Self(Quirks::of_kind(kind)),
+        }
+    }
+
+    /// Whether this compilation fixes `quirk`.
+    pub const fn fixes(self, quirk: Quirk) -> bool {
+        self.0.has(quirk)
+    }
+
+    /// The quirks either fixes.
+    pub const fn union(self, other: Self) -> Self {
+        Self(Quirks(self.0 .0 | other.0 .0))
+    }
+
+    /// The fixes `argument` asks for, when it is a fix argument: `-Xfix-kotlinc-defects` or
+    /// `-Xjvm-platform-behavior` alone fixes every quirk of its kind, and `=NameA,NameB` only the
+    /// quirks named, each of which must be one of that kind.
+    pub fn from_argument(argument: &str) -> Option<Result<Self, String>> {
+        let (flag, names) = match argument.split_once('=') {
+            Some((flag, names)) => (flag, Some(names)),
+            None => (argument, None),
+        };
+        let kind = [QuirkKind::Defect, QuirkKind::PlatformBehavior]
+            .into_iter()
+            .find(|kind| kind.fix_argument() == Some(flag))?;
+        let Some(names) = names else {
+            return Some(Ok(Self::all(kind)));
+        };
+        let mut fixes = Self::NONE;
+        for name in names.split(',') {
+            let quirk = Quirk::ALL
+                .iter()
+                .copied()
+                .find(|quirk| quirk.name() == name && quirk.kind() == kind);
+            let Some(quirk) = quirk else {
+                let known = Quirk::ALL
+                    .iter()
+                    .filter(|quirk| quirk.kind() == kind)
+                    .map(|quirk| quirk.name())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Some(Err(format!(
+                    "{flag} does not know the quirk '{name}'; it fixes: {known}"
+                )));
+            };
+            fixes = Self(fixes.0.with(quirk, true));
+        }
+        Some(Ok(fixes))
     }
 }
 
@@ -325,12 +384,12 @@ mod tests {
     #[test]
     fn a_quirk_spans_since_up_to_its_fix() {
         let affected = Affected {
-            since: Some(KotlinVersion::V2_4_10),
+            since: Some(KotlinVersion::new(2, 4, 10)),
             fixed_in: Some(KotlinVersion::V2_4_21),
         };
-        assert!(!affected.contains(KotlinVersion::V2_4_0));
-        assert!(affected.contains(KotlinVersion::V2_4_10));
-        assert!(affected.contains(KotlinVersion::V2_4_20));
+        assert!(!affected.contains(KotlinVersion::new(2, 4, 0)));
+        assert!(affected.contains(KotlinVersion::new(2, 4, 10)));
+        assert!(affected.contains(KotlinVersion::new(2, 4, 20)));
         assert!(!affected.contains(KotlinVersion::V2_4_21));
         assert!(!affected.contains(KotlinVersion::new(2, 10, 0)));
         let open = Affected {
@@ -352,44 +411,86 @@ mod tests {
                     "{quirk:?} on {release}"
                 );
             }
-            assert_eq!(
-                profile.iter().collect::<Vec<_>>(),
-                Quirk::ALL
-                    .iter()
-                    .copied()
-                    .filter(|&quirk| profile.has(quirk))
-                    .collect::<Vec<_>>()
-            );
         }
     }
 
     #[test]
     fn a_profile_toggles_one_quirk() {
         let quirk = Quirk::ALL[0];
-        let on = Quirks::NONE.with(quirk, true);
+        let on = Quirks::default().with(quirk, true);
         assert!(on.has(quirk));
-        assert_eq!(on.iter().collect::<Vec<_>>(), [quirk]);
-        assert_eq!(on.with(quirk, false), Quirks::NONE);
+        assert!(Quirk::ALL
+            .iter()
+            .all(|&other| on.has(other) == (other == quirk)));
+        assert_eq!(on.with(quirk, false), Quirks::default());
     }
 
     #[test]
-    fn fixing_defects_drops_exactly_the_defects() {
-        use super::super::KotlincDefects;
-        for release in KotlinVersion::supported() {
-            let profile = Quirks::of_release(release);
-            assert_eq!(
-                profile.under(KotlincDefects::Reproduce),
-                profile,
-                "{release}"
-            );
-            let fixed = profile.under(KotlincDefects::Fix);
-            for &quirk in Quirk::ALL {
-                assert_eq!(
-                    fixed.has(quirk),
-                    profile.has(quirk) && !quirk.is_defect(),
-                    "{quirk:?} on {release}"
-                );
+    fn each_flag_fixes_exactly_its_kind() {
+        for kind in [QuirkKind::Defect, QuirkKind::PlatformBehavior] {
+            let flag = kind.fix_argument().expect("a fixable kind has a flag");
+            let fixes = QuirkFixes::from_argument(flag)
+                .expect("a fix argument")
+                .expect("valid");
+            assert_eq!(fixes, QuirkFixes::all(kind));
+            for release in KotlinVersion::supported() {
+                let profile = Quirks::of_release(release);
+                assert_eq!(profile.under(QuirkFixes::NONE), profile, "{release}");
+                let fixed = profile.under(fixes);
+                for &quirk in Quirk::ALL {
+                    assert_eq!(
+                        fixed.has(quirk),
+                        profile.has(quirk) && quirk.kind() != kind,
+                        "{quirk:?} on {release} under {flag}"
+                    );
+                }
             }
+        }
+        assert_eq!(QuirkFixes::all(QuirkKind::Output), QuirkFixes::NONE);
+        assert_eq!(QuirkFixes::from_argument("-Xfix-kotlinc-defectsx"), None);
+    }
+
+    #[test]
+    fn a_flag_fixes_only_the_quirks_it_names() {
+        for kind in [QuirkKind::Defect, QuirkKind::PlatformBehavior] {
+            let flag = kind.fix_argument().expect("a fixable kind has a flag");
+            let quirk = *Quirk::ALL
+                .iter()
+                .find(|quirk| quirk.kind() == kind)
+                .expect("the table has a quirk of each fixable kind");
+            let fixes = QuirkFixes::from_argument(&format!("{flag}={}", quirk.name()))
+                .expect("a fix argument")
+                .expect("valid");
+            for &other in Quirk::ALL {
+                assert_eq!(fixes.fixes(other), other == quirk, "{other:?} under {flag}");
+            }
+            let output = Quirk::ALL
+                .iter()
+                .find(|quirk| quirk.kind() == QuirkKind::Output)
+                .expect("the table has an output quirk");
+            let known = Quirk::ALL
+                .iter()
+                .filter(|quirk| quirk.kind() == kind)
+                .map(|quirk| quirk.name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            assert_eq!(
+                QuirkFixes::from_argument(&format!("{flag}={}", output.name())),
+                Some(Err(format!(
+                    "{flag} does not know the quirk '{}'; it fixes: {known}",
+                    output.name()
+                )))
+            );
+        }
+        let both =
+            QuirkFixes::all(QuirkKind::Defect).union(QuirkFixes::all(QuirkKind::PlatformBehavior));
+        for &quirk in Quirk::ALL {
+            assert_eq!(
+                both.fixes(quirk),
+                quirk.kind() != QuirkKind::Output,
+                "{quirk:?}"
+            );
+            assert!(!QuirkFixes::NONE.fixes(quirk), "{quirk:?}");
         }
     }
 
@@ -397,9 +498,9 @@ mod tests {
     fn precedes_orders_numerically() {
         let releases = [
             KotlinVersion::new(1, 9, 25),
-            KotlinVersion::V2_4_0,
+            KotlinVersion::new(2, 4, 0),
             KotlinVersion::new(2, 4, 9),
-            KotlinVersion::V2_4_10,
+            KotlinVersion::new(2, 4, 10),
             KotlinVersion::new(2, 10, 0),
             KotlinVersion::new(3, 0, 0),
         ];

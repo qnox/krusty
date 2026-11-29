@@ -88,54 +88,114 @@ fn type_mentions_formal(ty: Ty, formal: &str) -> bool {
 }
 
 impl Checker<'_> {
+    /// The report for `actual` where the position `ctx` expects `expected`. A position carries
+    /// kotlinc's factory only where a kotlinc-compared case pins it
+    /// (`tests/render_internal_diagnostic_names_e2e.rs`); the others keep krusty's unnamed wording
+    /// until one does.
     pub(super) fn assignability_error_message(
         &self,
         expected: Ty,
         actual: Ty,
         ctx: &str,
-    ) -> Option<String> {
-        // Neither side is a TYPE when it still carries the not-determined marker: the declaration it
-        // came from has not been resolved yet, and the message would name `<not determined>` — a
-        // placeholder the source never wrote — for a program that may well be correct. Whatever
-        // could not be determined is reported at its own declaration.
+    ) -> Option<crate::diag::Finding> {
+        // A value argument, plain, bound to a generic parameter or of an annotation; a default
+        // argument is its parameter's initializer, and a type argument violates a bound instead.
+        if matches!(ctx, "argument" | "generic argument" | "annotation argument") {
+            return self
+                .argument_mismatch_message(expected, actual)
+                .map(Into::into);
+        }
+        // An argument outside the bound of the formal it instantiates keeps kotlinc's wording but
+        // no name: no kotlinc-compared case pins this position yet.
+        if ctx == "bound argument" {
+            return self
+                .argument_mismatch_message(expected, actual)
+                .map(|report| report.message.into());
+        }
+        let null = matches!(actual.kind(), TyKind::Null);
+        let (expected, actual) = self.mismatch_type_names(expected, actual)?;
+        use crate::diag::names;
+        // A null literal where a value is returned, initialized or assigned is kotlinc's
+        // `NULL_FOR_NONNULL_TYPE`; a condition and a delegation report their own factory.
+        let (name, message) = match ctx {
+            "function body" | "getter body" | "local function body" | "return" | "lambda return"
+            | "initializer" | "property initializer" | "default argument" | "assignment"
+                if null =>
+            {
+                return Some(null_for_nonnull_type(&expected).into());
+            }
+            "function body" | "getter body" | "local function body" | "return" | "lambda return" => (
+                names::RETURN_TYPE_MISMATCH,
+                format!("Return type mismatch: expected '{expected}', actual '{actual}'."),
+            ),
+            "initializer" | "property initializer" | "default argument" => (
+                names::INITIALIZER_TYPE_MISMATCH,
+                format!("Initializer type mismatch: expected '{expected}', actual '{actual}'."),
+            ),
+            "assignment" => (
+                names::ASSIGNMENT_TYPE_MISMATCH,
+                format!(
+                    "Assignment type mismatch: actual type is '{actual}', but '{expected}' was expected."
+                ),
+            ),
+            "if condition" | "while condition" | "do-while condition" | "when condition"
+            | "logical condition" | "when guard" => (
+                names::CONDITION_TYPE_MISMATCH,
+                format!(
+                    "Condition type mismatch: inferred type is '{actual}' but '{expected}' was expected."
+                ),
+            ),
+            "interface delegation" => (
+                names::TYPE_MISMATCH,
+                format!("Type mismatch: inferred type is '{actual}', but '{expected}' was expected."),
+            ),
+            _ if null => {
+                return Some(
+                    format!("null cannot be a value of a non-null type '{expected}'.").into(),
+                );
+            }
+            _ => {
+                return Some(
+                    format!("type mismatch: inferred type is {actual} but {expected} was expected")
+                        .into(),
+                );
+            }
+        };
+        Some(crate::diag::NamedMessage { name, message }.into())
+    }
+
+    /// kotlinc's `ARGUMENT_TYPE_MISMATCH` for an argument of type `actual` to a parameter of type
+    /// `expected`, or `NULL_FOR_NONNULL_TYPE` when the argument is the null literal.
+    pub(super) fn argument_mismatch_message(
+        &self,
+        expected: Ty,
+        actual: Ty,
+    ) -> Option<crate::diag::NamedMessage> {
+        let null = matches!(actual.kind(), TyKind::Null);
+        let (expected, actual) = self.mismatch_type_names(expected, actual)?;
+        Some(if null {
+            null_for_nonnull_type(&expected)
+        } else {
+            crate::diagnostic_wording::argument_type_mismatch(&actual, &expected)
+        })
+    }
+
+    /// The rendered `expected` and `actual` types of a mismatch, or `None` when either still
+    /// carries the not-determined marker: the declaration it came from has not been resolved yet,
+    /// and the message would name `<not determined>`, a placeholder the source never wrote, for a
+    /// program that may well be correct. Whatever could not be determined is reported at its own
+    /// declaration.
+    /// The null literal's type renders as kotlinc writes it, `Nothing?`.
+    fn mismatch_type_names(&self, expected: Ty, actual: Ty) -> Option<(String, String)> {
         if expected.mentions_pending() || actual.mentions_pending() {
             return None;
         }
         let context = [expected, actual];
-        let expected = self.diagnostic_type_name(expected, &context);
-        let actual = self.diagnostic_type_name(actual, &context);
-        if actual == "Null" {
-            return Some(format!(
-                "null cannot be a value of a non-null type '{expected}'."
-            ));
-        }
-        let msg = match ctx {
-            "function body" | "getter body" | "local function body" | "return" => {
-                format!("return type mismatch: expected '{expected}', actual '{actual}'.")
-            }
-            "initializer" | "property initializer" | "default argument" => {
-                format!("initializer type mismatch: expected '{expected}', actual '{actual}'.")
-            }
-            "assignment" => {
-                format!(
-                    "assignment type mismatch: actual type is '{actual}', but '{expected}' was expected."
-                )
-            }
-            argument if argument.ends_with("argument") => {
-                format!(
-                    "argument type mismatch: actual type is '{actual}', but '{expected}' was expected."
-                )
-            }
-            condition if condition.ends_with("condition") => {
-                format!(
-                    "condition type mismatch: inferred type is '{actual}' but '{expected}' was expected."
-                )
-            }
-            _ => {
-                format!("type mismatch: inferred type is {actual} but {expected} was expected")
-            }
+        let actual_name = match actual.kind() {
+            TyKind::Null => "Nothing?".to_string(),
+            _ => self.diagnostic_type_name(actual, &context),
         };
-        Some(msg)
+        Some((self.diagnostic_type_name(expected, &context), actual_name))
     }
 
     /// Remember the dependency candidate these diagnostics select, so a missing class in its
@@ -194,11 +254,10 @@ impl Checker<'_> {
                 if constrained {
                     continue;
                 }
-                self.diags.error(
+                self.diags.report_error(
                     self.call_callee_name_span(call),
-                    format!(
-                        "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                        crate::types::type_parameter_source_name(formal)
+                    crate::diagnostic_wording::cannot_infer_parameter_type(
+                        crate::types::type_parameter_source_name(formal),
                     ),
                 );
             }
@@ -257,11 +316,10 @@ impl Checker<'_> {
                     .as_ref()
                     .and_then(|signature| signature.formals.get(type_args.len()))
                 {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.call_callee_name_span(call),
-                        format!(
-                            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                            crate::types::type_parameter_source_name(formal)
+                        crate::diagnostic_wording::cannot_infer_parameter_type(
+                            crate::types::type_parameter_source_name(formal),
                         ),
                     );
                 }
@@ -365,11 +423,10 @@ impl Checker<'_> {
                         .all(|&bound| self.receiver_is_assignable(actual, bound))
                 });
                 if !satisfies_bounds {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.span(call),
-                        format!(
-                            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                            crate::types::type_parameter_source_name(formal)
+                        crate::diagnostic_wording::cannot_infer_parameter_type(
+                            crate::types::type_parameter_source_name(formal),
                         ),
                     );
                     return Some(Ty::Error);
@@ -609,8 +666,8 @@ impl Checker<'_> {
             if !actual.non_null().is_fun() {
                 continue;
             }
-            if let Some(message) = self.assignability_error_message(expected, actual, "argument") {
-                self.diags.error(self.span(argument), message);
+            if let Some(report) = self.argument_mismatch_message(expected, actual) {
+                self.diags.report_error(self.span(argument), report);
                 reported = true;
             }
         }
@@ -694,12 +751,11 @@ impl Checker<'_> {
         implicit_lambda_label: Option<&str>,
     ) {
         let ContextualFormal { signature, formal } = inferred;
-        let message = format!(
-            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-            crate::types::type_parameter_source_name(formal)
+        let report = crate::diagnostic_wording::cannot_infer_parameter_type(
+            crate::types::type_parameter_source_name(formal),
         );
         self.diags
-            .error(self.call_callee_name_span(call), message.clone());
+            .report_error(self.call_callee_name_span(call), report.clone());
 
         for (source, &argument) in args.iter().enumerate() {
             let Some(parameter) = argument_parameters
@@ -714,7 +770,7 @@ impl Checker<'_> {
             let Expr::Lambda { params, body } = self.file.expr(argument).clone() else {
                 continue;
             };
-            self.diags.error(self.span(argument), message.clone());
+            self.diags.report_error(self.span(argument), report.clone());
             // The selected declaration still owns the lambda's shape, with its context, receiver
             // and value roles: `(T) -> String` gives it an implicit `it`. Only the formal that
             // could not be inferred is unavailable, and its uses read as `Any`.
@@ -773,30 +829,11 @@ impl Checker<'_> {
                 continue;
             }
 
-            let declared = self.file.lambda_param_types.get(&argument.0);
-            let roles = self.file.lambda_parameter_roles.get(&argument.0);
-            let spans = self.file.lambda_param_spans.get(&argument.0);
-            for (index, parameter) in params.iter().enumerate() {
-                let explicitly_typed = declared
-                    .and_then(|types| types.get(index))
-                    .is_some_and(Option::is_some);
-                let named = roles
-                    .and_then(|roles| roles.get(index))
-                    .is_none_or(|role| *role == LambdaParameterRole::Named);
-                if explicitly_typed || !named {
-                    continue;
-                }
-                let span = spans
-                    .and_then(|spans| spans.get(index))
-                    .copied()
-                    .unwrap_or_else(|| self.span(argument));
-                self.diags.error(
-                    span,
-                    format!(
-                        "cannot infer type for value parameter '{parameter}'. Specify it explicitly."
-                    ),
-                );
-            }
+            self.report_uninferrable_lambda_parameters(
+                argument,
+                true,
+                unshaped_lambdas::LambdaShapeCoverage::Standalone,
+            );
         }
     }
 
@@ -823,17 +860,15 @@ impl Checker<'_> {
         Some(Ty::Error)
     }
 
-    /// Choose the rejected candidate that owns the diagnostic by the target version's policy.
+    /// Choose the rejected candidate that owns the diagnostic.
     pub(super) fn rejected_call_owner(
         &self,
         call: ExprId,
         args: &[ExprId],
         candidates: &[crate::libraries::FunctionInfo],
     ) -> RejectedCallOwner {
-        let contested =
-            crate::diagnostic_wording::inapplicable_member_joins_extensions(self.file.reference)
-                && candidates.iter().any(|candidate| !candidate.is_extension())
-                && candidates.iter().any(|candidate| candidate.is_extension());
+        let contested = candidates.iter().any(|candidate| !candidate.is_extension())
+            && candidates.iter().any(|candidate| candidate.is_extension());
         if !contested {
             return RejectedCallOwner::Member;
         }
@@ -951,7 +986,7 @@ impl Checker<'_> {
         let message =
             self.unresolved_member_diagnostic(scope, Some(receiver), name, constraints.receiver);
         self.diags
-            .error(self.call_callee_name_span(call_args.call), message);
+            .report_error(self.call_callee_name_span(call_args.call), message);
         self.report_unshaped_lambda_diagnostics(scope, call_args.args, Some(name));
     }
 
@@ -1214,11 +1249,10 @@ impl Checker<'_> {
             .bindings(&self.fed_source(), &signature);
             for formal in &signature.formals {
                 if !receiver_bindings.contains_key(formal.as_str()) {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.call_callee_name_span(call),
-                        format!(
-                            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                            crate::types::type_parameter_source_name(formal)
+                        crate::diagnostic_wording::cannot_infer_parameter_type(
+                            crate::types::type_parameter_source_name(formal),
                         ),
                     );
                 }
@@ -1249,5 +1283,13 @@ impl Checker<'_> {
                 .ret
                 .apply(signature.apply_return_policy(self.libraries, inferred)),
         )
+    }
+}
+
+/// kotlinc's `NULL_FOR_NONNULL_TYPE`: the null literal where a non-null `expected` value goes.
+fn null_for_nonnull_type(expected: &str) -> crate::diag::NamedMessage {
+    crate::diag::NamedMessage {
+        name: crate::diag::names::NULL_FOR_NONNULL_TYPE,
+        message: format!("Null cannot be a value of a non-null type '{expected}'."),
     }
 }
