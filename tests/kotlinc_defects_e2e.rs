@@ -172,10 +172,6 @@ fun box(): String {
 }
 "#;
 
-/// `NullReceiverIsNotChecked`: an unchecked cast lets `null` through as an interface, and the
-/// program calls a member on it.
-const NULL_RECEIVER_MEMBER_CALL: &str = include_str!("kotlinc_defects/nullReceiverMemberCall.kt");
-
 /// The program that shows `quirk`, for a defect or a platform behavior. Every quirk is named, so a
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
@@ -223,7 +219,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::NullReceiverIsNotChecked => Some(Defect {
             platforms: &[Platform::Native],
             fixed_on: &[Platform::Jvm],
-            source: NULL_RECEIVER_MEMBER_CALL,
+            source: include_str!("kotlinc_defects/nullReceiverMemberCall.kt"),
             java: &[],
             with_defect: Outcome::Signal(libc::SIGSEGV),
             fixed: Outcome::Answer("NullPointerException".to_string()),
@@ -346,6 +342,33 @@ fn the_fix_is_what_the_platforms_without_the_defect_give() {
                 assert_eq!(outcome, defect.fixed, "{quirk:?} on {platform:?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_null_unsigned_array_carrier_follows_the_platform_oracle() {
+    let defect = Defect {
+        platforms: &[Platform::Native],
+        fixed_on: &[Platform::Jvm],
+        source: include_str!("kotlinc_defects/nullUnsignedArrayCarrier.kt"),
+        java: &[],
+        with_defect: Outcome::Answer("null carrier".to_string()),
+        fixed: Outcome::Answer("NullPointerException".to_string()),
+    };
+    assert_eq!(
+        kotlinc_outcome(Platform::Jvm, &defect),
+        Some(defect.fixed.clone())
+    );
+    if let Some(reference) = kotlinc_outcome(Platform::Native, &defect) {
+        assert_eq!(reference, defect.with_defect);
+    }
+    if let Some(default) = krusty_outcome(Platform::Native, &defect, &[]) {
+        assert_eq!(default, defect.with_defect);
+        let key = "-Xjvm-platform-behavior=NullReceiverIsNotChecked";
+        assert_eq!(
+            krusty_outcome(Platform::Native, &defect, &[key]),
+            Some(defect.fixed)
+        );
     }
 }
 
