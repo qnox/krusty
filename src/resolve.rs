@@ -1377,6 +1377,10 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
+    /// The bound a type-parameter receiver selected its member through (`value.name` for
+    /// `T : Marker, T : Base`). The value is not converted: kotlinc writes no cast, and the
+    /// bound only names the class the member is dispatched through.
+    pub(crate) selected_bound_receivers: HashMap<ExprId, Ty>,
     /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
     /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
     pub(crate) unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
@@ -8425,11 +8429,12 @@ impl<'a> Checker<'a> {
                 if let Some(view) = self.receiver_intersection_view(scope, receiver) {
                     rt = view;
                 }
-                if let Some(projected) = self
-                    .flow_intersection_member_receiver(scope, receiver, &name)
-                    .or_else(|| self.type_parameter_member_receiver(scope, rt, &name))
+                if let Some(projected) =
+                    self.flow_intersection_member_receiver(scope, receiver, &name)
                 {
                     rt = self.project_receiver_view(receiver, projected);
+                } else if let Some(bound) = self.type_parameter_member_receiver(scope, rt, &name) {
+                    rt = self.view_through_bound(receiver, bound);
                 }
                 let receiver_callables = if rt != Ty::Error {
                     self.stable_receiver_callables(rt, &name)
@@ -14309,11 +14314,12 @@ impl<'a> Checker<'a> {
             self.unnarrowed_explicit_property_receiver(scope, access, receiver_ty, &name, true)
         {
             receiver_ty = declared;
-        } else if let Some(projected) = self
-            .flow_intersection_property_receiver(scope, receiver, &name, true)
-            .or_else(|| self.type_parameter_member_receiver(scope, receiver_ty, &name))
+        } else if let Some(projected) =
+            self.flow_intersection_property_receiver(scope, receiver, &name, true)
         {
             receiver_ty = self.project_receiver_view(receiver, projected);
+        } else if let Some(bound) = self.type_parameter_member_receiver(scope, receiver_ty, &name) {
+            receiver_ty = self.view_through_bound(receiver, bound);
         } else if let Some(projected) =
             self.nominal_intersection_property_receiver(receiver_ty, &name, true)
         {
@@ -23468,6 +23474,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
         selected_value_smartcasts: HashMap::default(),
+        selected_bound_receivers: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
         equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
@@ -24498,6 +24505,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         equality_bound_parameters,
         selected_generic_calls,
         selected_value_smartcasts,
+        selected_bound_receivers,
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
@@ -24818,6 +24826,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         checked_local_supertypes,
         selected_generic_calls,
         selected_value_smartcasts,
+        selected_bound_receivers,
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
@@ -25597,6 +25606,7 @@ struct Checker<'a> {
     inferred_expression_intersections:
         HashMap<ExprId, intersection_inference::InferredIntersection>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
+    selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
@@ -43420,11 +43430,12 @@ impl<'a> Checker<'a> {
                 self.unnarrowed_explicit_property_receiver(scope, (e, receiver), rt, &name, false)
             {
                 rt = declared;
-            } else if let Some(projected) = self
-                .flow_intersection_property_receiver(scope, receiver, &name, false)
-                .or_else(|| self.type_parameter_member_receiver(scope, rt, &name))
+            } else if let Some(projected) =
+                self.flow_intersection_property_receiver(scope, receiver, &name, false)
             {
                 rt = self.project_receiver_view(receiver, projected);
+            } else if let Some(bound) = self.type_parameter_member_receiver(scope, rt, &name) {
+                rt = self.view_through_bound(receiver, bound);
             } else if let Some(projected) =
                 self.nominal_intersection_property_receiver(rt, &name, false)
             {

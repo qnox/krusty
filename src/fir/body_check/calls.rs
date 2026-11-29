@@ -194,7 +194,32 @@ impl BodyFirChecker<'_> {
                 })
             })
             .transpose()?;
+        let conversion = match conversion {
+            Some(conversion) => Some(conversion),
+            None => self.bound_receiver_view(expression)?,
+        };
         Ok(FirReceiver { value, conversion })
+    }
+
+    /// The bound the checker selected a type-parameter receiver's member through, recorded as a
+    /// view that converts nothing.
+    fn bound_receiver_view(
+        &mut self,
+        expression: ExprId,
+    ) -> Result<Option<FirConversion>, BodyCheckFailure> {
+        let Some(bound) = self.info.selected_bound_receivers.get(&expression).copied() else {
+            return Ok(None);
+        };
+        let to = ResolvedTy::new(bound).map_err(|error| {
+            self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnpublishableType(error),
+            )
+        })?;
+        Ok(Some(FirConversion {
+            origin: self.expression_origin(expression)?,
+            kind: FirConversionKind::BoundView { to },
+        }))
     }
 
     /// Whether the provider selected the language's compiler-supplied range construction rather

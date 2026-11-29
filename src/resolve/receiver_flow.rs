@@ -55,6 +55,14 @@ impl Checker<'_> {
         }
         self.set(receiver, projected)
     }
+
+    /// Select a member of a type-parameter receiver through the bound that declares it. A value of
+    /// a type parameter already has every bound's members, so kotlinc converts nothing: the value
+    /// keeps its type and the bound is recorded only as the class the member is dispatched through.
+    pub(super) fn view_through_bound(&mut self, receiver: ExprId, bound: Ty) -> Ty {
+        self.selected_bound_receivers.insert(receiver, bound);
+        bound
+    }
 }
 
 impl Checker<'_> {

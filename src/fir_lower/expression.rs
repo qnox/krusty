@@ -1817,6 +1817,9 @@ impl BodyLowering<'_> {
                 expression,
                 to.get(),
             )),
+            // The bound a member was selected through names the call's dispatch class; the value
+            // itself is not converted.
+            FirConversionKind::BoundView { .. } => expression,
             FirConversionKind::SmartCast { to } => self.ir.add_expr(IrExpr::type_op(
                 if to.get().is_reference() {
                     IrTypeOp::Cast
