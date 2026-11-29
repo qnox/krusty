@@ -21,11 +21,11 @@ use krusty::fx_hash::{HashMap, HashSet};
 mod absent_arguments;
 mod accessor_property_entries;
 pub(super) mod any_members;
-mod array_lists;
 mod array_storage;
 mod arrays;
 mod boxing;
 mod callable_reference_identity;
+mod char_array_text;
 mod class_literals;
 mod class_statics;
 mod dependency_exports;
@@ -33,17 +33,18 @@ mod enums;
 mod exceptions;
 mod function_values;
 mod generated_members;
+mod host_imports;
 mod intrinsic_operations;
+mod js_code_functions;
 pub(super) mod library_members;
+mod linear_memory;
 mod local_delegates;
 mod objects;
 mod scalar_instructions;
 mod scalar_value_classes;
 mod shared_cells;
 mod string_builders;
-pub(super) use array_lists::{
-    array_list_receiver, declared_by_array_list, is_array_list, realized_array_list_member,
-};
+mod string_slices;
 pub(super) use shared_cells::cell_reference;
 pub(super) use string_builders::{declared_by_string_builder, is_string_builder};
 mod string_conversion;
@@ -55,7 +56,9 @@ use tests::lower_alone;
 pub(super) use array_storage::realizes_storage_getter;
 pub(super) use exceptions::runtime_lays_out;
 pub(super) use scalar_instructions::is_scalar_operation;
-pub(super) use scalar_value_classes::runtime_value_declaration;
+pub(super) use scalar_value_classes::{
+    realizes_scalar_value_storage_getter, runtime_value_declaration,
+};
 pub(super) use shared_cells::parameter_carrier;
 
 pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerIntrinsic) -> bool {
@@ -71,11 +74,17 @@ pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerInt
         || operation == krusty::backend::BackendCompilerIntrinsic::PrimitiveHashCode
         || operation == krusty::backend::BackendCompilerIntrinsic::StringCompare
         || operation == krusty::backend::BackendCompilerIntrinsic::StringPlus
+        || operation == krusty::backend::BackendCompilerIntrinsic::StringSubSequence
+        || matches!(
+            operation,
+            krusty::backend::BackendCompilerIntrinsic::CharArrayToString(_)
+        )
         || operation
             == krusty::backend::BackendCompilerIntrinsic::StartCoroutineUninterceptedOrReturn
         || matches!(
             operation,
             krusty::backend::BackendCompilerIntrinsic::ClassName(_)
+                | krusty::backend::BackendCompilerIntrinsic::ClassIsInstance
         )
 }
 
@@ -162,13 +171,6 @@ pub(super) fn lower_file(
         classes: laid_out_classes,
         tables: module_tables,
     } = state;
-    // A classifier-owned static (an object or companion `const val`) is the same storage as a
-    // top-level one: a global initialized with the file, which its qualified reads address.
-    for property in &ir.statics {
-        if property.is_lateinit {
-            return Err("a `lateinit` top-level property".to_string());
-        }
-    }
     let globals = property_registry.prepare_file(ir, module, carrier)?;
     let class_initializers =
         class_statics::ClassInitializers::declare(ir, module, property_registry)?;
@@ -188,7 +190,7 @@ pub(super) fn lower_file(
             signatures.push(Some(super::classes::method_type(module, ir, id as FunId)?));
             continue;
         }
-        if function.body.is_none() {
+        if function.body.is_none() && !ir.host_imports.contains_key(&(id as FunId)) {
             return Err(format!("the bodiless function `{}`", function.name));
         }
         let params = function
@@ -303,6 +305,21 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        if let Some(import) = ir.host_imports.get(&(id as FunId)) {
+            host_imports::host_import(module, ir, id as FunId, index, signature, import)?;
+            continue;
+        }
+        if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
+            runtime.js_functions.import(
+                module,
+                (runtime.chars, runtime.string),
+                index,
+                signature,
+                js.code,
+                js.crossings,
+            );
+            continue;
+        }
         let Some(root) = function.body else {
             // An abstract member: its slot holds the trap, and nothing calls it directly.
             module.define(
@@ -337,7 +354,7 @@ pub(super) fn lower_file(
             .plan()
             .function_activation(ir, id as FunId)
         {
-            body.activate_class(class, None)?;
+            body.activate_class(class, |triggers| &triggers.on_static_use)?;
         }
         body.initializers = ir.single_assignment_initializers(root);
         body.shared_cell_parameters(id as FunId)?;
@@ -400,46 +417,16 @@ pub(super) fn lower_file(
     }
     accessor_property_entries::define(&context, &accessor_property_definitions, module)?;
     class_initializers.define(&context, module, runtime)?;
-    let file_statics = || {
-        ir.statics
-            .iter()
-            .zip(&globals)
-            .enumerate()
-            .filter(|(index, _)| !class_initializers.plan().is_deferred(*index as u32))
-            .map(|(_, static_global)| static_global)
-    };
-    let initializer = if file_statics().any(|(property, _)| property.init.is_some()) {
-        let index = module.declare();
-        let ty = module.func_type(Vec::new(), Vec::new());
-        let mut body = Body::new(
-            &context,
-            module,
-            runtime,
-            &[],
-            file_statics()
-                .filter_map(|(property, _)| property.init)
-                .flat_map(|init| ir.declared_value_slot_types(init))
-                .collect(),
-            Ty::Unit,
-        );
-        for (property, global) in file_statics() {
-            if let Some(init) = property.init {
-                body.value(init, property.ty)?;
-                body.code.global_set(*global);
-            }
-        }
-        let Body { code, locals, .. } = body;
-        module.define(index, Function { ty, locals, code });
-        Some(index)
-    } else {
-        None
-    };
+    let initializer = class_initializers.define_file_initializer(&context, module, runtime)?;
     if let Some(classes) = &classes {
         for (name, record) in classes.records(
             module,
             ir,
-            &indices,
-            &signatures,
+            super::classes::RecordedFunctions {
+                functions: &indices,
+                signatures: &signatures,
+                activation_of: &|class| class_initializers.activation_function(class),
+            },
             dependency_exports,
             callables,
         )? {
@@ -457,7 +444,7 @@ pub(super) fn lower_file(
             }
         }
     }
-    if objects::holds_unprinted_values(ir) {
+    if objects::holds_unprinted_values(ir, callables) {
         reach.bodiless_value(AnyMember::ToString);
     }
     class_literals::name_type_infos(module, runtime, classifiers);
@@ -656,6 +643,14 @@ fn expression_type(
         {
             Ty::Unit
         }
+        IrExpr::Checked(checked_op)
+            if matches!(
+                &**checked_op,
+                krusty::ir::IrCheckedOperation::IllegalProgressionStep { .. }
+            ) =>
+        {
+            return Ok(None)
+        }
         IrExpr::Variable { .. }
         | IrExpr::SetValue { .. }
         | IrExpr::SetStatic { .. }
@@ -680,7 +675,10 @@ fn expression_type(
                 .ok_or_else(|| "an enclosing instance without authenticated storage".to_string())?;
             ir.classes[class as usize].fields[field as usize].ty
         }
-        IrExpr::GetField { class, index, .. } if ir.checked_type(id).is_none() => {
+        IrExpr::GetField { class, index, .. }
+        | IrExpr::LateinitInitialized { class, index, .. }
+            if ir.checked_type(id).is_none() =>
+        {
             ir.classes[*class as usize].fields[*index as usize].ty
         }
         IrExpr::MethodCall { class, index, .. } if ir.checked_type(id).is_none() => {
@@ -723,6 +721,13 @@ fn expression_type(
                 && branches.iter().all(|(condition, _)| condition.is_some()) =>
         {
             Ty::Unit
+        }
+        // A `when` built after checking, as the suspend lowering builds the decision tree of a
+        // suspending condition, names its result on the `when` itself rather than as a checked type.
+        IrExpr::When { .. }
+            if ir.checked_type(id).is_none() && ir.when_result_type(id).is_some() =>
+        {
+            ir.when_result_type(id).expect("guarded by the arm")
         }
         // A top-level property read has its storage's declared type.
         IrExpr::GetStatic(index) if ir.checked_type(id).is_none() => ir.statics[*index as usize].ty,
@@ -1140,7 +1145,20 @@ impl<'a> Body<'a> {
 
     /// Emit `id`, leaving its value on the stack when it has one.
     fn expression(&mut self, id: u32) -> Result<(), Unsupported> {
-        let node = self.ir.expr(id).clone();
+        // The checker recorded the runtime target of a cast to a type parameter. Use it for both
+        // the cast and the instance test that guards a lowered safe cast.
+        let node = match self.ir.expr(id).clone() {
+            IrExpr::TypeOp {
+                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::InstanceOf),
+                arg,
+                erased: Some(erased),
+                ..
+            } => IrExpr::type_op(op, arg, erased),
+            node => node,
+        };
+        if let Some(result) = self.class_is_instance_expression(id, &node) {
+            return result;
+        }
         if let Some(result) = self.library_member_expression(id, &node) {
             return result;
         }
@@ -1197,6 +1215,11 @@ impl<'a> Body<'a> {
                         // The nullable reference local's Wasm default is sufficient: every read
                         // is erased at an authenticated dependency call, and the exact singleton
                         // access was proved to have no initialization effect.
+                    } else if self.ir.deferred_local_types.contains_key(&id) {
+                        // A local declared without an initializer holds a target-neutral zero
+                        // that stands for its type's own: a Wasm local starts at it, whatever the
+                        // carrier, where the placeholder constant has no value of an unsigned
+                        // type's carrier.
                     } else if let Some(init) = init {
                         self.value(init, ty)?;
                         self.code.local_set(local);
@@ -1217,6 +1240,17 @@ impl<'a> Body<'a> {
             IrExpr::GetStatic(index) => {
                 self.initialize_static_owner(index)?;
                 self.code.global_get(self.globals[index as usize]);
+                // A read of a `lateinit` top-level property is guarded unless it is the raw
+                // storage read `::p.isInitialized` compares with null.
+                let declaration = &self.ir.statics[index as usize];
+                if declaration.is_lateinit && !self.ir.lateinit_initialization_probes.contains(&id)
+                {
+                    let name = declaration.name.clone();
+                    let Some(reference @ ValType::Ref { .. }) = carrier(declaration.ty)? else {
+                        return Err("a `lateinit` read without a reference carrier".to_string());
+                    };
+                    self.guard_lateinit(reference, &name)?;
+                }
             }
             IrExpr::SetStatic { index, value } => {
                 let ty = self.ir.statics[index as usize].ty;
@@ -1266,7 +1300,9 @@ impl<'a> Body<'a> {
                 let target = self.find_loop(label.as_deref())?.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs } => self.binary(id, op, lhs, rhs)?,
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+                self.binary(id, op, lhs, rhs, zero_divisor)?
+            },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
             IrExpr::RefGet { holder, elem } => self.shared_cell_read(holder, elem)?,
             IrExpr::RefSet {
@@ -1404,6 +1440,18 @@ impl<'a> Body<'a> {
                 ));
                 self.direct_call(function, &frame, &args)?;
             }
+            // Only a function whose whole body is the call realizes `js(…)`, by importing it.
+            IrExpr::Call {
+                callee: ref call_callee,
+                ..
+            } if let Callee::External { target, .. } = &**call_callee
+                && self.callables.callable(*target).is_some_and(|fact| {
+                    fact.compiler_operation()
+                        == Some(krusty::backend::BackendCompilerIntrinsic::JsCode)
+                }) =>
+            {
+                return Err("a `js(…)` call that is not its function's whole body".into());
+            }
             // The target stdlib's own `typeOf` body only says it is a compiler intrinsic.
             IrExpr::Call {
                 callee: ref call_callee,
@@ -1539,6 +1587,42 @@ impl<'a> Body<'a> {
             }
             IrExpr::Call {
                 callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target, defaults, ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && let Some(krusty::backend::BackendCompilerIntrinsic::CharArrayToString(range)) =
+                    self.callables
+                        .callable(*target)
+                        .and_then(|fact| fact.compiler_operation()) =>
+            {
+                // The extension form carries its receiver as the dispatch receiver or as the
+                // first argument; either way it is the char array, first.
+                let operands: Vec<u32> = dispatch_receiver.into_iter().chain(args).collect();
+                self.char_array_to_string(range, &operands)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target, defaults, ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && self.callables.callable(*target).is_some_and(|fact| {
+                    fact.compiler_operation()
+                        == Some(krusty::backend::BackendCompilerIntrinsic::StringSubSequence)
+                }) =>
+            {
+                let (Some(receiver), [start, end]) = (dispatch_receiver, args.as_slice()) else {
+                    return Err("an authenticated string slice with malformed operands".into());
+                };
+                self.string_sub_sequence(receiver, *start, *end)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
                 dispatch_receiver: None,
                 args,
             } if let Callee::External { target, params, .. } = &**call_callee
@@ -1584,7 +1668,8 @@ impl<'a> Body<'a> {
                     .and_then(|fact| fact.compiler_operation())
                     .and_then(intrinsic_operations::member_operation) =>
             {
-                intrinsic_operations::string_get_frame(
+                intrinsic_operations::call_frame(
+                    operation,
                     params,
                     *ret,
                     defaults,
@@ -1616,22 +1701,6 @@ impl<'a> Body<'a> {
             }
             IrExpr::Call {
                 callee: ref call_callee,
-                dispatch_receiver: Some(receiver),
-                args,
-            } if let Callee::External {
-                target, defaults, ..
-            } = &**call_callee
-                && defaults.is_empty()
-                && self.callables.callable(*target).is_some_and(|fact| {
-                    array_lists::declared_by_array_list(fact)
-                        || (array_lists::array_list_receiver(self.ir, receiver)
-                            && array_lists::realized_array_list_member(fact))
-                }) =>
-            {
-                self.array_list_call(id, *target, receiver, &args)?;
-            }
-            IrExpr::Call {
-                callee: ref call_callee,
                 dispatch_receiver,
                 args,
             } if let Callee::External {
@@ -1652,47 +1721,51 @@ impl<'a> Body<'a> {
                 dispatch_receiver,
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
-                self.intrinsic(*operation, dispatch_receiver, &args)?
+                if operation.enum_reflection_classifier().is_some_and(|classifier| {
+                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                }) {
+                    // Only a reified declaration's own template reads the constants of its
+                    // unsubstituted parameter. It keeps the arguments' effects, then traps as a
+                    // template's type test does.
+                    for argument in args {
+                        self.statement(argument)?;
+                    }
+                    self.code.unreachable();
+                } else {
+                    self.intrinsic(*operation, dispatch_receiver, &args)?
+                }
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
                 arg,
-                type_operand,
-            } if type_operand.non_null().is_array()
-                || self.class_structure(type_operand)?.is_some()
-                || self.interface_of_type(type_operand).is_some()
-                || self.library_interface_of_type(type_operand).is_some() =>
-            {
+                type_operand, ..
+            } if self.is_classifier_cast(type_operand) => {
                 self.cast(arg, type_operand, op == IrTypeOp::CastNonNull)?
             }
             // `as Int` and `as Int?` on a reference check it against the primitive's box.
             IrExpr::TypeOp {
                 op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
                 arg,
-                type_operand,
-            } if self.is_primitive_cast(arg, type_operand) => {
+                type_operand, .. } if self.is_primitive_cast(arg, type_operand) => {
                 self.checked_primitive_cast(arg, type_operand)?
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
                 arg,
-                type_operand,
-            } if matches!(type_operand.non_null().kind(), TyKind::Fun(_)) => {
+                type_operand, .. } if matches!(type_operand.non_null().kind(), TyKind::Fun(_)) => {
                 self.function_cast(arg, type_operand, op == IrTypeOp::CastNonNull)?
             }
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf | IrTypeOp::SafeCast),
                 arg,
-                type_operand,
-            } => self.type_test(id, op, arg, type_operand)?,
+                type_operand, .. } => self.type_test(id, op, arg, type_operand)?,
             // A cast to a non-null type is the cast to its nullable form, then a null check: `as
             // String` on an `Any` reads the reference as the runtime's string and throws the
             // Kotlin NPE on `null`, as a cast to a class or an interface does.
             IrExpr::TypeOp {
                 op: op @ (IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull),
                 arg,
-                type_operand,
-            } => {
+                type_operand, .. } => {
                 let source = self.carrier_of(arg)?;
                 // The checker widens a mixed operator's operand to the type the selected operator
                 // takes (`Int.plus(Long)` reads its receiver as a `Long`); only the instruction is
@@ -1729,6 +1802,16 @@ impl<'a> Body<'a> {
                         if op == IrTypeOp::CastNonNull && matches!(target, ValType::Ref { .. }) {
                             self.require_nonnull_reference(target)?;
                         }
+                        // An inline expansion keeps the declaration type parameter a coercion
+                        // names while its checked result is the call's substitution; the value
+                        // is read at that type from here on.
+                        if op == IrTypeOp::ImplicitCoercion {
+                            if let Some(result) = self.type_of(id)? {
+                                if result != type_operand && carrier(result)? != Some(target) {
+                                    self.coerce_emitted_value(type_operand, result)?;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1761,6 +1844,7 @@ impl<'a> Body<'a> {
                 ctor_params,
                 external_target,
                 defaults,
+                default_prefix_count,
                 ..
             } => {
                 self.new_object(
@@ -1769,7 +1853,10 @@ impl<'a> Body<'a> {
                     &args,
                     ctor_params.as_deref(),
                     external_target,
-                    &defaults,
+                    dependency_exports::OmittedArguments {
+                        ordinals: &defaults,
+                        prefix: default_prefix_count,
+                    },
                 )?;
             }
             IrExpr::EnumConstant {
@@ -1783,6 +1870,12 @@ impl<'a> Body<'a> {
                 self.no_such_enum_constant(classifier, name)?
             }
             IrExpr::Throw { operand } => self.throw_value(operand)?,
+            IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::IllegalProgressionStep { step } =
+                    &**checked_op =>
+            {
+                self.illegal_progression_step(*step)?
+            }
             IrExpr::Vararg {
                 array_type,
                 spreads,
@@ -1811,7 +1904,7 @@ impl<'a> Body<'a> {
                 class,
                 index,
             } => {
-                self.field_read(receiver, class, index)?;
+                self.guarded_field_read(receiver, class, index)?;
                 // A field that stores `kotlin.Unit`'s instance and is read where the checked use
                 // is `Unit` has no carrier there: the stored reference is discarded, as any value
                 // converted to a type without a carrier is.
@@ -1820,6 +1913,14 @@ impl<'a> Body<'a> {
                     self.code.drop_();
                 }
             }
+            // The raw field a `lateinit` read would guard, for `::p.isInitialized` to compare with
+            // null: the same read as an ordinary field's, without the guard.
+            IrExpr::LateinitInitialized {
+                receiver,
+                class,
+                index,
+            } => self.field_read(receiver, class, index)?,
+            IrExpr::LateinitCheck { operand, name } => self.lateinit_check(operand, &name)?,
             IrExpr::SetField {
                 receiver,
                 class,
@@ -1866,6 +1967,11 @@ impl<'a> Body<'a> {
                 classifier,
                 krusty::backend::enums::StaticMember::ValueOf,
                 Some(arg),
+            )?,
+            IrExpr::EnumEntries { classifier } => self.dependency_enum_member(
+                classifier,
+                krusty::backend::enums::StaticMember::Entries,
+                None,
             )?,
             IrExpr::PropertyRead {
                 receiver: Some(receiver),
@@ -2009,27 +2115,6 @@ impl<'a> Body<'a> {
                 self.string_builder_property(*target, *receiver)?;
             }
             IrExpr::Checked(ref checked_op)
-                if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
-                    target,
-                    dispatch: krusty::ir::IrPropertyDispatch::Ordinary,
-                    receiver: Some(receiver),
-                    arguments,
-                    parameters,
-                    ..
-                } = &**checked_op
-                    && parameters.is_empty()
-                    && arguments.is_empty()
-                    && (self.is_array_list_property(*target)
-                        || (array_lists::array_list_receiver(self.ir, *receiver)
-                            && self
-                                .callables
-                                .property(*target)
-                                .and_then(|property| self.callables.callable(property.getter))
-                                .is_some_and(array_lists::realized_array_list_member))) =>
-            {
-                self.array_list_property(id, *target, *receiver)?;
-            }
-            IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::PropertyWrite {
                     target,
                     dispatch_receiver,
@@ -2041,6 +2126,42 @@ impl<'a> Body<'a> {
                     && context_arguments.is_empty() =>
             {
                 self.property_write(Some(id), *target, *dispatch_receiver, *value)?
+            }
+            // An extension or context property this file does not lay out: another file of the
+            // module declares it and exports its accessors' entries. A local one was realized as
+            // a call of its accessor before emission.
+            IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::PropertyRead {
+                    target,
+                    dispatch_receiver,
+                    extension_receiver,
+                    context_arguments,
+                    ..
+                } = &**checked_op =>
+            {
+                let declared = context_arguments
+                    .iter()
+                    .copied()
+                    .chain(*extension_receiver)
+                    .collect::<Vec<_>>();
+                self.module_receiver_property(*target, *dispatch_receiver, &declared, None)?
+            }
+            IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::PropertyWrite {
+                    target,
+                    dispatch_receiver,
+                    extension_receiver,
+                    context_arguments,
+                    value,
+                    ..
+                } = &**checked_op =>
+            {
+                let declared = context_arguments
+                    .iter()
+                    .copied()
+                    .chain(*extension_receiver)
+                    .collect::<Vec<_>>();
+                self.module_receiver_property(*target, *dispatch_receiver, &declared, Some(*value))?
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -2275,7 +2396,14 @@ impl<'a> Body<'a> {
         Ok(())
     }
 
-    fn binary(&mut self, id: u32, op: IrBinOp, lhs: u32, rhs: u32) -> Result<(), Unsupported> {
+    fn binary(
+        &mut self,
+        id: u32,
+        op: IrBinOp,
+        lhs: u32,
+        rhs: u32,
+        zero_divisor: Option<krusty::ir::ZeroDivisorCheck>,
+    ) -> Result<(), Unsupported> {
         let (Some(left), Some(right)) = (self.type_of(lhs)?, self.type_of(rhs)?) else {
             // An operand that does not complete: emit up to it and stop.
             self.expression(lhs)?;
@@ -2377,6 +2505,9 @@ impl<'a> Body<'a> {
         // not encode it. Shifts take an ordinary Int count, so the value (left operand) decides.
         let opcode = opcode(op, operand, unsigned)
             .ok_or_else(|| format!("the operator {op:?} on `{}`", describe(left)))?;
+        if let Some(check) = zero_divisor {
+            self.emit_zero_divisor_check(operand, check)?;
+        }
         match opcode {
             Opcode::Plain(opcode) => {
                 self.code.op(opcode);
@@ -2620,6 +2751,8 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::ComparableRangeContains { .. } => "ComparableRangeContains",
         IrCheckedOperation::IllegalProgressionStep { .. } => "IllegalProgressionStep",
         IrCheckedOperation::AtomicField { .. } => "AtomicField",
+        IrCheckedOperation::FieldDesignation { .. } => "FieldDesignation",
+        IrCheckedOperation::AtomicFieldThrough { .. } => "AtomicFieldThrough",
         IrCheckedOperation::AtomicArrayElement { .. } => "AtomicArrayElement",
         IrCheckedOperation::RangeLoop { .. } => "RangeLoop",
         IrCheckedOperation::PropertyReference { .. } => "PropertyReference",
@@ -2690,7 +2823,9 @@ mod tests {
         lower_file(
             FileInput {
                 module_facts,
-                array_range_checks: super::super::super::array_access::default_range_checks(),
+                array_range_checks: super::super::super::array_access::default_range_checks(
+                    ir.reference.release(),
+                ),
                 classifiers,
                 ir,
                 properties,
@@ -2776,11 +2911,11 @@ mod tests {
             dispatch_receiver: None,
             args: Vec::new(),
         });
-        let coercion = ir.add_expr(IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg: call,
-            type_operand: Ty::String,
-        });
+        let coercion = ir.add_expr(IrExpr::type_op(
+            krusty::ir::IrTypeOp::ImplicitCoercion,
+            call,
+            Ty::String,
+        ));
         ir.call_declared_ret.insert(call, formal);
         ir.set_logical_type(coercion, Ty::String);
         assert_eq!(ir.checked_type(call), None);

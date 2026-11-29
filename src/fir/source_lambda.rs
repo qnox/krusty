@@ -16,6 +16,7 @@ pub enum FirLambdaForm {
 pub struct FirSourceLambda {
     form: FirLambdaForm,
     explicit_suspend: bool,
+    suspend: bool,
     binding_name: Option<Box<str>>,
     label: Option<Box<str>>,
 }
@@ -27,6 +28,7 @@ impl FirSourceLambda {
     pub fn new(
         form: FirLambdaForm,
         explicit_suspend: bool,
+        suspend: bool,
         binding_name: Option<impl Into<Box<str>>>,
         label: Option<impl Into<Box<str>>>,
     ) -> Self {
@@ -38,6 +40,7 @@ impl FirSourceLambda {
         Self {
             form,
             explicit_suspend,
+            suspend,
             binding_name: binding_name.map(Into::into),
             label,
         }
@@ -51,6 +54,11 @@ impl FirSourceLambda {
     /// suspend function type is suspending too, but Kotlin metadata distinguishes the two forms.
     pub const fn explicit_suspend(&self) -> bool {
         self.explicit_suspend
+    }
+
+    /// Whether the lambda is suspending, by the modifier or by its checked function type.
+    pub const fn suspend(&self) -> bool {
+        self.suspend
     }
 
     pub fn binding_name(&self) -> Option<&str> {

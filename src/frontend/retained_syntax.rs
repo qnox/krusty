@@ -476,6 +476,12 @@ fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = 
     let classifier = classifier
         .into_iter()
         .flat_map(|class| class.annotation_args.iter().flatten().copied());
+    let entries = constructors.into_iter().flat_map(|class| {
+        class
+            .enum_entries
+            .iter()
+            .flat_map(|entry| entry.annotation_args.iter().flatten().copied())
+    });
     let functions = functions.iter().flat_map(|function| {
         function.annotation_args.iter().flatten().copied().chain(
             function
@@ -507,6 +513,7 @@ fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = 
             )
     });
     classifier
+        .chain(entries)
         .chain(functions)
         .chain(properties)
         .chain(constructors)
@@ -1100,6 +1107,10 @@ pub(super) fn compact(file: &mut File) {
         &expressions,
     );
     file.anon_fun_lambdas = remap_u32_set(std::mem::take(&mut file.anon_fun_lambdas), &expressions);
+    file.anon_fun_expression_bodies = remap_u32_set(
+        std::mem::take(&mut file.anon_fun_expression_bodies),
+        &expressions,
+    );
     file.anon_fun_context_count = remap_u32_map(
         std::mem::take(&mut file.anon_fun_context_count),
         &expressions,
@@ -1122,7 +1133,7 @@ pub(super) fn compact(file: &mut File) {
         remap_u32_map(std::mem::take(&mut file.lambda_call_labels), &expressions);
     file.base_arg_names = remap_u32_map(std::mem::take(&mut file.base_arg_names), &expressions);
     file.anon_fun_ret = remap_u32_map(std::mem::take(&mut file.anon_fun_ret), &expressions);
-    file.spread_arg_ids = remap_u32_set(std::mem::take(&mut file.spread_arg_ids), &expressions);
+    file.spread_arg_stars = remap_u32_map(std::mem::take(&mut file.spread_arg_stars), &expressions);
 
     file.incdec_accesses = std::mem::take(&mut file.incdec_accesses)
         .into_iter()

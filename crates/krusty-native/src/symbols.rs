@@ -198,7 +198,7 @@ pub(super) struct Symbols {
     pub cross_file: Vec<bool>,
 }
 
-fn class_symbol_family(base: &str) -> [String; 6] {
+fn class_symbol_family(base: &str) -> [String; 8] {
     [
         format!("kt_type_{base}"),
         format!("kt_vtable_{base}"),
@@ -206,7 +206,35 @@ fn class_symbol_family(base: &str) -> [String; 6] {
         format!("kt_{base}__init"),
         format!("kt_singleton_{base}"),
         format!("kt_singleton_{base}_get"),
+        format!("kt_{base}__statics"),
+        format!("kt_{base}__companion"),
     ]
+}
+
+/// One step of initializing a class, as another file of the module reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClassActivationEntry {
+    /// Runs the class's own statics.
+    Statics,
+    /// Initializes the class's companion object.
+    Companion,
+}
+
+/// Symbol of the entry another file of the module calls for one step of initializing `class`.
+///
+/// Like [`module_function_symbol`], both files derive it from the module and the class's
+/// resolved identity, so neither needs the other's lowering to agree on it.
+pub(super) fn module_class_activation_symbol(
+    module_name: &str,
+    class: krusty::types::TypeName,
+    entry: ClassActivationEntry,
+) -> String {
+    // Boundary conversion: a symbol spelling.
+    let base = module_class_symbol_base(module_name, &class.render());
+    match entry {
+        ClassActivationEntry::Statics => format!("kt_{base}__statics"),
+        ClassActivationEntry::Companion => format!("kt_{base}__companion"),
+    }
 }
 
 /// Collision-free base of every symbol owned by a source class.
@@ -220,7 +248,12 @@ fn module_class_symbol_base(module_name: &str, fq_name: &str) -> String {
     base
 }
 
-pub(super) fn symbols(ir: &IrFile, module_name: &str, reserved: HashSet<String>) -> Symbols {
+pub(super) fn symbols(
+    ir: &IrFile,
+    module_name: &str,
+    source: krusty::fir::SourceFileId,
+    reserved: HashSet<String>,
+) -> Symbols {
     // The runtime's own symbols are taken before any of the program's are handed out. A Kotlin
     // `fun cast(value: Any)` would otherwise be named `kt_cast`, which the runtime already defines,
     // and the link fails with a duplicate symbol that says nothing about the Kotlin name behind it.
@@ -241,7 +274,7 @@ pub(super) fn symbols(ir: &IrFile, module_name: &str, reserved: HashSet<String>)
         if let Some(owner) = declared.dispatch_receiver {
             let named = ir
                 .class_id_by_name(owner)
-                .is_some_and(|class| !ir.local_class_name_provenance.contains_key(&class));
+                .is_some_and(|class| !krusty::backend::is_declared_in_executable_code(ir, class));
             if !named {
                 continue;
             }
@@ -388,14 +421,20 @@ pub(super) fn symbols(ir: &IrFile, module_name: &str, reserved: HashSet<String>)
             continue;
         }
         // Local and compiler-generated functions have no checked callable identity. They still
-        // belong to one source module: independently analyzed dependencies restart their local
-        // function ids and may otherwise export identical strong symbols at the final link.
+        // belong to one source file of one source module: independently analyzed dependencies
+        // restart their local function ids, and two files of a module are lowered without seeing
+        // each other, so a lambda an inline function declares and the copy of it expanded into a
+        // caller in another file would otherwise export identical strong symbols at the link.
+        let file = source.raw();
         let base = match &package {
             Some(package) => format!(
-                "kt_modlocal_{namespace}_{package}_{}",
+                "kt_modlocal_{namespace}_{file}_{package}_{}",
                 c_identifier(&function.name)
             ),
-            None => format!("kt_modlocal_{namespace}_{}", c_identifier(&function.name)),
+            None => format!(
+                "kt_modlocal_{namespace}_{file}_{}",
+                c_identifier(&function.name)
+            ),
         };
         functions[index] = unique(base, &|name| vec![name.to_string()]);
     }
@@ -411,6 +450,10 @@ mod tests {
     use super::*;
     use krusty::ir::IrFunction;
     use krusty::types::Ty;
+
+    fn file(index: u32) -> krusty::fir::SourceFileId {
+        krusty::fir::SourceFileId::from_raw(index)
+    }
 
     fn fallback_function(name: &str) -> IrFile {
         let mut ir = IrFile::default();
@@ -441,15 +484,15 @@ mod tests {
         let second_file = member("sample/Second");
         assert!(first_file.classes[0].methods.is_empty());
         assert!(second_file.classes[0].methods.is_empty());
-        let first = symbols(&first_file, "shared-module", HashSet::default());
-        let second = symbols(&second_file, "shared-module", HashSet::default());
+        let first = symbols(&first_file, "shared-module", file(0), HashSet::default());
+        let second = symbols(&second_file, "shared-module", file(0), HashSet::default());
         assert_ne!(
             first.functions[0], second.functions[0],
             "generated member names must not collide across files of the same module"
         );
         // Multiple generated entries of the same class still use the shared collision allocator.
         first_file.functions.push(first_file.functions[0].clone());
-        let repeated = symbols(&first_file, "shared-module", HashSet::default());
+        let repeated = symbols(&first_file, "shared-module", file(0), HashSet::default());
         assert_ne!(repeated.functions[0], repeated.functions[1]);
     }
 
@@ -471,8 +514,18 @@ mod tests {
             );
             ir
         };
-        let first = symbols(&accessor_file(3), "shared-module", HashSet::default());
-        let second = symbols(&accessor_file(4), "shared-module", HashSet::default());
+        let first = symbols(
+            &accessor_file(3),
+            "shared-module",
+            file(0),
+            HashSet::default(),
+        );
+        let second = symbols(
+            &accessor_file(4),
+            "shared-module",
+            file(0),
+            HashSet::default(),
+        );
         assert_eq!(
             first.functions,
             [
@@ -495,21 +548,32 @@ mod tests {
         let first = symbols(
             &fallback_function("local"),
             "first-module",
+            file(0),
             HashSet::default(),
         );
         let second = symbols(
             &fallback_function("local"),
             "second-module",
+            file(0),
             HashSet::default(),
         );
 
         assert_eq!(
             first.functions,
-            ["kt_modlocal_first_2d_module_sample_local"]
+            ["kt_modlocal_first_2d_module_0_sample_local"]
         );
         assert_eq!(
             second.functions,
-            ["kt_modlocal_second_2d_module_sample_local"]
+            ["kt_modlocal_second_2d_module_0_sample_local"]
         );
+    }
+
+    #[test]
+    fn local_functions_of_one_module_are_named_by_their_source_file() {
+        // An inline function's lambda and its expansion in a caller's file carry one name.
+        let lambda = fallback_function("baz$fir$2$0$3");
+        let declaring = symbols(&lambda, "shared-module", file(0), HashSet::default());
+        let expanded = symbols(&lambda, "shared-module", file(1), HashSet::default());
+        assert_ne!(declaring.functions, expanded.functions);
     }
 }

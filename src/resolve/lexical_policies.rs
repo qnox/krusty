@@ -6,6 +6,7 @@
 //! policies are resolved once, from the application checked in its owning scope, and every later
 //! push of that application consumes the published fact.
 
+use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
 pub(crate) use crate::lexical_policy::LexicalPolicy;
 use crate::types::PropertyAnnotationSite;
@@ -133,6 +134,29 @@ impl Checker<'_> {
         arguments: &[Vec<ExprId>],
     ) -> usize {
         self.push_selected_declaration_policies(scope, annotations, arguments, &|_| true)
+    }
+
+    /// Run `operation` inside the policies of `parameter`'s annotations, then close them. They
+    /// hold for everything written in its declaration: its type reference and its default value.
+    pub(super) fn with_parameter_policies<R>(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameter: super::parameter_defaults::DeclaredParameter<'_>,
+        operation: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let depth = self.push_parameter_policies(scope, parameter);
+        let result = operation(self);
+        self.active_lexical_policies.truncate(depth);
+        result
+    }
+
+    /// Open the policies of `parameter`'s annotations. Returns the depth to truncate back to.
+    pub(super) fn push_parameter_policies(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameter: super::parameter_defaults::DeclaredParameter<'_>,
+    ) -> usize {
+        self.push_declaration_policies(scope, parameter.annotations, parameter.annotation_args)
     }
 
     /// [`Self::push_declaration_policies`] for only the applications `include` selects. An
@@ -276,7 +300,19 @@ impl Checker<'_> {
     ) -> usize {
         let depth = self.active_lexical_policies.len();
         if let Some(annotations) = self.file.statement_annotations.get(&statement).cloned() {
-            self.open_use_site_policies(scope, &annotations, "local variable");
+            // A variable declaration is a local variable; an assignment, loop or other statement is
+            // an expression. A local function, class or alias carries its own declaration check.
+            let target = match self.file.stmt(statement) {
+                Stmt::Local { .. }
+                | Stmt::LocalLateinit { .. }
+                | Stmt::LocalDelegate { .. }
+                | Stmt::Destructure { .. } => AnnotationHostKind::LocalVariable,
+                Stmt::LocalFun(_) | Stmt::LocalClass(_) | Stmt::LocalTypeAlias(_) => {
+                    AnnotationHostKind::LocalDeclaration
+                }
+                _ => AnnotationHostKind::Expression,
+            };
+            self.open_use_site_policies(scope, &annotations, target);
         }
         depth
     }
@@ -290,7 +326,7 @@ impl Checker<'_> {
     ) -> usize {
         let depth = self.active_lexical_policies.len();
         if let Some(annotations) = self.file.expression_annotations.get(&expression).cloned() {
-            self.open_use_site_policies(scope, &annotations, "expression");
+            self.open_use_site_policies(scope, &annotations, AnnotationHostKind::Expression);
         }
         depth
     }
@@ -322,7 +358,7 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         annotations: &[UseSiteAnnotation],
-        declaration_target: &'static str,
+        declaration_target: AnnotationHostKind,
     ) {
         for annotation in annotations {
             let policies =
@@ -345,10 +381,33 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         annotations: &[AnnotationRef],
         arguments: &[Vec<ExprId>],
-        declaration_target: &'static str,
+        declaration_target: AnnotationHostKind,
     ) {
-        let policy_depth = self.push_declaration_policies(scope, annotations, arguments);
+        self.check_selected_non_property_annotation_applications_in_declaration_scope(
+            scope,
+            annotations,
+            arguments,
+            declaration_target,
+            &|_| true,
+        );
+    }
+
+    /// Check the applications `include` selects under their own declaration policies. An
+    /// application it excludes opens no policy and is not checked.
+    pub(super) fn check_selected_non_property_annotation_applications_in_declaration_scope(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        annotations: &[AnnotationRef],
+        arguments: &[Vec<ExprId>],
+        declaration_target: AnnotationHostKind,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) {
+        let policy_depth =
+            self.push_selected_declaration_policies(scope, annotations, arguments, include);
         for (annotation, arguments) in annotations.iter().zip(arguments) {
+            if !include(annotation) {
+                continue;
+            }
             self.check_non_property_annotation_application(
                 scope,
                 annotation,

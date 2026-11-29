@@ -208,7 +208,13 @@ fn lower(
         })
         .transpose()?
         .unwrap_or_default();
-    let header = prepared_inline_header(callable, declaration.formals, arena, function)?;
+    let header = prepared_inline_header(
+        callable,
+        declaration.formals,
+        calls.callees.source,
+        arena,
+        function,
+    )?;
     let modes = expansion_modes(
         header.params(),
         header.extension_receiver_index(),
@@ -321,6 +327,7 @@ fn sign_template(
             };
             bounds.push((bound, interface));
         }
+        let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
         type_params.push(crate::ir::IrTypeParameter {
             name: serialized.name.clone(),
             semantic_name: semantic.as_str().to_owned(),
@@ -329,6 +336,7 @@ fn sign_template(
             variance: crate::types::TypeVariance::Invariant,
             reified: declaration.reified.contains(&(index as u32)),
             captured_from_enclosing: false,
+            erased_upper_bound,
         });
     }
     let declared = &ir.functions[template as usize];
@@ -464,6 +472,26 @@ impl CallLinker for TemplateCalls<'_> {
 
     fn site_container(&self) -> Option<crate::ir::IrSiteClassContainer> {
         super::site_containers::site_container(self.bodies, self.identity)
+    }
+
+    fn implement_inherited_members(
+        &mut self,
+        _ir: &mut IrFile,
+        signature: &crate::metadata::klib_ir::KlibIrSignature,
+        _owner: crate::types::TypeName,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        // A template expands into the file being compiled, which declares no dependency body.
+        let inherited = self
+            .bodies
+            .inherited_implementations_of(self.module, signature)
+            .map_err(|reason| KlibBodyDeclineReason::SignatureMismatch(reason.to_owned()))?;
+        if inherited.is_empty() {
+            Ok(())
+        } else {
+            Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "an object literal inheriting a member body",
+            ))
+        }
     }
 
     fn is_suspend_callable(&self, target: ExternalCallableId) -> bool {

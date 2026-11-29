@@ -272,7 +272,14 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
         &function,
     )
     .unwrap();
-    prepared_inline_header(selected, &[], &tree.arena, &function).unwrap();
+    prepared_inline_header(
+        selected,
+        &[],
+        &crate::libraries::EmptySymbolSource,
+        &tree.arena,
+        &function,
+    )
+    .unwrap();
     function
         .dispatch_receiver
         .as_mut()
@@ -292,7 +299,14 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
         expected
     );
     assert_eq!(
-        prepared_inline_header(selected, &[], &tree.arena, &function).err(),
+        prepared_inline_header(
+            selected,
+            &[],
+            &crate::libraries::EmptySymbolSource,
+            &tree.arena,
+            &function
+        )
+        .err(),
         expected
     );
     let mut flattened = function;
@@ -300,7 +314,14 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
     receiver.base.symbol.kind = KlibIrSymbolKind::ValueParameter;
     flattened.regular_parameters.insert(0, receiver);
     assert_eq!(
-        prepared_inline_header(selected, &[], &tree.arena, &flattened).err(),
+        prepared_inline_header(
+            selected,
+            &[],
+            &crate::libraries::EmptySymbolSource,
+            &tree.arena,
+            &flattened
+        )
+        .err(),
         expected
     );
 }
@@ -1633,16 +1654,20 @@ fn stdlib_calls_reach_header_declared_callees() {
     // reaches past it and declines at a member call. A generic property's access links through
     // its exact accessor, so `toKString` reaches `toKStringFromUtf16` and declines at its type
     // parameters. A generic file-private function now links with the formals its identity
-    // mints, so three more bodies reach past one and decline at a member call.
-    let expected = if crate::kotlin_version::target()
-        >= crate::kotlin_version::KotlinVersion::V2_4_20
-    {
-        vec![
+    // mints, so three more bodies reach past one and decline at a member call. One body that
+    // declined at an implicit conversion now passes it and declines at an enum value whose class
+    // its closure did not read. An internal top-level function no selection records now links
+    // as a file-private one does, with the formals its identity mints, so bodies reach past a
+    // generic one and decline further on, three of them at a member call.
+    // An unsigned constant is serialized as its signed bits, typed unsigned, and now lowers: the
+    // six reaches that declined at it go on to decline at a member call or a property accessor
+    // signature, where the deeper bodies are counted once per path that reaches them.
+    let expected = vec![
                 ("it calls `kotlin.ArithmeticException.<init>`)", 2),
                 ("it calls `kotlin.NumberFormatException.<init>`)", 4),
                 ("it calls `kotlin.UInt.<init>`)", 4),
-                ("it converts a value implicitly)", 5),
-                ("it declares type parameters)", 209),
+                ("it converts a value implicitly)", 4),
+                ("it declares type parameters)", 168),
                 (
                     "it uses a `for` loop over a progression that is not a range literal)",
                     4,
@@ -1652,41 +1677,18 @@ fn stdlib_calls_reach_header_declared_callees() {
                      indices)",
                     6,
                 ),
-                ("it uses a call of a member function)", 92),
-                ("it uses a call through a property accessor signature)", 41),
-                ("it uses a constant of another type than its value's)", 6),
+                ("it uses a call of a member function)", 97),
+                ("it uses a call through a property accessor signature)", 47),
+                (
+                    "it uses an enum value whose class the closure did not read)",
+                    1,
+                ),
                 ("its library serializes none)", 100),
                 (
                     "its serialized declaration disagrees with the selected one: an object literal's supertype TypeName(\"kotlinx/cinterop/CValues\") is not a selected classifier)",
                     1,
                 ),
-            ]
-    } else {
-        vec![
-                ("it calls `kotlin.ArithmeticException.<init>`)", 2),
-                ("it calls `kotlin.NumberFormatException.<init>`)", 4),
-                ("it calls `kotlin.UInt.<init>`)", 4),
-                ("it converts a value implicitly)", 5),
-                ("it declares type parameters)", 191),
-                (
-                    "it uses a `for` loop over a progression that is not a range literal)",
-                    4,
-                ),
-                (
-                    "it uses a `for` loop over an extension property that is not an array's \
-                     indices)",
-                    6,
-                ),
-                ("it uses a call of a member function)", 84),
-                ("it uses a call through a property accessor signature)", 41),
-                ("it uses a constant of another type than its value's)", 6),
-                ("its library serializes none)", 100),
-                (
-                    "its serialized declaration disagrees with the selected one: an object literal's supertype TypeName(\"kotlinx/cinterop/CValues\") is not a selected classifier)",
-                    1,
-                ),
-            ]
-    };
+            ];
     assert_eq!(
         reached.into_iter().collect::<Vec<_>>(),
         expected

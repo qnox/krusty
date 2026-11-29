@@ -52,7 +52,7 @@ use krusty::backend::class_tables::module_classes::ModuleClasses;
 use krusty::backend::class_tables::module_slots::ModuleSlotPlan;
 use krusty::backend::class_tables::{
     self, AnyMember, LaidOutSuperclass, NumberedClassTables, Representation, Slot, SlotKey,
-    ANY_SLOTS, FUNCTION_SLOT,
+    ANY_SLOTS,
 };
 use krusty::backend::local_properties::RealizedLocalPropertyAccess;
 use krusty::backend::BackendClassifierSource;
@@ -68,9 +68,7 @@ use super::super::identity::PREFIX_FIELDS;
 use super::super::interface_dispatch::{ClassRef, MemberRef};
 use super::super::objects::{immutable, ObjectRoot, ITABLE_FIELD, REFERENCE};
 use super::super::runtime::Runtime;
-use super::laid_out_classes::{
-    DependencyImplementation, FunctionBridgeEntry, LaidOutClass, LaidOutClasses, Placed,
-};
+use super::laid_out_classes::{DependencyImplementation, LaidOutClass, LaidOutClasses, Placed};
 use super::lower::{carrier, cell_reference, parameter_carrier, Unsupported, STRING};
 
 mod constructor_prefix;
@@ -96,10 +94,6 @@ impl Representation for WasmRepresentation<'_> {
                 (Ok(a), Ok(b)) => a == b,
                 _ => false,
             }
-    }
-
-    fn is_reference(&self, ty: Ty) -> bool {
-        matches!(carrier(ty), Ok(Some(ValType::Ref { .. })))
     }
 
     /// `kotlin.Enum` is a base no file declares: its `name` and `ordinal` are the `$Enum` struct's
@@ -173,6 +167,8 @@ pub(super) enum BridgedMember {
     Accessor {
         declared: Ty,
         implemented: Ty,
+        /// The operands between the receiver and the value, on each side.
+        operands: Vec<(Ty, Ty)>,
         setter: bool,
         target_slot: u32,
     },
@@ -211,12 +207,13 @@ impl BridgedMember {
             Slot::AccessorBridge {
                 declared,
                 implemented,
-                receiver: None,
+                operands,
                 setter,
                 target_slot,
             } => Some(Self::Accessor {
                 declared,
                 implemented,
+                operands,
                 setter,
                 target_slot,
             }),
@@ -305,10 +302,27 @@ pub(super) struct FileClasses {
     realized: Vec<[bool; ANY_SLOTS as usize]>,
 }
 
+/// The functions of a file a laid-out record names: each function's index and type by `FunId`,
+/// and the activation function of each class whose initialization does anything.
+#[derive(Clone, Copy)]
+pub(super) struct RecordedFunctions<'a> {
+    pub(super) functions: &'a [Option<u32>],
+    pub(super) signatures: &'a [Option<u32>],
+    pub(super) activation_of: &'a dyn Fn(ClassId) -> Option<u32>,
+}
+
 impl FileClasses {
     /// The function type a call through `slot` of `class` takes.
     pub(super) fn slot_type(&self, class: ClassId, slot: u32) -> Option<u32> {
         self.slot_types[class as usize]
+            .get(slot as usize)
+            .copied()
+            .flatten()
+    }
+
+    /// The function the table of `class` holds at `slot`, once the table is realized.
+    pub(super) fn realized_entry(&self, class: ClassId, slot: u32) -> Option<u32> {
+        self.entries[class as usize]
             .get(slot as usize)
             .copied()
             .flatten()
@@ -368,81 +382,21 @@ impl FileClasses {
             .find_map(|superclass| superclass.methods.get(&callable).copied())
     }
 
-    /// The exact erased function entry a producer table defines or inherits.
-    fn function_bridge(
-        &self,
-        class: ClassId,
-        module: &mut Module,
-    ) -> Result<Option<FunctionBridgeEntry>, Unsupported> {
-        let Some(entry) = self.tables.table(class).vtable.get(FUNCTION_SLOT as usize) else {
-            return Ok(None);
-        };
-        let bridge = match entry {
-            Slot::FunctionBridge { arity, .. } => {
-                let function = self.entries[class as usize]
-                    .get(FUNCTION_SLOT as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or("a function bridge slot with no defined adapter")?;
-                let expected = module.func_type(vec![REFERENCE; *arity + 1], vec![REFERENCE]);
-                let signature = module
-                    .defined_function_type(function)
-                    .ok_or("a function bridge whose adapter has no defined body")?;
-                if signature != expected {
-                    return Err("a function bridge body with a mismatched erased signature".into());
-                }
-                FunctionBridgeEntry {
-                    arity: *arity,
-                    function,
-                    signature,
-                }
-            }
-            Slot::Inherited { slot } if *slot == FUNCTION_SLOT => {
-                let inherited = self
-                    .laid_out_superclass(class)
-                    .and_then(|superclass| superclass.function_bridge);
-                let function = self.entries[class as usize]
-                    .get(FUNCTION_SLOT as usize)
-                    .copied()
-                    .flatten();
-                match (inherited, function) {
-                    // The superclass adapts no function type, so neither does this class: the slot
-                    // is the first ordinary member it inherits.
-                    (None, _) => return Ok(None),
-                    (Some(inherited), Some(function)) if inherited.function == function => {
-                        inherited
-                    }
-                    _ => {
-                        return Err(
-                            "an inherited function slot differing from its producer adapter".into(),
-                        )
-                    }
-                }
-            }
-            _ => return Ok(None),
-        };
-        let expected = module.func_type(vec![REFERENCE; bridge.arity + 1], vec![REFERENCE]);
-        if bridge.signature != expected
-            || module.defined_function_type(bridge.function) != Some(bridge.signature)
-        {
-            return Err(
-                "an inherited function adapter with a mismatched physical signature".into(),
-            );
-        }
-        Ok(Some(bridge))
-    }
-
     /// What a later file extending each class of this file reads of it. `functions` and
     /// `signatures` are the file's function indices and types, by `FunId`.
     pub(super) fn records(
         &self,
         module: &mut Module,
         ir: &IrFile,
-        functions: &[Option<u32>],
-        signatures: &[Option<u32>],
+        file: RecordedFunctions<'_>,
         exports: &krusty::backend::DependencyExportSignatures,
         frozen: &krusty::backend::CheckedBackendCallables,
     ) -> Result<Vec<(TypeName, LaidOutClass)>, Unsupported> {
+        let RecordedFunctions {
+            functions,
+            signatures,
+            activation_of,
+        } = file;
         let callables: HashMap<FunId, CallableId> = ir
             .checked_callable_functions
             .iter()
@@ -451,6 +405,9 @@ impl FileClasses {
         let mut records = Vec::new();
         for &id in &self.tables.order {
             let class = &ir.classes[id as usize];
+            if class.ownership == krusty::ir::ClassOwnership::EarlierUnit {
+                continue;
+            }
             let (Some(structure), Some(table_type)) = (
                 self.forms[id as usize].structure,
                 self.forms[id as usize].table_type,
@@ -509,26 +466,7 @@ impl FileClasses {
                 };
                 *slot = Some(identity.clone());
             }
-            let mut activation = self
-                .laid_out_superclass(id)
-                .map(|superclass| superclass.activation.clone())
-                .unwrap_or_default();
-            for &owner in chain.iter().rev() {
-                let declaration = &ir.classes[owner as usize];
-                // As construction initializes them: an enum's companion is the enum's own.
-                if declaration.is_enum || declaration.is_enum_entry {
-                    continue;
-                }
-                let companion = declaration
-                    .companion_class
-                    .and_then(|companion| ir.class_id_by_name(companion));
-                if let Some(getter) = companion
-                    .and_then(|companion| self.forms[companion as usize].singleton)
-                    .map(|singleton| singleton.getter)
-                {
-                    activation.push(getter);
-                }
-            }
+            let activation: Vec<u32> = activation_of(id).into_iter().collect();
             let mut methods = self
                 .laid_out_superclass(id)
                 .map(|superclass| superclass.methods.clone())
@@ -563,7 +501,6 @@ impl FileClasses {
                     base: self.bases[id as usize],
                     slot_types: self.slot_types[id as usize].clone(),
                     entries: self.entries[id as usize].clone(),
-                    function_bridge: self.function_bridge(id, module)?,
                     ancestors: self.ancestors[id as usize].clone(),
                     constructors,
                     constructor_entries: std::iter::once(self.forms[id as usize].constructor)
@@ -589,6 +526,7 @@ impl FileClasses {
                         interface_entries: self.tables.interface_tables.members[id as usize]
                             .clone(),
                         members: self.tables.members[id as usize].clone(),
+                        function_invokes: table.function_invokes.clone(),
                     },
                     interface_bodies: self.interface_bodies[id as usize].clone(),
                     dependency_implementations: self.dependency_implementations[id as usize]
@@ -664,12 +602,22 @@ fn declared_method_type(
 
 /// The function type of an accessor of a property of type `ty`, as a class table carries it: the
 /// receiver, then the value a setter takes; a getter answers the value.
-fn accessor_type(module: &mut Module, ty: Ty, setter: bool) -> Result<u32, Unsupported> {
+fn accessor_type(
+    module: &mut Module,
+    operands: impl IntoIterator<Item = Ty>,
+    ty: Ty,
+    setter: bool,
+) -> Result<u32, Unsupported> {
     let value = carrier(ty)?.ok_or_else(|| "a `Unit` property".to_string())?;
+    let mut parameters = vec![REFERENCE];
+    for operand in operands {
+        parameters.push(carrier(operand)?.ok_or_else(|| "a `Unit` accessor operand".to_string())?);
+    }
     Ok(if setter {
-        module.func_type(vec![REFERENCE, value], Vec::new())
+        parameters.push(value);
+        module.func_type(parameters, Vec::new())
     } else {
-        module.func_type(vec![REFERENCE], vec![value])
+        module.func_type(parameters, vec![value])
     })
 }
 
@@ -701,6 +649,7 @@ pub(super) fn module_plan(
                         .try_into()
                         .expect("too many class slots"),
                     declarations: layout.declaration_slots.clone(),
+                    function_invokes: layout.table.function_invokes.clone(),
                 }
             }))
         },
@@ -818,9 +767,10 @@ fn check_function_invocation_support(
     id: ClassId,
 ) -> Result<(), Unsupported> {
     let class = &ir.classes[id as usize];
-    // An interface has no instances to invoke: a class implementing it is the one that must
-    // carry the checked invocation, and it is checked as that class's own supertype.
-    if class.is_interface {
+    // An interface or an abstract class has no instances to invoke: the concrete class below it
+    // is the one that must carry the checked invocation, and it is checked as that class's own
+    // supertype.
+    if class.is_interface || class.is_abstract {
         return Ok(());
     }
     for supertype in &class.supertypes {
@@ -984,6 +934,20 @@ pub(super) fn declare(
         if class.is_interface {
             continue;
         }
+        if class.ownership == krusty::ir::ClassOwnership::EarlierUnit {
+            // An earlier unit laid this class out and owns its struct and table: this unit adds
+            // functions over that layout and declares nothing of its own.
+            let record = laid_out.get(class.fq_name).ok_or_else(|| {
+                format!(
+                    "a class of an earlier unit with no layout (`{}`)",
+                    class.fq_name()
+                )
+            })?;
+            let form = &mut forms[id as usize];
+            form.structure = Some(record.structure);
+            form.table_type = Some(record.table_type);
+            continue;
+        }
         let table = tables.table(id);
         let parent = table.superclass.map(|parent| &forms[parent as usize]);
         let laid_out_parent = match table.superclass {
@@ -1056,7 +1020,7 @@ pub(super) fn declare(
                                 parent.table_type.expect("a superclass has a table type")
                             }
                             (None, Some(superclass)) => superclass.table_type,
-                            (None, None) => objects.function_table,
+                            (None, None) => objects.any_table,
                         }),
                         open: true,
                     })
@@ -1096,7 +1060,7 @@ pub(super) fn declare(
     let mut refusals: Vec<Option<Unsupported>> = vec![None; ir.classes.len()];
     for &id in &tables.order {
         let class = &ir.classes[id as usize];
-        if class.is_interface {
+        if class.is_interface || class.ownership == krusty::ir::ClassOwnership::EarlierUnit {
             continue;
         }
         let mut ancestors = Vec::new();
@@ -1160,6 +1124,11 @@ pub(super) fn declare(
                 class.fq_name,
                 &krusty::backend::class_names::declared_class(ir, id),
             );
+            // The class of a value is the one its table's record names, so `x::class` of an
+            // instance answers `isInstance` with the test of that class's struct.
+            runtime
+                .class_tokens
+                .register_struct_test(module, info, ancestors[0]);
             let mut init = Code::default();
             for (slot, function) in functions_here.iter().enumerate() {
                 if slot as u32 == ITABLE_FIELD {
@@ -1264,27 +1233,28 @@ impl TableEntries<'_> {
                     Slot::FunctionBridge { arity, .. } => {
                         runtime.function_shape(module, *arity).invoke
                     }
-                    // Slot 3 is a function value's body only in a table whose producer defines
-                    // one; in any other class it is the first ordinary member slot.
+                    // A function type's bridge the superclass of another file introduced: typed by
+                    // the physical `invoke` of its operand count, and the producer's adapter.
                     Slot::Inherited { slot }
-                        if *slot == FUNCTION_SLOT
-                            && laid_out
-                                .is_some_and(|superclass| superclass.function_bridge.is_some()) =>
+                        if laid_out.is_some_and(|superclass| {
+                            superclass
+                                .table
+                                .function_invokes
+                                .iter()
+                                .any(|invoke| invoke.slot == *slot)
+                        }) =>
                     {
-                        let inherited = laid_out.and_then(|superclass| superclass.function_bridge);
-                        let function = laid_out.and_then(|superclass| {
-                            superclass.entries.get(*slot as usize).copied().flatten()
-                        });
-                        match (inherited, function) {
-                            // A superclass that adapts no function type leaves the reserved slot
-                            // empty, as the class that declares none does.
-                            (None, None) => resolved.push(None),
-                            (Some(inherited), Some(function))
-                                if inherited.function == function
-                                    && runtime.function_shape(module, inherited.arity).invoke
-                                        == inherited.signature
-                                    && module.defined_function_type(function)
-                                        == Some(inherited.signature) =>
+                        let superclass = laid_out.expect("matched above");
+                        let invoke = superclass
+                            .table
+                            .function_invokes
+                            .iter()
+                            .find(|invoke| invoke.slot == *slot)
+                            .expect("matched above");
+                        let signature = runtime.function_shape(module, invoke.operands).invoke;
+                        match superclass.entries.get(*slot as usize).copied().flatten() {
+                            Some(function)
+                                if module.defined_function_type(function) == Some(signature) =>
                             {
                                 resolved.push(Some(function));
                             }
@@ -1549,8 +1519,16 @@ fn slot_types<'r>(
                     parameters, result, ..
                 } => Some(declared_method_type(module, parameters, *result)?),
                 Slot::AccessorBridge {
-                    declared, setter, ..
-                } => Some(accessor_type(module, *declared, *setter)?),
+                    declared,
+                    operands,
+                    setter,
+                    ..
+                } => Some(accessor_type(
+                    module,
+                    operands.iter().map(|&(declared, _)| declared),
+                    *declared,
+                    *setter,
+                )?),
                 Slot::FunctionBridge { .. } | Slot::Inherited { .. } => None,
             };
             own[slot] = ty;
@@ -1635,7 +1613,7 @@ fn property_key_type(
             if let Some(function) = function {
                 return method_type(module, ir, function);
             }
-            return accessor_type(module, *ty, setter);
+            return accessor_type(module, [], *ty, setter);
         }
         Some(IrLocalPropertyLayout::MemberExtension {
             getter,

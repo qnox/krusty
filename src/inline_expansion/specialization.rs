@@ -322,7 +322,19 @@ fn specialize_checked_argument(argument: &mut IrCheckedArgument, bindings: &Hash
     }
 }
 
-fn specialize_intrinsic(operation: &mut IrIntrinsic, bindings: &HashMap<String, Ty>) {
+fn specialize_intrinsic(operation: &mut IrIntrinsic, runtime: &HashMap<String, Ty>) {
+    if let Some(operand) = intrinsic_type_operand_mut(operation) {
+        specialize_ty(operand, runtime);
+    }
+}
+
+/// The type an intrinsic executes on, which inline specialization substitutes from the call's
+/// runtime bindings. A copy of a closure must exist wherever substituting it would change it.
+pub(crate) fn intrinsic_type_operand(mut operation: IrIntrinsic) -> Option<Ty> {
+    intrinsic_type_operand_mut(&mut operation).copied()
+}
+
+fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
     match operation {
         IrIntrinsic::PrimitiveCompare { operand, .. }
         | IrIntrinsic::UnsignedCompare { operand }
@@ -341,7 +353,7 @@ fn specialize_intrinsic(operation: &mut IrIntrinsic, bindings: &HashMap<String, 
         | IrIntrinsic::Ieee754Equals { operand }
         | IrIntrinsic::GeneratedPropertyHash { ty: operand }
         | IrIntrinsic::GeneratedPropertyArrayToString { ty: operand }
-        | IrIntrinsic::TypeOf { ty: operand } => specialize_ty(operand, bindings),
+        | IrIntrinsic::TypeOf { ty: operand } => Some(operand),
         IrIntrinsic::Assert { .. }
         | IrIntrinsic::ArrayGet
         | IrIntrinsic::ArraySet
@@ -351,7 +363,7 @@ fn specialize_intrinsic(operation: &mut IrIntrinsic, bindings: &HashMap<String, 
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
         | IrIntrinsic::NullableAnyToString
-        | IrIntrinsic::CoroutineContext => {}
+        | IrIntrinsic::CoroutineContext => None,
     }
 }
 
@@ -612,6 +624,9 @@ fn specialize_checked_operation(
         | IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
         IrCheckedOperation::IllegalProgressionStep { .. }
         | IrCheckedOperation::AtomicField { .. }
+        // A designated field's storage type is its class's, which no inline binding names.
+        | IrCheckedOperation::FieldDesignation { .. }
+        | IrCheckedOperation::AtomicFieldThrough { .. }
         | IrCheckedOperation::AtomicArrayElement { .. }
         | IrCheckedOperation::ComparableRangeContains { .. } => {}
         IrCheckedOperation::PropertyReference {

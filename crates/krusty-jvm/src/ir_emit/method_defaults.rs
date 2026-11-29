@@ -183,7 +183,10 @@ pub(super) fn emit_default_stub(
         if let Some(line) = signature_line {
             code.mark_line(line);
         }
-        if singleton.is_none() {
+        // A protected `@JvmStatic` companion member's stub, like kotlinc's, ends in a call of the
+        // outer class's static proxy rather than of the companion's own method.
+        let companion_proxy = super::jvm_static_members::protected_companion_static_proxy(ir, fid);
+        if singleton.is_none() && companion_proxy.is_none() {
             code.aload(0);
         }
         for (index, &(slot, ty)) in param_slots.iter().enumerate() {
@@ -210,6 +213,11 @@ pub(super) fn emit_default_stub(
                 .methodref(&holder, &method_name, &holder_descriptor);
             // The receiver was loaded first, so the static target's arguments are already in order.
             code.invokestatic(method, argument_words + 1, slot_words(ret) as i32);
+        } else if let Some(outer) = companion_proxy {
+            let method = emitter
+                .cw
+                .methodref(&outer.render(), &method_name, &descriptor);
+            code.invokestatic(method, argument_words, slot_words(ret) as i32);
         } else {
             let method = if is_interface {
                 emitter
@@ -240,6 +248,7 @@ pub(super) fn emit_default_stub(
         default_stub_access(ir, fid)
     };
     emitter.cw.add_method(access, &stub_name, &stub_desc, &code);
+    mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
     drop(emitter);
     emit_published_default_accessor(
         ir,
@@ -253,6 +262,18 @@ pub(super) fn emit_default_stub(
             is_interface,
         },
     );
+}
+
+/// kotlinc repeats the classic `Deprecated` attribute of a `@Deprecated` function on its
+/// `$default` synthetic.
+fn mark_stub_deprecated(ir: &IrFile, fid: u32, cw: &mut ClassWriter, name: &str, descriptor: &str) {
+    if ir
+        .function_annotations
+        .get(&fid)
+        .is_some_and(|annotations| annotations.deprecated())
+    {
+        cw.mark_method_deprecated(name, descriptor);
+    }
 }
 
 /// Physical parameters of an instance method's `$default` synthetic.
@@ -714,6 +735,7 @@ pub(super) fn emit_facade_default_stub(
     emitter
         .cw
         .add_method(default_stub_access(ir, fid), &stub_name, &descriptor, &code);
+    mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
     drop(emitter);
     emit_published_default_accessor(
         ir,

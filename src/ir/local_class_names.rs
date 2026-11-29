@@ -156,7 +156,9 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     match receiver {
         super::IrCapturedReceiver::Enclosing { classifier, .. } => name(classifier, names),
         super::IrCapturedReceiver::Context { types, .. } => tys(types, names),
-        super::IrCapturedReceiver::Callable { .. } | super::IrCapturedReceiver::Lambda(_) => {}
+        super::IrCapturedReceiver::Callable { .. }
+        | super::IrCapturedReceiver::Lambda(_)
+        | super::IrCapturedReceiver::SuspendLambda(_) => {}
     }
 }
 
@@ -472,6 +474,8 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         }
         IrCheckedOperation::IllegalProgressionStep { .. }
         | IrCheckedOperation::AtomicField { .. }
+        | IrCheckedOperation::FieldDesignation { .. }
+        | IrCheckedOperation::AtomicFieldThrough { .. }
         | IrCheckedOperation::AtomicArrayElement { .. }
         | IrCheckedOperation::ComparableRangeContains { .. } => return,
         IrCheckedOperation::PropertyReference {
@@ -725,10 +729,6 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             classifier: Some(classifier),
             ..
         }
-        | IrExpr::TypeOp {
-            type_operand: classifier,
-            ..
-        }
         | IrExpr::Variable { ty: classifier, .. }
         | IrExpr::AbsentArgument { ty: classifier }
         | IrExpr::PrimitiveNeg { ty: classifier, .. }
@@ -749,6 +749,14 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             array_type: classifier,
             ..
         } => *classifier = ty(*classifier, names),
+        IrExpr::TypeOp {
+            type_operand,
+            erased,
+            ..
+        } => {
+            *type_operand = ty(*type_operand, names);
+            *erased = erased.map(|erasure| ty(erasure, names));
+        }
         IrExpr::Call { callee: target, .. } => callee(target, names),
         IrExpr::PluginPlaceholder { data, types, .. } => {
             data.iter_mut().for_each(|value| name(value, names));
@@ -1333,6 +1341,10 @@ impl super::IrFile {
             remap_class(class, names);
         }
         remap_keyed(&mut self.class_declarations, names);
+        self.rename_declared_class_self_types(
+            |class| remapped_name(class, names),
+            |value| ty(value, names),
+        );
         for record in self.class_declarations.values_mut().flatten() {
             record.rename_classifiers(&RecordRenaming(names));
         }
@@ -1712,6 +1724,7 @@ impl super::IrFile {
         remap_keyed(&mut self.ctor_close_lines, names);
         remap_keyed(&mut self.ctor_open_lines, names);
         remap_keyed(&mut self.ctor_visibilities, names);
+        remap_keyed(&mut self.ctor_return_value_statuses, names);
         remap_keyed(&mut self.declared_class_statics, names);
         remap_keyed(&mut self.super_constructor_default_arguments, names);
         remap_keyed(&mut self.external_super_constructors, names);
@@ -1951,6 +1964,13 @@ fn property_override(edge: &mut super::IrPropertyOverride, names: &IdentityRemap
     edge.implementation_type = ty(edge.implementation_type, names);
     edge.declared_receiver = edge.declared_receiver.map(|value| ty(value, names));
     edge.implementation_receiver = edge.implementation_receiver.map(|value| ty(value, names));
+    for context in edge
+        .declared_contexts
+        .iter_mut()
+        .chain(&mut edge.implementation_contexts)
+    {
+        *context = ty(*context, names);
+    }
 }
 
 fn function_override(edge: &mut super::IrFunctionOverride, names: &IdentityRemap<'_>) {
@@ -1995,6 +2015,29 @@ mod tests {
             ),
             Ty::obj_name(terminal)
         );
+    }
+
+    #[test]
+    fn a_cast_erasure_follows_the_classifier_remap_with_its_operand() {
+        let mut ir = crate::ir::IrFile::default();
+        let before = crate::types::type_name("sample/Local");
+        let after = crate::types::type_name("sample/Renamed");
+        let value = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let cast = ir.add_expr(
+            IrExpr::type_op(
+                crate::ir::IrTypeOp::Cast,
+                value,
+                Ty::ty_param("T", Ty::obj_name(before)),
+            )
+            .with_erased(Some(Ty::obj_name(before))),
+        );
+
+        ir.remap_classifier_identities(&HashMap::from_iter([(before, after)]));
+
+        let IrExpr::TypeOp { erased, .. } = ir.expr(cast) else {
+            panic!("a cast stays a type operation");
+        };
+        assert_eq!(*erased, Some(Ty::obj_name(after)));
     }
 
     #[test]

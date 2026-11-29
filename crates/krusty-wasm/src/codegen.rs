@@ -28,7 +28,9 @@ pub const DECLINE_PREFIX: &str = "krusty: the wasm backend does not support ";
 pub struct WasmBackend {
     target: WasmTarget,
     entry: krusty::backend::ProgramEntry,
-    array_range_checks: bool,
+    /// An explicit `-Xwasm-enable-array-range-checks`; otherwise each file's reference release
+    /// decides.
+    array_range_checks: Option<bool>,
 }
 
 impl WasmBackend {
@@ -36,7 +38,7 @@ impl WasmBackend {
         Self {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
-            array_range_checks: super::array_access::default_range_checks(),
+            array_range_checks: None,
         }
     }
 
@@ -56,7 +58,7 @@ impl WasmBackend {
     /// Explicit `-Xwasm-enable-array-range-checks` semantics. This is a code-generation option;
     /// it does not change frontend array types, overload selection or dependency identities.
     pub fn with_array_range_checks(mut self, enabled: bool) -> Self {
-        self.array_range_checks = enabled;
+        self.array_range_checks = Some(enabled);
         self
     }
 }
@@ -95,13 +97,6 @@ struct Started {
 }
 
 impl Started {
-    /// The module's bytes, once every slot the runtime declared has a body.
-    fn encode(&mut self) -> Vec<u8> {
-        self.runtime
-            .define_unreachable_list_value_members(&mut self.module);
-        self.module.encode()
-    }
-
     fn new(target: WasmTarget) -> Self {
         let mut module = Module::default();
         // The object model's types come first, so their indices are the ones `lower` names.
@@ -135,6 +130,10 @@ impl Backend for WasmBackend {
         true
     }
 
+    fn adds_members_to_realized_classes(&self) -> bool {
+        true
+    }
+
     fn capability_decline(&self, construct: &str) -> String {
         format!("{DECLINE_PREFIX}{construct} yet")
     }
@@ -162,25 +161,19 @@ impl Backend for WasmBackend {
         &self,
         classifier: krusty::backend::DependencyClassifier,
     ) -> bool {
-        // `Unit`'s value is the runtime's own, as a source reference of it is. Every enum
-        // constant is laid out with the runtime's `kotlin.Enum` base, so its members are too.
-        classifier == krusty::types::wk::string()
-            || classifier == krusty::types::wk::kotlin_enum()
-            || classifier == krusty::types::wk::unit()
-            || lower::is_string_builder(classifier)
-            || lower::is_array_list(classifier)
-            || lower::runtime_lays_out(classifier)
+        represents_dependency_classifier(classifier)
+    }
+
+    fn dependency_classifier_representation(
+        &self,
+    ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {
+        std::rc::Rc::new(represents_dependency_classifier)
     }
 
     /// The runtime's `StringBuilder` answers the `Appendable` and `CharSequence` members it
-    /// overrides, and its `ArrayList` the collection members (`crate::builtin_members`).
+    /// overrides (`crate::builtin_members`).
     fn dispatched_dependency_classes(&self) -> Vec<krusty::backend::DependencyClassifier> {
-        vec![
-            crate::string_builders::class(),
-            krusty::types::Ty::obj("kotlin/collections/ArrayList")
-                .obj_internal()
-                .expect("a classifier type"),
-        ]
+        vec![crate::string_builders::class()]
     }
 
     /// Both stdlibs read an appended sequence's `length`: the WASI one copies that many indexed
@@ -190,9 +183,7 @@ impl Backend for WasmBackend {
         true
     }
 
-    /// The runtime's `ArrayList` walks a collection argument with its `iterator()` and asks it
-    /// `contains`, whatever class it is (`crate::array_lists`).
-    fn reads_collections_through_interfaces(&self) -> bool {
+    fn imports_wasm_functions(&self) -> bool {
         true
     }
 
@@ -201,14 +192,20 @@ impl Backend for WasmBackend {
         operation: krusty::backend::BackendCompilerIntrinsic,
     ) -> bool {
         lower::is_direct_operation(operation)
+            || (operation == krusty::backend::BackendCompilerIntrinsic::JsCode
+                && self.target == WasmTarget::Js)
     }
 
-    /// An array classifier's `storage` property is this target's own array storage.
+    /// An array classifier's `storage` property is this target's own array storage, and an
+    /// value class's storage is the scalar it travels as.
     fn realizes_dependency_getter(
         &self,
         signature: krusty::backend::DependencyGetterSignature<'_>,
     ) -> bool {
+        // An enum constant answers `kotlin.Enum`'s `name` and `ordinal` from its `$Enum` fields.
         lower::realizes_storage_getter(signature)
+            || lower::realizes_scalar_value_storage_getter(signature)
+            || krusty::backend::enums::getter_base_member(signature).is_some()
     }
 
     fn emitted_constructor_initializer(
@@ -326,6 +323,8 @@ impl Backend for WasmBackend {
             // The table types are built from the plan, so they are that module's too, except a
             // dependency class's, which is the whole program's.
             started.tables.enter_plan(
+                (file.kind == krusty::backend::CheckedIrUnitKind::Source)
+                    .then_some(file.module_name),
                 file.classifiers.module().classes(),
                 &file.classifiers,
                 &started.classes,
@@ -339,7 +338,9 @@ impl Backend for WasmBackend {
                 properties: &properties,
                 callables: &file.callables,
                 classifiers: &file.classifiers,
-                array_range_checks: self.array_range_checks,
+                array_range_checks: self.array_range_checks.unwrap_or_else(|| {
+                    super::array_access::default_range_checks(file.ir.reference.release())
+                }),
                 dependency_exports: &file.dependency_exports,
                 module_name: file.module_name,
                 plan,
@@ -428,9 +429,14 @@ impl Backend for WasmBackend {
             .runtime
             .objects
             .finalize_interfaces(&mut started.module);
+        started
+            .runtime
+            .class_tokens
+            .finalize(&mut started.module, &mut started.runtime.objects);
         let start = started.module.declare();
         let ty = started.module.func_type(Vec::new(), Vec::new());
         let mut code = Code::default();
+        let mut locals = Vec::new();
         for initializer in &state.initializers {
             code.call(*initializer);
         }
@@ -439,30 +445,31 @@ impl Backend for WasmBackend {
                 code.call(entry);
             }
             Entry::Box => {
+                // What `box()` prints goes before the frame, so the answer is only its result.
+                locals.push(started.runtime.nullable_string_type());
+                code.call(entry)
+                    .call(started.runtime.string_or_null)
+                    .local_set(0);
                 let frame = BOX_RESULT_FRAME.encode_utf16().collect::<Vec<_>>();
                 started
                     .runtime
                     .string_constant(&mut started.module, &mut code, &frame);
                 code.call(started.runtime.write_string)
-                    .call(entry)
-                    .call(started.runtime.string_or_null)
+                    .local_get(0)
+                    .ref_as_non_null()
                     .call(started.runtime.write_string);
             }
         }
-        started.module.define(
-            start,
-            Function {
-                ty,
-                locals: Vec::new(),
-                code,
-            },
-        );
+        started.module.define(start, Function { ty, locals, code });
         started.module.export_function("_start", start);
         vec![
-            (format!("{module_name}.wasm"), started.encode()),
+            (format!("{module_name}.wasm"), started.module.encode()),
             (
                 format!("{module_name}.mjs"),
-                started.host.loader(module_name).into_bytes(),
+                started
+                    .host
+                    .loader(module_name, &started.runtime.js_functions)
+                    .into_bytes(),
             ),
         ]
     }
@@ -477,6 +484,16 @@ const COUNTED_LOOPS: krusty::backend::counted_loops::CountedLoopPolicy =
         inlining: krusty::backend::counted_loops::HeaderInlining::None,
         until_steps: krusty::backend::counted_loops::UntilSteps::Built,
     };
+
+/// `Unit`'s value is the runtime's own, as a source reference of it is. Every enum constant is
+/// laid out with the runtime's `kotlin.Enum` base, so its members are too.
+fn represents_dependency_classifier(classifier: krusty::backend::DependencyClassifier) -> bool {
+    classifier == krusty::types::wk::string()
+        || classifier == krusty::types::wk::kotlin_enum()
+        || classifier == krusty::types::wk::unit()
+        || lower::is_string_builder(classifier)
+        || lower::runtime_lays_out(classifier)
+}
 
 #[cfg(test)]
 mod tests {
@@ -531,10 +548,10 @@ mod tests {
         sources: &[&str],
     ) -> (Vec<Artifact>, Vec<String>) {
         use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
-        let path = krusty::toolchain::kotlin_stdlib_klib(
+        let path = krusty::toolchain::kotlin_stdlib_klib_or_reason(
             krusty::backend::Backend::compilation_target(&WasmBackend::new(target)),
         )
-        .expect("the exact target stdlib must be provisioned");
+        .unwrap_or_else(|reason| panic!("the exact target stdlib must be provisioned: {reason}"));
         let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
             path,
             KlibStdlibSemantics::Wasm,
@@ -593,10 +610,12 @@ mod tests {
         use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
         let source = include_str!("../../../tests/box_regressions/delegateCaptureDiscovery.kt");
         for target in WasmTarget::ALL {
-            let path = krusty::toolchain::kotlin_stdlib_klib(
+            let path = krusty::toolchain::kotlin_stdlib_klib_or_reason(
                 krusty::backend::Backend::compilation_target(&WasmBackend::new(target)),
             )
-            .expect("the exact target stdlib must be provisioned");
+            .unwrap_or_else(|reason| {
+                panic!("the exact target stdlib must be provisioned: {reason}")
+            });
             let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
                 path,
                 KlibStdlibSemantics::Wasm,
@@ -998,12 +1017,12 @@ mod tests {
     fn an_unsupported_construct_declines_the_whole_compilation_by_name() {
         let (outputs, diagnostics) = compile(
             WasmTarget::Js,
-            "lateinit var pending: String\nfun box(): String = \"OK\"",
+            "fun box(): String { var s = 0.0f; s %= 2f; return \"OK\" }",
         );
         assert_eq!(outputs, Vec::<Artifact>::new());
         assert_eq!(
             diagnostics,
-            ["krusty: the wasm backend does not support a `lateinit` top-level property yet"]
+            ["krusty: the wasm backend does not support the operator Rem on `kotlin.Float` yet"]
         );
     }
 
@@ -1012,10 +1031,12 @@ mod tests {
         use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
         for target in WasmTarget::ALL {
-            let path = krusty::toolchain::kotlin_stdlib_klib(
+            let path = krusty::toolchain::kotlin_stdlib_klib_or_reason(
                 krusty::backend::Backend::compilation_target(&WasmBackend::new(target)),
             )
-            .expect("the exact target stdlib must be provisioned");
+            .unwrap_or_else(|reason| {
+                panic!("the exact target stdlib must be provisioned: {reason}")
+            });
             let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
                 path,
                 KlibStdlibSemantics::Wasm,
@@ -1084,10 +1105,12 @@ mod tests {
         use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
         for target in WasmTarget::ALL {
-            let path = krusty::toolchain::kotlin_stdlib_klib(
+            let path = krusty::toolchain::kotlin_stdlib_klib_or_reason(
                 krusty::backend::Backend::compilation_target(&WasmBackend::new(target)),
             )
-            .expect("the exact target stdlib must be provisioned");
+            .unwrap_or_else(|reason| {
+                panic!("the exact target stdlib must be provisioned: {reason}")
+            });
             let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
                 path,
                 KlibStdlibSemantics::Wasm,
@@ -1247,7 +1270,7 @@ mod tests {
         let metadata = krusty::klib::backend::KlibBackend::new(
             platform,
             krusty::klib::write::KlibStamp::new(
-                krusty::kotlin_version::target(),
+                krusty::features::LangFeatures::new().release(),
                 krusty::features::LangFeatures::new().language_version(),
             ),
         );

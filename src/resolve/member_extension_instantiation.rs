@@ -58,7 +58,9 @@ pub(super) fn instantiate_member_extension_with(
     let method_type_params = generic
         .map(|signature| signature.formals.iter().enumerate().collect::<Vec<_>>())
         .unwrap_or_default();
-    if !explicit_type_args.is_empty() && explicit_type_args.len() != method_type_params.len() {
+    if !generic.map_or(explicit_type_args.is_empty(), |signature| {
+        signature.admits_explicit_type_arguments(explicit_type_args.len())
+    }) {
         return None;
     }
     let mut full_call_sig = function.signature.call_sig();

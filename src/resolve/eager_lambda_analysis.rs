@@ -387,9 +387,7 @@ impl Checker<'_> {
             ret: member.ret,
             return_policy: GenericReturnPolicy::Exact,
         });
-        if !call.shape.type_args.is_empty()
-            && declaration.formals.len() != call.shape.type_args.len()
-        {
+        if !declaration.admits_explicit_type_arguments(call.shape.type_args.len()) {
             return None;
         }
         let contextual = self.contextual_call_shape(

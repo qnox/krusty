@@ -62,6 +62,43 @@ impl SymbolSource for JvmLibraries {
             .is_some_and(|names| names.contains(name))
     }
 
+    /// Kotlin/JVM compiles a subclass's use of a protected companion member through the
+    /// superclass, so only a member that is also a static member of it is supported: one
+    /// declared `@JvmStatic`, `@JvmField` or `const` in this compilation, or one the compiled
+    /// superclass carries as a static field or method.
+    fn companion_protected_member_exposure(
+        &self,
+        member: crate::symbol_source::CompanionMember<'_>,
+    ) -> Option<bool> {
+        use crate::libraries::ExternalCallableKind;
+        use crate::symbol_source::CompanionMemberDeclaration;
+        let exposed = match member.declaration {
+            CompanionMemberDeclaration::Source {
+                annotations,
+                is_const,
+            } => {
+                (member.fields_exposed && is_const)
+                    || annotations.iter().any(|annotation| {
+                        annotation.matches("kotlin/jvm/JvmStatic")
+                            || (member.fields_exposed && annotation.matches("kotlin/jvm/JvmField"))
+                    })
+            }
+            CompanionMemberDeclaration::Dependency(identity) => {
+                let realization = self.cp.external_callable(identity)?;
+                match realization.kind {
+                    ExternalCallableKind::StaticFieldRead
+                    | ExternalCallableKind::StaticFieldWrite => {
+                        member.fields_exposed && realization.callable.owner == member.outer
+                    }
+                    _ => self
+                        .cp
+                        .has_static_companion_bridge(member.outer, &realization.callable),
+                }
+            }
+        };
+        Some(exposed)
+    }
+
     fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {
         crate::jvm::jvm_class_map::platform_flexible_upper_bound(lower)
     }
@@ -75,6 +112,10 @@ impl SymbolSource for JvmLibraries {
         classifier: TypeName,
     ) -> Option<crate::types::SerializableClassElements> {
         classifier_facts::serializable_class_elements(self, classifier)
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        classifier_facts::enum_entries(self, classifier)
     }
 }
 

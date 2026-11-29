@@ -905,6 +905,8 @@ mod tests {
             "inline_expansion",
             "ir",
             "klib_libraries",
+            // The unit lowers under the reference profile its compilation was checked against.
+            "kotlin_version",
             "libraries",
             "metadata",
             "symbol_source",
@@ -1082,25 +1084,29 @@ mod tests {
             // able to grow the stack to reach that bound, exactly as the checker does.
             // `kt_string` is Kotlin's `String` value model: folding a constant concatenation
             // renders values as Kotlin text, as kotlinc's constant evaluation lowering does.
-            assert_allowed_crate_modules_in_file(
-                &path,
-                &[
-                    "fir",
-                    // The IR-only expansion of an inline body at a use, which dependency-body
-                    // lowering shares; it reads and writes common IR only.
-                    "inline_expansion",
-                    "ir",
-                    "kt_string",
-                    // Which enclosing callable is a lambda, so a nested one takes that lambda's
-                    // numbering. The role is recorded at the source walk; lowering only reads it.
-                    "lifting_provenance",
-                    "names",
-                    "trace",
-                    "trace_compiler",
-                    "types",
-                    "wide_stack",
-                ],
-            );
+            let mut allowed = vec![
+                "fir",
+                // The IR-only expansion of an inline body at a use, which dependency-body
+                // lowering shares; it reads and writes common IR only.
+                "inline_expansion",
+                "ir",
+                "kt_string",
+                // Which enclosing callable is a lambda, so a nested one takes that lambda's
+                // numbering. The role is recorded at the source walk; lowering only reads it.
+                "lifting_provenance",
+                "names",
+                "trace",
+                "trace_compiler",
+                "types",
+                "wide_stack",
+            ];
+            // Class activation records each target's initialization triggers, which the reference
+            // release's quirks decide (kotlinc-native and kotlinc-wasm initialize classes in their
+            // own orders); it reads only those quirks.
+            if path.ends_with("class_activation.rs") {
+                allowed.push("kotlin_version");
+            }
+            assert_allowed_crate_modules_in_file(&path, &allowed);
         }
     }
 
@@ -1268,6 +1274,14 @@ mod tests {
         ];
         assert_allowed_crate_modules("src/plugin_ir.rs", &allowed);
         assert_allowed_crate_modules_in_tree("src/plugin_ir", &allowed);
+    }
+
+    #[test]
+    fn the_analysis_round_reads_only_the_parsed_declarations() {
+        // It lists a module's declarations as positions: the outline of each parsed file and the
+        // offsets kotlinc measures. It resolves nothing and reaches no backend.
+        let allowed = ["diag", "features", "frontend", "libraries"];
+        assert_allowed_crate_modules("src/analysis_round.rs", &allowed);
     }
 
     #[test]

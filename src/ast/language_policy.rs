@@ -15,11 +15,10 @@ pub struct FileLanguagePolicy {
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
-    /// `+AllowAccessToProtectedFieldFromSuperCompanion`: permit a subclass to read a protected
-    /// Kotlin property declared by a superclass companion. The upstream feature name describes
-    /// the JVM realization that motivated the rule; the frontend still resolves a property and
-    /// leaves its physical field/accessor realization to the backend.
-    pub allow_protected_super_companion_property_access: bool,
+    /// `+AllowAccessToProtectedFieldFromSuperCompanion`: a protected `const` or `@JvmField`
+    /// property of a superclass's companion is a static field of the superclass, which a subclass
+    /// may use. Without it only a `@JvmStatic` member is exposed.
+    pub protected_super_companion_fields_exposed: bool,
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,
@@ -44,6 +43,9 @@ pub struct FileLanguagePolicy {
     pub data_copy_respects_ctor_visibility: bool,
     /// Configured property-parameter annotation defaulting, projected once from language features.
     pub property_annotation_default_target_mode: crate::types::PropertyAnnotationDefaultTargetMode,
+    /// What this file's compilation reproduces of kotlinc, projected from its language features so
+    /// every later phase reads it from the file instead of a process setting.
+    pub reference: crate::kotlin_version::ReferenceProfile,
     /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
     /// non-`Unit` may be converted to a function type returning `Unit`.
     pub unit_conversions_on_arbitrary_expressions: bool,
@@ -62,9 +64,9 @@ pub struct FileLanguagePolicy {
     /// separately from the caller-facing function result. The checked FIR boundary records that
     /// semantic choice so a backend never needs its own language-version switch.
     pub lambda_implementation_uses_inferred_result: bool,
-    /// `+FullValueClasses`: a `value class` without `@JvmInline` is a boxed class with structural
-    /// `equals`/`hashCode`/`toString`. Without the feature that declaration is an error.
-    pub full_value_classes: bool,
+    /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
+    /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
+    pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
     /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
     pub explicit_inline_value_classes: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
@@ -81,6 +83,9 @@ pub struct FileLanguagePolicy {
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
     /// equals` in an enum entry or anonymous object is an error rather than a deprecation warning.
     pub forbid_operator_equals_in_enum_entries_and_anonymous_objects: bool,
+    /// `CheckOptInOnPureEnumEntries`: an enum entry without a written constructor call reports the
+    /// opt-in requirement of the constructor it selects as an error rather than a warning.
+    pub check_opt_in_on_pure_enum_entries: bool,
     /// Exact per-compilation warning text for that transition. Releases before the diagnostic split
     /// leave this absent and report the construct as an ordinary error.
     pub inapplicable_operator_modifier_warning: Option<String>,
@@ -93,6 +98,12 @@ pub struct FileLanguagePolicy {
     /// `+IntrinsicConstEvaluation`: a constant context (an annotation argument, a `const val`)
     /// also evaluates the intrinsic-const reads it otherwise rejects, such as an entry's `name`.
     pub intrinsic_const_evaluation: bool,
+    /// The return value checker mode in effect (`-Xreturn-value-checker`, else the language
+    /// version's default).
+    pub return_value_checker: crate::features::ReturnValueCheckerMode,
+    /// `+ReturnValueCheckerIsStable`: the ignorability annotations are accepted whatever the
+    /// checker mode, as the checker is no longer experimental.
+    pub return_value_checker_is_stable: bool,
     /// `+StrictEquals` on a release with strict equality for structural classes: the generated
     /// `equals` of a data or value class is bound to its own class, so an equality that holds
     /// proves the other operand has that class.
@@ -145,4 +156,10 @@ pub struct FileLanguagePolicy {
     pub recursive_type_of: bool,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.
     pub opted_in_markers: Vec<String>,
+    /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
+    /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
+    pub references_to_synthetic_java_properties: bool,
+    /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
+    /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
+    pub assertions: Option<crate::types::AssertionCompilation>,
 }

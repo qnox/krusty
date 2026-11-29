@@ -7,15 +7,17 @@ use crate::features::LangFeatures;
 /// declaration-unit reparsing must project the feature set through this one operation; otherwise a
 /// Pass-2 unit can resolve the same source under different language rules than Pass 1.
 pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
-    file.assertions = features.assertions();
+    file.language.reference = features.reference();
+    file.language.assertions = features.assertions();
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
     file.language.callable_references_to_contextual =
         features.has("CallableReferencesToContextual");
+    file.language.references_to_synthetic_java_properties =
+        features.has("ReferencesToSyntheticJavaProperties");
     file.language
         .context_sensitive_resolution_using_expected_type =
         features.has("ContextSensitiveResolutionUsingExpectedType");
-    file.language
-        .allow_protected_super_companion_property_access =
+    file.language.protected_super_companion_fields_exposed =
         features.has("AllowAccessToProtectedFieldFromSuperCompanion");
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
     file.language
@@ -45,7 +47,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         .map(|_| features.has("ForbidSamConstructorCallsWithMissingDependencySupertype"));
     file.language.lambda_implementation_uses_inferred_result =
         features.language_version() < crate::language_version::LanguageVersion::V2_4;
-    file.language.full_value_classes = features.has("FullValueClasses");
+    file.language.unsupported_full_value_classes =
+        crate::diag::unsupported_feature(features, "FullValueClasses");
     file.language.explicit_inline_value_classes = features.has("ExplicitInlineValueClassesSyntax");
     file.language.smart_cast_value_class_components =
         features.has("AllowSmartCastsOnValueClassUnderlyingProperties");
@@ -59,6 +62,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     );
     file.language.deprecation_migrations =
         crate::features::DeprecationMigrations::from_features(features);
+    file.language.check_opt_in_on_pure_enum_entries = features.has("CheckOptInOnPureEnumEntries");
     file.language
         .forbid_operator_equals_in_enum_entries_and_anonymous_objects =
         features.has("ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects");
@@ -71,6 +75,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.no_when_branch_matched_with_subject =
         features.has("NoWhenBranchMatchedExceptionWithMessage");
     file.language.intrinsic_const_evaluation = features.has("IntrinsicConstEvaluation");
+    file.language.return_value_checker = features.return_value_checker_mode();
+    file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
     // kotlinc binds the generated structural `equals` under `StrictEquals` from the release that
     // introduced strict equality for structural classes; 2.4 leaves it unbound.
     file.language.structural_equality_bound = features.has("StrictEquals")
@@ -151,12 +157,8 @@ mod tests {
         let settings = |release| {
             LangFeatures::for_release(release, LanguageVersion::V2_4, LanguageVersion::V2_4)
         };
-        let mut old = File::default();
-        apply_file_features(&mut old, &settings(KotlinVersion::V2_4_0));
-        let mut patch = File::default();
-        apply_file_features(&mut patch, &settings(KotlinVersion::V2_4_10));
         let mut current = File::default();
-        apply_file_features(&mut current, &settings(KotlinVersion::V2_4_20));
+        apply_file_features(&mut current, &settings(KotlinVersion::V2_4_21));
         let type_arguments_not_allowed_warning = Some(
             "Type arguments are not allowed when static member is accessed. This will become an \
              error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-390.",
@@ -180,16 +182,6 @@ mod tests {
         );
 
         assert_eq!(
-            old.language
-                .value_class_recursion_via_type_parameters_warning,
-            None
-        );
-        assert_eq!(old.language.parenthesized_package_qualifier_warning, None);
-        assert_eq!(
-            patch.language.package_qualifier_type_arguments_warning,
-            None
-        );
-        assert_eq!(
             current
                 .language
                 .parenthesized_package_qualifier_warning
@@ -209,35 +201,18 @@ mod tests {
                  language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-396."
             )
         );
-        assert_eq!(old.language.inapplicable_operator_modifier_warning, None);
         assert_eq!(
-            old.language.data_class_copy_visibility_change_warning.as_deref(),
+            current.language.data_class_copy_visibility_change_warning.as_deref(),
             Some(
                 "Non-public primary constructor is exposed via the generated 'copy()' method of the 'data' class.\n\nThe generated 'copy()' will change its visibility in future releases.\n\nTo suppress the warning do one of the following:\n- Annotate the data class with the '@ConsistentCopyVisibility' annotation.\n- Use the '-Xconsistent-data-class-copy-visibility' compiler flag.\n- Annotate the data class with the '@ExposedCopyVisibility' annotation \n  (Discouraged, but can be used to keep binary compatibility).\n\nTo learn more, see the documentation of the '@ConsistentCopyVisibility' and '@ExposedCopyVisibility' annotations.\n\nThis will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KT-11914."
             )
         );
         assert_eq!(
-            old.language.data_class_invisible_copy_usage_warning.as_deref(),
+            current.language.data_class_invisible_copy_usage_warning.as_deref(),
             Some(
                 "This 'copy()' exposes the non-public primary constructor of a 'data class'. See the appropriate 'data class' documentation or contact the 'data class' author for migration guidance. This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KT-11914."
             )
         );
-        assert_eq!(
-            old.language.type_arguments_not_allowed_warning.as_deref(),
-            type_arguments_not_allowed_warning
-        );
-        assert_eq!(
-            old.language
-                .explicit_type_arguments_in_property_access_warning
-                .as_deref(),
-            property_access_warning
-        );
-        assert_eq!(dynamic_warning(&old), expected_dynamic_warning);
-        assert_eq!(
-            patch.language.type_arguments_not_allowed_warning.as_deref(),
-            type_arguments_not_allowed_warning
-        );
-        assert_eq!(dynamic_warning(&patch), expected_dynamic_warning);
         assert_eq!(
             current
                 .language
@@ -280,7 +255,7 @@ mod tests {
         apply_file_features(
             &mut before,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC,
+                KotlinVersion::V2_5_0_RC2,
                 LanguageVersion::V2_4,
                 LanguageVersion::V2_4,
             ),
@@ -302,7 +277,7 @@ mod tests {
         apply_file_features(
             &mut at_since,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC,
+                KotlinVersion::V2_5_0_RC2,
                 LanguageVersion::V2_6,
                 LanguageVersion::V2_6,
             ),
@@ -327,7 +302,7 @@ mod tests {
         apply_file_features(
             &mut rc,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC,
+                KotlinVersion::V2_5_0_RC2,
                 LanguageVersion::V2_5,
                 LanguageVersion::V2_5,
             ),
@@ -338,7 +313,7 @@ mod tests {
         apply_file_features(
             &mut at_since,
             &LangFeatures::for_release(
-                KotlinVersion::V2_5_0_RC,
+                KotlinVersion::V2_5_0_RC2,
                 LanguageVersion::V2_6,
                 LanguageVersion::V2_6,
             ),

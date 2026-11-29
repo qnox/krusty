@@ -498,7 +498,7 @@ fn standalone_analysis_preserves_parse_and_signature_failure_results() {
             .iter()
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
-        ["unresolved reference 'Missing'."]
+        ["Unresolved reference 'Missing'."]
     );
     assert!(symbols.is_some());
     assert!(info.is_none());
@@ -533,10 +533,10 @@ fn checked_prefix_reports_cross_file_conflicting_overloads_and_candidates() {
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
         [
-            "conflicting overloads:\n\
+            "Conflicting overloads:\n\
                  fun namedPair(left: Int, right: String): String\n\
                  fun namedPair(left: Int, right: String): String",
-            "no value passed for parameter 'right'.",
+            "No value passed for parameter 'right'.",
             "none of the following candidates is applicable:\n\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String\n\
@@ -585,8 +585,8 @@ fn conflicting_top_level_bodies_use_their_own_declared_return_types() {
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
         [
-            "conflicting overloads:\nfun choose(value: Int): String",
-            "conflicting overloads:\nfun choose(value: Int): Int",
+            "Conflicting overloads:\nfun choose(value: Int): String",
+            "Conflicting overloads:\nfun choose(value: Int): Int",
         ]
     );
 }
@@ -620,7 +620,7 @@ fn backend_names_and_erasure_do_not_change_frontend_overload_identity() {
         diagnostics
             .diags
             .iter()
-            .filter(|diagnostic| diagnostic.msg.starts_with("conflicting overloads:"))
+            .filter(|diagnostic| diagnostic.msg.starts_with("Conflicting overloads:"))
             .count()
     };
     assert_eq!(
@@ -669,8 +669,8 @@ fn inferred_conflict_displays_its_inferred_result_as_kotlinc_does() {
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
         [
-            "conflicting overloads:\nfun choose(value: Int): Result",
-            "conflicting overloads:\nfun choose(value: Int): Result",
+            "Conflicting overloads:\nfun choose(value: Int): Result",
+            "Conflicting overloads:\nfun choose(value: Int): Result",
         ]
     );
 }
@@ -770,7 +770,7 @@ fn conflicting_overload_diagnostics_sort_candidate_displays_stably() {
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
         [
-            "conflicting overloads:\n\
+            "Conflicting overloads:\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String",
             "no parameter with name 'unknown' found.",
@@ -814,7 +814,7 @@ fn conflict_recovery_uses_alias_and_qualified_scopes() {
     assert_eq!(
         messages
             .iter()
-            .filter(|message| message.starts_with("no value passed"))
+            .filter(|message| message.starts_with("No value passed"))
             .count(),
         2,
         "target diagnostics: {messages:?}"
@@ -854,7 +854,7 @@ fn conflicting_overload_diagnostics_are_deterministic_and_bounded() {
     let conflicts = diagnostics
         .diags
         .iter()
-        .filter(|diagnostic| diagnostic.msg.starts_with("conflicting overloads:"))
+        .filter(|diagnostic| diagnostic.msg.starts_with("Conflicting overloads:"))
         .collect::<Vec<_>>();
     assert_eq!(conflicts.len(), 70);
     assert_eq!(
@@ -874,6 +874,40 @@ fn conflicting_overload_diagnostics_are_deterministic_and_bounded() {
             .map(|diagnostic| diagnostic.msg.len())
             .sum::<usize>()
             <= 4 * 1024 * 1024
+    );
+}
+
+#[test]
+fn member_conflicting_overload_diagnostics_are_bounded() {
+    // Every clashing member lists the others, so the displays grow quadratically with the copies.
+    let members = (0..70)
+        .map(|_| "fun crowded(value: Int): Int = value")
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!("class Crowd {{\n{members}\n}}");
+    let inputs = [SourceInput::kotlin(&source)];
+    let mut diagnostics = DiagSink::new();
+
+    analyze_source_set_prefix_with_features(
+        &inputs,
+        1,
+        inputs.len(),
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &LangFeatures::new(),
+        &mut diagnostics,
+    );
+
+    let conflicts = diagnostics
+        .diags
+        .iter()
+        .map(|diagnostic| diagnostic.msg.as_str())
+        .collect::<Vec<_>>();
+    let listed = std::iter::repeat_n("fun crowded(value: Int): Int", 64)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        conflicts,
+        vec![format!("Conflicting overloads:\n{listed}"); 70]
     );
 }
 
@@ -910,7 +944,7 @@ fn exhausted_conflict_display_budget_preserves_qualified_call_diagnostics() {
     assert!(!target_messages.contains(&"none of the following candidates is applicable:"));
     assert!(!target_messages
         .iter()
-        .any(|message| message.starts_with("unresolved reference")));
+        .any(|message| message.starts_with("Unresolved reference")));
 }
 
 #[test]
@@ -961,7 +995,7 @@ fn cross_file_private_top_level_function_conflicts_with_public_but_does_not_esca
             .filter(|diagnostic| diagnostic.file == 0)
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
-        ["no value passed for parameter 'right'."]
+        ["No value passed for parameter 'right'."]
     );
     assert_eq!(
         diagnostics
@@ -970,7 +1004,7 @@ fn cross_file_private_top_level_function_conflicts_with_public_but_does_not_esca
             .filter(|diagnostic| diagnostic.file == 1)
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
-        ["conflicting overloads:\nfun namedPair(left: Int, right: String): Int"]
+        ["Conflicting overloads:\nfun namedPair(left: Int, right: String): Int"]
     );
 }
 
@@ -1028,8 +1062,8 @@ fn unavailable_context_of_the_only_mapped_candidate_is_reported() {
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
         [
-            "conflicting overloads:\ncontext(scope: Scope) fun choose(other: Int): String",
-            "conflicting overloads:\ncontext(scope: Scope) fun choose(value: Int): Int",
+            "Conflicting overloads:\ncontext(scope: Scope) fun choose(other: Int): String",
+            "Conflicting overloads:\ncontext(scope: Scope) fun choose(value: Int): Int",
             "no context argument for 'scope: Scope' found.",
         ]
     );
@@ -1082,9 +1116,9 @@ fn script_declarations_do_not_enter_module_scope() {
         emitted(&diags),
         // The signature's type is resolved before either body.
         [
-            (1, 58, "unresolved reference 'ScriptClass'."),
-            (1, 25, "unresolved reference 'scriptFunction'."),
-            (1, 72, "unresolved reference 'ScriptClass'."),
+            (1, 58, "Unresolved reference 'ScriptClass'."),
+            (1, 25, "Unresolved reference 'scriptFunction'."),
+            (1, 72, "Unresolved reference 'ScriptClass'."),
         ]
     );
 }
@@ -1861,7 +1895,7 @@ fn dependency_symbols_do_not_expose_nested_classifier_outside_subclass() {
         diagnostics
             .diags
             .iter()
-            .any(|diagnostic| diagnostic.msg.contains("unresolved reference 'Category'")),
+            .any(|diagnostic| diagnostic.msg.contains("Unresolved reference 'Category'")),
         "{:?}",
         diagnostics.diags
     );
@@ -2084,8 +2118,8 @@ fn preinferred_local_enum_keeps_its_semantic_owner() {
             .collect::<Vec<_>>(),
         [
             "modifier 'enum' is not applicable to 'local class'.",
-            "unresolved reference 'Missing'.",
-            "unresolved reference 'Choice'.",
+            "Unresolved reference 'Missing'.",
+            "Unresolved reference 'Choice'.",
         ]
     );
     let index = analysis
@@ -2141,4 +2175,59 @@ fn preinferred_local_enum_keeps_its_semantic_owner() {
         assert_eq!(*stable_declaration, Some(constructor));
         assert!(*primary);
     }
+}
+
+/// An editor analysis of `source` as the one checked file: every diagnostic it reports.
+fn editor_diagnostics(source: &str) -> Vec<(u32, u32, String)> {
+    let mut diagnostics = DiagSink::new();
+    analyze_source_set_prefix_with_features(
+        &[SourceInput::kotlin(source)],
+        1,
+        1,
+        crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
+        &LangFeatures::new(),
+        &mut diagnostics,
+    );
+    emitted(&diagnostics)
+        .into_iter()
+        .map(|(file, offset, message)| (file, offset, message.to_string()))
+        .collect()
+}
+
+#[test]
+fn anonymous_object_captures_a_local_typed_by_an_inferred_return() {
+    // The local's type comes from `make()`, whose return type is inferred from its body. The
+    // editor discovers anonymous-object captures before signatures are finalized; that must not
+    // cost the file its declarations.
+    let source = "class Item\n\
+                  fun make() = Item()\n\
+                  fun use() {\n\
+                  \u{20}   val item = make()\n\
+                  \u{20}   object { fun get(): Item = item }\n\
+                  }";
+    assert_eq!(editor_diagnostics(source), Vec::new());
+}
+
+#[test]
+fn anonymous_object_in_a_lambda_captures_a_local_typed_by_an_inferred_return() {
+    let source = "class Item\n\
+                  private fun make(id: Int = 0) = Item()\n\
+                  interface Listener { fun on() }\n\
+                  fun <T> run2(block: () -> T): T = block()\n\
+                  fun use() = run2 {\n\
+                  \u{20}   val item = make()\n\
+                  \u{20}   object : Listener { override fun on() { item } }\n\
+                  }";
+    assert_eq!(editor_diagnostics(source), Vec::new());
+}
+
+#[test]
+fn anonymous_object_captures_a_local_typed_by_a_declared_return() {
+    let source = "class Item\n\
+                  fun make(): Item = Item()\n\
+                  fun use() {\n\
+                  \u{20}   val item = make()\n\
+                  \u{20}   object { fun get(): Item = item }\n\
+                  }";
+    assert_eq!(editor_diagnostics(source), Vec::new());
 }

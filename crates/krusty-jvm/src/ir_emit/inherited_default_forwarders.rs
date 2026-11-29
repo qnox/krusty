@@ -25,6 +25,7 @@ enum ForwarderDispatch {
 /// One inherited interface member the class realizes with a forwarder, with the parameter
 /// identities its declaration publishes.
 struct InheritedForwarder {
+    /// The kotlinc profile the compilation reproduces.
     /// The interface the forwarder's target belongs to: the holder's interface, or the direct
     /// superinterface an `invokespecial` names.
     target_interface: TypeName,
@@ -71,47 +72,14 @@ impl InheritedForwarder {
         method_descriptor(&self.target_params, self.target_ret)
     }
 
-    /// Load the forwarder's parameters from `first_slot` as the inherited declaration takes them:
-    /// a value class's carrier the substitution introduced is boxed with its `box-impl`, and a
-    /// primitive with its wrapper, for the erased type-parameter slot.
-    fn load_target_arguments(&self, cw: &mut ClassWriter, code: &mut CodeBuilder, first_slot: u16) {
-        let mut slot = first_slot;
-        for (index, (parameter, target)) in
-            self.param_tys.iter().zip(&self.target_params).enumerate()
-        {
-            load(*parameter, slot, code);
-            if let Some(carried) = self.value_class_params.get(index).copied().flatten() {
-                emit_value_class_box_adapter(
-                    cw,
-                    code,
-                    carried.owner,
-                    *parameter,
-                    carried.null_preserving,
-                );
-            } else if parameter.is_jvm_scalar() && target.is_reference() {
-                box_prim_free(cw, code, *parameter);
-            }
-            slot += slot_words(*parameter);
-        }
-    }
-
-    /// Cast the inherited declaration's erased result back to the forwarder's substituted one, and
-    /// unbox a value class the forwarder returns as its carrier.
-    fn cast_target_result(&self, cw: &mut ClassWriter, code: &mut CodeBuilder) {
-        if let Some(carried) = self.value_class_ret {
-            emit_value_class_unbox_adapter(
-                cw,
-                code,
-                carried.owner,
-                self.ret,
-                carried.null_preserving,
-            );
-        } else if self.target_ret != self.ret
-            && self.target_ret.is_reference()
-            && self.ret.is_reference()
-        {
-            let result = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(self.ret));
-            code.checkcast(result);
+    /// The inherited declaration this forwarder calls, with the value classes its own parameters
+    /// and result carry unboxed.
+    fn target(&self) -> super::inherited_member_target::InheritedMemberTarget<'_> {
+        super::inherited_member_target::InheritedMemberTarget {
+            params: &self.target_params,
+            ret: self.target_ret,
+            value_class_params: &self.value_class_params,
+            value_class_ret: self.value_class_ret,
         }
     }
 
@@ -209,8 +177,9 @@ pub(super) fn emit_value_class_inherited_defaults(
     env: &EmitEnv,
 ) {
     debug_assert!(c.is_value);
+    let formatter = JvmSignatureFormatter::new(ir, env);
     for forwarder in forwarders(ir, c, env) {
-        write_value_class_static(c, cw, &forwarder, env.java_parameters);
+        write_value_class_static(ir, c, cw, &formatter, &forwarder, env.java_parameters);
         write_forwarder(c, cw, &forwarder, env.java_parameters);
     }
 }
@@ -283,8 +252,37 @@ fn forwarder(
     let mut semantic_params = types.semantic_params;
     let mut parameter_identities = default.parameter_identities.to_vec();
     let mut semantic_ret = types.semantic_ret;
-    let value_class_params = types.value_class_params;
-    let value_class_ret = types.value_class_ret;
+    let mut value_class_params = types.value_class_params;
+    let mut value_class_ret = types.value_class_ret;
+    // A holder of the interface the member is inherited through republishes it as that interface's
+    // supertype substitutes it: the call names that shape, and a value class it already carries
+    // unboxed crosses as it is.
+    if let Some(republished) = matches!(realization, Realization::DispatchHolder)
+        .then(|| {
+            super::interface_compatibility::republished_member(
+                ir,
+                default.dispatch_interface,
+                default,
+            )
+        })
+        .flatten()
+    {
+        let surface =
+            super::interface_compatibility::republished_member_types(ir, callables, republished);
+        target_params = jvm_tys(&surface.physical_params);
+        target_ret = jvm_declared_ty(&surface.physical_ret);
+        for (own, carried) in value_class_params
+            .iter_mut()
+            .zip(&surface.value_class_params)
+        {
+            if carried.is_some() {
+                *own = None;
+            }
+        }
+        if surface.value_class_ret.is_some() {
+            value_class_ret = None;
+        }
+    }
     let signature = forwarder_signature(
         formatter,
         class_type_params,
@@ -371,7 +369,7 @@ fn forwarder(
 ///
 /// The member's own type parameters are declared ahead of the parameter list with their bounds as
 /// the class's applied supertype substitutes them (`<T::Ljava/lang/Comparable<-TT;>;>`).
-fn forwarder_signature(
+pub(super) fn forwarder_signature(
     formatter: &JvmSignatureFormatter<'_>,
     class_type_params: &[String],
     type_parameters: &[krusty::fir::InheritedTypeParameter],
@@ -440,7 +438,7 @@ fn forwarder_signature(
 
 /// A forwarder's generic `Signature` in its grammar's parts: the type-parameter declaration
 /// section, the parameter types and the result type, each already written.
-struct ForwarderSignature {
+pub(super) struct ForwarderSignature {
     declarations: String,
     parameters: String,
     result: String,
@@ -449,7 +447,7 @@ struct ForwarderSignature {
 impl ForwarderSignature {
     /// The signature, with `leading` written ahead of the forwarder's parameters (a value class's
     /// static takes its carrier first).
-    fn render(&self, leading: Option<&str>) -> String {
+    pub(super) fn render(&self, leading: Option<&str>) -> String {
         format!(
             "{}({}{}){}",
             self.declarations,
@@ -574,7 +572,9 @@ fn write_forwarder(
         let receiver = cw.class_ref(&target_interface.render());
         code.checkcast(receiver);
     }
-    forwarder.load_target_arguments(cw, &mut code, 1);
+    forwarder
+        .target()
+        .load_arguments(cw, &mut code, 1, &forwarder.param_tys);
     match dispatch {
         ForwarderDispatch::HolderStatic => {
             let target = cw.methodref(target_owner, &forwarder.target_name, target_descriptor);
@@ -589,7 +589,7 @@ fn write_forwarder(
             code.invokespecial(target, target_words, result_words);
         }
     }
-    forwarder.cast_target_result(cw, &mut code);
+    forwarder.target().cast_result(cw, &mut code, forwarder.ret);
     emit_return(ret, &mut code);
     finish_code_sig::<0x0041>(
         cw,
@@ -633,12 +633,14 @@ fn write_forwarder(
 /// first, then the forwarder's parameters. It checks each `@NotNull` parameter, boxes the carrier
 /// and calls the forwarder on the box. Like every generated static it maps no line; its locals and
 /// `MethodParameters` name the carrier `arg0` (synthetic) and move an extension receiver into a
-/// mandated parameter. It is signed exactly when the forwarder is: kotlinc copies the forwarder's
-/// signature and writes the carrier ahead of its parameters by its erased JVM type, without
-/// declaring the class's type parameters.
+/// mandated parameter. It is signed when the forwarder is, or when the carrier's declared type is
+/// generic: kotlinc writes the carrier ahead of the forwarder's parameters as the declared type it
+/// represents, without declaring the class's type parameters.
 fn write_value_class_static(
+    ir: &IrFile,
     c: &krusty::ir::IrClass,
     cw: &mut ClassWriter,
+    formatter: &JvmSignatureFormatter<'_>,
     forwarder: &InheritedForwarder,
     java_parameters: bool,
 ) {
@@ -659,11 +661,29 @@ fn write_value_class_static(
     let mut params = vec![carrier];
     params.extend_from_slice(&forwarder.param_tys);
     let desc = method_descriptor(&params, forwarder.ret);
-    let carrier_descriptor = type_descriptor(carrier);
-    let signature = forwarder
-        .signature
-        .as_ref()
-        .map(|signature| signature.render(Some(&carrier_descriptor)));
+    // The static's leading parameter is the value class itself, which a signature expands to the
+    // declared type it represents (`List<? extends Integer>`). That is what makes the static
+    // generic even when the forwarder itself is not.
+    let carrier_element = formatter
+        .parameter_ty(&ir.class_type(c))
+        .expect("a value class's own type has a signature form");
+    let signature = match &forwarder.signature {
+        Some(signature) => Some(signature.render(Some(&carrier_element))),
+        None => {
+            // An unsigned forwarder erases to what it declares, so its parameters and result stand
+            // as their descriptors behind the carrier's signature element.
+            let parameters: String = forwarder
+                .param_tys
+                .iter()
+                .map(|ty| type_descriptor(*ty))
+                .collect();
+            let generic = format!(
+                "({carrier_element}{parameters}){}",
+                type_descriptor(forwarder.ret)
+            );
+            (generic != desc).then_some(generic)
+        }
+    };
     let local_variable_names = forwarder.local_variable_names(ForwarderSite::ValueClassStatic);
     assert_eq!(
         local_variable_names.len(),
@@ -730,7 +750,9 @@ fn write_value_class_static(
     code.invokestatic(box_impl, slot_words(carrier) as i32, 1);
     // kotlinc calls the box's entry for the inherited declaration itself — under a specializing
     // supertype that is the erased bridge — and casts its result back.
-    forwarder.load_target_arguments(cw, &mut code, slot_words(carrier));
+    forwarder
+        .target()
+        .load_arguments(cw, &mut code, slot_words(carrier), &forwarder.param_tys);
     let entry = cw.methodref(
         &owner,
         &forwarder.target_name,
@@ -746,7 +768,7 @@ fn write_value_class_static(
         parameter_words,
         slot_words(forwarder.target_ret) as i32,
     );
-    forwarder.cast_target_result(cw, &mut code);
+    forwarder.target().cast_result(cw, &mut code, forwarder.ret);
     emit_return(forwarder.ret, &mut code);
     finish_code_sig::<0x0009>(
         cw,

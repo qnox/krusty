@@ -279,6 +279,8 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
         | IrCheckedOperation::RangeLoop { counter, .. } => reject("range counter", *counter),
         IrCheckedOperation::IllegalProgressionStep { .. }
         | IrCheckedOperation::AtomicField { .. }
+        | IrCheckedOperation::FieldDesignation { .. }
+        | IrCheckedOperation::AtomicFieldThrough { .. }
         | IrCheckedOperation::AtomicArrayElement { .. }
         | IrCheckedOperation::ComparableRangeContains { .. } => Ok(()),
         IrCheckedOperation::PropertyReference { substitutions, .. } => {
@@ -1144,6 +1146,7 @@ mod tests {
             declared_spellings: crate::spelling::DeclaredSpellings::default(),
             named_params: Vec::new(),
             metadata_visibility: None,
+            return_value_status: Default::default(),
             generated_debug: crate::ir::IrGeneratedDeclarationDebug::None,
             vararg_index: None,
             defaults: Vec::new(),

@@ -183,14 +183,16 @@ impl BodyLowering<'_> {
             })
             .collect::<Vec<_>>();
         type_params.extend(body.type_parameters().iter().map(|parameter| {
+            let bounds: Vec<(Ty, bool)> = parameter
+                .bounds
+                .iter()
+                .map(|bound| (bound.ty.get(), bound.is_interface))
+                .collect();
             IrTypeParameter {
                 name: parameter.name.to_string(),
                 semantic_name: parameter.semantic_name.to_string(),
-                bounds: parameter
-                    .bounds
-                    .iter()
-                    .map(|bound| (bound.ty.get(), bound.is_interface))
-                    .collect(),
+                erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
+                bounds,
                 variance: crate::types::TypeVariance::Invariant,
                 reified: parameter.reified,
                 captured_from_enclosing: false,

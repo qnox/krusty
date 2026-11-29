@@ -8,12 +8,16 @@ mod builtins_customizer;
 mod callable_availability;
 mod catalog_presence;
 mod class_application_headers;
+mod classfile_member_facts;
 mod classifier_facts;
+pub(crate) use classfile_member_facts::inherited_by_delegation;
 mod classpath_annotation_classes;
 mod collection_canonicalization;
 mod declaration_headers;
 mod declared_members;
+mod declared_parameter_names;
 mod facade_package_callables;
+mod mapped_builtin_faces;
 mod symbol_source;
 use classpath_annotation_classes::{
     annotation_element_defaults, classpath_annotation_targets, java_annotation_parameter_list,
@@ -72,7 +76,7 @@ use generic_signatures::{
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
 use java_nullability::{
-    java_field_type, java_result_enhancement, java_type_argument_nullability, java_type_nullability,
+    java_field_type, java_result_enhancement, java_type_nullability, supertype_template_nullability,
 };
 use mapped_builtin_member_status::{
     mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
@@ -128,19 +132,6 @@ pub struct JvmLibraries {
     /// not a lookup fallback: recursive metadata reads observe the same immutable raw signature.
     building_types:
         std::cell::RefCell<crate::fx_hash::HashMap<TypeName, std::sync::Arc<LibraryType>>>,
-}
-
-/// Kotlin's JVM delegation filter, applied at the provider boundary: an implemented Java method
-/// (no Kotlin `@Metadata`, such as a JDK default method or one admitted onto a mapped builtin) and
-/// an implemented builtin mapped to a Java default (`@PlatformDependent`, such as
-/// `Map.getOrDefault`) stay inherited instead of being forwarded to a delegate.
-pub(crate) fn inherited_by_delegation(
-    is_abstract: bool,
-    has_kotlin_metadata: bool,
-    annotations: &[TypeName],
-) -> bool {
-    !is_abstract
-        && (!has_kotlin_metadata || annotations.contains(&crate::types::wk::platform_dependent()))
 }
 
 /// JVM-only description of a classfile field used to realize an already-normalized Kotlin
@@ -535,6 +526,7 @@ impl JvmLibraries {
                     is_final: true,
                     deprecated_hidden: false,
                     inherited_by_delegation: false,
+                    signature_polymorphic: false,
                     return_value_status: None,
                 },
                 ..FunctionInfo::plain(kind, None, callable)
@@ -619,6 +611,7 @@ impl JvmLibraries {
                 is_final: true,
                 deprecated_hidden: false,
                 inherited_by_delegation: false,
+                signature_polymorphic: false,
                 return_value_status: None,
             };
             function.callable.annotations = builtin.annotations;
@@ -717,12 +710,11 @@ impl JvmLibraries {
         // name + descriptor, never a `getX` guess, so `@JvmName` and value-class mangling
         // (`getMinutes-UwyO8pc`) are carried verbatim.
         //
-        let bytecode_public = |jvm_name: &str, desc: &str| {
+        let declared = |jvm_name: &str, desc: &str| {
             class
                 .methods
                 .iter()
                 .find(|method| method.name == jvm_name && method.descriptor == desc)
-                .map(|method| method.is_public())
         };
         for function in self.cp.class_members(&class).class_functions.iter() {
             if function.kotlin_name != name
@@ -742,13 +734,13 @@ impl JvmLibraries {
             let Some(desc) = function.jvm_desc else {
                 continue;
             };
-            let Some(bytecode_public) = bytecode_public(&function.jvm_name, desc) else {
+            let Some(method) = declared(&function.jvm_name, desc) else {
                 continue;
             };
             let function_inline = metadata_inline(
                 function.is_inline(),
                 function.has_reified_type_params(),
-                bytecode_public,
+                method.is_public(),
             );
             let Some((params, physical_ret)) = parse_method_desc(desc) else {
                 continue;
@@ -767,15 +759,13 @@ impl JvmLibraries {
             let ret = metadata_return_info(function.ret_class, function.ret_nullable())
                 .apply(physical_ret);
             let callable = LibraryCallable {
+                return_value_status: Some(function.return_value_status),
                 annotations: function.annotations.clone(),
                 suspend: function.is_suspend(),
                 inline: function_inline,
                 context_count: function.context_count(),
                 generic_sig: generic_sig.clone().map(Box::new),
-                reified_type_parameter_ordinals: function
-                    .reified_type_parameter_ordinals()
-                    .to_vec()
-                    .into_boxed_slice(),
+                reified_type_parameter_ordinals: function.reified_type_parameter_ordinals().into(),
                 singleton_dispatch: Some(Box::new(singleton)),
                 physical_name: (function.jvm_name != function.kotlin_name)
                     .then(|| function.jvm_name.clone()),
@@ -805,6 +795,7 @@ impl JvmLibraries {
                     is_final: function.is_final(),
                     deprecated_hidden: false,
                     inherited_by_delegation: false,
+                    signature_polymorphic: false,
                     return_value_status: Some(function.return_value_status),
                 },
                 ..FunctionInfo::plain(
@@ -830,9 +821,10 @@ impl JvmLibraries {
             let Some(getter_sig) = property.getter.as_ref() else {
                 continue;
             };
-            let Some(getter_public) = bytecode_public(&getter_sig.name, &getter_sig.desc) else {
+            let Some(get) = declared(&getter_sig.name, &getter_sig.desc) else {
                 continue;
             };
+            let getter_public = inline_capability::accessor_is_callable(get, property.visibility);
             let getter_inline = property_getter_inline(property.getter_inline, getter_public);
             let Some((mut getter_params, getter_ret)) = parse_method_desc(&getter_sig.desc) else {
                 continue;
@@ -869,7 +861,7 @@ impl JvmLibraries {
                 }
             };
             let setter = property.setter.as_ref().and_then(|setter_sig| {
-                let setter_public = bytecode_public(&setter_sig.name, &setter_sig.desc)?;
+                let setter_public = declared(&setter_sig.name, &setter_sig.desc)?.is_public();
                 let setter_inline = property_accessor_inline(setter_public);
                 let (params, ret) = parse_method_desc(&setter_sig.desc)?;
                 (params.len() == 2 && ret == Ty::Unit).then(|| {
@@ -1052,49 +1044,6 @@ impl JvmLibraries {
         let kotlin = crate::jvm::jvm_class_map::jvm_to_kotlin_builtin_with_members_name(internal)
             .unwrap_or(internal);
         self.cp.builtin_members_name(kotlin)
-    }
-
-    /// Metadata declarations realized by the mapped collection interfaces in a concrete JVM class's
-    /// hierarchy. The provider walks the physical hierarchy only to discover applied interfaces; the
-    /// member set and Kotlin inheritance come from `.kotlin_builtins`.
-    fn mapped_collection_members(&self, internal: TypeName) -> Vec<MappedBuiltinMember> {
-        let mut mappings = Vec::new();
-        let mut seen = crate::fx_hash::HashSet::default();
-        let mut pending = std::collections::VecDeque::new();
-        pending.push_back(super::jvm_class_map::to_jvm_type_name(internal));
-        while let Some(owner) = pending.pop_front() {
-            if !seen.insert(owner) {
-                continue;
-            }
-            if let Some(kotlin) =
-                super::jvm_class_map::jvm_collection_to_kotlin_mutable_type_name(owner)
-            {
-                for mapping in self.cp.mapped_builtin_members_name(kotlin) {
-                    if mapping.physical_owner != owner {
-                        continue;
-                    }
-                    if !mappings.contains(&mapping) {
-                        mappings.push(mapping);
-                    }
-                }
-            }
-            if let Some(class) = self.cp.find_name(owner) {
-                pending.extend(class.interfaces.iter_ids().chain(class.super_class));
-            }
-        }
-        mappings
-    }
-
-    /// Kotlin source renames for function members only. Property mappings are consumed separately
-    /// by `declared_callables_for`, where they become `PropertyInfo` declarations backed by the
-    /// concrete class's physical zero-argument method.
-    fn mapped_collection_function_renames(&self, internal: TypeName) -> Vec<MappedBuiltinMember> {
-        self.mapped_collection_members(internal)
-            .into_iter()
-            .filter(|mapping| {
-                !mapping.is_property() && mapping.source_name != mapping.physical_name
-            })
-            .collect()
     }
 
     /// The generic signature for `owner.jvm_name`, metadata-primary. When `@Metadata` DESCRIBES this
@@ -1493,6 +1442,10 @@ impl JvmLibraries {
                     }) {
                         member.descriptor.clear();
                     }
+                } else {
+                    member.set_signature_polymorphic(
+                        classfile_member_facts::is_signature_polymorphic_method(internal_name, m),
+                    );
                 }
                 member.physical_ret = physical_ret;
                 // Kotlin metadata owns declaration modality. In legacy JVM-default mode a method
@@ -1662,9 +1615,8 @@ impl JvmLibraries {
                 }
                 let value_arity = member.params.len();
                 if member.suspend() {
-                    // The EMIT descriptor is the LOGICAL (continuation-stripped) form — the coroutine pass
-                    // re-threads the CPS `Continuation` at the call. `physical_params` retains the classfile
-                    // shape while `params` is the normalized source-semantic shape used by resolution.
+                    // The coroutine pass adds the JVM continuation to the logical descriptor.
+                    // `physical_params` retains the classfile shape, while `params` is semantic.
                     member.descriptor =
                         parameter_plans::logical_suspend_descriptor(&member.descriptor);
                     if let Some(holder) = member.nonvirtual_realization.as_deref_mut() {
@@ -1684,6 +1636,14 @@ impl JvmLibraries {
                             java_semantics: uses_java_type_semantics,
                             java_declaration: !has_kotlin_metadata && m.name != "<init>",
                         },
+                    );
+                }
+                if uses_java_type_semantics {
+                    self.publish_java_parameter_names(
+                        ci.this_class,
+                        &mut member,
+                        m,
+                        constructor_enclosing_prefix,
                     );
                 }
                 if let Some(java_nullable) = platform_nullable_params {
@@ -1758,7 +1718,13 @@ impl JvmLibraries {
                 } else if declaration.is_some() {
                     members.push(member);
                 } else if m.is_static() {
-                    provider_normalization::publish_classifier_static(&mut companion, member);
+                    // A mapped Kotlin classifier (`kotlin.collections.Map`) is realized by a JDK
+                    // class, but its Kotlin static scope is empty: the realization's statics
+                    // (`java.util.Map.of`) belong to the Java classifier, which only its own
+                    // spelling (an explicit `java.util.Map` import or a qualified name) selects.
+                    if ci.this_class == internal_name {
+                        provider_normalization::publish_classifier_static(&mut companion, member);
+                    }
                 } else {
                     // `java.lang.Number.intValue` is Kotlin's `Number.toInt`. The table records the
                     // classfile owner (`java/lang/Number`); the requested name may be the Kotlin
@@ -2198,29 +2164,27 @@ impl JvmLibraries {
                         .map(|(_, _, supertypes)| supertypes)
                 })
                 .unwrap_or_default();
-            // A JAVA class's supertype ARGUMENTS carry Java's flexible nullability, exactly as its
-            // member signatures do: `class Document implements Map<String, Object>` exposes
-            // `MutableMap<String!, Any!>`, so `doc["k"] = null` is legal. Read verbatim they hardened
-            // to non-null, and every member reached THROUGH the supertype then rejected a nullable
-            // argument — `set(String, Any)` refused `Long?` while the class's own `put` accepted it.
-            // A Kotlin class states its own nullability in `@Metadata` and must keep it.
-            let declared_supertype_templates: Vec<Ty> = if has_kotlin_metadata {
-                declared_supertype_templates
-            } else {
-                declared_supertype_templates
-                    .into_iter()
-                    .map(|template| match template.kind() {
-                        TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
-                            name,
-                            &arguments
-                                .iter()
-                                .map(|argument| java_type_argument_nullability(*argument))
-                                .collect::<Vec<_>>(),
-                        ),
-                        _ => template,
-                    })
-                    .collect()
-            };
+            let purely_implemented = super::pure_implementations::purely_implemented_supertype(
+                internal_name,
+                &ci.annotations,
+                &type_params,
+                &type_param_bounds,
+            );
+            // kotlinc gives a pure implementation the interface it purely implements as a supertype
+            // of its own, where no Java edge already names that interface.
+            if let Some(interface) = purely_implemented.and_then(Ty::obj_internal) {
+                if !supertypes.iter_ids().any(|supertype| {
+                    super::jvm_class_map::type_names_map_to_same_jvm_internal(supertype, interface)
+                }) {
+                    supertypes.push_name(interface);
+                }
+            }
+            let declared_supertype_templates = supertype_template_nullability(
+                declared_supertype_templates,
+                purely_implemented,
+                is_mapped_builtin,
+                has_kotlin_metadata,
+            );
             let mut callable_signatures = declared_supertype_templates
                 .iter()
                 .copied()
@@ -2401,7 +2365,7 @@ impl JvmLibraries {
                 alias_target: None,
                 own_type_parameter_count,
                 type_parameters,
-                sealed_subclasses: metadata::class_sealed_subclasses(&ci).into(),
+                sealed_subclasses: metadata::class_sealed_subclasses(&ci),
                 enum_entries,
                 enum_entries_accessor,
                 named_parameter_lists,
@@ -2446,18 +2410,6 @@ fn gsig_unbox_wrapper(g: Ty) -> Ty {
 /// Names declared by a JVM signature, independent of a provider's application builder.
 pub(crate) fn signature_formals(sig: &str) -> Vec<String> {
     parse_formals(sig).0
-}
-
-fn has_free_ty_params(ty: Ty) -> bool {
-    match ty.kind() {
-        TyKind::TyParam(..) => true,
-        TyKind::Fun(sig) => {
-            sig.params.iter().any(|param| has_free_ty_params(*param)) || has_free_ty_params(sig.ret)
-        }
-        TyKind::Obj(_, args) => args.iter().any(|arg| has_free_ty_params(*arg)),
-        TyKind::Nullable(inner) => has_free_ty_params(inner),
-        _ => false,
-    }
 }
 
 fn parse_concrete_field_gsig(signature: &str, erased_descriptor: &str) -> Option<Ty> {
@@ -2707,7 +2659,7 @@ impl JvmLibraries {
                 };
                 let Some(getter_public) = ci
                     .method(&getter.name, &getter.desc)
-                    .map(|method| method.is_public())
+                    .map(|method| inline_capability::accessor_is_callable(method, mp.visibility))
                 else {
                     continue;
                 };
@@ -3091,15 +3043,7 @@ impl JvmLibraries {
                         field.nullability,
                     ))
                 };
-                let visibility = if field.access & 0x0001 != 0 {
-                    Visibility::Public
-                } else if field.access & 0x0004 != 0 {
-                    Visibility::Protected
-                } else if field.is_private() {
-                    Visibility::Private
-                } else {
-                    Visibility::PackagePrivate
-                };
+                let visibility = super::classreader::visibility_of_access(field.access);
                 let getter_source_name = name.to_string();
                 let getter_physical_name =
                     (field.name != getter_source_name).then(|| field.name.clone());
@@ -3796,6 +3740,11 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         Some("'Array<Nothing?>' is not supported on the JVM.")
     }
 
+    /// kotlinc's JVM `FirJvmSuspensionPointInsideMutexLockChecker`.
+    fn rejects_suspension_in_critical_sections(&self) -> bool {
+        true
+    }
+
     fn install_source_module_headers(
         &self,
         sources: &[crate::libraries::PlatformSourceHeaderInput<'_>],
@@ -3816,9 +3765,14 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
     }
 
     fn inherits_classifier_callables(&self, internal: TypeName) -> bool {
-        self.cp
-            .find_name(internal)
-            .is_some_and(|classifier| !classifier.meta.is_present())
+        // A mapped Kotlin classifier is a Kotlin declaration realized by a JDK class: it has no
+        // Java statics to inherit. A Java interface's statics stay on the interface: `Facet.marker()`
+        // is never `Impl.marker()` or an unqualified `marker()` inside an implementor.
+        self.cp.find_name(internal).is_some_and(|classifier| {
+            !classifier.meta.is_present()
+                && classifier.this_class == internal
+                && !classifier.is_interface()
+        })
     }
 
     fn function_type(&self, arity: usize) -> Option<Ty> {

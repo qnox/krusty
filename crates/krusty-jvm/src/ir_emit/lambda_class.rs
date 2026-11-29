@@ -290,7 +290,7 @@ pub(super) fn emit_lambda_class(
         }
     }
     match &lambda.sam {
-        Some(target) => emit_sam_bridge(ir, &mut cw, &class, lambda, target),
+        Some(target) => emit_sam_bridges(ir, &mut cw, &class, lambda, target),
         None => function_reference_invoke::emit_reference_invoke_bridge(
             ir,
             &mut cw,
@@ -459,6 +459,7 @@ fn sam_class_signature(
             .map(|parameter| krusty::ir::IrTypeParameter {
                 name: krusty::types::type_parameter_source_name(&parameter.name).to_string(),
                 semantic_name: parameter.name.clone(),
+                erased_upper_bound: krusty::ir::erased_upper_bound(&parameter.bounds),
                 bounds: parameter.bounds.clone(),
                 variance: krusty::types::TypeVariance::Invariant,
                 reified: false,
@@ -524,7 +525,7 @@ fn erased_sam_slots(ir: &IrFile, impl_fn: u32, target: &krusty::ir::IrSamTarget)
 /// from the specialized one is cast, or unboxed (a value class through its `unbox-impl`); a result
 /// is boxed back where the erased slot is a reference. Nothing bridges when the specialized
 /// method already is the interface slot.
-fn emit_sam_bridge(
+fn emit_sam_bridges(
     ir: &IrFile,
     cw: &mut ClassWriter,
     class: &str,
@@ -532,23 +533,73 @@ fn emit_sam_bridge(
     target: &krusty::ir::IrSamTarget,
 ) {
     let invoke = lambda.invoke;
+    let function = &ir.functions[invoke as usize];
+    let specialized = method_descriptor(
+        &jvm_function_params(ir, invoke),
+        jvm_declared_ty(&function.ret),
+    );
+    // The interface method's declared slots, then each declaration of its override family the
+    // checker froze (a generic parent's erased member), as kotlinc bridges every overridden
+    // signature the class's method does not already wear.
+    let mut slots = vec![erased_sam_slots(ir, invoke, target)];
+    for frame in &target.dispatch_methods {
+        if !matches!(
+            frame.method,
+            Some(krusty::ir::IrSamMethod::Module(_) | krusty::ir::IrSamMethod::External(_))
+        ) || frame.method == Some(target.method_target)
+            || frame.parameters.len() != target.declared_parameters.len()
+        {
+            continue;
+        }
+        let erased = (
+            krusty::jvm::method_descriptors::jvm_tys(&frame.parameters),
+            jvm_declared_ty(&frame.result),
+        );
+        if !slots.contains(&erased) {
+            slots.push(erased);
+        }
+    }
+    let mut written = Vec::new();
+    for (erased_parameters, erased_result) in slots {
+        let erased = method_descriptor(&erased_parameters, erased_result);
+        if (target.method == function.name && erased == specialized) || written.contains(&erased) {
+            continue;
+        }
+        emit_sam_bridge(
+            ir,
+            cw,
+            class,
+            lambda,
+            target,
+            (&erased_parameters, erased_result),
+        );
+        written.push(erased);
+    }
+}
+
+/// One bridge of [`emit_sam_bridges`], at the erased slots `erased_parameters`/`erased_result`.
+fn emit_sam_bridge(
+    ir: &IrFile,
+    cw: &mut ClassWriter,
+    class: &str,
+    lambda: &krusty::ir::IrLambdaClass,
+    target: &krusty::ir::IrSamTarget,
+    (erased_parameters, erased_result): (&[Ty], Ty),
+) {
+    let invoke = lambda.invoke;
     let bridge = &lambda.bridge;
     let function = &ir.functions[invoke as usize];
     let parameters = jvm_function_params(ir, invoke);
     let result = jvm_declared_ty(&function.ret);
     let specialized = method_descriptor(&parameters, result);
-    let (erased_parameters, erased_result) = erased_sam_slots(ir, invoke, target);
-    let erased = method_descriptor(&erased_parameters, erased_result);
-    if target.method == function.name && erased == specialized {
-        return;
-    }
+    let erased = method_descriptor(erased_parameters, erased_result);
     let erased_words: u16 = erased_parameters.iter().map(|ty| slot_words(*ty)).sum();
     cw.seed_utf8(&target.method);
     cw.seed_utf8(&erased);
     let mut code = CodeBuilder::new(1 + erased_words);
     code.aload(0);
     let mut slot = 1u16;
-    for (index, (&parameter, &slot_ty)) in parameters.iter().zip(&erased_parameters).enumerate() {
+    for (index, (&parameter, &slot_ty)) in parameters.iter().zip(erased_parameters).enumerate() {
         load(slot_ty, slot, &mut code);
         slot += slot_words(slot_ty);
         // A slot the interface declares as the value class itself already carries its carrier.

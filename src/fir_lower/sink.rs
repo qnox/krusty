@@ -14,7 +14,7 @@ use super::{
     finish_callable_body,
     generics::{
         attach_callable_generic_facts, attach_classifier_generic_facts,
-        classifier_own_type_parameters,
+        classifier_own_type_parameters, record_foreign_classifier_self_type,
     },
     initialization::{accept_non_callable_body, finalize_enum_entries},
     interface_delegation::{
@@ -120,6 +120,13 @@ fn lower_property_override_plans(
             implementation_receiver: edge
                 .implementation_receiver
                 .map(crate::fir::ResolvedTy::get),
+            declared_contexts: edge.declared_contexts.iter().map(|ty| ty.get()).collect(),
+            implementation_contexts: edge
+                .implementation_contexts
+                .iter()
+                .map(|ty| ty.get())
+                .collect(),
+            declared_context_identities: edge.declared_context_identities.clone(),
             overridden_setter_value: edge.overridden_setter_value.clone(),
             implementation_mutable: edge.implementation_mutable,
             has_kotlin_superclass_override: edge.has_kotlin_superclass_override,
@@ -250,13 +257,18 @@ impl<'a> CommonIrBodySink<'a> {
         super::annotation_constructions::assign_evaluation_scopes(self.ir);
         super::constructors::finalize_local_superclass_captures(self.ir)?;
         finalize_enum_entries(self.ir)?;
-        finalize_properties(index, self.ir)?;
+        finalize_properties(
+            index,
+            self.ir,
+            &mut self.lowering_context.dependency_templates,
+        )?;
         finalize_constructor_field_indices(index, self.ir)?;
         super::annotation_constructions::publish_element_defaults(self.ir);
         finalize_interface_delegations(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;
         super::module_declarations::publish_referenced(index, self.ir)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);
+        super::class_activation::record(index, self.ir);
         // Equality with a safe-call operand short-circuits the other operand when the receiver is
         // null. Record that source evaluation order in common IR before any backend consumes it.
         super::safe_call_equality::fold_safe_call_equalities(self.ir);
@@ -597,7 +609,9 @@ impl<'a> CommonIrBodySink<'a> {
             .declaration_header(declaration)
             .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?
             .flags;
-        let companion_associated = flags.has(crate::fir::DeclarationFlags::COMPANION);
+        let value_receiver = index
+            .callable_receiver(callable)
+            .and_then(crate::fir::DeclaredReceiver::value);
         let mut params = signature
             .parameters
             .iter()
@@ -614,18 +628,16 @@ impl<'a> CommonIrBodySink<'a> {
                 .ok_or(FirFileLoweringFailure::MissingCallable(declaration))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if !companion_associated {
-            if let Some(receiver) = callable.shape.extension_receiver {
-                let position = callable.shape.context_parameter_count as usize;
-                if position > params.len() || position > identities.len() {
-                    return Err(FirFileLoweringFailure::MissingCallable(declaration));
-                }
-                params.insert(position, receiver.get());
-                identities.insert(
-                    position,
-                    crate::ir::IrParameterIdentity::extension_receiver(),
-                );
+        if let Some(receiver) = value_receiver {
+            let position = callable.shape.context_parameter_count as usize;
+            if position > params.len() || position > identities.len() {
+                return Err(FirFileLoweringFailure::MissingCallable(declaration));
             }
+            params.insert(position, receiver.get());
+            identities.insert(
+                position,
+                crate::ir::IrParameterIdentity::extension_receiver(),
+            );
         }
         let dispatch_receiver = index
             .enclosing_classifier(declaration)
@@ -655,6 +667,9 @@ impl<'a> CommonIrBodySink<'a> {
         // Its declaration line belongs to a source unit that is not active here; a body compiled
         // from it still names its receiver, parameters and locals.
         self.ir.fn_debug_locals.insert(function);
+        if let Some(owner) = index.enclosing_classifier(declaration) {
+            record_foreign_classifier_self_type(index, owner, self.ir);
+        }
         // A member template's body may describe its classifiers' type parameters at run time.
         let mut classifier = index.enclosing_classifier(declaration);
         while let Some(header) = classifier {
@@ -667,7 +682,7 @@ impl<'a> CommonIrBodySink<'a> {
                 .and_then(|owner| owner.owner)
                 .and_then(|owner| index.enclosing_classifier(owner));
         }
-        if callable.shape.extension_receiver.is_some() && !companion_associated {
+        if value_receiver.is_some() {
             self.ir.extension_receiver_fns.insert(function);
         }
         if callable.shape.context_parameter_count != 0 {
@@ -1328,9 +1343,9 @@ impl<'a> CommonIrBodySink<'a> {
             // A companion-block declaration is represented during lookup as an extension on the
             // associated classifier, but the checked FIR deliberately carries no value receiver.
             // The association is a name-resolution coordinate, not a common-IR parameter.
-            let companion_associated = declaration_header
-                .flags
-                .has(crate::fir::DeclarationFlags::COMPANION);
+            let value_receiver = index
+                .callable_receiver(callable)
+                .and_then(crate::fir::DeclaredReceiver::value);
             let (params, ret) = index
                 .callable_carriers(callable.id)
                 .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
@@ -1345,7 +1360,7 @@ impl<'a> CommonIrBodySink<'a> {
                     .expect("published parameter-name count must address every identity")
                 })
                 .collect::<Vec<_>>();
-            if !companion_associated && callable.shape.extension_receiver.is_some() {
+            if value_receiver.is_some() {
                 let position = callable.shape.context_parameter_count as usize;
                 if position > identities.len() {
                     return Err(FirFileLoweringFailure::MissingCallable(declaration));
@@ -1412,7 +1427,7 @@ impl<'a> CommonIrBodySink<'a> {
                     .source_order(declaration)
                     .ok_or(FirFileLoweringFailure::MissingSourceOrder(declaration))?,
             );
-            if callable.shape.extension_receiver.is_some() && !companion_associated {
+            if value_receiver.is_some() {
                 self.ir.extension_receiver_fns.insert(function);
             }
             if callable.shape.context_parameter_count != 0 {
@@ -1606,9 +1621,10 @@ impl<'a> CommonIrBodySink<'a> {
         let declaration_header = index
             .declaration_header(declaration)
             .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
-        let companion_associated = declaration_header
-            .flags
-            .has(crate::fir::DeclarationFlags::COMPANION);
+        let value_receiver = index
+            .callable_receiver(callable)
+            .and_then(crate::fir::DeclaredReceiver::value)
+            .is_some();
         if !default_fragment && self.ir.functions[function as usize].body.is_some() {
             return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
         }
@@ -1660,7 +1676,7 @@ impl<'a> CommonIrBodySink<'a> {
                 callable,
                 function,
                 lowered.defaults.into_vec(),
-                companion_associated,
+                value_receiver,
                 index.callable_default_provider(callable.id),
             );
         }
@@ -1756,7 +1772,7 @@ impl<'a> CommonIrBodySink<'a> {
             callable,
             function,
             lowered.defaults.into_vec(),
-            companion_associated,
+            value_receiver,
             index.callable_default_provider(callable.id),
         )?;
         Ok(())
@@ -1767,7 +1783,7 @@ impl<'a> CommonIrBodySink<'a> {
         callable: crate::fir::ResolvedCallableHeader,
         function: u32,
         lowered: Vec<(u32, crate::ir::ExprId)>,
-        companion_associated: bool,
+        value_receiver: bool,
         inherited_default_provider: Option<crate::fir::ResolvedFunctionOverrideTarget>,
     ) -> Result<(), FirFileLoweringFailure> {
         if lowered.is_empty() {
@@ -1780,10 +1796,7 @@ impl<'a> CommonIrBodySink<'a> {
             .get_or_insert_with(|| vec![None; physical_count]);
         for (parameter, value) in lowered {
             let mut position = parameter as usize;
-            if callable.shape.extension_receiver.is_some()
-                && !companion_associated
-                && position >= callable.shape.context_parameter_count as usize
-            {
+            if value_receiver && position >= callable.shape.context_parameter_count as usize {
                 position += 1;
             }
             let Some(slot) = defaults.get_mut(position) else {

@@ -81,6 +81,19 @@ impl ProductionSignatureSemantics<'_> {
         expected: crate::fir::ResolvedTy,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         if expected.get() == Ty::Unit {
+            // kotlinc relates a discarded tail that is a postponed variable to the `Unit` result.
+            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
+                let scope = crate::fir::SignatureScope {
+                    owner: declaration,
+                    source: anchor.source,
+                };
+                let variables = self.active_postponed_type_variables(scope);
+                let bound = super::super::postponed_constraints::unit_coerced_tail_bound(
+                    actual.get(),
+                    |tail| crate::types::ty_mentions_param(tail, &variables),
+                );
+                self.commit_postponed_assignability(scope, bound, actual.get());
+            }
             return Ok(expected);
         }
         if expected.get().mentions_ty_param() {
@@ -93,10 +106,7 @@ impl ProductionSignatureSemantics<'_> {
             .map(|anchor| anchor.source.raw())
             .unwrap_or(0);
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, source_file);
-        let source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn crate::symbol_source::SymbolSource,
-            &*self.table.libraries as &dyn crate::symbol_source::SymbolSource,
-        ]);
+        let source = self.source_over(&module);
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let context = crate::assignable::TyCtx::new();
         crate::assignable::is_subtype(&context, &oracle, actual.get(), expected.get())
@@ -254,26 +264,25 @@ impl ProductionSignatureSemantics<'_> {
                 });
             }
             let internal = binding.selected.classifier;
-            let access = self
-                .with_resolver(scope, |resolver| {
-                    resolver.inaccessible_classifier_access(internal)
-                })
-                .ok();
+            let denial = self
+                .with_resolver(scope, |r| r.inaccessible_classifier_access(internal))
+                .ok()
+                .filter(|denial| self.table.reports_classifier_denial(scope.owner, denial));
             crate::trace_compiler!(
                 "resolve",
-                "compact type access declaration={:?} source={:?} spelling={} classifier={} inaccessible={access:?}",
+                "compact type access declaration={:?} source={:?} spelling={} classifier={} inaccessible={denial:?}",
                 scope.owner,
                 scope.source,
                 reference.name,
                 internal,
             );
-            if let Some(access) = access {
+            if let Some(denial) = denial {
                 self.record_unconditional_diagnostic_at(
                     scope.owner,
                     scope.source,
                     reference.span,
                     crate::diag::DiagnosticIdentity::classifier_access(reference.span, internal),
-                    super::super::inaccessible_classifier_message(&reference.name, access),
+                    super::super::inaccessible_classifier_message(&reference.name, &denial),
                 );
             }
             // The provider-normalized declaration, whichever module or classpath entry supplies it:
@@ -1110,10 +1119,7 @@ impl ProductionSignatureSemantics<'_> {
         ) -> R,
     ) -> R {
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn crate::symbol_source::SymbolSource,
-            &*self.table.libraries as &dyn crate::symbol_source::SymbolSource,
-        ]);
+        let source = self.source_over(&module);
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let receivers = [super::super::ImplicitReceiver::signature_receiver(
             dispatch_receiver,
@@ -1761,10 +1767,7 @@ impl ProductionSignatureSemantics<'_> {
         }
         let owner = self.classifier_types.get(&header_owner).copied()?;
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn crate::symbol_source::SymbolSource,
-            &*self.table.libraries as &dyn crate::symbol_source::SymbolSource,
-        ]);
+        let source = self.source_over(&module);
         let inheriting_supertypes = |owner: crate::types::TypeName| {
             crate::symbol_resolver::direct_supertypes(&source, Ty::obj_name(owner))
                 .into_iter()
@@ -1799,10 +1802,7 @@ impl ProductionSignatureSemantics<'_> {
         name: &str,
     ) -> Result<Option<(Ty, Option<crate::fir::DeclarationId>)>, ()> {
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn crate::symbol_source::SymbolSource,
-            &*self.table.libraries as &dyn crate::symbol_source::SymbolSource,
-        ]);
+        let source = self.source_over(&module);
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let receivers = [super::super::ImplicitReceiver::signature_receiver(
             dispatch_receiver,

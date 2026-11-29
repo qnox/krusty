@@ -81,19 +81,15 @@ impl<'a> FileLowering<'a> {
         let symbol = self.statics_init_symbol();
         let id = self.declare_local_function(&symbol, &[], Ty::Unit)?;
         let signature = self.signature_of(&[], Ty::Unit)?;
+        // A deferred static belongs to its class: the class initializer roots and initializes it,
+        // and another file can reach that initializer without ever running this one.
         let declarations: Vec<(DataId, Ty, Option<u32>)> = self
             .ir
             .statics
             .iter()
             .enumerate()
-            .map(|(index, declaration)| {
-                // A deferred static is still rooted here, at program start, but its class runs
-                // its initializer.
-                let init = declaration
-                    .init
-                    .filter(|_| !self.class_statics.is_deferred(index as u32));
-                (self.statics[index], declaration.ty, init)
-            })
+            .filter(|(index, _)| !self.class_statics.plan.is_deferred(*index as u32))
+            .map(|(index, declaration)| (self.statics[index], declaration.ty, declaration.init))
             .collect();
 
         self.emit_function(id, signature, Ty::Unit, &symbol, &mut |body, _| {
@@ -393,39 +389,29 @@ impl BodyLowering<'_, '_, '_> {
         value: Option<u32>,
     ) -> Result<Option<Value>, Unsupported> {
         let Some(layout) = self.file.ir.local_property_layouts.get(target).cloned() else {
-            return Err("an extension or context property with no realization".into());
+            if !self.file.is_imported_property(target) {
+                return Err("an extension or context property with no realization".into());
+            }
+            // Another file of the module declares it and exports its accessors' entry points.
+            let declared = context_arguments
+                .iter()
+                .copied()
+                .chain(extension_receiver)
+                .collect::<Vec<_>>();
+            return match value {
+                None => self.module_property_read(target, dispatch_receiver, &declared),
+                Some(value) => self
+                    .module_property_write(target, dispatch_receiver, &declared, value)
+                    .map(|()| None),
+            };
         };
         // Which accessor, and whether it belongs to an owner — a member accessor is an instance
         // method and may be overridden, so it is reached through the owner's vtable slot rather
-        // than called directly. The layout says which of the three shapes this is; nothing here
-        // derives it from an accessor's name or arity.
-        let (function, owner) = match &layout {
-            IrLocalPropertyLayout::TopLevelAccessor { getter, setter, .. } => {
-                (accessor(*getter, *setter, value.is_some())?, None)
-            }
-            IrLocalPropertyLayout::MemberExtension {
-                owner,
-                getter,
-                setter,
-                ..
-            } => (accessor(*getter, *setter, value.is_some())?, Some(*owner)),
-            // A MEMBER with a receiver reaching here has context parameters — an ordinary member
-            // read takes the storage path and never arrives.
-            IrLocalPropertyLayout::Member {
-                owner,
-                getter,
-                setter,
-                ..
-            } => {
-                let Some(getter) = *getter else {
-                    return Err("a context property with no getter".into());
-                };
-                (accessor(getter, *setter, value.is_some())?, Some(*owner))
-            }
-            IrLocalPropertyLayout::TopLevelStorage { .. } => {
-                return Err("a stored property reached through a receiver".into())
-            }
-        };
+        // than called directly. The layout says which shape this is; nothing here derives it from
+        // an accessor's name or arity.
+        let accessors =
+            krusty::backend::receiver_property_accessors::ReceiverAccessors::of_layout(&layout)?;
+        let (function, owner) = (accessors.accessor(value.is_some())?, accessors.owner);
         let parameters = self.file.ir.functions[function as usize].params.clone();
         let supplied = context_arguments
             .iter()
@@ -436,11 +422,11 @@ impl BodyLowering<'_, '_, '_> {
         if supplied.len() != parameters.len() {
             return Err(declined!(
                 "an accessor taking {} operands for {} parameters",
-                parameters.len(),
-                supplied.len()
+                supplied.len(),
+                parameters.len()
             ));
         }
-        let mut arguments = Vec::with_capacity(supplied.len() + 1);
+        let mut arguments = Vec::with_capacity(supplied.len());
         // The owner's instance is the accessor's first operand, exactly as it is for any other
         // instance method; the declared parameters follow in the order the layout recorded.
         let dispatch = match owner {
@@ -451,7 +437,6 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(object) = self.receiver(receiver)? else {
                     return Ok(None);
                 };
-                arguments.push(object);
                 Some((owner, object))
             }
         };
@@ -464,11 +449,24 @@ impl BodyLowering<'_, '_, '_> {
             }
             arguments.push(argument);
         }
+        self.call_receiver_accessor(function, dispatch, &arguments)
+    }
+
+    /// Call `function`, the accessor of a property with a receiver or context parameters, with its
+    /// operands already converted to the types it declares: through its owner's dispatch slot when
+    /// it is a member's, directly when it is a top-level property's.
+    pub(super) fn call_receiver_accessor(
+        &mut self,
+        function: FunId,
+        dispatch: Option<(TypeName, Value)>,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        let parameters = self.file.ir.functions[function as usize].params.clone();
         let Some((owner, object)) = dispatch else {
             let id = self.file.functions[function as usize]
                 .ok_or_else(|| "a property accessor with no body".to_string())?;
             let func_ref = self.func_ref(id);
-            let call = self.emit_call(func_ref, &arguments)?;
+            let call = self.emit_call(func_ref, arguments)?;
             return Ok(self.builder.inst_results(call).first().copied());
         };
         let class = self.file.class_of(owner, "a property accessor of")?;
@@ -477,14 +475,6 @@ impl BodyLowering<'_, '_, '_> {
             return Err("a member accessor with no dispatch slot".into());
         };
         let ret = self.file.ir.functions[function as usize].ret;
-        self.dispatch_through(object, slot, &parameters, ret, &arguments[1..])
-    }
-}
-
-/// The accessor a read or a write of a property with a receiver calls.
-fn accessor(getter: FunId, setter: Option<FunId>, writing: bool) -> Result<FunId, Unsupported> {
-    match writing {
-        false => Ok(getter),
-        true => setter.ok_or_else(|| "a write to a read-only property".into()),
+        self.dispatch_through(object, slot, &parameters, ret, arguments)
     }
 }

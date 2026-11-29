@@ -1,5 +1,6 @@
 //! Checked declaration-annotation folding and stable cross-file publication.
 
+use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
 use crate::fir::DeclarationKind;
 
@@ -348,7 +349,7 @@ impl PendingConstructorPropertyAnnotations {
 }
 
 /// Publish the checked annotations of the members `class` declares under their stable identities
-/// owned by `owner`: methods, body properties with their accessors, and constructors.
+/// owned by `owner`: enum entries, methods, body properties with their accessors, and constructors.
 fn publish_classifier_member_annotations(
     index: &mut crate::fir::ResolvedModuleIndex,
     owner: crate::fir::DeclarationId,
@@ -357,6 +358,17 @@ fn publish_classifier_member_annotations(
     default_target_mode: crate::types::PropertyAnnotationDefaultTargetMode,
     constructor_properties: &mut Vec<PendingConstructorPropertyAnnotations>,
 ) {
+    for (ordinal, entry) in class.enum_entries.iter().enumerate() {
+        let Some(declaration) = u32::try_from(ordinal).ok().and_then(|ordinal| {
+            index.owned_declaration(owner, DeclarationKind::EnumEntry, ordinal)
+        }) else {
+            continue;
+        };
+        index.publish_declaration_applied_annotations(
+            declaration,
+            checked_applications(info, &entry.annotations),
+        );
+    }
     for (method_index, method) in class.methods.iter().enumerate() {
         let Some(declaration) = u32::try_from(method_index)
             .ok()
@@ -717,6 +729,10 @@ fn classifier_has_resolved_annotations(
     };
     class.annotations.iter().any(resolved)
         || class
+            .enum_entries
+            .iter()
+            .any(|entry| entry.annotations.iter().any(resolved))
+        || class
             .methods
             .iter()
             .any(|method| function_annotations(method).any(resolved))
@@ -758,7 +774,7 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         function: &FunDecl,
-        declaration_target: &'static str,
+        declaration_target: AnnotationHostKind,
     ) -> usize {
         let suppression_depth =
             self.push_declaration_policies(scope, &function.annotations, &function.annotation_args);
@@ -779,7 +795,7 @@ impl Checker<'_> {
                     scope,
                     annotation,
                     arguments,
-                    "value parameter",
+                    AnnotationHostKind::ValueParameter,
                 );
             }
         }
@@ -829,6 +845,21 @@ impl Checker<'_> {
         let member_rung = self.enter_annotation_class_rung(owner);
         if let Some(owner) = owner.filter(|_| class.is_annotation()) {
             self.fold_annotation_element_defaults(scope, class, owner);
+        }
+        // An entry's applications fold under its own lexical policies, and only the ones Pass 1
+        // bound, as every sibling member's.
+        for entry in &class.enum_entries {
+            let bound = self.bound_annotation_spans(&entry.annotations);
+            if bound.is_empty() {
+                continue;
+            }
+            self.check_selected_non_property_annotation_applications_in_declaration_scope(
+                scope,
+                &entry.annotations,
+                &entry.annotation_args,
+                AnnotationHostKind::EnumEntry,
+                &|annotation| bound.contains(&annotation.span),
+            );
         }
         for method in &class.methods {
             if function_annotations(method).any(|annotation| self.has_bound_annotation(annotation))
@@ -889,7 +920,7 @@ impl Checker<'_> {
                         scope,
                         annotation,
                         arguments,
-                        "value parameter",
+                        AnnotationHostKind::ValueParameter,
                     );
                 }
             }
@@ -1011,8 +1042,11 @@ impl Checker<'_> {
         method_scope.declare_tparams(&function.type_params, &type_parameters, |name| {
             function.reified_type_params.contains(name)
         });
-        let suppression_depth =
-            self.fold_function_annotation_applications(&method_scope, function, "function");
+        let suppression_depth = self.fold_function_annotation_applications(
+            &method_scope,
+            function,
+            AnnotationHostKind::Function,
+        );
         self.active_lexical_policies.truncate(suppression_depth);
     }
 

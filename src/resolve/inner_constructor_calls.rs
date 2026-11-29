@@ -193,12 +193,12 @@ impl Checker<'_> {
         if !self.silent_error_exprs.insert(expression) {
             return true;
         }
-        self.diags.error(
+        self.diags.report_error(
             self.member_name_span(expression, name),
-            format!(
-                "candidate 'constructor({parameters}): {}' is inapplicable because of a receiver type mismatch.",
-                target.source_name(),
-            ),
+            crate::diagnostic_wording::unresolved_reference_wrong_receiver(&format!(
+                "constructor({parameters}): {}",
+                target.source_name()
+            )),
         );
         true
     }

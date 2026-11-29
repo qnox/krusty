@@ -13,7 +13,6 @@
 use super::super::super::captures;
 use super::type_checks::{is_runtime_constructed, ThrowableOperands};
 use super::*;
-use krusty::backend::class_statics::ClassActivationStep;
 use krusty::types::TypeName;
 
 #[cfg(test)]
@@ -177,6 +176,9 @@ pub(super) struct DescriptorShape<'s> {
     /// Indexed by interface member number; empty for a type implementing no interface of the
     /// program.
     pub(super) itable: &'s [FuncId],
+    /// The function the type answers a call through a function type of each physical operand
+    /// count with: what the function protocol dispatches to (`native::interface_calls`).
+    pub(super) function_invokes: &'s [(usize, FuncId)],
     /// Whether objects of exactly this type are made. An interface's or an abstract class's
     /// descriptor is only ever a supertype, so the link counts none of its table's functions among
     /// a member's implementations.
@@ -404,8 +406,8 @@ impl<'a> FileLowering<'a> {
                 continue;
             }
             if let Slot::FunctionBridge { arity, .. } = &slot {
-                // `kotlin.Function{N}.invoke`'s own signature, which is what a caller reading the
-                // function slot passes and reads: the receiver and every operand a reference, and
+                // `kotlin.Function{N}.invoke`'s own signature, which is what a caller through the
+                // function type passes and reads: the receiver and every operand a reference, and
                 // a reference back.
                 let params = vec![any(); arity + 1];
                 let id = self.declare_slot_function(
@@ -420,7 +422,7 @@ impl<'a> FileLowering<'a> {
             }
             if let Slot::AccessorBridge {
                 declared,
-                receiver,
+                operands,
                 setter,
                 ..
             } = &slot
@@ -429,7 +431,7 @@ impl<'a> FileLowering<'a> {
                 // reading this number through the interface reads what the interface declares.
                 let (params, ret) = super::object_entries::accessor_signature(
                     *declared,
-                    receiver.map(|(declared, _)| declared),
+                    operands.iter().map(|&(declared, _)| declared),
                     *setter,
                 );
                 // Named by position rather than by what it bridges: neither end need be a source
@@ -569,6 +571,7 @@ impl<'a> FileLowering<'a> {
             reference_offsets,
             vtable,
             itable,
+            function_invokes,
             instantiable,
             superclass,
             interfaces,
@@ -611,6 +614,7 @@ impl<'a> FileLowering<'a> {
 
         if instantiable {
             self.record_interface_implementations(descriptor, base, itable)?;
+            self.record_function_implementations(descriptor, base, function_invokes)?;
         }
 
         // The interfaces this type implements, transitively. An interface is not on the super
@@ -754,7 +758,7 @@ impl<'a> FileLowering<'a> {
 
     pub(super) fn any_vtable(&mut self) -> Result<Vec<FuncId>, Unsupported> {
         let mut entries = Vec::with_capacity(3);
-        for symbol in ["kt_any_equals", "kt_any_hash_code", "kt_any_to_string"] {
+        for symbol in model::KOTLIN_ANY_SLOTS {
             let (params, ret) = any_member(symbol).expect("a kotlin.Any member");
             entries.push(self.import(symbol, &params, ret)?);
         }
@@ -904,6 +908,17 @@ impl<'a> FileLowering<'a> {
                 interfaces.push(descriptor);
             }
         }
+        let function_invokes = self
+            .model
+            .function_invokes(class)
+            .iter()
+            .map(|invoke| {
+                vtable
+                    .get(invoke.slot as usize)
+                    .map(|&function| (invoke.operands, function))
+                    .ok_or_else(|| "a function bridge slot outside the class table".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let walk = self.define_walk_members(class, &base)?;
         let (qualified_name, simple_name, class_names) = self.reflection_names(class);
         if instantiable {
@@ -920,6 +935,7 @@ impl<'a> FileLowering<'a> {
                 reference_offsets: &layout.reference_offsets,
                 vtable: &vtable,
                 itable: &itable,
+                function_invokes: &function_invokes,
                 instantiable,
                 superclass,
                 interfaces: &interfaces,
@@ -1398,7 +1414,7 @@ impl<'a> FileLowering<'a> {
         if let Slot::AccessorBridge {
             declared,
             implemented,
-            receiver,
+            operands,
             setter,
             target_slot,
         } = slot
@@ -1406,7 +1422,7 @@ impl<'a> FileLowering<'a> {
             return self.define_accessor_bridge(
                 *declared,
                 *implemented,
-                *receiver,
+                operands,
                 *setter,
                 *target_slot,
                 id,
@@ -1771,10 +1787,11 @@ impl<'a> FileLowering<'a> {
             None => None,
         };
 
-        // Construction already initialized this class and its superclasses, superclass first,
-        // before the arguments. Asking again is idempotent, and a constructor reached from its
-        // own companion still finds the instance the getter published. A class-static call, the
-        // JVM's other initialization trigger, is declined by name.
+        // Construction initialized what its recorded activation runs before the arguments;
+        // entering the constructor runs what it runs there, then this companion. Asking again is
+        // idempotent, and a constructor reached from its own companion still finds the
+        // instance the getter published. A class-static call, the JVM's other initialization
+        // trigger, is declined by name.
         // An ENUM's companion is not created here: Kotlin builds every constant first and the
         // companion after, and the enum's own initializer keeps that order. Triggering it from the
         // constructor would run the companion's `init` in the middle of the first constant.
@@ -1952,6 +1969,12 @@ impl<'a> FileLowering<'a> {
             .and_then(|outer| self.ir.enum_initializers().get(&outer))
             .and_then(|&initializer| self.functions[initializer as usize]);
 
+        // A `ThreadLocal` object keeps one instance on every thread, in the slot the runtime gives
+        // each thread for this declaration, which the program's own slot identifies. The runtime
+        // roots every such slot for as long as its thread lives.
+        let per_thread = self.ir.classes[class as usize]
+            .applied_annotations
+            .declares(krusty::types::wk::thread_local());
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
@@ -1960,6 +1983,12 @@ impl<'a> FileLowering<'a> {
                 body.emit_call(func_ref, &[])?;
             }
             let slot_address = body.data_address(slot);
+            let slot_address = if per_thread {
+                body.runtime_call("kt_thread_object_slot", &[any()], any(), &[slot_address])?
+                    .ok_or("a per-thread object slot without an address")?
+            } else {
+                slot_address
+            };
             let current = body
                 .builder
                 .ins()
@@ -1970,7 +1999,9 @@ impl<'a> FileLowering<'a> {
             body.builder.ins().brif(is_null, construct, &[], done, &[]);
 
             body.continue_in(construct);
-            body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
+            if !per_thread {
+                body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
+            }
             let instance = body.allocate(descriptor, size)?;
             body.builder
                 .ins()
@@ -2350,10 +2381,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let descriptor = self.file.classes[class as usize].descriptor;
         let size = self.file.model.layout(class).instance_size;
 
-        // Class initialization precedes the arguments, and it does not allocate this instance.
-        // Arguments still run before the allocation: an argument that allocates cannot then
-        // leave a half-built object for the collector to find with a stale field.
-        self.activate_class(class)?;
+        // What the construction initializes before the arguments, which does not allocate this
+        // instance. Arguments still run before the allocation: an argument that allocates cannot
+        // then leave a half-built object for the collector to find with a stale field.
+        self.activate_class(class, |triggers| &triggers.before_arguments)?;
         if self.terminated {
             return Ok(None);
         }
@@ -2380,68 +2411,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let func_ref = self.func_ref(constructor);
         self.emit_call(func_ref, &arguments)?;
         self.constructed(object, class)
-    }
-
-    /// Initialize `class` the way `new` does, before any constructor argument runs.
-    ///
-    /// A superclass's companion runs before the subclass's. The singleton getter is the
-    /// typed initializer and publishes the instance before the companion constructor, so a
-    /// companion that constructs its holder does not re-enter. An enum's companion stays
-    /// with the enum initializer.
-    pub(super) fn activate_class(&mut self, class: ClassId) -> Result<(), Unsupported> {
-        let mut chain = vec![class];
-        loop {
-            let parent = self
-                .file
-                .model
-                .layout(*chain.last().expect("non-empty"))
-                .superclass;
-            let Some(parent) = parent else {
-                break;
-            };
-            chain.push(parent);
-        }
-        self.activate_laid_out_superclass(*chain.last().expect("non-empty"))?;
-        if self.terminated {
-            return Ok(());
-        }
-        for &owner in chain.iter().rev() {
-            for step in self.file.class_statics.activation_steps(owner) {
-                match step {
-                    ClassActivationStep::OwnStatics(class) => self.initialize_own_statics(class)?,
-                    ClassActivationStep::Companion(class) => self.initialize_companion(class)?,
-                }
-                if self.terminated {
-                    return Ok(());
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Initialize the companion object of `class`, when it has one: through its singleton
-    /// getter. An enum's companion stays with the enum initializer.
-    fn initialize_companion(&mut self, class: ClassId) -> Result<(), Unsupported> {
-        let getter = {
-            let ir = self.file.ir;
-            let classes = &self.file.classes;
-            let declaration = &ir.classes[class as usize];
-            if model::is_enum(declaration) {
-                None
-            } else {
-                declaration
-                    .companion_class
-                    .and_then(|companion| ir.class_id_by_name(companion))
-                    .and_then(|companion| classes[companion as usize].singleton)
-                    .map(|(_, getter)| getter)
-            }
-        };
-        let Some(getter) = getter else {
-            return Ok(());
-        };
-        let func_ref = self.func_ref(getter);
-        self.emit_call(func_ref, &[])?;
-        Ok(())
     }
 
     pub(super) fn method_call(

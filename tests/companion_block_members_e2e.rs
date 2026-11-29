@@ -1474,7 +1474,7 @@ fn hoisted_companion_delegate_initializes_with_its_companion_on_2_5() {
     let build = ReleaseBuild::new(
         "HoistedDelegate",
         SRC,
-        "2.5.0-RC",
+        "2.5.0-RC2",
         &["+CompanionBlocks", "+CompanionExtensions"],
     );
     let (expected, actual) = build.box_results();
@@ -1520,7 +1520,7 @@ fn interface_block_storage_follows_kotlinc_2_5() {
     let build = ReleaseBuild::new(
         "InterfaceStorage",
         SRC,
-        "2.5.0-RC",
+        "2.5.0-RC2",
         &["+CompanionBlocks", "+CompanionExtensions"],
     );
     for class in [
@@ -1590,7 +1590,7 @@ fn interface_block_storage_keeps_its_field_facts() {
     let build = ReleaseBuild::new(
         "InterfaceFieldFacts",
         SRC,
-        "2.5.0-RC",
+        "2.5.0-RC2",
         &["+CompanionBlocks", "+CompanionExtensions"],
     );
     assert_eq!(
@@ -1634,4 +1634,39 @@ fn interface_block_storage_keeps_its_field_facts() {
     let (expected, actual) = build.box_results();
     assert_eq!(expected, "OK", "kotlinc ran the program");
     assert_eq!(actual, expected);
+}
+
+/// A reference to a `companion { … }` member names its classifier, not a type, so kotlinc rejects
+/// type arguments on any segment of its left-hand side
+/// (`INVALID_QUALIFIER_IN_LHS_OF_CALLABLE_REFERENCE_TO_STATIC_ERROR`), and accepts the bare spellings.
+#[test]
+fn a_companion_block_member_reference_rejects_type_arguments_in_its_qualifier() {
+    const SRC: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+        class Test<G> {\n\
+        \x20   inner class Inner {\n\
+        \x20       companion {\n\
+        \x20           fun foo() {}\n\
+        \x20       }\n\
+        \x20   }\n\
+        \x20   inner class GInner<D> {\n\
+        \x20       companion {\n\
+        \x20           fun foo() {}\n\
+        \x20       }\n\
+        \x20   }\n\
+        \x20   fun test() {\n\
+        \x20       Inner::foo\n\
+        \x20       Test.Inner::foo\n\
+        \x20       Test<Int>.Inner::foo\n\
+        \x20       GInner::foo\n\
+        \x20       GInner<Int>::foo\n\
+        \x20       Test<Int>.GInner<Int>::foo\n\
+        \x20   }\n\
+        }\n";
+    common::assert_errors_match_kotlinc(
+        &[("Main.kt", SRC)],
+        &[
+            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
+            "-XXLanguage:+ProperSupportOfInnerClassesInCallableReferenceLHS".to_string(),
+        ],
+    );
 }

@@ -315,6 +315,21 @@ pub fn is_subtype(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
     assignable_inner(cx, oracle, sub, sup)
 }
 
+/// Whether a value of type `ty` can be null, so that a member reached through it needs a safe
+/// call (kotlinc's `canBeNull`): a nullable type, or a type parameter that is not a subtype of
+/// `Any` because none of its bounds excludes null (`T : String?`, `U : T`). A definitely-non-null
+/// occurrence (`T & Any`, after `!!` or a null check) and a flexible platform type cannot.
+pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
+    match ty.kind() {
+        TyKind::Null | TyKind::Nullable(_) => true,
+        TyKind::TyParam(..) | TyKind::Var(..) => {
+            let any = Ty::obj_name(crate::types::wk::any());
+            !is_subtype(&TyCtx::new(), oracle, ty, any)
+        }
+        _ => false,
+    }
+}
+
 fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
     if sub == sup {
         return true;
@@ -365,6 +380,15 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
             .iter()
             .copied()
             .all(|part| assignable_inner(cx, oracle, sub, part));
+    }
+    // A nullable or flexible target over an intersection (`(A & B)?`, `(A & B)!`) admits what its
+    // non-null intersection admits: the value must meet every component, not merely one.
+    if let TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) = sup.kind() {
+        if matches!(inner.kind(), TyKind::Intersection(_))
+            && matches!(sub.kind(), TyKind::Intersection(_))
+        {
+            return assignable_inner(cx, oracle, sub, inner);
+        }
     }
     // `A & B` is a subtype of each component, so it meets a target that any component meets.
     if let TyKind::Intersection(parts) = sub.kind() {

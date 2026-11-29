@@ -229,7 +229,7 @@ impl Checker<'_> {
         }
     }
 
-    fn callee_name_span(&self, callee: ExprId) -> Span {
+    pub(super) fn callee_name_span(&self, callee: ExprId) -> Span {
         match self.file.expr(callee) {
             Expr::Member { name, .. } => self.member_name_span(callee, name),
             _ => self.span(callee),
@@ -598,6 +598,25 @@ impl Checker<'_> {
     fn accepted_by_enabled_feature(&self, marker: TypeName) -> bool {
         self.file.language.collection_literals_enabled
             && marker == type_name("kotlin/ExperimentalCollectionLiteralsApi")
+    }
+
+    /// The opt-in requirements of the constructor an enum entry selects, reported at its name. A
+    /// pure entry (no written call) only warns until `CheckOptInOnPureEnumEntries` makes it an
+    /// error.
+    pub(super) fn check_enum_entry_opt_in(
+        &mut self,
+        name: Span,
+        explicit_call: bool,
+        constructor: Option<crate::fir::DeclarationId>,
+    ) {
+        let mut requirements = Vec::new();
+        self.add_declaration_requirements(constructor, &[], &mut requirements);
+        if !explicit_call && !self.file.language.check_opt_in_on_pure_enum_entries {
+            for requirement in &mut requirements {
+                requirement.warning = true;
+            }
+        }
+        self.report_opt_in_requirements(name, &requirements);
     }
 
     fn report_opt_in_requirements(&mut self, span: Span, requirements: &[OptInRequirement]) {

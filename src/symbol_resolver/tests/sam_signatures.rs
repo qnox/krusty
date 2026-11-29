@@ -335,6 +335,56 @@ fn sam_dispatch_keeps_both_diamond_declarations_and_their_declared_frames() {
 }
 
 #[test]
+fn sam_default_is_the_declaration_no_other_inherited_one_overrides() {
+    // `fun interface Child : Base, Refined`, where `Refined : Base` overrides `Base.note()`: both
+    // supertypes are direct, so both declarations sit at the same hierarchy depth, and Kotlin's
+    // rule is that `Refined.note()` overrides `Base.note()`, not that the shallower one wins.
+    let mut base_note = LibraryMember::new("note".into(), vec![], Ty::String, String::new());
+    base_note.external_identity = Some(crate::fir::ExternalCallableId::from_raw(21));
+    let mut refined_note = LibraryMember::new("note".into(), vec![], Ty::String, String::new());
+    refined_note.external_identity = Some(crate::fir::ExternalCallableId::from_raw(22));
+    let mut apply = abstract_generic_member("apply", vec![Ty::Int], Ty::Int);
+    apply.external_identity = Some(crate::fir::ExternalCallableId::from_raw(5));
+    let source = SamHierarchySource {
+        classifiers: [
+            (
+                crate::types::type_name("test/Base"),
+                std::sync::Arc::new(sam_classifier(&[], vec![], vec![base_note])),
+            ),
+            (
+                crate::types::type_name("test/Refined"),
+                std::sync::Arc::new(sam_classifier(
+                    &[],
+                    vec![Ty::obj("test/Base")],
+                    vec![refined_note],
+                )),
+            ),
+            (
+                crate::types::type_name("test/Child"),
+                std::sync::Arc::new(sam_classifier(
+                    &[],
+                    vec![Ty::obj("test/Base"), Ty::obj("test/Refined")],
+                    vec![apply],
+                )),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let signature = semantic_sam_signature(&source, Ty::obj("test/Child")).unwrap();
+    assert_eq!(
+        signature.default_methods,
+        vec![SamMethodFrame {
+            declaration: Some(SamMethodDeclaration::External(
+                crate::fir::ExternalCallableId::from_raw(22)
+            )),
+            parameters: vec![],
+            result: Ty::String,
+        }]
+    );
+}
+
+#[test]
 fn sam_dispatch_retains_erased_parent_and_effective_default_without_selecting_its_body() {
     let formal = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
     let mut parent = abstract_generic_member("apply", vec![formal], formal);
@@ -384,6 +434,7 @@ fn sam_dispatch_retains_erased_parent_and_effective_default_without_selecting_it
             },
         ]
     );
+    assert_eq!(signature.overridden_results, vec![formal]);
     assert_eq!(
         signature.default_methods,
         vec![SamMethodFrame {

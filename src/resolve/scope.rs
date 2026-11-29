@@ -174,14 +174,25 @@ pub(crate) enum PathRoot {
 }
 
 /// A selected property declaration, as the checker's selection of one read recorded it: the
-/// classifier (or file facade) declaring it, its declared name, the type that read has, and whether
-/// a second read through the same receiver returns the same value.
+/// classifier (or file facade) declaring it, its declared name, the type that read has, and the
+/// checked repeat-read stability on its selected receiver.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PathProperty {
     pub(crate) owner: TypeName,
     pub(crate) name: String,
     pub(crate) ty: Ty,
-    pub(crate) stable: bool,
+    pub(super) stability: PropertyPathStability,
+}
+
+/// Whether the same selected property read is stable on this receiver.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum PropertyPathStability {
+    #[default]
+    Unstable,
+    Stable,
+    Mutable,
+    OpenOrCustomGetter,
+    Delegated,
 }
 
 /// A recorded property-path narrowing. It sits in the frame of the scope that proved it and dies
@@ -224,9 +235,7 @@ impl ConditionFacts {
     }
 }
 
-/// What a stable local `Boolean` `val` implies about other values, by the value it holds: the
-/// facts its initializer proved for `true` and for `false` (Kotlin's data-flow implications bound
-/// to a stable boolean variable).
+/// The execution a flow fact was established in.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct FlowExecutionIdentity {
     /// A named local function is a separate execution even though entering it clears the enclosing
@@ -238,8 +247,21 @@ pub(super) struct FlowExecutionIdentity {
     pub(super) lambdas: Vec<ExprId>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct BooleanImplications {
+/// Which question about a stable value its implications answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ImplyingQuestion {
+    /// The `Boolean` value itself: `if (ok)`.
+    Truth,
+    /// Whether the value is non-null: `if (selector != null)`.
+    NonNull,
+}
+
+/// What a stable value implies about other values, by the value it holds: the facts its
+/// initializer proved when the answer to `question` is yes and when it is no (Kotlin's data-flow
+/// implications bound to a stable variable).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ValueImplications {
+    pub(super) question: ImplyingQuestion,
     pub(super) when_true: ConditionFacts,
     pub(super) when_false: ConditionFacts,
     /// The execution the val was declared in: the materialized (not inline-spliced) lambdas
@@ -249,7 +271,7 @@ pub(super) struct BooleanImplications {
     pub(super) execution: FlowExecutionIdentity,
 }
 
-impl BooleanImplications {
+impl ValueImplications {
     pub(super) fn facts(&self, truth: bool) -> &ConditionFacts {
         if truth {
             &self.when_true
@@ -285,9 +307,11 @@ pub(crate) struct Flow {
     /// later nullable-receiver use reports kotlinc's SMARTCAST_IMPOSSIBLE instead of the plain
     /// unsafe-call error.
     declined: Vec<(String, Ty)>,
-    /// Implications of stable Boolean `val`s declared in this frame, by the val's flow identity.
-    /// They live as long as the val and lose a fact when the value it talks about is written.
-    boolean_implications: HashMap<u32, BooleanImplications>,
+    /// A selector proved a read non-null, but the same property may yield a different value.
+    declined_property_paths: HashMap<NarrowPath, Ty>,
+    /// Implications of stable values bound in this frame, by the value's access path. They live
+    /// as long as the binding and lose a fact when the value it talks about is written.
+    value_implications: HashMap<NarrowPath, ValueImplications>,
 }
 
 /// A short-lived copy of the flow frames on one lexical scope chain. Control-flow constructs use
@@ -384,6 +408,8 @@ pub(crate) struct Scope<'p, B> {
     current_receiver_name: Option<String>,
     /// A receiver lambda's label (explicit, or the called function's name) when this rung is one.
     lambda_label: Option<String>,
+    /// Whether this receiver lambda rung is a suspend lambda's.
+    lambda_suspend: bool,
     lambda_expression: Option<Span>,
     /// Runtime ownership of a `Function` rung's receiver. Scratch declaration checks still have a
     /// class dispatch receiver even though they cannot use `ScopeKind::Class` (that would cut the
@@ -431,6 +457,7 @@ impl<'p, B> Scope<'p, B> {
             context_receivers: RefCell::new(Vec::new()),
             current_receiver_name: None,
             lambda_label: None,
+            lambda_suspend: false,
             lambda_expression: None,
             function_receiver_kind: FunctionReceiverKind::Capturable,
             current_receiver_context: None,
@@ -517,8 +544,8 @@ impl<'p, B> Scope<'p, B> {
                     .locals
                     .retain(|name, ty| other.locals.get(name) == Some(ty));
                 frame.declined.retain(|fact| other.declined.contains(fact));
-                frame.boolean_implications.retain(|identity, implications| {
-                    other.boolean_implications.get(identity) == Some(implications)
+                frame.value_implications.retain(|path, implications| {
+                    other.value_implications.get(path) == Some(implications)
                 });
             }
         }
@@ -590,9 +617,9 @@ impl<'p, B> Scope<'p, B> {
             apply_map_delta(&mut target.exclusions, &entry.exclusions, &exit.exclusions);
             apply_map_delta(&mut target.locals, &entry.locals, &exit.locals);
             apply_map_delta(
-                &mut target.boolean_implications,
-                &entry.boolean_implications,
-                &exit.boolean_implications,
+                &mut target.value_implications,
+                &entry.value_implications,
+                &exit.value_implications,
             );
             target
                 .declined
@@ -705,6 +732,21 @@ impl<'p, B> Scope<'p, B> {
                 payload,
             });
         }
+    }
+
+    /// Whether a write to `name` from this scope leaves a function rung before reaching the rung
+    /// that declares the binding: a lambda or local function body, which may run any number of
+    /// times, at any later point, rather than being an edge of the enclosing execution.
+    pub(crate) fn binding_crosses_function_rung(&self, name: &str, ns: Ns) -> bool {
+        for rung in self.ancestors() {
+            if rung.declared_here(name, ns) {
+                return false;
+            }
+            if matches!(rung.kind, ScopeKind::Function { .. }) {
+                return true;
+            }
+        }
+        false
     }
 
     /// This scope and every enclosing one, innermost first.
@@ -990,11 +1032,30 @@ impl<'p, B> Scope<'p, B> {
             .collect()
     }
 
+    pub(super) fn decline_property_cast(&self, path: NarrowPath, target: Ty) {
+        self.flow
+            .borrow_mut()
+            .declined_property_paths
+            .insert(path, target);
+    }
+
+    pub(super) fn declined_property_cast(&self, path: &NarrowPath) -> Option<Ty> {
+        self.ancestors().find_map(|rung| {
+            rung.flow
+                .borrow()
+                .declined_property_paths
+                .get(path)
+                .copied()
+        })
+    }
+
     /// Drop every path fact rooted at `root` in the whole chain: a write replaced that value.
     pub(crate) fn forget_paths_rooted_at(&self, root: &PathRoot) {
         for rung in self.ancestors() {
             let mut flow = rung.flow.borrow_mut();
             flow.paths.retain(|path, _| path.root != *root);
+            flow.declined_property_paths
+                .retain(|path, _| path.root != *root);
             flow.intersections.retain(|path, _| path.root != *root);
             flow.exclusions.retain(|path, _| path.root != *root);
         }
@@ -1009,7 +1070,7 @@ impl<'p, B> Scope<'p, B> {
         is_inline_spliced: impl Fn(ExprId) -> bool,
     ) {
         for rung in self.ancestors() {
-            for implications in rung.flow.borrow_mut().boolean_implications.values_mut() {
+            for implications in rung.flow.borrow_mut().value_implications.values_mut() {
                 let same_execution = implications.execution.local_function
                     == execution.local_function
                     && implications
@@ -1031,28 +1092,22 @@ impl<'p, B> Scope<'p, B> {
         }
     }
 
-    /// Bind a stable Boolean `val`'s implications to the frame declaring it.
-    pub(super) fn record_boolean_implications(
+    /// Bind a stable value's implications to the frame binding it.
+    pub(super) fn record_value_implications(
         &self,
-        identity: u32,
-        implications: BooleanImplications,
+        path: NarrowPath,
+        implications: ValueImplications,
     ) {
         self.flow
             .borrow_mut()
-            .boolean_implications
-            .insert(identity, implications);
+            .value_implications
+            .insert(path, implications);
     }
 
-    /// The implications recorded for the val with flow identity `identity`, from the frame that
-    /// declared it.
-    pub(super) fn boolean_implications(&self, identity: u32) -> Option<BooleanImplications> {
-        self.ancestors().find_map(|rung| {
-            rung.flow
-                .borrow()
-                .boolean_implications
-                .get(&identity)
-                .cloned()
-        })
+    /// The implications recorded for the stable value at `path`, from the frame that bound it.
+    pub(super) fn value_implications(&self, path: &NarrowPath) -> Option<ValueImplications> {
+        self.ancestors()
+            .find_map(|rung| rung.flow.borrow().value_implications.get(path).cloned())
     }
 
     /// Record a continuation fact on THIS frame only. A control-flow join uses this for a type
@@ -1060,6 +1115,11 @@ impl<'p, B> Scope<'p, B> {
     /// write does, because the enclosing frame outlives the conditional.
     pub(super) fn record_local_flow_fact(&self, name: &str, ty: Ty) {
         self.flow.borrow_mut().locals.insert(name.to_string(), ty);
+    }
+
+    /// Let a new lexical proof take precedence over this edge's earlier read fact.
+    pub(super) fn clear_local_flow_fact(&self, name: &str) {
+        self.flow.borrow_mut().locals.remove(name);
     }
 
     /// Record the straight-line read type of `name` for the rest of THIS scope, or with `None`
@@ -1301,9 +1361,18 @@ impl<'p, B> Scope<'p, B> {
             .and_then(|scope| scope.lambda_label.clone())
     }
 
-    /// This receiver lambda rung's label.
-    pub(crate) fn with_lambda_label(mut self, label: Option<String>) -> Self {
+    /// Whether the receiver lambda whose rung introduced the receiver `identity` is a suspend
+    /// lambda's.
+    pub(crate) fn implicit_receiver_lambda_suspend(&self, identity: (usize, usize)) -> bool {
+        self.ancestors()
+            .find(|scope| (*scope as *const Self as usize, 0) == identity)
+            .is_some_and(|scope| scope.lambda_suspend)
+    }
+
+    /// This receiver lambda rung's label, and whether the lambda is suspending.
+    pub(crate) fn with_receiver_lambda(mut self, label: Option<String>, suspend: bool) -> Self {
         self.lambda_label = label;
+        self.lambda_suspend = suspend;
         self
     }
 

@@ -14,7 +14,7 @@ use crate::jvm::classpath::Classpath;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-mod maven_download;
+use krusty_download as maven_download;
 
 /// Locate the kotlin-stdlib jar from the dist or standard local caches, mirroring how a drop-in
 /// `kotlinc` user supplies it via `-classpath`. Each source names the exact reference release's
@@ -109,7 +109,7 @@ fn jdk_home_from(java_home: Option<OsString>, reference_home: Option<OsString>) 
 
 /// The reference version whose provisioned toolchain this process uses: the one it reproduces.
 fn reference_version() -> String {
-    crate::kotlin_version::target().to_string()
+    crate::kotlin_version::environment_release().to_string()
 }
 
 /// The `<version>.txt` outcome lists in one directory, as seen by the reference version this
@@ -124,7 +124,7 @@ pub struct ReleaseList {
 }
 
 pub fn release_list(directory: &Path) -> ReleaseList {
-    let version = crate::kotlin_version::target();
+    let version = crate::kotlin_version::environment_release();
     let path_of = |release| directory.join(format!("{release}.txt"));
     let own = path_of(version);
     ReleaseList {
@@ -209,20 +209,39 @@ pub fn kotlinc_path() -> Option<PathBuf> {
 /// library that is not provisioned.
 pub fn kotlin_stdlib_klib(target: crate::compilation_target::CompilationTarget) -> Option<PathBuf> {
     use crate::compilation_target::CompilationTarget;
+    if matches!(target, CompilationTarget::Jvm) {
+        return None;
+    }
+    kotlin_stdlib_klib_or_reason(target).ok()
+}
+
+/// [`kotlin_stdlib_klib`] that says why the library is unavailable: the URL and status or deadline
+/// of a failed wasm-wasi download, or the distribution the other targets read it from.
+pub fn kotlin_stdlib_klib_or_reason(
+    target: crate::compilation_target::CompilationTarget,
+) -> Result<PathBuf, String> {
+    use crate::compilation_target::CompilationTarget;
+    let missing = |what: &str| format!("{what} is not provisioned");
     match target {
-        CompilationTarget::Jvm => None,
-        CompilationTarget::Js => dist_jar("kotlin-stdlib-js.klib"),
-        CompilationTarget::WasmJs => dist_jar("kotlin-stdlib-wasm-js.klib"),
+        CompilationTarget::Jvm => Err("the JVM stdlib is a jar, not a KLIB".to_string()),
+        CompilationTarget::Js => {
+            dist_jar("kotlin-stdlib-js.klib").ok_or_else(|| missing("the kotlinc distribution"))
+        }
+        CompilationTarget::WasmJs => dist_jar("kotlin-stdlib-wasm-js.klib")
+            .ok_or_else(|| missing("the kotlinc distribution")),
         CompilationTarget::WasmWasi => kotlin_wasm_wasi_stdlib_klib(),
-        CompilationTarget::Native => kotlin_native_stdlib_klib(),
+        CompilationTarget::Native => {
+            kotlin_native_stdlib_klib().ok_or_else(|| missing("the Kotlin/Native distribution"))
+        }
     }
 }
 
 /// Kotlin publishes the wasm-wasi stdlib as a target-specific Maven KLIB for every supported
 /// release. Some compiler distributions do not bundle that publication, so use its versioned
 /// coordinate as the one authoritative source rather than selecting a different platform's bytes.
-fn kotlin_wasm_wasi_stdlib_klib() -> Option<PathBuf> {
-    ensure_maven_artifact(
+fn kotlin_wasm_wasi_stdlib_klib() -> Result<PathBuf, String> {
+    fetch_repository_artifact(
+        MAVEN_CENTRAL,
         "org.jetbrains.kotlin",
         "kotlin-stdlib-wasm-wasi",
         &reference_version(),
@@ -291,7 +310,7 @@ fn maven_version_from_build_number(build: &str) -> Option<&str> {
 
 /// The Kotlin version to pin Maven fallbacks to — from the dist `build.txt` (e.g.
 /// `1.9.24-release-822` → `1.9.24`, but `2.4.20-RC2-release-17` → `2.4.20-RC2`) or a located
-/// versioned stdlib jar, defaulting to the process-wide reference target. Dependency provisioning
+/// versioned stdlib jar, defaulting to the environment-selected reference release. Dependency provisioning
 /// must not alias one configured compiler release to another.
 pub fn kotlin_version() -> String {
     if let Some(lib) = kotlinc_lib_dir() {
@@ -847,6 +866,16 @@ fn find_exact_jar(dir: &std::path::Path, expected: &str, depth: usize) -> Option
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_jvm_has_no_stdlib_klib_and_says_so() {
+        use crate::compilation_target::CompilationTarget;
+        assert_eq!(
+            kotlin_stdlib_klib_or_reason(CompilationTarget::Jvm),
+            Err("the JVM stdlib is a jar, not a KLIB".to_string())
+        );
+        assert_eq!(kotlin_stdlib_klib(CompilationTarget::Jvm), None);
+    }
+
     use super::*;
 
     fn distribution_with(files: &[&str]) -> PathBuf {

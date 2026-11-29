@@ -134,7 +134,7 @@ pub(super) fn declare(
         owner_end_line,
         !type_params.is_empty(),
     );
-    statuses.record(ir, members);
+    super::generated_members::record_inherited_statuses(statuses, ir, members);
     let GeneratedSerializerMembers {
         descriptor,
         serialize,
@@ -275,7 +275,7 @@ pub(super) fn complete(
         )
         .expect("a plain serializable class has its declared $serializer");
     assert_eq!(ir.classes[ser_id as usize].fq_name_id(), serializer_name);
-    if plugin.serializer_type_parameters_are_bounded() && !type_params.is_empty() {
+    if !type_params.is_empty() {
         let bounded = ir
             .class_signature_name(ir.classes[class_id as usize].fq_name_id())
             .map(|signature| signature.type_params.clone())
@@ -438,6 +438,8 @@ pub(super) fn complete(
             dispatch_receiver: Some(d),
             args: vec![nm, opt],
         }));
+        let added = init_stmts[init_stmts.len() - 1];
+        declare_runtime_call(ir, added, &[Ty::String, Ty::Boolean]);
     }
     let this0 = ir.add_expr(IrExpr::GetValue(0));
     let dval = ir.add_expr(IrExpr::GetValue(desc_local));
@@ -513,11 +515,11 @@ pub(super) fn complete(
         // type is `Foo$serializer`, and kotlinc narrows at the return with a `checkcast` to
         // the interface. The JVM would verify the method without it — which is why this was
         // invisible to every round-trip test — but the bytes differ from kotlinc's.
-        let inst = ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::Cast,
-            arg: inst,
-            type_operand: kserializer_of(serialized_ty),
-        });
+        let inst = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::Cast,
+            inst,
+            kserializer_of(serialized_ty),
+        ));
         let inst_ret = ir.add_expr(IrExpr::Return(Some(inst)));
         ir.add_expr(IrExpr::Block {
             stmts: vec![inst_ret],
@@ -726,6 +728,7 @@ fn add_write_self(
             // kotlinc's copy is bounded by `Any?` whatever the class parameter's bound, and
             // records that bound explicitly.
             bounds: vec![(any, false)],
+            erased_upper_bound: crate::ir::erased_upper_bound(&[(any, false)]),
             variance: crate::types::TypeVariance::Invariant,
             reified: false,
             captured_from_enclosing: false,
@@ -837,6 +840,7 @@ fn declare_type_serializer_constructor(
         params,
         declared_spellings: Default::default(),
         metadata_visibility: Some(crate::types::Visibility::Public),
+        return_value_status: Default::default(),
         generated_debug: crate::ir::IrGeneratedDeclarationDebug::None,
         defaults: vec![],
         delegate_prelude: Vec::new(),

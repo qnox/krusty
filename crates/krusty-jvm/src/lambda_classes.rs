@@ -62,7 +62,9 @@ pub(super) fn specialization_template(ir: &IrFile, function: FunId) -> Option<Fu
     ir.checked_callable_functions.get(&callee).copied()
 }
 
-use krusty::ir::{ClassId, ExprId, FunId, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole};
+use krusty::ir::{
+    ClassId, ExprId, FunId, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole, IrTypeOp,
+};
 use krusty::types::{Ty, TyKind, TypeName};
 
 /// Exact implementation identities retained across closure-class realization. Reification may
@@ -1068,8 +1070,6 @@ fn realize_class(
         .specialized_functions
         .get(&fid)
         .is_some_and(|specialization| specialization.consumed_inline_capture);
-    let inline_default = role.default;
-    let kotlin_lambda = role.lambda_origin.is_some() && role.sam.is_none();
     let sam = role.sam.clone();
     super::shared_captures::realize_lambda_capture_parameters(ir, fid, captures.len());
     let class = declare_class(ir, fid, site, signature, captures, role);
@@ -1157,11 +1157,11 @@ fn realize_class(
                 }
                 value = *inner;
             }
-            let boxed = ir.add_expr(IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                arg: value,
-                type_operand: result,
-            });
+            let boxed = ir.add_expr(IrExpr::type_op(
+                krusty::ir::IrTypeOp::ImplicitCoercion,
+                value,
+                result,
+            ));
             ir.exprs[expression as usize] = IrExpr::Return(Some(boxed));
         }
     }
@@ -1169,9 +1169,7 @@ fn realize_class(
         .as_deref()
         .map_or_else(|| "invoke".to_string(), |target| target.method.clone());
     become_invoke(ir, fid, class, captures.len(), result, method);
-    if (inline_default.is_some() || kotlin_lambda || sam.is_some())
-        && site.function_type.mentions_ty_param()
-    {
+    if site.function_type.mentions_ty_param() {
         // The class captures the enclosing declaration's type parameters; its specialized
         // `invoke` does not redeclare them, but its method Signature still names those exact
         // identities.
@@ -1239,11 +1237,16 @@ fn replace_value(ir: &mut IrFile, site: &Site, fresh_instance: bool) {
 fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_instance: bool) {
     let internal = site.class;
     for node in std::iter::once(site.node).chain(site.template_copies.iter().copied()) {
-        let IrExpr::Lambda { captures, .. } = &ir.exprs[node as usize] else {
+        let IrExpr::Lambda { captures, sam, .. } = &ir.exprs[node as usize] else {
             unreachable!("a lambda class site builds a lambda value");
         };
         let captures = captures.clone();
-        ir.exprs[node as usize] = if captures.is_empty() && !fresh_instance {
+        let singleton = captures.is_empty() && !fresh_instance;
+        let sam_type = sam
+            .as_deref()
+            .filter(|target| singleton && !target.nullable)
+            .map(|target| Ty::obj_name(target.classifier));
+        let instance = if singleton {
             IrExpr::ExternalStaticInstance {
                 owner: internal,
                 ty: internal,
@@ -1261,8 +1264,22 @@ fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_i
                 default_prefix_count: 0,
             }
         };
-        // The value's type is the class's: a consumer that needs its `FunctionN` casts it.
-        ir.set_logical_type(node, Ty::obj_name(internal));
+        match sam_type {
+            // A SAM conversion's singleton is read as the interface: kotlinc casts the class's
+            // `INSTANCE` to it wherever the conversion stands, a call's receiver included.
+            Some(interface) => {
+                let value = ir.add_expr(instance);
+                ir.copy_position(node, value);
+                ir.set_logical_type(value, Ty::obj_name(internal));
+                ir.exprs[node as usize] = IrExpr::type_op(IrTypeOp::Cast, value, interface);
+                ir.set_logical_type(node, interface);
+            }
+            None => {
+                ir.exprs[node as usize] = instance;
+                // The value's type is the class's: a consumer that needs its `FunctionN` casts it.
+                ir.set_logical_type(node, Ty::obj_name(internal));
+            }
+        }
     }
 }
 
@@ -1407,7 +1424,7 @@ fn declare_class(
         sam,
         sam_reference,
     });
-    ir.add_class(class)
+    ir.add_generated_class(class)
 }
 
 /// A temporary identity for a specialized lambda class. `;` cannot occur in a JVM internal name,

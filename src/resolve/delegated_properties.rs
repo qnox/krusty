@@ -24,7 +24,12 @@ enum OrdinaryDelegateSelection {
     None(Vec<crate::libraries::FunctionInfo>),
     /// `FunctionInfo` alone is ~1.2 KiB and is what makes this variant large; the two `Ty`s are
     /// `Copy` and a couple of words each, so only the callable is boxed.
-    Selected(Box<crate::libraries::FunctionInfo>, Ty, Ty),
+    Selected(
+        Box<crate::libraries::FunctionInfo>,
+        Ty,
+        Ty,
+        Box<crate::symbol_resolver::GSigBinds>,
+    ),
     Ambiguous(Vec<crate::libraries::FunctionInfo>),
 }
 
@@ -40,6 +45,9 @@ struct DelegateGetValueSelection {
     this_ref: Ty,
     expected_property: Option<Ty>,
     site: DelegateConventionSite,
+    /// Shared with the caller's site. A missing or ambiguous `getValue` on an unannotated
+    /// property records the type kotlinc names in the following `setValue` demand.
+    missing_getvalue_display: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 }
 
 /// What kotlinc's delegate-convention diagnostics name beyond the types already in hand: where the
@@ -313,6 +321,86 @@ fn delegate_diagnostic_ty(ty: Ty) -> String {
     ty.source_name()
 }
 
+/// Callable id kotlinc prints inside an ambiguous delegate type. A member keeps its owner
+/// (`/Delegate.getValue`, `demo/Delegate.getValue`); a top-level extension keeps its package
+/// (`/getValue`, `demo/getValue`).
+fn delegate_callable_diagnostic_id(function: &crate::libraries::FunctionInfo) -> String {
+    let name = function.callable.name.as_str();
+    if function.kind != crate::libraries::FnKind::Member {
+        let package = function.callable.owner.package();
+        return if package.is_empty() {
+            format!("/{name}")
+        } else {
+            format!("{package}/{name}")
+        };
+    }
+    let owner = delegate_member_owner(function.callable.owner);
+    format!("{owner}.{name}")
+}
+
+/// `package/Outer.Inner`, or `/Outer.$serializer` when the nested simple name itself contains `$`.
+/// Nesting comes from the name tree, so a `$` that belongs to the class name stays a `$`.
+fn delegate_member_owner(owner: TypeName) -> String {
+    let mut parts = Vec::new();
+    let mut current = owner;
+    loop {
+        match current.exact_nested_owner().and_then(|enclosing| {
+            current
+                .nested_segment_within(enclosing)
+                .map(|segment| (enclosing, segment))
+        }) {
+            Some((enclosing, segment)) => {
+                parts.push(segment);
+                current = enclosing;
+            }
+            None => {
+                parts.push(current.segment_ref());
+                break;
+            }
+        }
+    }
+    parts.reverse();
+    let class_name = parts.join(".");
+    let package = owner.package();
+    if package.is_empty() {
+        format!("/{class_name}")
+    } else {
+        format!("{package}/{class_name}")
+    }
+}
+
+/// The property type kotlinc uses when several `getValue` candidates exist and none applies.
+/// Member-extension candidates do not carry a callable id on this path, so they stay unnamed.
+fn ambiguous_delegate_property_display(
+    name: &str,
+    failure: &DelegateOperatorFailure,
+) -> Option<String> {
+    let functions: Vec<&crate::libraries::FunctionInfo> = match failure {
+        DelegateOperatorFailure::InapplicableCandidates(families) => {
+            if !families.member_extensions.is_empty() {
+                return None;
+            }
+            families
+                .members
+                .iter()
+                .chain(families.extensions.iter())
+                .collect()
+        }
+        DelegateOperatorFailure::AmbiguousOrdinary(candidates) => candidates.iter().collect(),
+        DelegateOperatorFailure::AmbiguousMemberExtensions(_) => return None,
+    };
+    if functions.len() < 2 {
+        return None;
+    }
+    let ids = functions
+        .iter()
+        .copied()
+        .map(delegate_callable_diagnostic_id)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("??? (Ambiguity: {name}, [{ids}])"))
+}
+
 pub(crate) fn delegate_convention_diagnostic_candidate(
     name: &str,
     extension_receiver: Option<Ty>,
@@ -398,6 +486,11 @@ pub enum DelegateGetValueTarget {
         /// Not the callable's `source_receiver`: that is the declaration's own receiver, whose
         /// formals say nothing about the delegate expression's type arguments.
         applied_receiver: Ty,
+        /// The bindings selection fixed for the declaration's own type parameters, by formal
+        /// identity. Not re-derived from the applied shapes: a delegate that is a subtype of the
+        /// declared receiver (`KMutableProperty1<A, B>` for `KProperty1<T, V>`) binds them
+        /// through its supertype, which structural unification of the two shapes cannot see.
+        bindings: crate::symbol_resolver::GSigBinds,
     },
     MemberExtension {
         stable_declaration: Option<crate::fir::DeclarationId>,
@@ -676,11 +769,7 @@ impl DelegateConventionFamilies {
         self.members.is_empty() && self.member_extensions.is_empty() && self.extensions.is_empty()
     }
 
-    /// The candidates a total failure names: every rung's candidates, members first, unless the
-    /// release names only the earliest rung that contributed any
-    /// ([`Quirk::DelegateFailureNamesFirstRungOnly`]).
-    ///
-    /// [`Quirk::DelegateFailureNamesFirstRungOnly`]: crate::kotlin_version::Quirk::DelegateFailureNamesFirstRungOnly
+    /// The candidates a total failure names: every rung's candidates, members first.
     pub(crate) fn diagnostic_candidates(
         &self,
         name: &str,
@@ -688,40 +777,27 @@ impl DelegateConventionFamilies {
             DelegateConventionCandidate<'_>,
         ) -> Result<Ty, crate::fir::DiagnosticId>,
     ) -> Result<Vec<DelegateConventionDiagnosticCandidate>, crate::fir::DiagnosticId> {
-        let every_rung = !crate::kotlin_version::Quirks::target()
-            .has(crate::kotlin_version::Quirk::DelegateFailureNamesFirstRungOnly);
-        let members = every_rung || !self.members.is_empty();
-        let member_extensions = every_rung || !members && !self.member_extensions.is_empty();
-        let extensions = every_rung || !members && !member_extensions;
-        let mut candidates = Vec::new();
-        if members {
-            candidates.extend(delegate_convention_candidates_from_functions(
-                &self.members,
+        let mut candidates =
+            delegate_convention_candidates_from_functions(&self.members, name, &mut |candidate| {
+                result(DelegateConventionCandidate::Function(candidate))
+            })?;
+        for candidate in &self.member_extensions {
+            let context_count = candidate.context_count.min(candidate.params.len());
+            let (context, value) = candidate.params.split_at(context_count);
+            candidates.push(delegate_convention_diagnostic_candidate(
                 name,
-                &mut |candidate| result(DelegateConventionCandidate::Function(candidate)),
-            )?);
+                Some(candidate.extension_receiver),
+                context,
+                value,
+                &candidate.parameter_names,
+                result(DelegateConventionCandidate::MemberExtension(candidate))?,
+            ));
         }
-        if member_extensions {
-            for candidate in &self.member_extensions {
-                let context_count = candidate.context_count.min(candidate.params.len());
-                let (context, value) = candidate.params.split_at(context_count);
-                candidates.push(delegate_convention_diagnostic_candidate(
-                    name,
-                    Some(candidate.extension_receiver),
-                    context,
-                    value,
-                    &candidate.parameter_names,
-                    result(DelegateConventionCandidate::MemberExtension(candidate))?,
-                ));
-            }
-        }
-        if extensions {
-            candidates.extend(delegate_convention_candidates_from_functions(
-                &self.extensions,
-                name,
-                &mut |candidate| result(DelegateConventionCandidate::Function(candidate)),
-            )?);
-        }
+        candidates.extend(delegate_convention_candidates_from_functions(
+            &self.extensions,
+            name,
+            &mut |candidate| result(DelegateConventionCandidate::Function(candidate)),
+        )?);
         Ok(candidates)
     }
 }
@@ -1182,23 +1258,23 @@ impl Checker<'_> {
         provide_ref: Ty,
         this_ref: Ty,
         expected_property: Option<Ty>,
-        site: DelegateConventionSite,
+        site: &mut DelegateConventionSite,
     ) -> (Ty, Option<Ty>) {
         // Only the complete delegate expression is a migration position. Nested expressions keep
         // their ordinary declaration-use semantics, while a selected class companion is identified
         // later from the expression's retained singleton lowering.
         self.deprecation_use_sites.mark_companion_delegate(delegate);
-        let mut site = site;
         self.note_failed_property_syntax(
             scope,
-            &mut site,
+            site,
             expected_property.is_none_or(Ty::mentions_error),
         );
         let selection = DelegateGetValueSelection {
             provide_ref,
             this_ref,
             expected_property,
-            site,
+            site: site.clone(),
+            missing_getvalue_display: std::rc::Rc::new(std::cell::RefCell::new(None)),
         };
         let mut receiver_expectation = None;
         loop {
@@ -1219,6 +1295,10 @@ impl Checker<'_> {
                 selection.clone(),
             ) {
                 DelegateGetValueAttempt::Complete(result) => {
+                    if site.failed_property_display.is_none() {
+                        site.failed_property_display =
+                            selection.missing_getvalue_display.borrow().clone();
+                    }
                     return (delegate_ty, result);
                 }
                 DelegateGetValueAttempt::RetryWithReceiver(expected) => {
@@ -1241,6 +1321,7 @@ impl Checker<'_> {
             this_ref,
             expected_property,
             site,
+            missing_getvalue_display,
         } = selection;
         crate::trace_compiler!(
             "fir",
@@ -1301,6 +1382,9 @@ impl Checker<'_> {
         ) {
             DelegateOperatorSelection::Selected(target) => target,
             DelegateOperatorSelection::None => {
+                // No getValue candidate. An unannotated property's type is that missing name,
+                // which setValue then demands.
+                let unannotated = site.written_property_type.is_none();
                 self.report_delegate_convention_failure(
                     site,
                     stored_ty,
@@ -1309,13 +1393,23 @@ impl Checker<'_> {
                     expected_property,
                     None,
                 );
+                if unannotated {
+                    *missing_getvalue_display.borrow_mut() =
+                        Some("??? (Unresolved name: getValue)".to_string());
+                }
                 return DelegateGetValueAttempt::Complete(None);
             }
             DelegateOperatorSelection::Failure(failure) => {
                 // A written type, including an unresolved one, stays that type. An unannotated
-                // property takes the single getValue candidate's result, which setValue then
-                // demands.
+                // property takes the single getValue candidate's result. Several candidates leave
+                // the property as the ambiguity kotlinc names, which setValue then demands.
                 let unannotated = site.written_property_type.is_none();
+                if unannotated {
+                    if let Some(display) = ambiguous_delegate_property_display("getValue", &failure)
+                    {
+                        *missing_getvalue_display.borrow_mut() = Some(display);
+                    }
+                }
                 let property_type = self.report_delegate_operator_failure(
                     &DelegateConventionQuery {
                         site,
@@ -1601,6 +1695,7 @@ impl Checker<'_> {
                         selected.function,
                         selected.ret,
                         selected.applied_receiver,
+                        Box::new(selected.bindings),
                     )
                 }
                 crate::symbol_resolver::ReceiverFunctionSelection::None => {
@@ -1612,8 +1707,8 @@ impl Checker<'_> {
             }
         };
         let selected = match select_kind(crate::libraries::FnKind::Member) {
-            OrdinaryDelegateSelection::Selected(selected, ret, applied_receiver) => {
-                (selected, ret, applied_receiver)
+            OrdinaryDelegateSelection::Selected(selected, ret, applied_receiver, bindings) => {
+                (selected, ret, applied_receiver, bindings)
             }
             OrdinaryDelegateSelection::Ambiguous(candidates) => {
                 return if optional {
@@ -1759,9 +1854,12 @@ impl Checker<'_> {
                     ));
                 }
                 match select_kind(crate::libraries::FnKind::Extension) {
-                    OrdinaryDelegateSelection::Selected(selected, ret, applied_receiver) => {
-                        (selected, ret, applied_receiver)
-                    }
+                    OrdinaryDelegateSelection::Selected(
+                        selected,
+                        ret,
+                        applied_receiver,
+                        bindings,
+                    ) => (selected, ret, applied_receiver, bindings),
                     OrdinaryDelegateSelection::None(extensions) => {
                         let families = DelegateConventionFamilies {
                             members,
@@ -1788,7 +1886,7 @@ impl Checker<'_> {
                 }
             }
         };
-        let (selected, ret, applied_receiver) = selected;
+        let (selected, ret, applied_receiver, bindings) = selected;
         // Same scratch-pass rule as the member-extension arm above: no resolved index means
         // the candidate's own signature, not a lookup that cannot succeed.
         let (declared_receiver, declared_params, declared_ret) = match selected.stable_declaration {
@@ -1816,6 +1914,7 @@ impl Checker<'_> {
                     callable,
                     stable_declaration,
                     applied_receiver,
+                    bindings: *bindings,
                 }) {
                 Some(target) => DelegateOperatorSelection::Selected(Box::new(target)),
                 None => DelegateOperatorSelection::None,

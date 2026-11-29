@@ -22,6 +22,8 @@
 //! are [`StaticOwner`] identities throughout; an interface owner's accessors are not `final` and
 //! are named by `InterfaceMethodref`s.
 
+mod outer_instance_accessor;
+
 use super::access_bridges::ProtectedMemberAccessBridge;
 use super::*;
 use crate::private_static_access::{
@@ -71,6 +73,9 @@ pub(super) enum StaticAccessor {
         companion: TypeName,
         holder: TypeName,
     },
+    /// `access$getThis$0$p(<inner>)`, reading inner class `inner`'s outer instance of class
+    /// `outer` for a body a caller may splice into another class.
+    OuterInstance { inner: TypeName, outer: TypeName },
 }
 
 /// Every static owner's accessors, in first-use order.
@@ -495,6 +500,8 @@ pub(super) fn plan(
                 accessor: StaticAccessor::Function(function),
             }),
     );
+    // Uses that lead the other uses of their line: a continuation's, placed at its function's start.
+    let mut leading = HashSet::default();
     for context in contexts {
         let owner = context.class.map(|index| ir.classes[index].fq_name);
         match owner.and_then(|owner| carriers.get(&owner).map(|uses| (owner, uses))) {
@@ -525,6 +532,25 @@ pub(super) fn plan(
                             found.line = line;
                         }
                     }
+                    // A continuation class has no source position of its own. kotlinc adds a
+                    // declared function's continuation at the start of that function's body, so its
+                    // re-entry accessor leads the uses the body writes. A local function is lifted to
+                    // the end of its container first, so its continuation follows every use the
+                    // source wrote.
+                    if let Some(function) = context.class.and_then(|class| {
+                        ir.jvm_continuation_functions.get(&(class as u32)).copied()
+                    }) {
+                        let line = if ir.lifted_functions.contains_key(&function) {
+                            u32::MAX
+                        } else {
+                            let position = ir.function_position(function);
+                            position.signature_line.or(position.decl_line).unwrap_or(0)
+                        };
+                        leading.extend(first_use..uses.len());
+                        for found in &mut uses[first_use..] {
+                            found.line = line;
+                        }
+                    }
                 }
             }
         }
@@ -532,7 +558,9 @@ pub(super) fn plan(
     // The sort is stable, so uses on one source line retain the lowering walk's order. In
     // particular, `collect` places an assignment target before its value without moving that
     // setter ahead of unrelated reads elsewhere on the line.
-    uses.sort_by_key(|found| found.line);
+    let mut uses = uses.into_iter().enumerate().collect::<Vec<_>>();
+    uses.sort_by_key(|(index, found)| (found.line, !leading.contains(index)));
+    let uses = uses.into_iter().map(|(_, found)| found);
     let mut plan = StaticAccessorPlan {
         protected: walk.protected.into_inner(),
         companion_fields: walk.companion_fields.into_inner(),
@@ -990,6 +1018,8 @@ impl Walk<'_> {
                 }
                 // Placed by `companion_field_accessor`, which already decided it is needed.
                 StaticAccessor::CompanionInstance { .. } => true,
+                // Every class of the file may read the package-private field; a copied body may not.
+                StaticAccessor::OuterInstance { .. } => export_private,
                 StaticAccessor::Protected(_)
                 | StaticAccessor::PrivateMember(_)
                 | StaticAccessor::Constructor { .. } => true,
@@ -1044,6 +1074,13 @@ impl Walk<'_> {
             IrExpr::SetField { class, index, .. } => {
                 self.backing_field_accessor(*class, *index, true)
             }
+            IrExpr::EnclosingInstance { inner, outer, .. } => Some((
+                StaticOwner::Class(*inner),
+                StaticAccessor::OuterInstance {
+                    inner: *inner,
+                    outer: *outer,
+                },
+            )),
             IrExpr::PropertyRead { .. } => self
                 .hoisted_companion_property(expression, false)
                 .or_else(|| self.cross_class_member_property(expression, true)),
@@ -1369,6 +1406,14 @@ fn emit_selected(
                 companion,
                 holder,
                 &plan.companion_fields[&(holder, companion)],
+                cw,
+            ),
+            StaticAccessor::OuterInstance { inner, outer } => outer_instance_accessor::emit(
+                ir,
+                inner,
+                outer,
+                accessor.flags,
+                declaration_line,
                 cw,
             ),
             StaticAccessor::Protected(index) => {
@@ -1946,7 +1991,10 @@ impl Accessor<'_> {
         emit_return(result, &mut code);
         code.ensure_locals(words);
         code.link();
-        cw.add_method(self.flags, &name, &descriptor, &code);
+        // The accessor forwards the target's parameters unchanged, so a trailing `vararg` stays
+        // one, as kotlinc's accessor keeps it (`access$describe$count(String...)`).
+        let flags = self.flags | super::method_access::varargs_access(ir, function);
+        cw.add_method(flags, &name, &descriptor, &code);
         cw.set_method_debug(&name, &descriptor, None, &locals);
     }
 }

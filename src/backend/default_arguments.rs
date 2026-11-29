@@ -29,7 +29,7 @@ mod masks;
 mod tests;
 
 pub use entries::{published_entry, published_identities};
-pub use masks::{mask_words, omission_masks};
+pub use masks::{entry_frame, mask_words, omission_masks};
 
 use super::CheckedBackendCallables;
 use crate::fx_hash::HashSet;
@@ -41,15 +41,19 @@ use crate::ir::{FunId, IrFile};
 /// `exported` says which declarations a later module calls by their dependency export; each of
 /// those publishes its entry too. `constructible` says which checked constructors another file
 /// may build an instance through; each of those with defaults publishes its entry.
+/// `exported_constructors` are the constructors a later module builds through their KLIB export;
+/// each of those with defaults publishes its entry too.
 pub fn realize(
     ir: &mut IrFile,
     callables: &mut CheckedBackendCallables,
     exported: impl Fn(FunId) -> bool,
     constructible: impl Fn(crate::fir::DeclarationId) -> bool,
+    exported_constructors: &[super::ExportedConstructor],
 ) {
     let mut entries = entries::Entries::default();
     entries.publish(ir, exported);
     entries.publish_constructors(ir, constructible);
+    entries.publish_exported_constructors(ir, exported_constructors);
     constructor_calls::rewrite_delegations(ir, &mut entries);
     entries.take_new_bodies();
     // Every emitted body, the entries' own included: a default may itself call with omissions.

@@ -7,26 +7,35 @@
 //! common-IR shape Krusty can currently serialize completely: `return value is/!is T` in an inline
 //! function with a reified own type parameter.
 
+use super::body_encoding::BodyEncoder;
+use super::body_tree::{BodyScope, CallTarget, FunctionBody};
+use super::ir_tables::{
+    declaration_table, entry_table, lattice, per_file, symbol, IrTables, FUNCTION_SYMBOL,
+    RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
+};
 use crate::fx_hash::HashMap;
-use crate::ir::{FunId, IrExpr, IrFile, IrParameterRole, IrTypeOp, IrTypeParameter};
+use crate::ir::{FunId, IrExpr, IrFile, IrParameterRole, IrTypeOp};
+use crate::klib_lowering::ir_builtins::IrBuiltinOperators;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::protobuf::Pb;
 use crate::types::{Ty, TyKind, TypeName, TypeVariance};
 
 const MAIN_PREFIX: &str = "default/ir/";
 const PREPARED_PREFIX: &str = "default/ir_inlinable_functions/";
-const FUNCTION_SYMBOL: u64 = 0;
-const CONSTRUCTOR_SYMBOL: u64 = 1;
-const VALUE_PARAMETER_SYMBOL: u64 = 4;
-const CLASS_SYMBOL: u64 = 6;
-const TYPE_PARAMETER_SYMBOL: u64 = 7;
-const RECEIVER_PARAMETER_SYMBOL: u64 = 11;
 
 /// Exact metadata identities of declarations written into the KLIB fragment, including an
 /// `@InlineOnly` template that deliberately has no standalone target realization.
 #[derive(Default)]
 pub(super) struct DeclarationSignatures {
     functions: HashMap<FunId, (KlibPublicIdSignature, Option<Ty>)>,
+    /// The identity of each inline function's prepared copy, signed from the copy's own shape.
+    prepared: HashMap<FunId, KlibPublicIdSignature>,
+    /// The default accessors of the private member properties this file declares. No other
+    /// module names them, so they are not exported, but the file's own IR declares and calls them.
+    private_accessors: Vec<(
+        crate::backend::ExportedPropertyAccessor,
+        crate::metadata::id_signature::KlibAccessorIdSignature,
+    )>,
 }
 
 impl DeclarationSignatures {
@@ -45,36 +54,92 @@ impl DeclarationSignatures {
         );
     }
 
-    fn get(&self, function: FunId) -> Option<&(KlibPublicIdSignature, Option<Ty>)> {
+    pub(super) fn get(&self, function: FunId) -> Option<&(KlibPublicIdSignature, Option<Ty>)> {
         self.functions.get(&function)
+    }
+
+    pub(super) fn record_prepared(&mut self, function: FunId, signature: KlibPublicIdSignature) {
+        let previous = self.prepared.insert(function, signature);
+        assert!(
+            previous.is_none(),
+            "one inline function has one prepared copy"
+        );
+    }
+
+    pub(super) fn record_private_accessor(
+        &mut self,
+        accessor: crate::backend::ExportedPropertyAccessor,
+        signature: crate::metadata::id_signature::KlibAccessorIdSignature,
+    ) {
+        assert!(
+            self.private_accessor(accessor).is_none(),
+            "one private accessor has one KLIB declaration identity"
+        );
+        self.private_accessors.push((accessor, signature));
+    }
+
+    /// The identity of a private member property's default accessor this file declares.
+    pub(super) fn private_accessor(
+        &self,
+        accessor: crate::backend::ExportedPropertyAccessor,
+    ) -> Option<&crate::metadata::id_signature::KlibAccessorIdSignature> {
+        self.private_accessors
+            .iter()
+            .find(|(recorded, _)| *recorded == accessor)
+            .map(|(_, signature)| signature)
+    }
+
+    /// The identity of `function`'s prepared copy, when its shape is one that is signed.
+    pub(super) fn prepared(&self, function: FunId) -> Option<&KlibPublicIdSignature> {
+        self.prepared.get(&function)
     }
 }
 
 #[derive(Clone)]
 pub(super) struct PreparedFunction {
-    signature: KlibPublicIdSignature,
-    name: String,
-    file_name: String,
-    flags: u64,
-    inline_only: bool,
-    dispatch_receiver: Option<Ty>,
-    parameters: Vec<PreparedParameter>,
-    context_count: usize,
-    extension_parameter: Option<usize>,
-    result: Ty,
-    type_parameters: Vec<PreparedTypeParameter>,
-    body: ReifiedTypeTest,
+    pub(super) signature: CallTarget,
+    pub(super) name: String,
+    /// `DEFINED`, or `DEFAULT_PROPERTY_ACCESSOR` for an accessor the compiler supplies.
+    pub(super) origin: &'static str,
+    pub(super) file_name: String,
+    pub(super) flags: u64,
+    pub(super) inline_only: bool,
+    /// The prepared copy an `inline` declaration also owns.
+    pub(super) prepared: Option<Box<PreparedCopy>>,
+    pub(super) dispatch_receiver: Option<Ty>,
+    pub(super) parameters: Vec<PreparedParameter>,
+    pub(super) context_count: usize,
+    pub(super) extension_parameter: Option<usize>,
+    pub(super) result: Ty,
+    pub(super) type_parameters: Vec<PreparedTypeParameter>,
+    /// The members of the direct supertypes this member overrides.
+    pub(super) overridden: Vec<CallTarget>,
+    /// The declaration's place among its file's declarations, shared with classes.
+    pub(super) source_order: Option<u32>,
+    /// `None` for an abstract member.
+    pub(super) body: Option<FunctionBody>,
+}
+
+/// What a prepared inline copy writes differently from its declaration.
+#[derive(Clone)]
+pub(super) struct PreparedCopy {
+    /// The copy's own identity, beneath its file in the copy's composite symbol.
+    pub(super) signature: KlibPublicIdSignature,
+    /// The non-reified type parameters the copy erases, by name, each with its bound.
+    pub(super) erasures: Vec<(String, Ty)>,
 }
 
 #[derive(Clone)]
-struct PreparedParameter {
-    name: String,
-    ty: Ty,
-    default_null: bool,
+pub(super) struct PreparedParameter {
+    pub(super) name: String,
+    pub(super) ty: Ty,
+    pub(super) default_null: bool,
+    /// The element type of a `vararg` parameter, whose own type is its array type.
+    pub(super) vararg_element: Option<Ty>,
 }
 
 #[derive(Clone)]
-struct PreparedTypeParameter {
+pub(super) struct PreparedTypeParameter {
     name: String,
     ty: Ty,
     bounds: Vec<Ty>,
@@ -82,21 +147,29 @@ struct PreparedTypeParameter {
     reified: bool,
 }
 
-#[derive(Clone, Copy)]
-struct ReifiedTypeTest {
-    value_slot: u32,
-    type_parameter: usize,
-    negated: bool,
+/// The facts a body names its callees by, beside the file it belongs to.
+pub(super) struct BodyFacts<'a> {
+    pub(super) callables: &'a crate::backend::CheckedBackendCallables,
+    pub(super) builtins: &'a IrBuiltinOperators,
+    pub(super) exports: &'a crate::backend::DependencyExportSignatures,
+}
+
+/// The compiler built-in operators bodies call, signed once per process.
+pub(super) fn builtin_operators() -> &'static IrBuiltinOperators {
+    static BUILTINS: std::sync::OnceLock<IrBuiltinOperators> = std::sync::OnceLock::new();
+    BUILTINS.get_or_init(IrBuiltinOperators::new)
 }
 
 /// Serialize every exact supported inline template from one checked file.
 ///
 /// Unsupported inline bodies remain metadata-only. The returned functions are later combined into
-/// matching ordinary and prepared-inline components.
+/// matching ordinary and prepared-inline components. Ordinary functions whose body the body
+/// writer translates are serialized as well, as kotlinc does.
 pub(super) fn collect(
     ir: &IrFile,
     file_name: &str,
     declarations: &DeclarationSignatures,
+    facts: &BodyFacts<'_>,
 ) -> Vec<PreparedFunction> {
     let mut functions = Vec::new();
     let mut ids = ir
@@ -106,19 +179,37 @@ pub(super) fn collect(
         .collect::<Vec<_>>();
     ids.sort_unstable();
     for function in ids {
-        let Some(prepared) = prepared_function(ir, file_name, declarations, function) else {
+        let Some(prepared) = prepared_function(ir, file_name, declarations, facts, function, true)
+        else {
             continue;
         };
         functions.push(prepared);
     }
+    for package_function in &ir.package_functions {
+        if package_function.inline {
+            continue;
+        }
+        if let Some(prepared) = prepared_function(
+            ir,
+            file_name,
+            declarations,
+            facts,
+            package_function.function,
+            false,
+        ) {
+            functions.push(prepared);
+        }
+    }
     functions
 }
 
-fn prepared_function(
+pub(super) fn prepared_function(
     ir: &IrFile,
     file_name: &str,
     declarations: &DeclarationSignatures,
+    facts: &BodyFacts<'_>,
     function: FunId,
+    inline: bool,
 ) -> Option<PreparedFunction> {
     let (signature, dispatch_receiver) = declarations.get(function)?;
     let declaration = ir.functions.get(function as usize)?;
@@ -128,38 +219,85 @@ fn prepared_function(
     if ir.suspend_funs.contains(&function) {
         return None;
     }
-    if ir.declared_parameters(function).vararg.is_some()
-        || ir
-            .declared_inline_modifiers(function)
-            .iter()
-            .any(|modifier| *modifier != crate::types::InlineParameterModifier::None)
+    if ir
+        .declared_inline_modifiers(function)
+        .iter()
+        .any(|modifier| *modifier != crate::types::InlineParameterModifier::None)
     {
-        // Vararg element types and noinline/crossinline flags are declaration facts the narrow
-        // parameter writer does not yet encode.
+        // Noinline/crossinline flags are declaration facts the narrow parameter writer does not
+        // yet encode.
         return None;
     }
-    let overrides_declaration = ir.function_overrides.values().flatten().any(|edge| {
-        edge.implementation_function == Some(function)
-            || matches!(
-                edge.implementation,
-                crate::fir::ResolvedFunctionOverrideTarget::Module(callable)
-                    if ir.checked_callable_functions.get(&callable) == Some(&function)
-            )
-    });
-    if ir.open_methods.contains(&function) || overrides_declaration {
-        // The prepared wrapper's overridden-symbol list must be complete for virtual members.
-        return None;
-    }
-    let generic = ir.signatures.get(&function)?;
-    let body = reified_type_test(ir, function, declaration.body?, generic)?;
+    let overridden = overridden_members(ir, declarations, facts, function, *dispatch_receiver)?;
+    // Only a generic function records a generic signature; any other function's signature is
+    // exactly its declaration's physical parameters and result.
+    let own_signature;
+    let generic = match ir.signatures.get(&function) {
+        Some(generic) => generic,
+        None => {
+            own_signature = crate::ir::IrGenericSig {
+                type_params: Vec::new(),
+                params: declaration.params.clone(),
+                ret: Some(declaration.ret),
+                supers: Vec::new(),
+            };
+            &own_signature
+        }
+    };
+    // An inline function also owns a prepared copy, signed from the copy's own shape.
+    let prepared = if inline {
+        let erasures = super::prepared_inline::erasures(&generic.type_params)?;
+        Some(Box::new(PreparedCopy {
+            signature: declarations.prepared(function)?.clone(),
+            erasures,
+        }))
+    } else {
+        None
+    };
     let identities = ir.function_parameter_identities(function)?;
     if identities.len() != generic.params.len() || generic.params.len() != declaration.params.len()
     {
         return None;
     }
+    let vararg = vararg_parameter(ir, function, identities, &generic.params)?;
+    // Kotlin declares a `vararg` of a reference element `Array<out E>`, which common IR records
+    // as the invariant array its body reads.
+    let declared = generic
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, &ty)| match vararg {
+            Some((at, element)) if at == index && ty.is_reference_array() => {
+                Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(element)])
+            }
+            _ => ty,
+        })
+        .collect::<Vec<_>>();
+    let slots = dispatch_receiver
+        .iter()
+        .copied()
+        .chain(declared.iter().copied())
+        .collect::<Vec<_>>();
+    // A member without a body is abstract; any other function writes its body.
+    let body = match declaration.body {
+        Some(body) => Some(super::body_tree::function_body(
+            &BodyScope {
+                ir,
+                declarations,
+                callables: facts.callables,
+                builtins: facts.builtins,
+                exports: facts.exports,
+                parameters: &slots,
+                type_parameters: &generic.type_params,
+            },
+            body,
+        )?),
+        None if dispatch_receiver.is_some() && !inline => None,
+        None => return None,
+    };
     let parameters = identities
         .iter()
-        .zip(&generic.params)
+        .zip(&declared)
         .enumerate()
         .map(|(index, (identity, &ty))| {
             let name = match (&identity.source_name, identity.role) {
@@ -177,11 +315,17 @@ fn prepared_function(
                 Some(default) if is_null_default(ir, default) => true,
                 Some(_) => return None,
             };
-            supported_type(ty, &generic.type_params).then_some(PreparedParameter {
-                name,
-                ty,
-                default_null,
-            })
+            let vararg_element = vararg
+                .filter(|(at, _)| *at == index)
+                .map(|(_, element)| element);
+            super::body_tree::supported_type(ty, &generic.type_params).then_some(
+                PreparedParameter {
+                    name,
+                    ty,
+                    default_null,
+                    vararg_element,
+                },
+            )
         })
         .collect::<Option<Vec<_>>>()?;
     if ir
@@ -191,16 +335,18 @@ fn prepared_function(
         return None;
     }
     let result = generic.ret?;
-    if !supported_type(result, &generic.type_params)
+    if !super::body_tree::supported_type(result, &generic.type_params)
         || generic
             .type_params
             .iter()
             .flat_map(|parameter| parameter.bounds.iter().map(|(bound, _)| *bound))
-            .any(|bound| !supported_type(bound, &generic.type_params))
+            .any(|bound| !super::body_tree::supported_type(bound, &generic.type_params))
     {
         return None;
     }
-    if dispatch_receiver.is_some_and(|ty| !supported_type(ty, &generic.type_params)) {
+    if dispatch_receiver
+        .is_some_and(|ty| !super::body_tree::supported_type(ty, &generic.type_params))
+    {
         return None;
     }
     let context_count = ir.declared_parameters(function).context_count;
@@ -234,11 +380,13 @@ fn prepared_function(
     let flags = crate::metadata::declaration_flags::function_flags(ir, function, declaration)
         | u64::from(inline_only);
     Some(PreparedFunction {
-        signature: signature.clone(),
+        signature: CallTarget::Public(signature.clone()),
         name: ir.fn_source_names.get(&function)?.clone(),
+        origin: "DEFINED",
         file_name: file_name.to_owned(),
         flags,
         inline_only,
+        prepared,
         dispatch_receiver: *dispatch_receiver,
         parameters,
         context_count,
@@ -250,13 +398,128 @@ fn prepared_function(
             .map(|parameter| PreparedTypeParameter {
                 name: parameter.name.clone(),
                 ty: parameter.ty(),
-                bounds: parameter.bounds.iter().map(|(bound, _)| *bound).collect(),
+                // Kotlin IR declares an unbounded type parameter's implicit `Any?` bound.
+                bounds: if parameter.bounds.is_empty() {
+                    vec![parameter.upper_bound()]
+                } else {
+                    parameter.bounds.iter().map(|(bound, _)| *bound).collect()
+                },
                 variance: parameter.variance,
                 reified: parameter.reified,
             })
             .collect(),
+        overridden,
+        source_order: ir.fn_source_order.get(&function).copied(),
         body,
     })
+}
+
+/// The members of `function`'s owner's direct supertypes that it overrides, by the identities
+/// kotlinc records. A top-level function overrides nothing. `None` when an overridden member has
+/// no identity this writer can name: the list a member records must be exact.
+fn overridden_members(
+    ir: &IrFile,
+    declarations: &DeclarationSignatures,
+    facts: &BodyFacts<'_>,
+    function: FunId,
+    dispatch_receiver: Option<Ty>,
+) -> Option<Vec<CallTarget>> {
+    let edges = ir
+        .function_overrides
+        .values()
+        .flatten()
+        .filter(|edge| {
+            edge.implementation_function == Some(function)
+                || matches!(
+                    edge.implementation,
+                    crate::fir::ResolvedFunctionOverrideTarget::Module(callable)
+                        if ir.checked_callable_functions.get(&callable) == Some(&function)
+                )
+        })
+        .collect::<Vec<_>>();
+    if edges.is_empty() {
+        return Some(Vec::new());
+    }
+    let owner = dispatch_receiver?.obj_internal()?;
+    let class = &ir.classes[ir.class_id_by_name(owner)? as usize];
+    let mut overridden = Vec::new();
+    for edge in edges {
+        if edge.implementation_function.is_some() {
+            return None;
+        }
+        let signature = match edge.overridden {
+            crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                let overridden = *ir.checked_callable_functions.get(&callable)?;
+                let (signature, Some(_)) = declarations.get(overridden)? else {
+                    return None;
+                };
+                signature.clone()
+            }
+            crate::fir::ResolvedFunctionOverrideTarget::External(callable) => match &facts
+                .callables
+                .callable(callable)?
+                .dependency_callable
+                .as_ref()?
+                .declaration
+            {
+                crate::libraries::KlibDeclarationSignature::Public(signature) => signature.clone(),
+                _ => return None,
+            },
+        };
+        for named in inherited_names(ir, facts, class, edge.overridden_owner)? {
+            let named = CallTarget::Public(match named {
+                None => signature.clone(),
+                Some(supertype) => signature.as_member_of(supertype)?,
+            });
+            if !overridden.contains(&named) {
+                overridden.push(named);
+            }
+        }
+    }
+    Some(overridden)
+}
+
+/// How each direct supertype of `class` that reaches `owner` names a member `owner` declares:
+/// `None` for `owner` itself, or the class signature of a supertype that only inherits it, under
+/// whose paths kotlinc names the inherited (fake-override) member with the declaration's member
+/// id. `None` overall when such a path crosses a class this writer cannot name.
+pub(super) fn inherited_names<'f>(
+    ir: &IrFile,
+    facts: &BodyFacts<'f>,
+    class: &crate::ir::IrClass,
+    owner: TypeName,
+) -> Option<Vec<Option<&'f KlibPublicIdSignature>>> {
+    let mut names = Vec::new();
+    for supertype in std::iter::once(class.superclass).chain(class.interfaces.iter()) {
+        if supertype == owner {
+            names.push(None);
+        } else if inherits(ir, supertype, owner)? {
+            let inheriting = ir.class_id_by_name(supertype)?;
+            if !ir.classes[inheriting as usize].type_params.is_empty() {
+                return None;
+            }
+            names.push(Some(&facts.exports.classifier(inheriting)?.signature));
+        }
+    }
+    Some(names)
+}
+
+/// Whether the module class `class` inherits from `ancestor` through a proper supertype, or
+/// `None` when the path would cross a class of another module this writer cannot walk.
+fn inherits(ir: &IrFile, class: TypeName, ancestor: TypeName) -> Option<bool> {
+    let Some(id) = ir.class_id_by_name(class) else {
+        // A class of another module cannot inherit this module's classes, and `kotlin.Any` has
+        // no supertypes; any other dependency class is not walked here.
+        let unrelated = class.matches("kotlin/Any") || ir.class_id_by_name(ancestor).is_some();
+        return unrelated.then_some(false);
+    };
+    let declaration = &ir.classes[id as usize];
+    for supertype in std::iter::once(declaration.superclass).chain(declaration.interfaces.iter()) {
+        if supertype == ancestor || inherits(ir, supertype, ancestor)? {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// Common lowering preserves the checked conversion from literal `null` to its declared nullable
@@ -273,82 +536,35 @@ fn is_null_default(ir: &IrFile, expression: u32) -> bool {
     }
 }
 
-fn reified_type_test(
+/// The position among `params` of the function's `vararg` parameter and its element type, or
+/// `None` without one; the outer `None` declines a vararg whose element is a projection. A vararg's
+/// declared index counts the declared parameters, which the extension receiver is not.
+fn vararg_parameter(
     ir: &IrFile,
     function: FunId,
-    body: u32,
-    generic: &crate::ir::IrGenericSig,
-) -> Option<ReifiedTypeTest> {
-    let IrExpr::Block { stmts, value: None } = ir.expr(body) else {
-        return None;
+    identities: &[crate::ir::IrParameterIdentity],
+    params: &[Ty],
+) -> Option<Option<(usize, Ty)>> {
+    let Some(vararg) = ir.declared_parameters(function).vararg else {
+        return Some(None);
     };
-    let [returned] = stmts.as_slice() else {
-        return None;
-    };
-    let IrExpr::Return(Some(operation)) = ir.expr(*returned) else {
-        return None;
-    };
-    let IrExpr::TypeOp {
-        op,
-        arg,
-        type_operand,
-    } = ir.expr(*operation)
-    else {
-        return None;
-    };
-    let negated = match op {
-        IrTypeOp::InstanceOf => false,
-        IrTypeOp::NotInstanceOf => true,
-        _ => return None,
-    };
-    let IrExpr::GetValue(value_slot) = ir.expr(*arg) else {
-        return None;
-    };
-    let physical_arity = generic.params.len()
-        + usize::from(ir.functions[function as usize].dispatch_receiver.is_some());
-    if usize::try_from(*value_slot).ok()? >= physical_arity {
-        return None;
-    }
-    let type_parameter = generic
-        .type_params
+    let position = identities
         .iter()
-        .position(|parameter| parameter.reified && parameter.ty() == *type_operand)?;
-    Some(ReifiedTypeTest {
-        value_slot: *value_slot,
-        type_parameter,
-        negated,
-    })
-}
-
-fn supported_type(ty: Ty, parameters: &[IrTypeParameter]) -> bool {
-    match ty.kind() {
-        TyKind::Unit | TyKind::Nothing | TyKind::BOOLEAN => true,
-        TyKind::Obj(_, arguments) => arguments.iter().all(|argument| match argument.kind() {
-            TyKind::InProjection(inner)
-            | TyKind::OutProjection(inner)
-            | TyKind::StarProjection(inner) => supported_type(inner, parameters),
-            _ => supported_type(*argument, parameters),
-        }),
-        TyKind::Nullable(inner) => supported_type(inner, parameters),
-        TyKind::InProjection(_)
-        | TyKind::OutProjection(_)
-        | TyKind::StarProjection(_)
-        | TyKind::RawProjection(_) => false,
-        TyKind::TyParam(..) => parameters.iter().any(|parameter| parameter.ty() == ty),
-        TyKind::Null
-        | TyKind::Error
-        | TyKind::Pending
-        | TyKind::Var(..)
-        | TyKind::Fun(_)
-        | TyKind::DefinitelyNotNull(_)
-        | TyKind::PlatformNullable(_)
-        | TyKind::MutabilityFlexible(_)
-        | TyKind::Intersection(_) => false,
-    }
+        .enumerate()
+        .filter(|(_, identity)| identity.role != IrParameterRole::ExtensionReceiver)
+        .nth(vararg.index)?
+        .0;
+    let element = params.get(position)?.array_elem()?;
+    let element = match element.kind() {
+        TyKind::OutProjection(inner) => inner,
+        TyKind::InProjection(_) | TyKind::StarProjection(_) => return None,
+        _ => element,
+    };
+    Some(Some((position, element)))
 }
 
 #[derive(Clone, Copy)]
-enum Component {
+pub(super) enum Component {
     Main,
     Prepared,
 }
@@ -373,62 +589,89 @@ impl Component {
 }
 
 /// Lay the collected functions out as Kotlin 2.4's ordinary and prepared-inline IR components.
+/// The declarations of the module's one source file its ordinary IR component records, in
+/// declaration order, with the file's package.
+pub(super) struct MainFile {
+    pub(super) package: Vec<String>,
+    pub(super) classes: Vec<super::class_ir::PreparedClass>,
+}
+
 pub(super) fn artifacts(
     functions: &[PreparedFunction],
-    complete_main_ir: bool,
+    main: Option<&MainFile>,
 ) -> Vec<(String, Vec<u8>)> {
-    if functions.is_empty() {
-        return Vec::new();
+    let inline = functions
+        .iter()
+        .filter(|function| function.prepared.is_some())
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut artifacts = Vec::new();
+    // A member is written within its class.
+    let top_level = functions
+        .iter()
+        .filter(|function| function.dispatch_receiver.is_none())
+        .cloned()
+        .collect::<Vec<_>>();
+    if let Some(main) = main.filter(|main| !top_level.is_empty() || !main.classes.is_empty()) {
+        artifacts.extend(component_artifacts(
+            &top_level,
+            &main.classes,
+            Some(&main.package),
+            Component::Main,
+        ));
     }
-    let components = if complete_main_ir {
-        [Some(Component::Main), Some(Component::Prepared)]
-    } else {
-        [None, Some(Component::Prepared)]
-    };
-    components
-        .into_iter()
-        .flatten()
-        .flat_map(|component| component_artifacts(functions, component))
-        .collect()
+    if !inline.is_empty() {
+        artifacts.extend(component_artifacts(&inline, &[], None, Component::Prepared));
+    }
+    artifacts
 }
 
 fn component_artifacts(
     functions: &[PreparedFunction],
+    classes: &[super::class_ir::PreparedClass],
+    package: Option<&[String]>,
     component: Component,
 ) -> Vec<(String, Vec<u8>)> {
     let mut writer = FileWriter::default();
-    let mut declarations = Vec::with_capacity(functions.len());
-    for function in functions {
-        declarations.push(writer.function(function, component));
+    // Kotlin lists a file's classes and functions in source order.
+    let mut ordered = classes
+        .iter()
+        .map(|class| (Some(class.source_order()), Ok(class)))
+        .chain(
+            functions
+                .iter()
+                .map(|function| (function.source_order, Err(function))),
+        )
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|(order, _)| order.unwrap_or(u32::MAX));
+    let mut declarations = Vec::with_capacity(ordered.len());
+    for (_, declaration) in ordered {
+        declarations.push(match declaration {
+            Ok(class) => super::class_ir::ClassWriter::new(&mut writer).class(class),
+            Err(function) => writer.function(function, component),
+        });
     }
     let ids = declarations
         .iter()
         .map(|(signature, _)| u64::from(*signature))
         .collect::<Vec<_>>();
-    let package = match component {
-        Component::Main => {
-            let package = functions[0].signature.package();
-            assert!(
-                functions
-                    .iter()
-                    .all(|function| function.signature.package() == package),
-                "one ordinary IrFile cannot contain declarations from different packages"
-            );
+    let package = match (component, package) {
+        (Component::Main, Some(package)) => {
             if package.is_empty() {
-                vec![u64::from(writer.string(""))]
+                vec![u64::from(writer.tables.string(""))]
             } else {
                 package
-                    .segments()
                     .iter()
-                    .map(|segment| u64::from(writer.string(segment)))
+                    .map(|segment| u64::from(writer.tables.string(segment)))
                     .collect::<Vec<_>>()
             }
         }
+        (Component::Main, None) => unreachable!("an ordinary IrFile names its package"),
         // Kotlin's prepared-inline component uses one synthetic root file rather than any
         // declaration's source package. Its IrFile records that root as one empty segment.
-        Component::Prepared => vec![u64::from(writer.string(""))],
+        (Component::Prepared, _) => vec![u64::from(writer.tables.string(""))],
     };
-    let root_file_entry = writer.file_entry(component.root_file_name());
+    let root_file_entry = writer.tables.file_entry(component.root_file_name());
     let mut file = Pb::new();
     file.field_packed_varints(1, &ids);
     file.field_packed_varints(3, &package);
@@ -437,19 +680,23 @@ fn component_artifacts(
         ("files.knf", per_file(file.into_bytes())),
         (
             "fileEntries.knf",
-            per_file(entry_table(&writer.file_entries)),
+            per_file(entry_table(&writer.tables.file_entries)),
         ),
-        ("bodies.knb", per_file(entry_table(&writer.bodies))),
+        ("bodies.knb", per_file(entry_table(&writer.tables.bodies))),
         (
             "irDeclarations.knd",
             per_file(declaration_table(&declarations)),
         ),
-        ("types.knt", per_file(entry_table(&writer.types))),
-        ("signatures.knt", per_file(entry_table(&writer.signatures))),
+        ("types.knt", per_file(entry_table(&writer.tables.types))),
+        (
+            "signatures.knt",
+            per_file(entry_table(&writer.tables.signatures)),
+        ),
         (
             "strings.knt",
             per_file(entry_table(
                 &writer
+                    .tables
                     .strings
                     .iter()
                     .map(|value| value.as_bytes().to_vec())
@@ -465,24 +712,59 @@ fn component_artifacts(
 }
 
 #[derive(Default)]
-struct FileWriter {
-    strings: Vec<String>,
-    signatures: Vec<Vec<u8>>,
-    types: Vec<Vec<u8>>,
-    bodies: Vec<Vec<u8>>,
-    file_entries: Vec<Vec<u8>>,
+pub(super) struct FileWriter {
+    pub(super) tables: IrTables,
 }
 
 impl FileWriter {
-    fn function(&mut self, function: &PreparedFunction, component: Component) -> (u32, Vec<u8>) {
-        let declaration_signature = self.public_signature(&function.signature);
-        let symbol_signature = match component {
-            Component::Main => declaration_signature,
-            Component::Prepared => {
-                let file = self.file_signature();
-                self.composite_signature(file, declaration_signature)
+    /// The function's `IrDeclaration`, keyed by its signature's table index.
+    pub(super) fn function(
+        &mut self,
+        function: &PreparedFunction,
+        component: Component,
+    ) -> (u32, Vec<u8>) {
+        let (signature, function_wrapper) = self.function_declaration(function, component);
+        let mut declaration = Pb::new();
+        declaration.field_message(6, &function_wrapper);
+        (signature, declaration.canonical().into_bytes())
+    }
+
+    /// The function's `IrFunction` message, as a property holds its accessors.
+    pub(super) fn function_message(
+        &mut self,
+        function: &PreparedFunction,
+        component: Component,
+    ) -> Pb {
+        self.function_declaration(function, component).1
+    }
+
+    fn function_declaration(
+        &mut self,
+        function: &PreparedFunction,
+        component: Component,
+    ) -> (u32, Pb) {
+        let declaration_signature = match &function.signature {
+            CallTarget::Public(signature) => self.tables.public_signature(signature),
+            CallTarget::Accessor(signature) => self.tables.accessor_signature(signature),
+        };
+        // A prepared copy is its own declaration beneath its file, signed from the copy's shape:
+        // every parameter is a regular one, the dispatch receiver `<this>` first, and each
+        // non-reified type parameter is written as its bound. Only its table key is the original
+        // identity.
+        let copy = match component {
+            Component::Main => None,
+            Component::Prepared => function.prepared.as_deref(),
+        };
+        let symbol_signature = match copy {
+            None => declaration_signature,
+            Some(copy) => {
+                let inner = self.tables.public_signature(&copy.signature);
+                let file = self.tables.file_signature();
+                self.tables.composite_signature(file, inner)
             }
         };
+        let erasures = copy.map(|copy| copy.erasures.clone()).unwrap_or_default();
+        let outer_erasures = std::mem::replace(&mut self.tables.erasures, erasures);
         let declaration_symbol = symbol(symbol_signature, FUNCTION_SYMBOL);
         let type_parameters = function
             .type_parameters
@@ -494,7 +776,9 @@ impl FileWriter {
                 // identity beneath its private file-scoped function identity; a bare scoped
                 // local cannot be matched to the callee's type parameter during reified
                 // substitution.
-                let signature = self.type_parameter_signature(symbol_signature, index);
+                let signature = self
+                    .tables
+                    .type_parameter_signature(symbol_signature, index);
                 let symbol = symbol(signature, TYPE_PARAMETER_SYMBOL);
                 (index, parameter, symbol)
             })
@@ -502,13 +786,14 @@ impl FileWriter {
         let parameter_symbols = (0..function.parameters.len()
             + usize::from(function.dispatch_receiver.is_some()))
             .map(|slot| {
-                let signature = self.local_signature();
+                let signature = self.tables.local_signature();
                 let logical_slot =
                     slot.checked_sub(usize::from(function.dispatch_receiver.is_some()));
-                let receiver = function.dispatch_receiver.is_some_and(|_| slot == 0)
-                    || logical_slot.is_some_and(|logical_slot| {
-                        function.extension_parameter == Some(logical_slot)
-                    });
+                let receiver = copy.is_none()
+                    && (function.dispatch_receiver.is_some_and(|_| slot == 0)
+                        || logical_slot.is_some_and(|logical_slot| {
+                            function.extension_parameter == Some(logical_slot)
+                        }));
                 symbol(
                     signature,
                     if receiver {
@@ -521,7 +806,7 @@ impl FileWriter {
             .collect::<Vec<_>>();
         let mut base = Pb::new();
         base.field_varint(1, declaration_symbol);
-        base.field_varint(2, u64::from(self.string("DEFINED")));
+        base.field_varint(2, u64::from(self.tables.string(function.origin)));
         let flags = match component {
             Component::Main => function.flags,
             // A prepared declaration is a private copy even when the metadata and ordinary IR
@@ -537,12 +822,12 @@ impl FileWriter {
         let result = self.ty(function.result, &type_parameters);
         let mut function_base = Pb::new();
         function_base.field_message(1, &base);
-        let name = self.string(&function.name);
+        let name = self.tables.string(&function.name);
         function_base.field_varint(2, lattice(name, result));
         for (_, parameter, parameter_symbol) in &type_parameters {
             let mut declaration = Pb::new();
             declaration.field_varint(1, *parameter_symbol);
-            declaration.field_varint(2, u64::from(self.string("DEFINED")));
+            declaration.field_varint(2, u64::from(self.tables.string("DEFINED")));
             let variance = match parameter.variance {
                 TypeVariance::In => 0,
                 TypeVariance::Out => 1,
@@ -551,7 +836,7 @@ impl FileWriter {
             declaration.field_varint(4, (variance << 1) | (u64::from(parameter.reified) << 3));
             let mut encoded = Pb::new();
             encoded.field_message(1, &declaration);
-            encoded.field_varint(2, u64::from(self.string(&parameter.name)));
+            encoded.field_varint(2, u64::from(self.tables.string(&parameter.name)));
             let bounds = parameter
                 .bounds
                 .iter()
@@ -570,18 +855,29 @@ impl FileWriter {
                 false,
                 &type_parameters,
             );
-            function_base.field_message(4, &parameter);
+            if copy.is_some() {
+                function_base.repeated_message(6, &parameter);
+            } else {
+                function_base.field_message(4, &parameter);
+            }
             physical += 1;
         }
         for (index, parameter) in function.parameters.iter().enumerate() {
-            let encoded = self.parameter(
+            let mut encoded = self.parameter(
                 &parameter.name,
                 parameter.ty,
                 parameter_symbols[physical],
                 parameter.default_null,
                 &type_parameters,
             );
-            if index < function.context_count {
+            if let Some(element) = parameter.vararg_element {
+                let element = self.ty(element, &type_parameters);
+                encoded.field_varint(3, u64::from(element));
+            }
+            // A prepared copy declares every parameter a regular one.
+            if copy.is_some() {
+                function_base.repeated_message(6, &encoded);
+            } else if index < function.context_count {
                 function_base.repeated_message(9, &encoded);
             } else if function.extension_parameter == Some(index) {
                 function_base.field_message(5, &encoded);
@@ -590,22 +886,35 @@ impl FileWriter {
             }
             physical += 1;
         }
-        let body = self.body(
-            function,
-            declaration_symbol,
-            &parameter_symbols,
-            &type_parameters,
-        );
-        function_base.field_varint(7, u64::from(body));
+        if let Some(body) = &function.body {
+            let body = self.body(
+                body,
+                declaration_symbol,
+                &parameter_symbols,
+                &type_parameters,
+            );
+            function_base.field_varint(7, u64::from(body));
+        }
         let mut function_wrapper = Pb::new();
         function_wrapper.field_message(1, &function_base);
+        let overridden = function
+            .overridden
+            .iter()
+            .map(|target| {
+                let signature = match target {
+                    CallTarget::Public(signature) => self.tables.public_signature(signature),
+                    CallTarget::Accessor(signature) => self.tables.accessor_signature(signature),
+                };
+                symbol(signature, FUNCTION_SYMBOL)
+            })
+            .collect::<Vec<_>>();
+        function_wrapper.field_packed_varints(2, &overridden);
         if matches!(component, Component::Prepared) {
-            let file_entry = self.file_entry(&function.file_name);
+            let file_entry = self.tables.file_entry(&function.file_name);
             function_wrapper.field_varint(3, u64::from(file_entry));
         }
-        let mut declaration = Pb::new();
-        declaration.field_message(6, &function_wrapper);
-        (declaration_signature, declaration.canonical().into_bytes())
+        self.tables.erasures = outer_erasures;
+        (declaration_signature, function_wrapper)
     }
 
     fn parameter(
@@ -618,9 +927,9 @@ impl FileWriter {
     ) -> Pb {
         let mut base = Pb::new();
         base.field_varint(1, symbol);
-        base.field_varint(2, u64::from(self.string("DEFINED")));
+        base.field_varint(2, u64::from(self.tables.string("DEFINED")));
         let ty = self.ty(ty, parameters);
-        let name = self.string(name);
+        let name = self.tables.string(name);
         let mut parameter = Pb::new();
         parameter.field_message(1, &base);
         parameter.field_varint(2, lattice(name, ty));
@@ -632,40 +941,8 @@ impl FileWriter {
     }
 
     fn inline_only_annotation(&mut self) -> Pb {
-        use crate::metadata::id_signature::{
-            callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
-        };
-        use crate::metadata::semantic::KotlinType;
-
-        let package = ["kotlin".to_owned(), "internal".to_owned()];
-        let classes = [ClassScope::<KotlinType> {
-            name: "InlineOnly",
-            type_parameters: Vec::new(),
-            expect: false,
-        }];
-        let signature = callable_signature(
-            DeclarationContainer {
-                package: &package,
-                classes: &classes,
-                native_interop_library: false,
-            },
-            &CallableShape::<KotlinType> {
-                name: "<init>",
-                contexts: Vec::new(),
-                receiver: None,
-                params: Vec::new(),
-                vararg: None,
-                type_parameters: Vec::new(),
-                expect: false,
-                placement: Placement::Ordinary,
-            },
-        )
-        .expect("InlineOnly has an empty signable constructor");
-        let constructor = symbol(self.public_signature(&signature), CONSTRUCTOR_SYMBOL);
-        let mut annotation = Pb::new();
-        annotation.field_varint(1, constructor);
-        annotation.field_varint(2, 0);
-        annotation
+        self.tables
+            .marker_annotation(&["kotlin", "internal"], "InlineOnly")
     }
 
     /// One exact `null` default. Its expression type is Kotlin's `Nothing?`, not the receiving
@@ -677,302 +954,29 @@ impl FileWriter {
         let mut expression = Pb::new();
         expression.field_varint(2, u64::from(ty));
         expression.field_message(5, &constant);
-        let id = u32::try_from(self.bodies.len()).expect("body table fits u32");
-        self.bodies.push(expression.canonical().into_bytes());
-        id
+        self.tables.body(expression.canonical().into_bytes())
     }
 
     fn body(
         &mut self,
-        function: &PreparedFunction,
+        body: &FunctionBody,
         declaration: u64,
         values: &[u64],
         parameters: &[(usize, &PreparedTypeParameter, u64)],
     ) -> u32 {
-        let boolean = self.ty(Ty::Boolean, parameters);
-        let value_slot = usize::try_from(function.body.value_slot).expect("value slot fits usize");
-        let argument_ty = if let (0, Some(dispatch)) = (value_slot, function.dispatch_receiver) {
-            dispatch
-        } else {
-            let index = value_slot - usize::from(function.dispatch_receiver.is_some());
-            function.parameters[index].ty
-        };
-        let argument_ty = self.ty(argument_ty, parameters);
-        let operand = self.ty(
-            function.type_parameters[function.body.type_parameter].ty,
-            parameters,
-        );
-
-        let mut get = Pb::new();
-        get.field_varint(1, values[value_slot]);
-        let mut argument = Pb::new();
-        argument.field_varint(2, u64::from(argument_ty));
-        argument.field_message(6, &get);
-
-        let mut operation = Pb::new();
-        operation.field_varint(1, if function.body.negated { 8 } else { 7 });
-        operation.field_varint(2, u64::from(operand));
-        operation.field_message(3, &argument);
-        let mut tested = Pb::new();
-        tested.field_varint(2, u64::from(boolean));
-        tested.field_message(14, &operation);
-
-        let mut returned = Pb::new();
-        returned.field_varint(1, declaration);
-        returned.field_message(2, &tested);
-        let mut return_expression = Pb::new();
-        let nothing = self.ty(Ty::Nothing, parameters);
-        return_expression.field_varint(2, u64::from(nothing));
-        return_expression.field_message(12, &returned);
-        let mut statement = Pb::new();
-        statement.field_message(3, &return_expression);
-        let mut block = Pb::new();
-        block.repeated_message(1, &statement);
-        let mut body = Pb::new();
-        body.field_message(4, &block);
-        let id = u32::try_from(self.bodies.len()).expect("body table fits u32");
-        self.bodies.push(body.canonical().into_bytes());
-        id
+        let scope = parameters
+            .iter()
+            .map(|(_, parameter, symbol)| (parameter.ty, *symbol))
+            .collect::<Vec<_>>();
+        BodyEncoder::new(&mut self.tables, declaration, values, &scope).block_body(body)
     }
 
     fn ty(&mut self, ty: Ty, parameters: &[(usize, &PreparedTypeParameter, u64)]) -> u32 {
-        let (inner, nullability) = match ty.kind() {
-            TyKind::Nullable(inner) => (inner, 0),
-            _ => (ty, 1),
-        };
-        let (classifier, arguments) = match inner.kind() {
-            TyKind::Unit => (self.class_symbol(TypeName::from("kotlin/Unit")), &[][..]),
-            TyKind::Nothing => (self.class_symbol(TypeName::from("kotlin/Nothing")), &[][..]),
-            TyKind::BOOLEAN => (self.class_symbol(TypeName::from("kotlin/Boolean")), &[][..]),
-            TyKind::Obj(classifier, arguments) => {
-                (self.class_symbol(classifier), arguments.as_slice())
-            }
-            TyKind::TyParam(..) => {
-                let (_, _, symbol) = parameters
-                    .iter()
-                    .find(|(_, parameter, _)| parameter.ty == inner)
-                    .expect("supported type parameter is declared by the function");
-                (*symbol, &[][..])
-            }
-            _ => unreachable!("unsupported types are filtered before serialization"),
-        };
-        let mut simple = Pb::new();
-        simple.field_varint(2, classifier);
-        // `MARKED_NULLABLE` is protobuf zero, so omission does not mean non-null. Kotlin writes
-        // `NOT_SPECIFIED` explicitly for an ordinary type-parameter occurrence.
-        simple.field_varint(3, nullability);
-        let arguments = arguments
+        let scope = parameters
             .iter()
-            .map(|argument| {
-                let (variance, ty) = match argument.kind() {
-                    TyKind::InProjection(inner) => (2, inner),
-                    TyKind::OutProjection(inner) => (3, inner),
-                    TyKind::StarProjection(_) => return 0,
-                    _ => (1, *argument),
-                };
-                (u64::from(self.ty(ty, parameters)) << 2) | variance
-            })
+            .map(|(_, parameter, symbol)| (parameter.ty, *symbol))
             .collect::<Vec<_>>();
-        simple.field_packed_varints(4, &arguments);
-        let mut encoded = Pb::new();
-        encoded.field_message(5, &simple);
-        let bytes = encoded.canonical().into_bytes();
-        if let Some(index) = self.types.iter().position(|existing| existing == &bytes) {
-            return u32::try_from(index).expect("type table fits u32");
-        }
-        let index = u32::try_from(self.types.len()).expect("type table fits u32");
-        self.types.push(bytes);
-        index
-    }
-
-    fn class_symbol(&mut self, classifier: TypeName) -> u64 {
-        let signature = KlibPublicIdSignature::classifier(classifier);
-        let slot = self.public_signature(&signature);
-        symbol(slot, CLASS_SYMBOL)
-    }
-
-    fn public_signature(&mut self, signature: &KlibPublicIdSignature) -> u32 {
-        let package = signature
-            .package()
-            .segments()
-            .iter()
-            .map(|segment| u64::from(self.string(segment)))
-            .collect::<Vec<_>>();
-        let declaration = signature
-            .declaration()
-            .segments()
-            .iter()
-            .map(|segment| u64::from(self.string(segment)))
-            .collect::<Vec<_>>();
-        let mut common = Pb::new();
-        common.field_packed_varints(1, &package);
-        common.field_packed_varints(2, &declaration);
-        if let Some(member) = signature.member_id() {
-            common.field_fixed64(6, member);
-        }
-        if signature.mask() != 0 {
-            common.field_varint(4, signature.mask());
-        }
-        let mut encoded = Pb::new();
-        encoded.field_message(1, &common);
-        self.signature(encoded.canonical().into_bytes())
-    }
-
-    fn file_signature(&mut self) -> u32 {
-        let mut encoded = Pb::new();
-        encoded.field_message(7, &Pb::new());
-        self.signature(encoded.into_bytes())
-    }
-
-    fn composite_signature(&mut self, container: u32, inner: u32) -> u32 {
-        let mut composite = Pb::new();
-        composite.field_varint(1, u64::from(container));
-        composite.field_varint(2, u64::from(inner));
-        let mut encoded = Pb::new();
-        encoded.field_message(5, &composite);
-        self.signature(encoded.canonical().into_bytes())
-    }
-
-    fn type_parameter_signature(&mut self, function: u32, index: usize) -> u32 {
-        let name = self.string("<TP>");
-        let mut local = Pb::new();
-        local.field_packed_varints(1, &[u64::from(name)]);
-        local.field_varint(
-            2,
-            u64::try_from(index).expect("type-parameter index fits u64"),
-        );
-        let mut encoded = Pb::new();
-        encoded.field_message(6, &local);
-        let local = self.signature(encoded.canonical().into_bytes());
-        self.composite_signature(function, local)
-    }
-
-    fn local_signature(&mut self) -> u32 {
-        let mut encoded = Pb::new();
-        encoded.field_varint(4, self.signatures.len() as u64);
-        self.signature(encoded.into_bytes())
-    }
-
-    fn signature(&mut self, bytes: Vec<u8>) -> u32 {
-        if let Some(index) = self
-            .signatures
-            .iter()
-            .position(|existing| existing == &bytes)
-        {
-            return u32::try_from(index).expect("signature table fits u32");
-        }
-        let index = u32::try_from(self.signatures.len()).expect("signature table fits u32");
-        self.signatures.push(bytes);
-        index
-    }
-
-    fn string(&mut self, value: &str) -> u32 {
-        if let Some(index) = self.strings.iter().position(|existing| existing == value) {
-            return u32::try_from(index).expect("string table fits u32");
-        }
-        let index = u32::try_from(self.strings.len()).expect("string table fits u32");
-        self.strings.push(value.to_owned());
-        index
-    }
-
-    fn file_entry(&mut self, name: &str) -> u32 {
-        let name = self.string(name);
-        let mut entry = Pb::new();
-        entry.field_varint(4, u64::from(name));
-        let bytes = entry.into_bytes();
-        if let Some(index) = self
-            .file_entries
-            .iter()
-            .position(|existing| existing == &bytes)
-        {
-            return u32::try_from(index).expect("file-entry table fits u32");
-        }
-        let index = u32::try_from(self.file_entries.len()).expect("file-entry table fits u32");
-        self.file_entries.push(bytes);
-        index
-    }
-}
-
-fn symbol(signature: u32, kind: u64) -> u64 {
-    (u64::from(signature) << 8) | kind
-}
-
-/// Kotlin IR's `BinaryLattice`: even bits carry the name, odd bits the type index.
-fn lattice(name: u32, ty: u32) -> u64 {
-    fn spread(mut value: u64) -> u64 {
-        value &= 0xffff_ffff;
-        value = (value | (value << 16)) & 0x0000_ffff_0000_ffff;
-        value = (value | (value << 8)) & 0x00ff_00ff_00ff_00ff;
-        value = (value | (value << 4)) & 0x0f0f_0f0f_0f0f_0f0f;
-        value = (value | (value << 2)) & 0x3333_3333_3333_3333;
-        (value | (value << 1)) & 0x5555_5555_5555_5555
-    }
-    spread(u64::from(name)) | (spread(u64::from(ty)) << 1)
-}
-
-fn entry_table(entries: &[Vec<u8>]) -> Vec<u8> {
-    let count = i32::try_from(entries.len()).expect("entry count fits i32");
-    let mut bytes = (-count).to_be_bytes().to_vec();
-    for entry in entries {
-        leb128(
-            u64::try_from(entry.len()).expect("entry length fits u64"),
-            &mut bytes,
-        );
-    }
-    for entry in entries {
-        bytes.extend_from_slice(entry);
-    }
-    bytes
-}
-
-fn declaration_table(declarations: &[(u32, Vec<u8>)]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(
-        &u32::try_from(declarations.len())
-            .expect("declaration count fits u32")
-            .to_be_bytes(),
-    );
-    let mut offset = 4 + declarations.len() * 12;
-    for (signature, declaration) in declarations {
-        bytes.extend_from_slice(&signature.to_be_bytes());
-        bytes.extend_from_slice(
-            &u32::try_from(offset)
-                .expect("declaration offset fits u32")
-                .to_be_bytes(),
-        );
-        bytes.extend_from_slice(
-            &u32::try_from(declaration.len())
-                .expect("declaration length fits u32")
-                .to_be_bytes(),
-        );
-        offset += declaration.len();
-    }
-    for (_, declaration) in declarations {
-        bytes.extend_from_slice(declaration);
-    }
-    bytes
-}
-
-fn per_file(file: Vec<u8>) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(8 + file.len());
-    bytes.extend_from_slice(&1u32.to_be_bytes());
-    bytes.extend_from_slice(
-        &u32::try_from(file.len())
-            .expect("per-file data fits u32")
-            .to_be_bytes(),
-    );
-    bytes.extend(file);
-    bytes
-}
-
-fn leb128(mut value: u64, bytes: &mut Vec<u8>) {
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        bytes.push(byte | if value == 0 { 0 } else { 0x80 });
-        if value == 0 {
-            return;
-        }
+        self.tables.ty(ty, &scope)
     }
 }
 
@@ -981,6 +985,7 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+    use crate::klib::body_tree::{BodyExprId, BodyKind, FunctionBody, TypeOperator, ValueRef};
     use crate::metadata::id_signature::{
         callable_signature, CallableShape, DeclarationContainer, Placement, SignatureType,
         TypeParameterShape, TypeView,
@@ -990,6 +995,7 @@ mod tests {
         read_declaration_trees, read_inlinable_declaration_trees,
         read_inlinable_declaration_trees_where, KlibIrSignature,
     };
+    use crate::types::TypeName;
 
     fn take_varint(bytes: &[u8], cursor: &mut usize) -> u64 {
         let mut value = 0u64;
@@ -1188,16 +1194,22 @@ mod tests {
         let parameter = Ty::ty_param("fixture.T", bound);
         (
             PreparedFunction {
-                signature: signature.clone(),
+                signature: CallTarget::Public(signature.clone()),
                 name: "probe".to_owned(),
+                origin: "DEFINED",
                 file_name: "Probe.kt".to_owned(),
                 flags: 1030,
                 inline_only: false,
+                prepared: Some(Box::new(PreparedCopy {
+                    signature: signature.clone(),
+                    erasures: Vec::new(),
+                })),
                 dispatch_receiver: None,
                 parameters: vec![PreparedParameter {
                     name: "value".to_owned(),
                     ty: Ty::nullable(Ty::obj("kotlin/Any")),
                     default_null: true,
+                    vararg_element: None,
                 }],
                 context_count: 0,
                 extension_parameter: None,
@@ -1209,14 +1221,49 @@ mod tests {
                     variance: TypeVariance::Invariant,
                     reified: true,
                 }],
-                body: ReifiedTypeTest {
-                    value_slot: 0,
-                    type_parameter: 0,
-                    negated: false,
-                },
+                overridden: Vec::new(),
+                source_order: None,
+                body: Some(returning(|body| {
+                    let argument = body.push(
+                        Ty::nullable(Ty::obj("kotlin/Any")),
+                        BodyKind::GetValue(ValueRef::Parameter(0)),
+                    );
+                    body.push(
+                        Ty::Boolean,
+                        BodyKind::TypeOperator {
+                            operator: TypeOperator::InstanceOf,
+                            operand: parameter,
+                            argument,
+                        },
+                    )
+                })),
             },
             signature,
         )
+    }
+
+    /// A block body that returns `value`.
+    fn returning(value: impl FnOnce(&mut FunctionBody) -> BodyExprId) -> FunctionBody {
+        let mut body = FunctionBody::default();
+        let value = value(&mut body);
+        let returned = body.push(Ty::Nothing, BodyKind::Return(value));
+        body.statements
+            .push(crate::klib::body_tree::BodyStatement::Expression(returned));
+        body
+    }
+
+    fn fixture_main() -> MainFile {
+        main_in(&["fixture"])
+    }
+
+    fn main_in(package: &[&str]) -> MainFile {
+        MainFile {
+            package: package
+                .iter()
+                .map(|segment| (*segment).to_owned())
+                .collect(),
+            classes: Vec::new(),
+        }
     }
 
     fn fixture() -> (PreparedFunction, KlibPublicIdSignature) {
@@ -1226,7 +1273,7 @@ mod tests {
     #[test]
     fn root_package_main_file_records_one_empty_segment() {
         let (function, _) = fixture_in(&[]);
-        let artifacts = artifacts(&[function], true);
+        let artifacts = artifacts(&[function], Some(&main_in(&[])));
         let raw_entry = |name: &str| {
             artifacts
                 .iter()
@@ -1246,7 +1293,7 @@ mod tests {
     #[test]
     fn multi_segment_main_file_records_each_package_segment() {
         let (function, _) = fixture_in(&["fixture", "inline"]);
-        let artifacts = artifacts(&[function], true);
+        let artifacts = artifacts(&[function], Some(&main_in(&["fixture", "inline"])));
         let raw_entry = |name: &str| {
             artifacts
                 .iter()
@@ -1266,7 +1313,7 @@ mod tests {
     #[test]
     fn prepared_inline_component_round_trips_exact_type_test_and_provenance() {
         let (function, signature) = fixture();
-        let artifacts = artifacts(&[function], true);
+        let artifacts = artifacts(&[function], Some(&fixture_main()));
         assert_eq!(artifacts.len(), 16);
         assert_eq!(Component::Main.root_file_name(), "<krusty-main-ir>");
         assert_eq!(
@@ -1439,7 +1486,7 @@ mod tests {
         let (mut skipped, _) = fixture();
         let skipped_signature =
             KlibPublicIdSignature::classifier(TypeName::from("fixture/skipped"));
-        skipped.signature = skipped_signature.clone();
+        skipped.signature = CallTarget::Public(skipped_signature.clone());
         skipped.name = "skipped".to_owned();
 
         let root = std::env::temp_dir().join(format!(
@@ -1449,7 +1496,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut writer = crate::klib::write::KlibWriter::native_test_fixture("fixture");
-        for (name, bytes) in artifacts(&[kept, skipped], true) {
+        for (name, bytes) in artifacts(&[kept, skipped], Some(&fixture_main())) {
             writer.add_file(&name, bytes);
         }
         for (name, bytes) in writer.entries() {
@@ -1494,7 +1541,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut writer = crate::klib::write::KlibWriter::native_test_fixture("fixture");
-        for (name, bytes) in artifacts(&[function], true) {
+        for (name, bytes) in artifacts(&[function], Some(&fixture_main())) {
             writer.add_file(&name, bytes);
         }
         for (name, bytes) in writer.entries() {
@@ -1518,5 +1565,116 @@ mod tests {
         );
         assert_eq!(annotation.constructor_type_arguments, 0);
         std::fs::remove_dir_all(root).expect("remove fixture directory");
+    }
+
+    /// A non-inline function owns only the ordinary component, and its returned constant or
+    /// parameter reads back exactly.
+    #[test]
+    fn ordinary_function_bodies_round_trip_constants_and_parameter_reads() {
+        use crate::metadata::klib_ir::KlibIrConstant;
+
+        let bodies = [
+            (
+                returning(|body| body.push(Ty::Int, BodyKind::Const(crate::ir::IrConst::Int(-7)))),
+                Some(KlibIrConstant::Int(-7)),
+            ),
+            (
+                returning(|body| {
+                    body.push(Ty::Long, BodyKind::Const(crate::ir::IrConst::Long(1 << 40)))
+                }),
+                Some(KlibIrConstant::Long(1 << 40)),
+            ),
+            (
+                returning(|body| {
+                    body.push(
+                        Ty::Boolean,
+                        BodyKind::Const(crate::ir::IrConst::Boolean(true)),
+                    )
+                }),
+                Some(KlibIrConstant::Boolean(true)),
+            ),
+            (
+                returning(|body| {
+                    body.push(
+                        Ty::String,
+                        BodyKind::Const(crate::ir::IrConst::String(
+                            crate::kt_string::KtString::from("ok"),
+                        )),
+                    )
+                }),
+                Some(KlibIrConstant::String("ok".to_owned())),
+            ),
+            (
+                returning(|body| {
+                    body.push(
+                        Ty::obj("kotlin/Any"),
+                        BodyKind::GetValue(ValueRef::Parameter(0)),
+                    )
+                }),
+                None,
+            ),
+        ];
+        for (index, (body, constant)) in bodies.into_iter().enumerate() {
+            let (mut function, signature) = fixture();
+            function.prepared = None;
+            function.inline_only = false;
+            function.type_parameters.clear();
+            function.parameters[0].ty = Ty::obj("kotlin/Any");
+            function.parameters[0].default_null = false;
+            function.result = Ty::obj("kotlin/Any");
+            function.body = Some(body);
+            let artifacts = artifacts(&[function], Some(&fixture_main()));
+            assert!(
+                artifacts
+                    .iter()
+                    .all(|(name, _)| name.starts_with("default/ir/")),
+                "a function that is not inline has no prepared copy: {:?}",
+                artifacts.iter().map(|(name, _)| name).collect::<Vec<_>>()
+            );
+            let root = std::env::temp_dir().join(format!(
+                "krusty-ordinary-ir-{}-{index}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let mut writer = crate::klib::write::KlibWriter::native_test_fixture("fixture");
+            for (name, bytes) in artifacts {
+                writer.add_file(&name, bytes);
+            }
+            for (name, bytes) in writer.entries() {
+                let path = root.join(name);
+                std::fs::create_dir_all(path.parent().expect("entry has a parent"))
+                    .expect("create fixture directory");
+                std::fs::write(path, bytes).expect("write fixture entry");
+            }
+            let archive = crate::klib::KlibArchive::open(&root).expect("open generated KLIB");
+            let trees = read_declaration_trees(&archive).expect("decode ordinary IR");
+            let (arena, decoded) = trees
+                .function(&KlibIrSignature::Public(signature))
+                .expect("the declaration keeps its exact public identity");
+            let KlibIrBody::Block(statements) = decoded.body.as_ref().expect("function has a body")
+            else {
+                panic!("function body is a block")
+            };
+            let [crate::metadata::klib_ir::tree::KlibIrStatement::Expression(returned)] =
+                statements.as_slice()
+            else {
+                panic!("function body is one expression statement")
+            };
+            let KlibIrExprKind::Return { value, .. } = &arena.expr(*returned).kind else {
+                panic!("body expression is a return")
+            };
+            match (&arena.expr(*value).kind, constant) {
+                (KlibIrExprKind::Const(actual), Some(expected)) => assert_eq!(actual, &expected),
+                (KlibIrExprKind::GetValue { symbol, .. }, None) => {
+                    assert_eq!(
+                        symbol.signature,
+                        decoded.regular_parameters[0].base.symbol.signature
+                    )
+                }
+                (other, _) => panic!("unexpected returned expression {other:?}"),
+            }
+            std::fs::remove_dir_all(root).expect("remove fixture directory");
+        }
     }
 }

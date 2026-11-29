@@ -41,7 +41,9 @@ fn rejects_naming_the_declared_receiver(src: &str, context: &str) {
         "{context}: kotlinc must reject once: {expected:?}"
     );
     let krusty_expected =
-        krusty::diagnostic_wording::unresolved_reference_on("length", Some("Any"));
+        krusty::diagnostic_wording::unresolved_reference_on("length", Some("Any"))
+            .printed(krusty::diag::DiagnosticNames::Hidden)
+            .into_owned();
     assert_eq!(
         diagnostics,
         [krusty_expected],

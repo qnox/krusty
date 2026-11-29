@@ -44,6 +44,9 @@ pub(super) fn emit(
     writer: &mut ClassWriter,
 ) {
     constructor_accessors::emit_sealed_accessors(ir, class, fq_name, writer);
+    if class.is_sealed {
+        super::jvm_overloads::emit_marker_accessors(ir, class, fq_name, writer, env);
+    }
     let marker_accessor = hidden_primary_marker(ir, class);
     let companion_marker = class.is_companion && marker_accessor;
     if companion_marker {
@@ -77,10 +80,20 @@ pub(super) fn emit(
             class,
             &physical_parameters,
         );
+        let parameters = super::primary_ctor_source_parameters(ir, class)
+            .iter()
+            .map(|parameter| parameter.annotations.cloned().unwrap_or_default())
+            .collect::<Vec<_>>();
+        let attributes = constructor_accessors::primary_annotations_ride_accessor(ir, class)
+            .then_some(constructor_defaults::MarkerAccessorAttributes {
+                annotations: &class.primary_ctor_annotations,
+                parameters: &parameters,
+            });
         constructor_defaults::emit_ctor_marker_accessor(
             fq_name,
             &physical_parameters,
             &parameter_identities,
+            attributes,
             writer,
         );
     }
@@ -111,6 +124,7 @@ pub(super) fn emit(
                 );
             }
         }
+        super::jvm_overloads::emit_marker_accessors(ir, class, fq_name, writer, env);
     }
     if companion_marker {
         static_accessors::emit_after_companion_marker(

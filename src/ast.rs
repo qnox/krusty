@@ -45,6 +45,7 @@ pub use destructuring::{DestructureProperty, DestructuringSyntax};
 pub use external_modifier_targets::{ExternalModifierTarget, ExternalModifierUse};
 pub use import_path::ImportPath;
 pub use language_policy::FileLanguagePolicy;
+use operators::{binop, unop};
 pub use operators::{BinOp, UnOp};
 pub(crate) use property_shape::setter_param_or_value;
 pub use property_shape::{
@@ -523,7 +524,9 @@ pub struct AnnotationRef {
     /// The `@` that begins this application. Target diagnostics cover the complete `@site:Name`
     /// prefix while semantic occurrence identity remains keyed by the classifier span below.
     pub at: u32,
-    /// Exact classifier-reference span; resolved identities are keyed by this occurrence.
+    /// The end of the written classifier, including all qualifier segments.
+    pub name_end: u32,
+    /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
     /// Other use-site targets belong to accessors/parameters and are stored by those declarations.
@@ -936,6 +939,9 @@ pub struct AstEnumEntry {
     pub name: String,
     /// Source span of the entry name.
     pub span: Span,
+    /// Whole entry as PSI ranges it: from the first comment bound before the first annotation or
+    /// name, through the entry's `,` or `;` and the comments that trail it on that line.
+    pub declaration_span: Span,
     /// 1-based source line of the entry, filled by the parser post-pass (0 = unknown). kotlinc gives
     /// each entry's construction in `<clinit>` its own `LineNumberTable` entry.
     pub decl_line: u32,
@@ -944,6 +950,8 @@ pub struct AstEnumEntry {
     pub annotations: Vec<AnnotationRef>,
     /// The argument expressions of each annotation in `annotations` (same order/length).
     pub annotation_args: Vec<Vec<ExprId>>,
+    /// Whether the entry wrote a constructor call (`RED()`), as opposed to `RED`.
+    pub explicit_call: bool,
     /// Constructor arguments (`RED(0xFF0000)` → the two arg expr ids); empty for `RED` with no args.
     pub args: Vec<ExprId>,
     /// Per-argument name for a NAMED argument (`RED(rgb = 0xFF0000)`), parallel to `args`; `None` for
@@ -1807,6 +1815,10 @@ pub struct File {
     /// a LOCAL return (from the anonymous function itself), so the lowerer must compile its body's
     /// `return` as the closure method's own return rather than a non-local return of the enclosing fn.
     pub anon_fun_lambdas: crate::fx_hash::HashSet<u32>,
+    /// The subset of [`Self::anon_fun_lambdas`] written with an expression body (`fun (): T = e`).
+    /// Its value is the function's result, so it must conform to the declared return type; a block
+    /// body states its results with `return`.
+    pub anon_fun_expression_bodies: crate::fx_hash::HashSet<u32>,
     /// Number of leading named context parameters on an anonymous function expression
     /// (`context(x: C) fun () = …`). They are physical leading parameters and ordinary named values
     /// in the body, while this count preserves the function type's context-receiver shape.
@@ -1837,6 +1849,9 @@ pub struct File {
     /// `__`). Such a name is reserved: kotlinc reports its use once the reference resolves, so the
     /// checker consults this syntax fact rather than re-reading the spelling.
     pub unescaped_underscore_names: crate::fx_hash::HashSet<u32>,
+    /// Start offset of each name written as underscores only and without back-ticks where the parser
+    /// expected a name to declare. The checker reports such a declaration as reserved.
+    pub unescaped_underscore_declarations: crate::fx_hash::HashSet<u32>,
     /// The EXPLICIT label a lambda literal was written with (`list.forEach outer@{ … }`), keyed by the
     /// lambda's `ExprId.0`. A labelled lambda REPLACES the implicit label (the callee's name) a
     /// `return@name` inside it targets, so the splicer must register `outer`, not `forEach`. Absent ⇒
@@ -1895,10 +1910,10 @@ pub struct File {
     /// argument expressions. Resolution binds the reference span to a semantic classifier identity;
     /// plugins may still use the retained spelling for source-oriented configuration.
     pub file_annotations: Vec<(AnnotationRef, Vec<ExprId>)>,
-    /// `ExprId`s of call arguments written with the spread operator (`*arr`). The marked id is the
-    /// inner expression (the `arr` of `*arr`), which is what appears in the call's `args`. Lets the
-    /// vararg lowering pass the array through (`Arrays.copyOf`) instead of packing it as one element.
-    pub spread_arg_ids: crate::fx_hash::HashSet<u32>,
+    /// Call arguments written with the spread operator (`*arr`), keyed by the inner expression (the
+    /// `arr` that appears in the call's `args`) and mapped to the span of the `*`. Lets the vararg
+    /// lowering pass the array through (`Arrays.copyOf`) instead of packing it as one element.
+    pub spread_arg_stars: crate::fx_hash::HashMap<u32, Span>,
     /// Annotations written on a TYPE (`@Composable () -> Unit`, `@UnsafeVariance T`), keyed by the
     /// type's start offset (`TypeRef.span.lo`). The parser consumes leading `@Foo` before a type and
     /// records the simple names here; a plugin recovers them via the type's span (e.g. to detect a
@@ -1929,9 +1944,6 @@ pub struct File {
     pub type_alias_declaration_starts: crate::fx_hash::HashSet<u32>,
     /// The language-feature policy this file is compiled under.
     pub language: FileLanguagePolicy,
-    /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
-    /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
-    pub assertions: Option<crate::types::AssertionCompilation>,
 }
 
 impl File {
@@ -2004,6 +2016,7 @@ impl File {
         self.lambda_parameter_roles = Default::default();
         self.lambda_explicit_arrows = Default::default();
         self.anon_fun_lambdas = Default::default();
+        self.anon_fun_expression_bodies = Default::default();
         self.anon_fun_context_count = Default::default();
         self.callable_reference_provenance = Default::default();
         self.generated_class_sequence_starts = Default::default();
@@ -2019,7 +2032,7 @@ impl File {
         self.base_arg_names = Default::default();
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
-        self.spread_arg_ids = Default::default();
+        self.spread_arg_stars = Default::default();
     }
 
     pub fn expr_span(&self, id: ExprId) -> Option<Span> {
@@ -2050,7 +2063,12 @@ impl File {
 
     /// Whether call argument `id` (the inner expr of `*expr`) was written with the spread operator.
     pub fn is_spread_arg(&self, id: ExprId) -> bool {
-        self.spread_arg_ids.contains(&id.0)
+        self.spread_star_span(id).is_some()
+    }
+
+    /// The span of the `*` that makes call argument `id` a spread, when it is one.
+    pub fn spread_star_span(&self, id: ExprId) -> Option<Span> {
+        self.spread_arg_stars.get(&id.0).copied()
     }
 
     pub fn expr(&self, id: ExprId) -> &Expr {
@@ -2840,33 +2858,6 @@ impl File {
                 out.push_str(&format!("::{name}"));
             }
         }
-    }
-}
-
-fn binop(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Rem => "%",
-        BinOp::Eq => "==",
-        BinOp::Ne => "!=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::And => "&&",
-        BinOp::Or => "||",
-        BinOp::RefEq => "===",
-        BinOp::RefNe => "!==",
-    }
-}
-fn unop(op: UnOp) -> &'static str {
-    match op {
-        UnOp::Neg => "neg",
-        UnOp::Not => "not",
-        UnOp::Plus => "plus",
     }
 }
 

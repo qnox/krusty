@@ -150,8 +150,8 @@ fn a_library_equality_bound_reaches_a_consuming_override() {
 fn kotlinc_admits_equality_bound() -> bool {
     use krusty::kotlin_version::KotlinVersion;
     common::for_reference(&[
-        (KotlinVersion::V2_4_0, false),
-        (KotlinVersion::V2_5_0_RC, true),
+        (KotlinVersion::V2_4_21, false),
+        (KotlinVersion::V2_5_0_RC2, true),
     ])
 }
 
@@ -160,8 +160,8 @@ fn kotlinc_admits_equality_bound() -> bool {
 fn generated_equals_is_bound() -> bool {
     use krusty::kotlin_version::KotlinVersion;
     common::for_reference(&[
-        (KotlinVersion::V2_4_0, false),
-        (KotlinVersion::V2_5_0_RC, true),
+        (KotlinVersion::V2_4_21, false),
+        (KotlinVersion::V2_5_0_RC2, true),
     ])
 }
 

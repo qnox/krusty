@@ -210,6 +210,7 @@ impl JvmLibraries {
                 })
                 .flatten();
             let mut callable = LibraryCallable {
+                return_value_status: Some(mf.return_value_status),
                 annotations: mf.annotations.clone(),
                 inline,
                 suspend: mf.is_suspend(),
@@ -273,6 +274,7 @@ impl JvmLibraries {
                     is_final: mf.is_final(),
                     deprecated_hidden: false,
                     inherited_by_delegation: false,
+                    signature_polymorphic: false,
                     return_value_status: Some(mf.return_value_status),
                 },
                 call_sig,

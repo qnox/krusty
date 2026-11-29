@@ -13,7 +13,7 @@
 //! A `kotlin.coroutines.SuspendFunctionN` type is the suspend function type it denotes. Dynamic,
 //! error and context function types decline by form.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 use crate::libraries::function_classifiers;
 use crate::metadata::id_signature::KlibPublicIdSignature;
@@ -36,6 +36,8 @@ pub(crate) enum KlibTypeError {
 pub(crate) struct KlibTypeParameters {
     bindings: HashMap<KlibIrSymbol, Ty>,
     bounds: HashMap<String, Vec<Ty>>,
+    /// The function formals declared `reified`, which are specialized at their inline site.
+    reified: HashSet<Ty>,
     /// Each class formal's declared variance. A function formal is always invariant.
     variances: HashMap<String, crate::types::TypeVariance>,
     /// The non-public classes of the declaring library its signature names, each by the identity
@@ -48,6 +50,16 @@ impl KlibTypeParameters {
     /// declaration.
     pub(crate) fn bind(&mut self, symbol: &KlibIrSymbol, semantic: Ty) -> bool {
         self.bindings.insert(symbol.clone(), semantic).is_none()
+    }
+
+    /// Record the bound formal `semantic` as declared `reified`.
+    pub(crate) fn mark_reified(&mut self, semantic: Ty) {
+        self.reified.insert(semantic);
+    }
+
+    /// Whether `semantic` is a formal declared `reified`.
+    pub(crate) fn is_reified(&self, semantic: Ty) -> bool {
+        self.reified.contains(&semantic)
     }
 
     /// Whether the serialized type parameter `symbol` is bound.

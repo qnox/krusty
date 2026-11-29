@@ -20,7 +20,7 @@
 //! The kotlin-stdlib jar is located from local caches (`common::stdlib_jar`) and supplied via
 //! `-classpath` only to `// WITH_STDLIB` tests, plus the JVM runner's runtime classpath.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
+use super::box_byte_ratchet;
 use super::box_byte_score;
 use super::box_jvm_compile::{
     compile_blocks, compile_module_test, compile_multifile, find_box_class, unit_options,
@@ -325,8 +326,17 @@ fn read_exact_deadline(fd: i32, buf: &mut [u8], deadline: Instant) -> std::io::R
 /// visible and then enforces reflection accessibility. Tests that do not say `// WITH_REFLECT`
 /// must not see the jar, or `::p.getDelegate()` stops throwing `KotlinReflectionNotSupportedError`.
 struct ThreadRunners {
-    plain: Option<BoxRunner>,
-    reflect: Option<BoxRunner>,
+    runners: HashMap<RunnerKey, BoxRunner>,
+}
+
+/// What distinguishes one persistent JVM from another: the JDK it runs on (a `boxModernJdk`
+/// case's directory names it; every other case runs on the harness JDK), whether it enables
+/// preview features, and whether it sees `kotlin-reflect`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RunnerKey {
+    java_home: Option<PathBuf>,
+    preview: bool,
+    reflect: bool,
 }
 
 /// A persistent JVM subprocess that accepts class bytes and runs box().
@@ -337,13 +347,18 @@ struct BoxRunner {
 }
 
 impl BoxRunner {
-    fn new(java: &str, runner_cp: &str, stdlib: &str) -> Self {
+    fn new(java: &str, preview: bool, runner_cp: &str, stdlib: &str) -> Self {
         let cp = if stdlib.is_empty() {
             runner_cp.to_string()
         } else {
             format!("{runner_cp}:{stdlib}")
         };
-        let mut child = Command::new(java)
+        let mut command = Command::new(java);
+        if preview {
+            // `JvmBoxRunner` passes the same flag for a case declaring `ENABLE_JVM_PREVIEW`.
+            command.arg("--enable-preview");
+        }
+        let mut child = command
             .args(["-cp", &cp, "BoxRunner"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -939,6 +954,16 @@ fn compose_captured_lambdas_in_plain_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_lambdas_in_member_functions_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("lambdasInMemberFunctions");
+}
+
+#[test]
+fn compose_layout_calls_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("layoutCalls");
+}
+
+#[test]
 fn compose_call_initializers_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("callInitializers");
 }
@@ -953,7 +978,7 @@ fn assert_compose_fixture_matches_kotlinc(stem: &str) {
         .join("tests/fixtures/compose")
         .join(format!("{stem}.kt"));
     let source = fs::read_to_string(&path).expect("read the Compose fixture");
-    let version = krusty::kotlin_version::target();
+    let version = krusty::kotlin_version::environment_release();
     let inventory = box_ratchet::read_path("plugin_expected_failures", "compose", version);
     let expected_to_differ = box_ratchet::load_path(&inventory, false).contains(stem);
     let outcome = std::panic::catch_unwind(|| assert_plugin_case_matches_kotlinc(&source, stem));
@@ -992,7 +1017,22 @@ pub(super) fn krusty_classes_matching_reference(
     stem: &str,
     classpath: &[PathBuf],
     reference: &box_reference_classes::ReferenceClasses,
-) -> Result<Vec<(String, Vec<u8>)>, String> {
+) -> Result<KrustyClasses, String> {
+    krusty_classes_against_reference(source, stem, classpath, reference)?
+}
+
+/// Every class file krusty wrote for a case, by its path.
+pub(super) type KrustyClasses = Vec<(String, Vec<u8>)>;
+
+/// [`krusty_classes_matching_reference`], keeping apart a case krusty cannot compile (the outer
+/// `Err`) from classes that differ from the reference compiler's (the inner `Err`, which names the
+/// first difference).
+pub(super) fn krusty_classes_against_reference(
+    source: &str,
+    stem: &str,
+    classpath: &[PathBuf],
+    reference: &box_reference_classes::ReferenceClasses,
+) -> Result<Result<KrustyClasses, String>, String> {
     let jdk = common::jdk_modules();
     // Every module is krusty's own: a library module is compiled before the modules using it.
     let compiled = if source.contains("// MODULE:") {
@@ -1009,13 +1049,21 @@ pub(super) fn krusty_classes_matching_reference(
             .filter(class_file)
             .cloned()
             .collect();
-        let expected = reference
-            .module(module)
-            .ok_or_else(|| format!("the reference compiler emits no module {module}"))?;
-        compare_class_sets(&classes, expected)
-            .map_err(|difference| format!("module {module}: {difference}"))?;
+        let Some(expected) = reference.module(module) else {
+            return Ok(Err(format!(
+                "the reference compiler emits no module {module}"
+            )));
+        };
+        if let Err(difference) = compare_class_sets(&classes, expected) {
+            return Ok(Err(format!("module {module}: {difference}")));
+        }
     }
-    Ok(compiled.flat.iter().filter(class_file).cloned().collect())
+    Ok(Ok(compiled
+        .flat
+        .iter()
+        .filter(class_file)
+        .cloned()
+        .collect()))
 }
 
 /// `(module, internal name)` of every class in one inventory.
@@ -1231,6 +1279,11 @@ fn kotlin_codegen_box_conformance() {
     let jdk_roots = krusty::conformance::BoxJdkRoots::new(
         krusty::toolchain::box_mock_jdk_rt_jar(&box_dir).unwrap_or_else(|error| panic!("{error}")),
         Some(Path::new(&java_home).join("lib").join("modules")).filter(|p| p.is_file()),
+    )
+    .with_jdk_homes(
+        super::jdk_homes::available_jdks(&[11, 17, 21])
+            .into_iter()
+            .map(|(release, home)| (release as u16, home)),
     );
     // Locate a real kotlin-stdlib jar (drop-in `-classpath`), used for `// WITH_STDLIB` tests at
     // compile time and on the JVM at runtime. No bespoke env var.
@@ -1318,8 +1371,7 @@ fn kotlin_codegen_box_conformance() {
     let runners: Vec<Mutex<ThreadRunners>> = (0..n_threads)
         .map(|_| {
             Mutex::new(ThreadRunners {
-                plain: None,
-                reflect: None,
+                runners: HashMap::new(),
             })
         })
         .collect();
@@ -1432,6 +1484,13 @@ fn kotlin_codegen_box_conformance() {
                     &src,
                     krusty::conformance::TestTarget::Jvm,
                 );
+                // A `boxModernJdk` case compiles against, and runs on, the JDK its directory names.
+                let modern = super::box_inventory::codegen_relative(&box_dir, file)
+                    .and_then(|relative| krusty::conformance::modern_jdk(&relative));
+                let src = match modern {
+                    Some(jdk) => krusty::conformance::with_default_directives(&src, jdk),
+                    None => src,
+                };
                 t_read.fetch_add(tr0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 let __ret = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let owned = super::box_inventory::owned(file);
@@ -1461,10 +1520,15 @@ fn kotlin_codegen_box_conformance() {
                     let compile_cp = common::classpath_jars_for(&src);
                     t_cpjars.fetch_add(tj0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let owned_jdk = owned.then(common::jdk_modules);
-                    let jdk = match owned_jdk.as_deref() {
-                        Some(root) => krusty::conformance::BoxJdk::Full { root: Some(root) },
-                        None => jdk_roots.select(&src),
+                    let jdk = match (owned_jdk.as_deref(), modern) {
+                        (Some(root), _) => krusty::conformance::BoxJdk::Full { root: Some(root) },
+                        (None, Some(modern)) => jdk_roots
+                            .for_release(modern.release)
+                            .unwrap_or_else(|error| panic!("{}: {error}", file.display())),
+                        (None, None) => jdk_roots.select(&src),
                     };
+                    let modern_jdk_home =
+                        modern.and_then(|_| jdk.home().map(|(home, _)| home.to_path_buf()));
                     let jdk_modules = jdk.classpath_root();
 
                     // Box outcome and krusty's module-qualified classes (`None` when krusty emitted
@@ -1480,8 +1544,21 @@ fn kotlin_codegen_box_conformance() {
                         let compiled = match compiled {
                             Ok(c) if !c.flat.is_empty() => c,
                             rejected => {
-                                if let Err(CompileFailure::Rejected { report, .. }) = rejected {
-                                    eprintln!("{report}");
+                                match &rejected {
+                                    Err(CompileFailure::Rejected { report, .. }) => {
+                                        eprintln!("{report}")
+                                    }
+                                    Err(CompileFailure::CommandLineRefused(refusals)) => {
+                                        eprintln!(
+                                            "{}: command line refused: {}",
+                                            file.display(),
+                                            refusals.join("; ")
+                                        )
+                                    }
+                                    Err(CompileFailure::Harness(reason)) => {
+                                        eprintln!("{}: {reason}", file.display())
+                                    }
+                                    Ok(_) => {}
                                 }
                                 return (
                                     TestResult::Fail(
@@ -1531,24 +1608,32 @@ fn kotlin_codegen_box_conformance() {
                             &runtime_classpath
                         };
                         let mut guard = runners[tid].lock().unwrap();
-                        let slot = if wants_reflect {
-                            &mut guard.reflect
-                        } else {
-                            &mut guard.plain
+                        let key = RunnerKey {
+                            java_home: modern_jdk_home.clone(),
+                            preview: krusty::conformance::needs_preview(&src),
+                            reflect: wants_reflect,
                         };
-                        if slot.is_none() {
-                            *slot = Some(BoxRunner::new(&java, &runner_cp_str, classpath));
-                        }
+                        let java = match &key.java_home {
+                            Some(home) => format!("{}/bin/java", home.display()),
+                            None => java.clone(),
+                        };
+                        let slot = guard.runners.remove(&key);
+                        let mut slot = Some(slot.unwrap_or_else(|| {
+                            BoxRunner::new(&java, key.preview, &runner_cp_str, classpath)
+                        }));
                         let t1 = std::time::Instant::now();
                         mark_box_case_phase(&active, tid, file, "jvm");
                         let result = match slot.as_mut().unwrap().run(&compiled.flat, &box_class) {
                             Some(r) => r,
                             None => {
                                 // BoxRunner died (JVM crash/OOM); restart it for the next test.
-                                *slot = None;
+                                slot = None;
                                 "ERROR:BoxRunnerCrash".to_string()
                             }
                         };
+                        if let Some(runner) = slot {
+                            guard.runners.insert(key, runner);
+                        }
                         t_jvm.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
                         if result == "OK" {
@@ -1628,7 +1713,12 @@ fn kotlin_codegen_box_conformance() {
                                 .unwrap_or("File")
                                 .to_string();
                             let compile_cp = common::classpath_jars_for(&src);
-                            let jdk = jdk_roots.select(&src);
+                            let jdk = match modern {
+                                Some(modern) => jdk_roots
+                                    .for_release(modern.release)
+                                    .unwrap_or_else(|error| panic!("{}: {error}", file.display())),
+                                None => jdk_roots.select(&src),
+                            };
                             let reference = box_reference_classes::reference_compile(
                                 &src,
                                 &stem,
@@ -1912,6 +2002,12 @@ fn kotlin_codegen_box_conformance() {
         eprintln!("box expectations: skipped (KRUSTY_NO_RUN compiles without running box())");
     } else {
         check_jvm_outcomes(&box_dir, &results, &corpus, full_run);
+        // Byte identity is judged where the run reference-compiled and scored its cases, which a
+        // run asks for with the JVM byte report. A narrowed run (the smoke check's sample) can only
+        // catch a case that newly diverges; staleness needs the whole corpus.
+        if score_on && env("KRUSTY_JVM_BYTE_REPORT").is_some() {
+            enforce_byte_identity(&box_dir, &results, full_run);
+        }
     }
     // A full run with zero passes means box() never ran (broken corpus discovery or JVM runner).
     // A deliberate `KRUSTY_BOX_ONLY` selection may legitimately pick only known-failing cases (the
@@ -1938,7 +2034,7 @@ fn check_jvm_outcomes(
     corpus: &BTreeSet<String>,
     full_run: bool,
 ) {
-    let version = krusty::kotlin_version::target();
+    let version = krusty::kotlin_version::environment_release();
     let failures: Vec<String> = results
         .iter()
         .filter_map(|(file, result, _)| match result {
@@ -1998,12 +2094,49 @@ fn check_jvm_outcomes(
     assert!(
         mismatches.is_empty(),
         "{}",
-        mismatches.report(Platform::Jvm, version)
+        box_ratchet::failed_line(
+            &box_ratchet::expectations_subject(Platform::Jvm),
+            &mismatches.report(Platform::Jvm, version)
+        )
     );
     eprintln!(
         "JVM box applicability matches {} ({} expected not-applicable)",
         box_ratchet::not_applicable_path(Platform::Jvm, version).display(),
         expected.not_applicable.len(),
+    );
+}
+
+/// The per-case byte-identity ratchet: every scored case whose classes are not byte-for-byte
+/// kotlinc's must be in the committed inventory, and no identical case may be.
+fn enforce_byte_identity(
+    box_dir: &Path,
+    results: &[(PathBuf, TestResult, box_byte_score::CaseScore)],
+    full_run: bool,
+) {
+    let non_identical: BTreeSet<String> = results
+        .iter()
+        .filter_map(|(file, _, score)| match score {
+            box_byte_score::CaseScore::Scored(score) if !box_byte_ratchet::is_identical(*score) => {
+                Some(box_ratchet::corpus_key(box_dir, file))
+            }
+            _ => None,
+        })
+        .collect();
+    let bless = env("KRUSTY_BLESS_BOX_BYTE_IDENTITY").is_some_and(|value| value == "1");
+    assert!(
+        !bless || env("CI").is_none(),
+        "KRUSTY_BLESS_BOX_BYTE_IDENTITY is refused under CI: the inventory is blessed locally and reviewed"
+    );
+    assert!(
+        !bless || full_run,
+        "KRUSTY_BLESS_BOX_BYTE_IDENTITY needs a full run: unset KRUSTY_BOX_ONLY and KRUSTY_BOX_LIMIT"
+    );
+    box_byte_ratchet::enforce(
+        "jvm",
+        krusty::kotlin_version::environment_release(),
+        &non_identical,
+        bless,
+        full_run,
     );
 }
 
@@ -2332,5 +2465,29 @@ fn language_directive_args_parse() {
             "-XXLanguage:+ContextParameters",
             "-XXLanguage:-SomethingElse"
         ]
+    );
+}
+
+// PLATFORM-SPECIFIC: the JVM's order of class initialization (`class_initialization_order`).
+#[test]
+fn jvm_class_initialization_follows_the_jvm_order() {
+    let stem = "classInitializationOrder";
+    let source = super::class_initialization_order::program(super::class_initialization_order::JVM);
+    box_reference_classes::checked_box(&source, stem)
+        .expect("kotlinc's JVM program must produce the JVM trace");
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    let classpath = common::classpath_jars_for(&source);
+    let classes = compile_module_test(&source, &classpath, Some(jdk.as_path()), &|_| {})
+        .expect("krusty compiles the program");
+    let box_class = classes.box_class().expect("the main module emits box()");
+    let classes: Vec<_> = classes
+        .flat
+        .into_iter()
+        .filter(|(_, bytes)| bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]))
+        .collect();
+    assert_eq!(
+        common::run_box(&classes, &box_class, std::slice::from_ref(&stdlib)),
+        Some("OK".to_string())
     );
 }

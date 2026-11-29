@@ -219,6 +219,16 @@ fn wasm_official_dependency_subclasses_inherit_members_realized_by_an_earlier_so
     );
 }
 
+/// A later source calls a final member of a class an earlier source realized: the class keeps its
+/// one owner and the member is emitted for the later source as a function of the receiver.
+#[test]
+fn wasm_official_dependency_calls_final_members_of_a_class_an_earlier_source_realized() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyCrossUnitFinalMembers.kt"),
+        "DependencyCrossUnitFinalMembers",
+    );
+}
+
 /// A library body reads an abstract accessor of a class an earlier source realized: the read
 /// dispatches through that class's frozen declaration rather than declaring the accessor again.
 #[test]
@@ -378,7 +388,7 @@ fn compile_against_official_producer(
             compilation_target,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::LangFeatures::from_environment(),
         &mut diags,
     );
     let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "box", &mut diags);
@@ -388,4 +398,56 @@ fn compile_against_official_producer(
         diags,
         artifacts,
     }
+}
+
+/// An official producer that declares no package writes the root package as one empty segment;
+/// the consumer still finds the bodies its calls select.
+#[test]
+fn wasm_official_root_package_dependency_declarations_run_their_bodies() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/rootPackageDependencyDeclarations.kt"),
+        "RootPackageDependencyDeclarations",
+    );
+}
+
+/// An official producer's anonymous object inherits an interface default that only dispatch
+/// reaches: the consumer declares the inherited body and implements the member with it.
+#[test]
+fn wasm_official_dependency_anonymous_object_runs_its_inherited_interface_default() {
+    run_against_official_producer(
+        include_str!("box_regressions/libraryAnonymousObjectInheritedDefault.kt"),
+        "AnonymousObjectInheritedDefault",
+    );
+}
+
+/// An official producer's lambda calls an abstract member of its receiver's class before anything
+/// constructs the class: the call dispatches to the private subclass's override.
+#[test]
+fn wasm_official_dependency_abstract_member_called_before_construction_dispatches() {
+    run_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/dependencyAbstractMemberCalledBeforeConstruction.kt"
+        ),
+        "DependencyAbstractMemberCalledBeforeConstruction",
+    );
+}
+
+/// An official producer's lambda takes a value of a class private to the library's file: the
+/// lambda's header names the class as the body that creates it does.
+#[test]
+fn wasm_official_dependency_lambda_over_file_private_class_runs() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyLambdaOverFilePrivateClass.kt"),
+        "DependencyLambdaOverFilePrivateClass",
+    );
+}
+
+/// An official producer's body reads and writes a property a class private to its file inherits:
+/// the accessors link to the inherited property's.
+#[test]
+fn wasm_official_dependency_file_private_class_inherited_property_runs() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyFilePrivateClassInheritedProperty.kt"),
+        "DependencyFilePrivateClassInheritedProperty",
+    );
 }

@@ -144,16 +144,15 @@ impl Checker<'_> {
                     continue;
                 }
                 if inferred_from_callable_reference {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.span(call),
-                        format!(
-                            "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                            crate::types::type_parameter_source_name(formal)
+                        crate::diagnostic_wording::cannot_infer_parameter_type(
+                            crate::types::type_parameter_source_name(formal),
                         ),
                     );
                     return true;
                 }
-                let span = parameters
+                let (span, ctx) = parameters
                     .and_then(|parameters| {
                         parameters
                             .iter()
@@ -164,11 +163,11 @@ impl Checker<'_> {
                                     .get(parameter + context_count)
                                     .and_then(|parameter| parameter.non_null().ty_param_name())
                                     .is_some_and(|name| name == formal)
-                                    .then(|| self.span(args[source]))
+                                    .then(|| (self.span(args[source]), "bound argument"))
                             })
                     })
-                    .unwrap_or_else(|| self.span(call));
-                self.expect_assignable(expected, actual, span, "type argument");
+                    .unwrap_or_else(|| (self.span(call), "type argument"));
+                self.expect_assignable(expected, actual, span, ctx);
             }
         }
         false
@@ -180,11 +179,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn report_uninferred_formal_at(&mut self, span: Span, formal: &str) {
-        self.diags.error(
+        self.diags.report_error(
             span,
-            format!(
-                "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                crate::types::type_parameter_source_name(formal)
+            crate::diagnostic_wording::cannot_infer_parameter_type(
+                crate::types::type_parameter_source_name(formal),
             ),
         );
     }

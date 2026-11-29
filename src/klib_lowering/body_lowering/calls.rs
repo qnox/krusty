@@ -44,7 +44,10 @@ impl BodyLowering<'_> {
         if access.symbol.kind != KlibIrSymbolKind::Function {
             return Err(mismatch("a call target's symbol is not a function"));
         }
-        let inherited = self.linker.inherited_getter(&access.symbol.signature)?;
+        let inherited = match self.linker.inherited_member(&access.symbol.signature) {
+            Some(member) => Some(member),
+            None => self.linker.inherited_getter(&access.symbol.signature)?,
+        };
         let signature = inherited.as_ref().unwrap_or(&access.symbol.signature);
         let callee = match signature {
             KlibIrSignature::Public(callee) if !self.linker.links_privately(signature) => callee,
@@ -67,9 +70,6 @@ impl BodyLowering<'_> {
         }
         if let Some(operation) = self.linker.atomic_array_element(callee)? {
             return self.atomic_array_element(operation, access, ty);
-        }
-        if let Some((classifier, member)) = self.linker.enum_static_member(self.ir, callee)? {
-            return self.enum_static_member_call(classifier, member, access, ty);
         }
         if let Some(arity) = suspend_function_invocation_arity(callee) {
             if !access.type_arguments.is_empty() {
@@ -102,6 +102,11 @@ impl BodyLowering<'_> {
             }
             BuiltinCallDisposition::Dependency => {
                 let signature = crate::libraries::KlibDeclarationSignature::Public(callee.clone());
+                if let Some((classifier, member)) =
+                    self.linker.implicit_enum_member(self.ir, &signature)?
+                {
+                    return self.implicit_enum_member(classifier, member, access, ty);
+                }
                 if let Some(suspension) = self.linker.unintercepted_suspension(&signature)? {
                     return self.unintercepted_suspension_call(suspension, access, ty);
                 }
@@ -164,16 +169,36 @@ impl BodyLowering<'_> {
             });
             return Ok(self.typed(array, ty));
         }
-        if !access.type_arguments.is_empty() {
+        let reference_literal = primitive.operation == CommonPrimitive::ReferenceArrayLiteral;
+        if reference_literal {
+            if access.type_arguments.len() != 1 || !ty.is_reference_array() {
+                return Err(mismatch(
+                    "a reference array factory is called with another shape than its declaration's",
+                ));
+            }
+        } else if !access.type_arguments.is_empty() {
             return Err(mismatch("a common primitive is called with type arguments"));
         }
+        // The packed array of a reference array literal is `Array<out E>` for the `Array<E>` the
+        // call has, as the declaration's vararg parameter states it.
+        let literal_params = [match ty.type_args() {
+            &[element] if reference_literal => {
+                Ty::obj_args("kotlin/Array", &[Ty::out_projection(element)])
+            }
+            _ => ty,
+        }];
+        let params = if reference_literal {
+            &literal_params[..]
+        } else {
+            &primitive.params
+        };
         let operands = self.call_operands(
             access,
             ty,
             CalleeShape {
                 receiver: primitive.receiver,
-                params: &primitive.params,
-                ret: primitive.ret,
+                params,
+                ret: if reference_literal { ty } else { primitive.ret },
                 context_count: 0,
                 class_type_parameters: &primitive.class_type_parameters,
                 parameter_defaults: &[],
@@ -184,7 +209,10 @@ impl BodyLowering<'_> {
         // source call of it to an array literal. Every other primitive is a member operation.
         let (Some(receiver), Some(receiver_type)) = (operands.receiver, primitive.receiver) else {
             return match (primitive.operation, operands.args.as_slice()) {
-                (CommonPrimitive::ArrayLiteral, &[array]) => Ok(self.typed(array, operands.ret)),
+                (
+                    CommonPrimitive::ArrayLiteral | CommonPrimitive::ReferenceArrayLiteral,
+                    &[array],
+                ) => Ok(self.typed(array, operands.ret)),
                 _ => Err(mismatch(
                     "a member primitive is called without its dispatch receiver",
                 )),
@@ -228,16 +256,18 @@ impl BodyLowering<'_> {
                 )))
             }
             // A numeric conversion, as checked FIR lowers the source conversion.
-            CommonPrimitive::ArrayLiteral | CommonPrimitive::EmptyArray => {
+            CommonPrimitive::ArrayLiteral
+            | CommonPrimitive::ReferenceArrayLiteral
+            | CommonPrimitive::EmptyArray => {
                 return Err(mismatch(
                     "an array factory is called with a dispatch receiver",
                 ))
             }
-            CommonPrimitive::Conversion => self.ir.add_expr(IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::ImplicitCoercion,
-                arg: receiver,
-                type_operand: primitive.ret,
-            }),
+            CommonPrimitive::Conversion => self.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::ImplicitCoercion,
+                receiver,
+                primitive.ret,
+            )),
             // The character at the index, as checked FIR lowers a source `String.get` call.
             CommonPrimitive::StringGet => {
                 let &[index] = operands.args.as_slice() else {
@@ -344,54 +374,6 @@ impl BodyLowering<'_> {
         }))
     }
 
-    /// `values()` or `valueOf(name)` of a dependency enum class: the common enum operation, which
-    /// the backend realizes as it does for a source enum's call of the same member.
-    fn enum_static_member_call(
-        &mut self,
-        classifier: crate::types::TypeName,
-        member: super::super::enum_classes::EnumStaticMember,
-        access: &KlibIrMemberAccess,
-        ty: Ty,
-    ) -> Lowered<ExprId> {
-        use super::super::enum_classes::EnumStaticMember;
-        if !access.type_arguments.is_empty() {
-            return Err(mismatch(
-                "an enum's compiler-generated member is called with type arguments",
-            ));
-        }
-        let operands = arguments(access);
-        let value = match (member, operands.as_slice()) {
-            (EnumStaticMember::Values, []) => {
-                if ty != Ty::obj_args("kotlin/Array", &[Ty::obj_name(classifier)]) {
-                    return Err(mismatch("an enum's `values()` is typed apart from its array"));
-                }
-                IrExpr::EnumValues { classifier }
-            }
-            (EnumStaticMember::ValueOf, &[Some(name)]) => {
-                if ty != Ty::obj_name(classifier) {
-                    return Err(mismatch("an enum's `valueOf` is typed apart from its enum"));
-                }
-                let arg = self.expression(name)?;
-                if self.lowered_type(arg) != Ty::String {
-                    return Err(mismatch("an enum's `valueOf` is called on a non-String name"));
-                }
-                IrExpr::EnumValueOf {
-                    classifier,
-                    arg,
-                    declaration: crate::ir::EnumValueOfDeclaration::Member,
-                }
-            }
-            _ => {
-                return Err(mismatch(
-                    "an enum's compiler-generated member is called with another shape than its declaration's",
-                ))
-            }
-        };
-        let value = self.ir.add_expr(value);
-        self.ir.set_logical_type(value, ty);
-        Ok(value)
-    }
-
     /// A data class array member, as a call of the array's content extension on the operand.
     /// The prewalk adds the same extension as the call's edge (`array_content_members`).
     fn data_class_array_member(
@@ -469,11 +451,11 @@ impl BodyLowering<'_> {
             ));
         };
         let receiver = self.operand(receiver, from)?;
-        Ok(self.ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::ImplicitCoercion,
-            arg: receiver,
-            type_operand: to,
-        }))
+        Ok(self.ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            receiver,
+            to,
+        )))
     }
 
     /// A primitive relation over two operands of one primitive type. On `Float` and `Double` that
@@ -487,11 +469,9 @@ impl BodyLowering<'_> {
         let (lhs, rhs) = binary_operands(access, ty)?;
         let lhs = self.operand(lhs, relation.operand)?;
         let rhs = self.operand(rhs, relation.operand)?;
-        Ok(self.ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: relation.operator,
-            lhs,
-            rhs,
-        }))
+        Ok(self
+            .ir
+            .add_expr(IrExpr::primitive_bin_op(relation.operator, lhs, rhs)))
     }
 
     /// `==` (`EQEQ`, or `ieee754equals` on two floating-point operands) or `===` (`EQEQEQ`), or
@@ -518,7 +498,7 @@ impl BodyLowering<'_> {
         };
         match (operator, mode) {
             (BuiltinOperator::Identical, _) => {
-                Ok(self.ir.add_expr(IrExpr::PrimitiveBinOp { op, lhs, rhs }))
+                Ok(self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs)))
             }
             (BuiltinOperator::Equals, EqualityMode::Ieee754) => Err(mismatch(
                 "`EQEQ` compares two operands of one floating-point type",
@@ -724,7 +704,7 @@ impl BodyLowering<'_> {
                 "a `super` call names a member its qualifier does not declare",
             ));
         }
-        let linked = self.linker.link(self.ir, callee)?;
+        let linked = self.linker.link_super(self.ir, callee)?;
         if !matches!(linked.callee, Callee::Local(_)) {
             return unsupported("a `super` call of a member this unit does not implement");
         }
@@ -897,22 +877,42 @@ impl BodyLowering<'_> {
                 .ir
                 .overridable_method(*function)
                 .map(|slot| (slot, receiver)),
-            (Callee::LocalWithDefaults { function, .. }, Some(_))
-                if self.ir.overridable_method(*function).is_some() =>
-            {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a dispatched call leaving arguments to their defaults",
-                ));
-            }
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => self
+                .ir
+                .overridable_method(*function)
+                .map(|slot| (slot, receiver)),
             _ => None,
         };
         let call = match overridable {
-            Some(((class, index), receiver)) => self.ir.add_expr(IrExpr::MethodCall {
-                class,
-                index,
-                receiver,
-                args: args.into_iter().map(Some).collect(),
-            }),
+            // A dispatched call leaving arguments to their defaults leaves their places empty: the
+            // shared default-argument lowering fills them in the declaration's entry, which then
+            // dispatches through the slot, as kotlinc's `$default` entry does.
+            Some(((class, index), receiver)) => {
+                let args = match &callee {
+                    Callee::LocalWithDefaults { defaults, .. } => {
+                        let mut supplied = args.into_iter();
+                        let count = supplied.len() + defaults.len();
+                        (0..count)
+                            .map(|ordinal| {
+                                if u32::try_from(ordinal)
+                                    .is_ok_and(|ordinal| defaults.contains(&ordinal))
+                                {
+                                    None
+                                } else {
+                                    supplied.next()
+                                }
+                            })
+                            .collect()
+                    }
+                    _ => args.into_iter().map(Some).collect(),
+                };
+                self.ir.add_expr(IrExpr::MethodCall {
+                    class,
+                    index,
+                    receiver,
+                    args,
+                })
+            }
             None => self.ir.add_expr(IrExpr::Call {
                 callee: Box::new(callee),
                 dispatch_receiver,
@@ -1150,11 +1150,11 @@ impl BodyLowering<'_> {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
         let matches = self.ir.instance_check(false, read, coroutine);
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
-        let receiver = self.ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::CastNonNull,
-            arg: read,
-            type_operand: coroutine,
-        });
+        let receiver = self.ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::CastNonNull,
+            read,
+            coroutine,
+        ));
         let receiver = self.typed(receiver, coroutine);
         let intercepted_type = linked.ret;
         let intercepted = self.linked_call_with_operands(
@@ -1186,13 +1186,16 @@ impl BodyLowering<'_> {
 
     /// A call of a dependency property's accessor, lowered as checked FIR lowers a source access
     /// of the property: a read through its getter, a write through its setter.
-    fn accessor_call(
+    pub(super) fn accessor_call(
         &mut self,
         accessor: &KlibAccessorIdSignature,
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
         let signature = crate::libraries::KlibDeclarationSignature::Accessor(accessor.clone());
+        if let Some((classifier, member)) = self.linker.implicit_enum_member(self.ir, &signature)? {
+            return self.implicit_enum_member(classifier, member, access, ty);
+        }
         if access.type_arguments.is_empty() {
             if let Some(primitive) = self.linker.common_primitive(&signature)? {
                 return self.primitive_call(primitive, access, ty);
@@ -1884,11 +1887,11 @@ fn binary_operands(access: &KlibIrMemberAccess, ty: Ty) -> Lowered<(KlibIrExprId
 
 /// The type an argument for the parameter `declared` is checked against, where `parameter` is
 /// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
-/// class type parameter the receiver reads through an `in` projection (`E` on a
-/// `MutableCollection<in T>`) has a captured type. kotlinc approximates every occurrence of that
-/// captured type in the parameter to the type parameter's bound when it places the argument's
-/// implicit casts: at the top (`add(element: E)` takes an `Any?`) and inside the parameter type
-/// (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
+/// class type parameter the receiver reads through an `in` or a star projection (`E` on a
+/// `MutableCollection<in T>`, `T` on a `Comparable<*>`) has a captured type. kotlinc approximates
+/// every occurrence of that captured type in the parameter to the type parameter's bound when it
+/// places the argument's implicit casts: at the top (`add(element: E)` takes an `Any?`) and
+/// inside the parameter type (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
 fn argument_expectation(
     declared: Ty,
     parameter: Ty,
@@ -1896,7 +1899,12 @@ fn argument_expectation(
 ) -> Ty {
     let approximations = bindings
         .iter()
-        .filter(|(_, binding)| matches!(binding.kind(), crate::types::TyKind::InProjection(_)))
+        .filter(|(_, binding)| {
+            matches!(
+                binding.kind(),
+                crate::types::TyKind::InProjection(_) | crate::types::TyKind::StarProjection(_)
+            )
+        })
         .filter_map(|(name, _)| {
             let bound = declared.type_parameter_occurrence_bound(name)?;
             Some((name.clone(), bound.substitute_erased(bindings)))

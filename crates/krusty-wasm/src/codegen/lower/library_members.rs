@@ -33,31 +33,7 @@ pub(in crate::codegen) fn target_owns_call(
     fact: &BackendCallableFact,
 ) -> bool {
     super::declared_by_string_builder(fact)
-        || super::declared_by_array_list(fact)
-        || array_list_realizes(ir, callables, expression, fact)
         || super::any_members::call_member(ir, callables, expression).is_some()
-}
-
-/// Whether the runtime realizes `fact` on the `ArrayList` receiver of `expression`, including
-/// members the list inherits from the abstract collection classes.
-fn array_list_realizes(
-    ir: &IrFile,
-    callables: &CheckedBackendCallables,
-    expression: u32,
-    fact: &BackendCallableFact,
-) -> bool {
-    let receiver = match ir.expr(expression) {
-        IrExpr::Call {
-            dispatch_receiver, ..
-        } => *dispatch_receiver,
-        IrExpr::Checked(operation) => callables
-            .dependency_accessor(operation)
-            .and_then(|access| access.receiver),
-        _ => None,
-    };
-    receiver.is_some_and(|receiver| {
-        super::array_list_receiver(ir, receiver) && super::realized_array_list_member(fact)
-    })
 }
 
 /// How a library member is reached.
@@ -140,6 +116,9 @@ pub(in crate::codegen) fn dispatches_through_library_member(
 /// Kotlin name of the declaration its overrides share.
 struct LibraryMember {
     identity: Vec<u8>,
+    /// The declaration the member's signature is read from: the called function, or for a setter
+    /// its property's getter.
+    declaration: BackendCallableFact,
     role: MemberRole,
     name: String,
     /// Whether the member is `KCallable.name`, which every callable-reference object answers.
@@ -292,19 +271,6 @@ impl Body<'_> {
                 }),
             );
         }
-        // A library member call reads a property only through its checked property read.
-        if role == MemberRole::Setter
-            || (property.is_some()
-                && !matches!(
-                    node,
-                    IrExpr::Checked(operation) if matches!(
-                        &**operation,
-                        krusty::ir::IrCheckedOperation::ExternalPropertyRead { .. }
-                    )
-                ))
-        {
-            return None;
-        }
         let published = self.calls.external(target).is_some();
         let dispatches =
             dispatches_through_library_member(self.ir, self.callables, id, fact, published);
@@ -317,11 +283,21 @@ impl Body<'_> {
             Some(property) => property.name.to_string(),
             None => fact.name.clone(),
         };
+        // A setter's member is named, and carried, as its property's getter declares it: the
+        // getter's declared parameters (its context and extension receivers) lead the value, the
+        // way an implementing class records it (`super::super::interface_members`).
+        let declaration = match (role, property) {
+            (MemberRole::Setter, Some(property)) => {
+                self.callables.callable(property.getter)?.clone()
+            }
+            _ => fact.clone(),
+        };
         Some(self.library_member_call(
             id,
             fact.clone(),
             LibraryMember {
                 identity,
+                declaration,
                 role,
                 name,
                 reference_name: property.is_some_and(is_reference_name),
@@ -373,8 +349,8 @@ impl Body<'_> {
         }
     }
 
-    /// A call through the library member `fact` declares, the getter of `property` when there is
-    /// one.
+    /// A call through the library member `fact` declares, in `member`'s role: the getter or setter
+    /// of its property when there is one.
     fn library_member_call(
         &mut self,
         id: u32,
@@ -385,6 +361,7 @@ impl Body<'_> {
     ) -> Result<(), Unsupported> {
         let LibraryMember {
             identity,
+            declaration,
             role,
             name,
             reference_name,
@@ -402,7 +379,7 @@ impl Body<'_> {
         }) {
             self.record_char_sequence_reads(false)?;
         }
-        let member = self.library_member_of(&fact, identity, role, &name)?;
+        let member = self.library_member_of(&declaration, identity, role, &name)?;
         if let Some(function) = interface_default {
             self.runtime
                 .objects
@@ -464,16 +441,6 @@ impl Body<'_> {
         role: MemberRole,
         name: &str,
     ) -> Result<crate::interface_dispatch::MemberRef, Unsupported> {
-        // The runtime list's operations reading a collection argument exist once the members they
-        // read it through are recorded.
-        if fact.builtin_implementations.iter().any(|implementation| {
-            implementation
-                .receiver
-                .obj_internal()
-                .is_some_and(crate::array_lists::lays_out)
-        }) {
-            self.record_collection_arguments()?;
-        }
         let signature = library_member_signature(fact, role)?;
         let owner = library_member_owner(fact).ok_or("a library member without its classifier")?;
         let member = self.runtime.objects.interfaces.library(
@@ -488,36 +455,10 @@ impl Body<'_> {
             member,
             crate::builtin_members::LibraryMemberDeclaration {
                 name,
-                params: fact.declared_params.as_deref().unwrap_or(&fact.params),
                 implementations: &fact.builtin_implementations,
             },
             &signature,
         )?;
-        if let Some(step) = super::array_lists::iterator_step(fact) {
-            use super::array_lists::IteratorStep;
-            use crate::list_iterator_ends::EndedStep;
-            let lists = &self.runtime.array_lists;
-            let function = match step {
-                IteratorStep::HasNext => lists.has_next,
-                IteratorStep::HasPrevious => lists.has_previous,
-                IteratorStep::NextIndex => lists.next_index,
-                IteratorStep::PreviousIndex => lists.previous_index,
-                IteratorStep::Next | IteratorStep::Previous => {
-                    let ended = if matches!(step, IteratorStep::Next) {
-                        EndedStep::Next
-                    } else {
-                        EndedStep::Previous
-                    };
-                    self.runtime
-                        .checked_list_iterator_step(self.module, self.classifiers, ended)?
-                }
-            };
-            self.runtime.objects.interfaces.implement_representation(
-                member,
-                self.runtime.array_lists.iterator,
-                function,
-            )?;
-        }
         Ok(member)
     }
 }

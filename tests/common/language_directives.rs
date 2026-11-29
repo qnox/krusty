@@ -6,13 +6,14 @@
 /// knows it (`+CompanionBlocks` is `+CompanionBlocksAndExtensions` before 2.5). Krusty reads the
 /// directives from the source itself.
 pub fn kotlinc_args(src: &str) -> Vec<String> {
-    let table = krusty::features::FeatureTable::for_version(krusty::kotlin_version::target())
-        .expect("the pinned reference release has a feature table");
+    let table =
+        krusty::features::FeatureTable::for_version(krusty::kotlin_version::environment_release())
+            .expect("the pinned reference release has a feature table");
     let flags = src
         .lines()
         .filter_map(|line| line.trim().strip_prefix("// LANGUAGE:"))
         .flat_map(str::split_whitespace)
-        .map(|token| table.language_argument(token.trim_end_matches(',')))
+        .flat_map(|token| table.language_arguments(token.trim_end_matches(',')))
         .collect::<Vec<_>>();
     let mut arguments =
         krusty::conformance::reference_jvm_properties(flags.iter().map(String::as_str));

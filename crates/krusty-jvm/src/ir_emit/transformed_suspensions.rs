@@ -40,9 +40,15 @@ pub(super) struct TransformedSuspensions {
     initializer: Option<ExprId>,
     /// The body is a suspend lambda's placed one, whose calls pass the bare fake continuation.
     placed_lambda: bool,
+    /// While an inline lambda's body the emitter places is emitted, the number of inline frames
+    /// open in the frame when it began.
+    inline_lambda_frames: Option<usize>,
     /// The body is kept for an inlining caller: no transformer runs over it, so the markers it
     /// keeps are written as the `InlineMarker` calls the class file holds.
     kept_for_inlining: bool,
+    /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
+    /// the start of every later `Unit`-returning invoke as a suspension point.
+    first_inlined_invoke: Option<ExprId>,
 }
 
 /// What a suspension point leaves on the stack after its invoke.
@@ -70,8 +76,10 @@ impl Emitter<'_> {
 
     /// Write continuation read `e` as kotlinc's fake continuation, when it is one: the transformer
     /// replaces it with the machine's continuation. `false`, having written nothing, otherwise.
+    /// A suspend lambda's placed body reads every continuation as one: kotlinc compiled it as a
+    /// lambda method of its own.
     pub(super) fn emit_fake_continuation(&mut self, e: ExprId, code: &mut CodeBuilder) -> bool {
-        if !self.is_fake_continuation(e) {
+        if !self.is_fake_continuation(e) && !self.transformed_suspensions.placed_lambda {
             return false;
         }
         if self.transformed_suspensions.placed_lambda {
@@ -108,6 +116,41 @@ impl Emitter<'_> {
     /// Whether `e` reads kotlinc's fake continuation rather than the function's own.
     pub(super) fn is_fake_continuation(&self, e: ExprId) -> bool {
         self.transformed_suspensions.fake_continuations.contains(&e)
+    }
+
+    /// Enter an inline lambda's body placed in the current frame, returning the previous state
+    /// for [`Self::leave_inline_lambda_body`].
+    pub(super) fn enter_inline_lambda_body(&mut self) -> Option<usize> {
+        let open = self.frame.open_inline_frames().count();
+        self.transformed_suspensions
+            .inline_lambda_frames
+            .replace(open)
+    }
+
+    /// Restore the state [`Self::enter_inline_lambda_body`] returned.
+    pub(super) fn leave_inline_lambda_body(&mut self, previous: Option<usize>) {
+        self.transformed_suspensions.inline_lambda_frames = previous;
+    }
+
+    /// Whether the innermost frame the code being emitted belongs to is an inline lambda's
+    /// rather than a function's. kotlinc compiles each lambda body as a method of its own, which
+    /// reads the continuation as a value the inliner binds, never as a local of the method it
+    /// is inlined into. A frame common lowering spliced is the innermost when it is open above
+    /// the lambda body the emitter placed.
+    pub(super) fn continuation_is_lambda_value(&self) -> bool {
+        let placed = self.transformed_suspensions.inline_lambda_frames;
+        let innermost_spliced = self
+            .frame
+            .open_inline_frames()
+            .skip(placed.unwrap_or(0))
+            .last();
+        match innermost_spliced {
+            Some(marker) => matches!(
+                self.ir.debug_local_provenance(marker),
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+            ),
+            None => placed.is_some(),
+        }
     }
 
     /// kotlinc's fake continuation, cast to the interface the block's parameter and the probe take.
@@ -182,6 +225,7 @@ impl Emitter<'_> {
                     op: IrTypeOp::ImplicitCoercion,
                     arg,
                     type_operand,
+                    ..
                 } if super::ir_ty_to_jvm(type_operand).is_reference()
                     || self.transformed_result(*arg).is_some() =>
                 {
@@ -245,9 +289,17 @@ impl Emitter<'_> {
     /// kotlinc's codegen writes right before the invoke, after the arguments.
     pub(super) fn mark_call_start(&mut self, e: ExprId, code: &mut CodeBuilder) {
         self.mark_dispatch_line(e, code);
-        let Some(result) = self.transformed_result(e).filter(|_| self.is_marked(e)) else {
+        let Some(result) = self.transformed_result(e) else {
             return;
         };
+        if !self.is_marked(e) {
+            let later = self.transformed_suspensions.first_inlined_invoke != Some(e);
+            if later && result == Ty::Unit {
+                self.written_suspend_marker(SuspendMarker::BeforeInlineSuspend, code);
+                self.written_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
+            }
+            return;
+        }
         code.suspend_marker(SuspendMarker::BeforeSuspend as i32, self.cw);
         if result == Ty::Unit {
             code.suspend_marker(SuspendMarker::BeforeSuspendUnitCall as i32, self.cw);
@@ -292,6 +344,10 @@ impl Emitter<'_> {
                 self.unbox_on_resume(value_class, carrier, code);
             }
             code.inline_call_marker(false);
+        } else if self.transformed_suspensions.kept_for_inlining && result == Ty::Unit {
+            // The invoke of an inline lambda parameter returning `Unit` in a body kept for
+            // inlining: the lambda replaces it, and kotlinc marks where its result is on the stack.
+            self.written_suspend_marker(SuspendMarker::AfterInlineSuspend, code);
         }
         let block = self.is_transformed_block(e);
         if block {
@@ -387,7 +443,9 @@ impl Emitter<'_> {
             inlined: HashSet::default(),
             initializer: None,
             placed_lambda: false,
+            inline_lambda_frames: None,
             kept_for_inlining: false,
+            first_inlined_invoke: None,
         };
         self.suspend_lambda_parameter_reads = machine
             .lambda
@@ -471,6 +529,7 @@ impl Emitter<'_> {
     /// Leave `calls`, points of the machine just armed, unmarked: the body is kept for inlining
     /// and they are invokes of inline lambda parameters.
     pub(super) fn leave_inlined_invokes_unmarked(&mut self, calls: Vec<ExprId>) {
+        self.transformed_suspensions.first_inlined_invoke = calls.first().copied();
         self.transformed_suspensions.inlined = calls.into_iter().collect();
         self.transformed_suspensions.kept_for_inlining = true;
     }

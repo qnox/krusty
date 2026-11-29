@@ -10,7 +10,7 @@ use super::*;
 use crate::klib::KlibArchive;
 use crate::libraries::{
     ClassifierAccess, ExternalCallableRealization, LibraryMember, LibraryType, PropKind,
-    PropertyInfo, TypeKind,
+    PropertyInfo, PropertyReadStability, TypeKind,
 };
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrMember};
@@ -621,6 +621,39 @@ fn an_enum_class_realizes_its_implicit_members() {
     );
 }
 
+/// A dependency body links an enum's implicit members by their serialized identity, through the
+/// same provider records source resolution selects.
+#[test]
+fn an_enum_class_links_its_implicit_members_by_identity() {
+    let libraries =
+        KlibLibraries::from_named_packages("signatures", fixture_packages(&fixture_archive()))
+            .expect("the fixture is signable");
+    let shape = classifier(&libraries, "Color");
+    let entries = shape
+        .enum_entries_accessor
+        .as_ref()
+        .expect("the enum was compiled with `entries`");
+    let externals = shape
+        .companion
+        .iter()
+        .chain([entries])
+        .map(|member| member.external_identity.expect("a provider identity"))
+        .collect::<Vec<_>>();
+    assert_eq!(externals.len(), 3);
+    for external in externals {
+        let identity = libraries
+            .external_callable(external)
+            .expect("a provider realization")
+            .dependency_callable
+            .expect("an implicit member keeps its serialized identity");
+        let (linked, realization) = libraries
+            .external_callable_by_dependency(&identity)
+            .expect("the implicit member links by its serialized identity");
+        assert_eq!(linked, external);
+        assert_eq!(realization.dependency_callable, Some(identity));
+    }
+}
+
 /// The actual `Box` of the native fragment is the only `Box` metadata declares; the common
 /// fragment's `expect class Box` is not serialized.
 #[test]
@@ -1176,5 +1209,60 @@ fn an_unsignable_member_rejects_the_library_set() {
         error.to_string(),
         "cannot sign KLIB declaration Outer.Nested in package `p`: \
          enclosing class p/Outer is absent from its fragment"
+    );
+}
+
+#[test]
+fn only_a_value_class_component_keeps_its_stability_for_another_module() {
+    let stable = |name: &str| {
+        let mut property = super::implementation_inventory::fixture_property(name, false);
+        property.read_stability = PropertyReadStability::Stable;
+        property
+    };
+    let class_with_value = |is_value: bool, constructor: Visibility| {
+        let mut class = in_memory_class(1);
+        class.constructors[0].visibility = constructor;
+        class.properties = vec![stable("value"), stable("other")];
+        if is_value {
+            class.metadata_flags |= 1 << 13;
+        }
+        class
+    };
+    let libraries = KlibLibraries::from_packages(vec![(
+        segments(&["p"]),
+        package_with_classes(vec![
+            ("p/Wrapper", class_with_value(true, Visibility::Public)),
+            // A private primary constructor is not a published candidate, but it still declares
+            // the components.
+            ("p/Hidden", class_with_value(true, Visibility::Private)),
+            ("p/Plain", class_with_value(false, Visibility::Public)),
+        ]),
+    )])
+    .expect("in-memory classes are signable");
+    let stability = |class: &str, property: &str| {
+        let shape = libraries
+            .classifier(type_name(class))
+            .expect("the class is published");
+        declared_property(&shape, property).read_stability
+    };
+    assert_eq!(
+        stability("p/Wrapper", "value"),
+        PropertyReadStability::ValueClassComponentOfOtherModule
+    );
+    assert_eq!(
+        stability("p/Wrapper", "other"),
+        PropertyReadStability::Unstable
+    );
+    assert_eq!(
+        stability("p/Hidden", "value"),
+        PropertyReadStability::ValueClassComponentOfOtherModule
+    );
+    assert_eq!(
+        stability("p/Hidden", "other"),
+        PropertyReadStability::Unstable
+    );
+    assert_eq!(
+        stability("p/Plain", "value"),
+        PropertyReadStability::Unstable
     );
 }

@@ -152,6 +152,7 @@ impl ClassWriter {
             signature,
             lnt: Vec::new(),
             source_map: None,
+            dropped_lines: Vec::new(),
             lvt: Vec::new(),
             visible_anns,
             invisible_anns,
@@ -236,7 +237,6 @@ impl ClassWriter {
                 .map(|argument| descriptors::size(argument) as u16)
                 .sum::<u16>();
         let context = PassContext {
-            owner: &self.internal_name,
             value_classes: &*self.value_classes,
             parameter_slots,
             post_coroutine: stage == BodyStage::Transformed,

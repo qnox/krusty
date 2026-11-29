@@ -246,10 +246,15 @@ pub(crate) fn analyze_natively(
         .iter()
         .map(|(stem, _)| (*stem).to_string())
         .collect();
-    let mut features = krusty::features::LangFeatures::new();
-    for (_, src) in sources {
+    let mut features = krusty::features::LangFeatures::from_environment();
+    let mut fixes = krusty::kotlin_version::QuirkFixes::NONE;
+    for (stem, src) in sources {
+        let source_fixes = krusty::kotlin_version::QuirkFixes::from_test_directives(src)
+            .unwrap_or_else(|error| panic!("{stem}.kt: {error}"));
+        fixes = fixes.union(source_fixes);
         features.apply_source_directives(src);
     }
+    let features = features.with_fixes(fixes);
     // Every Native test analyzes for the Native target, so Native rules are not a choice this
     // helper can get wrong.
     let target = krusty::compilation_target::CompilationTarget::Native;

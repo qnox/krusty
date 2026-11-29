@@ -10,7 +10,6 @@
 
 use super::*;
 use krusty::ir::TypeCheckRole;
-use krusty::types::TyKind;
 use krusty::types::TypeName;
 
 /// What an `is` against a type Kotlin settles by itself answers.
@@ -45,6 +44,7 @@ pub(super) fn is_runtime_constructed(file: &FileLowering<'_>, internal: TypeName
     super::super::super::intrinsics::throwable_descriptor(internal).is_some()
         || super::classifier_shapes::is_string_builder(internal)
         || super::classifier_shapes::is_pair(internal)
+        || super::classifier_shapes::is_indexed_value(internal)
         || file.standard_collection_implementation(internal).is_some()
 }
 
@@ -84,7 +84,7 @@ impl<'a> FileLowering<'a> {
         // `Result.Failure`) its class against it.
         let named = match self.unit_kind {
             krusty::backend::CheckedIrUnitKind::Source => {
-                !self.ir.local_class_name_provenance.contains_key(&class)
+                !krusty::backend::is_declared_in_executable_code(self.ir, class)
             }
             krusty::backend::CheckedIrUnitKind::DependencySupport => {
                 self.exported.contains(&class)
@@ -275,9 +275,18 @@ impl<'a> FileLowering<'a> {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
-    /// Fail loudly on a null receiver, as the runtime's `kt_dispatch` did: a member access on
-    /// `null` is a checked failure, never a load from address zero.
+    /// Reject a null receiver with the JVM's `NullPointerException`, or, as kotlinc-native does
+    /// ([`krusty::kotlin_version::Quirk::NullReceiverIsNotChecked`]), check nothing and let the
+    /// member access read through address zero.
     pub(super) fn null_check(&mut self, receiver: Value) -> Result<(), Unsupported> {
+        if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NullReceiverIsNotChecked)
+        {
+            return Ok(());
+        }
         let is_null = self.is_null(receiver);
         let fail = self.builder.create_block();
         let proceed = self.builder.create_block();
@@ -350,14 +359,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    /// What a cast to `ty` is checked against: a type parameter is only its bound at run time.
-    fn cast_bound(ty: Ty) -> Ty {
-        match ty.non_null().kind() {
-            TyKind::TyParam(_, bound) => bound,
-            _ => ty,
-        }
-    }
-
     /// The descriptor a CAST to `ty` must be checked against, or `None` when the cast is a
     /// representation change rather than a question about an object.
     ///
@@ -368,11 +369,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// realization is the coercion the caller falls through to, and routing it through `kt_cast`
     /// would hand back the box where the site expects the number.
     fn checked_cast_target(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
-        // A cast to a type PARAMETER is a cast to its bound, which is the only thing left of it at
-        // run time and exactly what kotlinc checks: `fun <T : CharSequence> f(x: Any?) = x as T`
-        // rejects a non-`CharSequence` inside `f`, before the call site's own cast to the argument
-        // it was given. An unbounded parameter bounds at `Any?`, where there is nothing to check.
-        let ty = Self::cast_bound(ty);
+        // A cast to a type PARAMETER is a cast to its erasure, which the checker records on the
+        // cast (`IrExpr::TypeOp::erased`) and callers pass here: it is the only thing left of the
+        // parameter at run time and exactly what kotlinc checks. An unbounded parameter erases to
+        // `Any?`, where there is nothing to check.
         let target = ty.non_null();
         if let Some(class) = target
             .obj_internal()
@@ -395,13 +395,28 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         &mut self,
         value: Value,
         ty: Ty,
+        owner: ErasureOwner,
     ) -> Result<Value, Unsupported> {
+        // A value read as a type parameter is checked against the erasure recorded on that
+        // parameter's declaration; a parameter that erases to `Any?` has nothing to check.
+        let ty = if ty.non_null().is_ty_param() {
+            match self
+                .file
+                .ir
+                .declared_parameter_erasure(ty, owner.function, owner.class)
+            {
+                Some(erasure) => erasure,
+                None => return Ok(value),
+            }
+        } else {
+            ty
+        };
         let Some(descriptor) = self.checked_cast_target(ty)? else {
             return Ok(value);
         };
         // The bound of a type parameter keeps its own nullability: `T : CharSequence?` admits null
         // although the bare `T` does not say so.
-        let helper = if ty.is_nullable() || Self::cast_bound(ty).is_nullable() {
+        let helper = if ty.is_nullable() {
             "kt_cast"
         } else {
             "kt_cast_non_null"
@@ -433,11 +448,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// A safe cast uses the same semantic function membership as `is`. A non-safe `as` remains a
     /// physical cast, which is why it continues through `checked_cast_target` below.
     fn safe_cast_target(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
-        let role_ty = match ty.non_null().kind() {
-            TyKind::TyParam(_, bound) => bound,
-            _ => ty,
-        };
-        match self.file.ir.type_check_role(role_ty.non_null()) {
+        match self.file.ir.type_check_role(ty.non_null()) {
             Some(TypeCheckRole::FunctionOfArity(_))
             | Some(TypeCheckRole::SuspendFunctionOfArity(_)) => self.instance_check_descriptor(ty),
             _ => self.checked_cast_target(ty),
@@ -515,6 +526,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         op: IrTypeOp,
         arg: u32,
         type_operand: Ty,
+        erased: Option<Ty>,
         declaration_result: bool,
     ) -> Result<Option<Value>, Unsupported> {
         // This exact coercion was placed between a call's declared result and the substitution
@@ -542,7 +554,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 };
                 return self.number_result(value, type_operand);
             }
-            return self.type_operation(IrTypeOp::Cast, arg, type_operand, false);
+            return self.type_operation(IrTypeOp::Cast, arg, type_operand, None, false);
         }
         match op {
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
@@ -552,10 +564,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 // nullability of the operand carries the rest: `is Nothing?` is exactly `== null`,
                 // and `is Any?` is true of everything. The receiver is still evaluated — the
                 // constant is the answer, not the expression.
-                if let Some(settled) = Self::settled_by_language(type_operand) {
+                let tested = erased.unwrap_or(type_operand);
+                if let Some(settled) = Self::settled_by_language(tested) {
                     return self.language_instance_check(op, arg, settled);
                 }
-                let Some(descriptor) = self.instance_check_descriptor(type_operand)? else {
+                let Some(descriptor) = self.instance_check_descriptor(tested)? else {
                     return Err(declined!(
                         "an `is` check against `{}`",
                         type_name_of(type_operand)
@@ -579,7 +592,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         &[object, descriptor],
                     )?
                     .expect("`kt_is_instance` returns a Boolean");
-                if type_operand.is_nullable() {
+                if tested.is_nullable() {
                     // `x is T?` admits `null`; `kt_is_instance(null, …)` is false, so `or` it in.
                     let is_null = self.is_null(object);
                     result = self.builder.ins().bor(result, is_null);
@@ -640,7 +653,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     }
                     return self.convert(checked, Some(Ty::nullable(target)), type_operand);
                 }
-                let Some(descriptor) = self.checked_cast_target(type_operand)? else {
+                let Some(descriptor) = self.checked_cast_target(erased.unwrap_or(type_operand))?
+                else {
                     // No descriptor to test against: an erased type PARAMETER, or a classifier
                     // this file does not declare. The type is gone — but whether the cast was a
                     // NON-NULL one is not, and Kotlin still checks that much: `null as T` where
@@ -686,7 +700,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.checked_object(checked, type_operand)
             }
             IrTypeOp::SafeCast => {
-                let Some(descriptor) = self.safe_cast_target(type_operand)? else {
+                let Some(descriptor) = self.safe_cast_target(erased.unwrap_or(type_operand))?
+                else {
                     return Err(declined!("an `as?` to `{}`", type_name_of(type_operand)));
                 };
                 let Some(object) = self.receiver(arg)? else {
@@ -745,6 +760,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             op: IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
+            ..
         } = self.file.ir.expr(expression)
         else {
             return None;
@@ -845,6 +861,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             op: IrTypeOp::ImplicitCoercion,
             arg: inner,
             type_operand,
+            ..
         } = self.file.ir.expr(arg)
         else {
             return None;
@@ -879,6 +896,31 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if super::classifier_shapes::is_pair(internal) {
             return match args {
                 [first, second] => self.pair_of(*first, *second),
+                _ => Err(declined!("this constructor of `{name}`")),
+            };
+        }
+        // `IndexedValue(index, value)`, the carrier the runtime builds for each step of a
+        // `withIndex` walk: a library body that constructs one reaches the same object.
+        if super::classifier_shapes::is_indexed_value(internal) {
+            return match args {
+                [index, value] => {
+                    let Some(index) = self.coerce(*index, Ty::Int)? else {
+                        return Ok(None);
+                    };
+                    if self.terminated {
+                        return Ok(None);
+                    }
+                    let value = self.reference(*value)?;
+                    if self.terminated {
+                        return Ok(None);
+                    }
+                    self.runtime_call(
+                        "kt_indexed_value",
+                        &[Ty::Int, any()],
+                        any(),
+                        &[index, value],
+                    )
+                }
                 _ => Err(declined!("this constructor of `{name}`")),
             };
         }
@@ -1146,4 +1188,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         self.runtime_call(symbol, &[any()], any(), &[value])
     }
+}
+
+/// The declarations whose type parameters a value read through a property reference may be typed
+/// by: the setter or accessor function, and the class that declares the property.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ErasureOwner {
+    pub(super) function: Option<u32>,
+    pub(super) class: Option<krusty::types::TypeName>,
 }

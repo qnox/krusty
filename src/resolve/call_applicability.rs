@@ -179,7 +179,14 @@ pub(super) fn score_with_declaration(
                 return None;
             }
         }
-        let contextual_call_result = checker.call_result_can_bind_expected(argument, expected);
+        // A nested call whose own inputs solved every type argument (`T` of
+        // `BuilderNode().apply {}` from its receiver) has real lower bounds, so an expectation
+        // may only widen its result, never replace it; an unsolved variable is still open.
+        let contextual_call_result = if checker.nested_call_type_arguments_solved(scope, argument) {
+            checker.argument_result_may_bind_expected(scope, argument, expected)
+        } else {
+            checker.call_result_can_bind_expected(argument, expected)
+        };
         // A collection literal is an expected-type-dependent expression. Its expectation-free
         // probe deliberately materializes the language fallback (`List<T>`), but that probe is
         // not applicability evidence against a candidate whose parameter supplies an array or
@@ -305,9 +312,12 @@ pub(super) fn score_with_declaration(
         {
             return None;
         }
+        // A result-only producer is an ordinary fit for a parameter its result can bind. For any
+        // other parameter (`emptyList()` against a function type) it stays a candidate, so a lone
+        // one still reports the argument mismatch, but it ranks below every candidate that binds.
         checker
             .argument_uses_context_only_result(scope, argument)
-            .then_some(1)
+            .then_some(usize::from(contextual_call_result))
             .or_else(|| {
                 let fit = checker.member_argument_score(expected, semantic_actual)?;
                 let inferred_fit = declared.is_some_and(|declared| {

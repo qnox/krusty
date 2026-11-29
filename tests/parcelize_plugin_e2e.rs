@@ -68,6 +68,8 @@ public final class Parcel {
     public boolean[] createBooleanArray() { return (boolean[]) next(); }
     public void writeCharArray(char[] value) { values.add(value == null ? null : value.clone()); }
     public char[] createCharArray() { return (char[]) next(); }
+    public void writeParcelable(Parcelable value, int flags) { values.add(value); }
+    public <T extends Parcelable> T readParcelable(ClassLoader loader) { return (T) next(); }
 }
 "#;
 
@@ -145,6 +147,12 @@ enum class Color { RED, GREEN, BLUE }
 @Parcelize
 class Palette(val main: Color, val accent: Color?, val tag: String) : Parcelable
 
+@Parcelize
+class Inner(val x: Int) : Parcelable
+
+@Parcelize
+class Holder(val inner: Inner, val maybe: Inner?, val any: Parcelable, val maybeAny: Parcelable?) : Parcelable
+
 class Outer {
     @Parcelize
     class Point(val x: Int, val y: Long?) : Parcelable
@@ -216,6 +224,9 @@ fun box(): String {
     if (roundTrip(Palette(Color.BLUE, Color.RED, ""), Palette::class.java).accent != Color.RED) {
         return "nullable enum"
     }
+    val holder = roundTrip(Holder(Inner(1), null, Inner(2), Inner(3)), Holder::class.java)
+    if (holder.inner.x != 1 || holder.maybe != null) return "parcelable"
+    if ((holder.any as Inner).x != 2 || (holder.maybeAny as Inner).x != 3) return "parcelable interface"
     val users = creator(User::class.java).newArray(2)
     if (users.size != 2 || users[0] != null) return "newArray"
     return "OK"
@@ -305,9 +316,13 @@ fn unsupported_parcelized_classes_are_refused() {
         ),
         "<fixture>/main/src/Tags.kt:7:1: error: krusty's Parcelize compiler plugin does not \
          support a property of this type yet; compile this module with kotlinc\n\
+         class Tags(val tags: List<String>) : Parcelable\n\
+         ^\n\
          <fixture>/main/src/Tags.kt:10:1: error: krusty's Parcelize compiler plugin does not \
          support a parcelized object, enum, interface or value class yet; compile this module \
          with kotlinc\n\
+         object Single : Parcelable\n\
+         ^\n\
          krusty: 2 error(s)\n"
     );
 }
@@ -341,6 +356,8 @@ fn a_runtime_type_annotation_is_refused_at_its_property() {
         "<fixture>/main/src/Raw.kt:10:5: error: krusty's Parcelize compiler plugin does not \
          support a property type with a Parcelize annotation yet; compile this module with \
          kotlinc\n\
+         \x20   val tag: @RawValue String,\n\
+         \x20   ^^^^^^^^^^^^^^^^^^^^^^^^^\n\
          krusty: 1 error(s)\n"
     );
 }

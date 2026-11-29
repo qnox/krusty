@@ -111,11 +111,11 @@ impl BodyLowering<'_> {
             named: false,
         }));
         let value_read = self.ir.add_expr(IrExpr::GetValue(value_slot));
-        let matches = self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::InstanceOf,
-            arg: value_read,
-            type_operand: comparison_ty,
-        });
+        let matches = self.ir.add_expr(IrExpr::type_op(
+            IrTypeOp::InstanceOf,
+            value_read,
+            comparison_ty,
+        ));
         let value_read = self.ir.add_expr(IrExpr::GetValue(value_slot));
         let value = self.coerce_range_operand(value_read, comparison_ty);
         let scalar_slot = self.allocate_temporary();
@@ -213,11 +213,8 @@ impl BodyLowering<'_> {
                 value_slot,
                 high,
             );
-            self.ir.add_expr(IrExpr::PrimitiveBinOp {
-                op: IrBinOp::Or,
-                lhs: below,
-                rhs: above,
-            })
+            self.ir
+                .add_expr(IrExpr::primitive_bin_op(IrBinOp::Or, below, above))
         } else {
             let above_low = self.comparison(IrBinOp::Le, comparison_ty, low, value_slot);
             let below_high = self.comparison(
@@ -230,11 +227,11 @@ impl BodyLowering<'_> {
                 value_slot,
                 high,
             );
-            self.ir.add_expr(IrExpr::PrimitiveBinOp {
-                op: IrBinOp::And,
-                lhs: above_low,
-                rhs: below_high,
-            })
+            self.ir.add_expr(IrExpr::primitive_bin_op(
+                IrBinOp::And,
+                above_low,
+                below_high,
+            ))
         }
     }
 
@@ -246,11 +243,11 @@ impl BodyLowering<'_> {
     }
 
     fn coerce_range_operand(&mut self, expression: ExprId, target: Ty) -> ExprId {
-        self.ir.add_expr(IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg: expression,
-            type_operand: target,
-        })
+        self.ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            expression,
+            target,
+        ))
     }
 
     fn comparison(&mut self, operation: IrBinOp, ty: Ty, lhs: u32, rhs: u32) -> ExprId {
@@ -261,10 +258,7 @@ impl BodyLowering<'_> {
         // targets choose only its representation.
         self.ir.set_logical_type(lhs, ty);
         self.ir.set_logical_type(rhs, ty);
-        self.ir.add_expr(IrExpr::PrimitiveBinOp {
-            op: operation,
-            lhs,
-            rhs,
-        })
+        self.ir
+            .add_expr(IrExpr::primitive_bin_op(operation, lhs, rhs))
     }
 }

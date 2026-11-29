@@ -333,6 +333,13 @@ impl SymbolSource for DependencyPlatform {
         self.platform.api_withheld_callable(owner, name)
     }
 
+    fn companion_protected_member_exposure(
+        &self,
+        member: crate::symbol_source::CompanionMember<'_>,
+    ) -> Option<bool> {
+        self.platform.companion_protected_member_exposure(member)
+    }
+
     /// The compiled platform assigns every dependency identity this federation hands out.
     fn external_callable(
         &self,
@@ -387,6 +394,12 @@ impl SymbolSource for DependencyPlatform {
         self.source()
             .serializable_class_elements(classifier)
             .or_else(|| self.platform.serializable_class_elements(classifier))
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        self.source()
+            .enum_entries(classifier)
+            .or_else(|| self.platform.enum_entries(classifier))
     }
 
     fn annotation_conventions(&self) -> &crate::symbol_source::AnnotationConventions {
@@ -568,6 +581,10 @@ impl SemanticPlatform for DependencyPlatform {
 
     fn array_of_nullable_nothing_error(&self) -> Option<&'static str> {
         self.platform.array_of_nullable_nothing_error()
+    }
+
+    fn rejects_suspension_in_critical_sections(&self) -> bool {
+        self.platform.rejects_suspension_in_critical_sections()
     }
 
     fn library_value_form(&self, ty: Ty) -> Ty {

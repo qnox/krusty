@@ -127,7 +127,8 @@ fn kotlinc_language_options(
         "-api-version".to_owned(),
         language_settings.api_version.to_string(),
     ];
-    let baseline = krusty::features::LangFeatures::for_versions(
+    let baseline = krusty::features::LangFeatures::for_release(
+        language_settings.features.release(),
         language_settings.language_version,
         language_settings.api_version,
     );
@@ -229,13 +230,11 @@ fn compare_with_kotlinc_plugin_request(
     std::fs::write(&reference_path, &reference_bytes).ok()?;
 
     let class_major = match jvm_target {
-        "1.6" | "6" => 50,
-        "1.7" | "7" => 51,
-        "1.8" | "8" => 52,
+        "1.8" => 52,
         other => other
             .parse::<u16>()
             .ok()
-            .filter(|target| (9..=99).contains(target))
+            .filter(|target| (9..=26).contains(target))
             .map(|target| target + 44)
             .unwrap_or_else(|| panic!("unknown -jvm-target {other}")),
     };
@@ -610,7 +609,7 @@ fn compile_scripts_with_definition(
         Some(jdk_modules),
         None,
         None,
-        &krusty::language_settings::LanguageSettings::default(),
+        &krusty::language_settings::LanguageSettings::from_environment(),
     )
 }
 

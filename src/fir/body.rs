@@ -35,6 +35,7 @@ pub use origins::{Origin, OriginStore, SyntheticOriginKind};
 mod branches;
 pub use branches::{FirCatch, FirWhenBranch, FirWhenCondition, FirWhenSubjectNumericEquality};
 mod call_storage;
+mod expression_storage;
 mod ranges;
 pub use ranges::{
     FirIndices, FirProgressionClass, FirProgressionSource, FirRangeComparisonProvenance,
@@ -279,6 +280,11 @@ pub enum FirIntrinsic {
     /// `enumValues<T>()` of a reified type parameter, inside the inline function that declares it.
     /// Inline specialization names the enum; until then `classifier` is that parameter.
     EnumValues {
+        classifier: ResolvedTy,
+    },
+    /// `enumEntries<T>()` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumEntries {
         classifier: ResolvedTy,
     },
 }
@@ -688,9 +694,18 @@ pub struct FirLocalCallableRef {
 pub enum FirTypeOperation {
     Is(FirTypeTestPlan),
     NotIs(FirTypeTestPlan),
-    Cast,
-    SafeCast,
+    Cast(FirCastPlan),
+    SafeCast(FirCastPlan),
     NotNullAssertion,
+}
+
+/// Resolver-finalized facts of a checked cast `x as T` or `x as? T`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FirCastPlan {
+    /// What the cast checks at run time when `T` is a type parameter: its erasure, the first
+    /// upper bound reached through nested parameters. `None` for any other target, which is
+    /// checked as written.
+    pub erased: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -862,6 +877,13 @@ pub enum FirAdaptedReferenceArgument {
     Vararg {
         values: Box<[u32]>,
         whole_array: bool,
+        /// The checker's record that kotlinc mapped the single collected input as the whole array
+        /// before binding the vararg's element type to it (KT-90169). The input is still
+        /// collected, but the reference reports no vararg conversion.
+        mapped_whole: bool,
+        /// The declaration's vararg parameter type under the reference's specialization, which a
+        /// collected vararg is built as.
+        array_type: ResolvedTy,
     },
 }
 
@@ -873,6 +895,23 @@ pub struct FirReferenceAdaptation {
     pub parameter_types: Box<[ResolvedTy]>,
     pub result_type: ResolvedTy,
     pub suspend_conversion: bool,
+}
+
+impl FirReferenceAdaptation {
+    /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
+    /// kotlinc's argument mapping did not take as the whole array.
+    pub fn vararg_conversion(&self) -> bool {
+        self.arguments.iter().any(|argument| {
+            matches!(
+                argument,
+                FirAdaptedReferenceArgument::Vararg {
+                    whole_array: false,
+                    mapped_whole: false,
+                    ..
+                }
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -904,6 +943,9 @@ pub enum FirExprKind {
     ArrayLiteral {
         array_type: ResolvedTy,
         elements: Box<[FirArrayElement]>,
+        /// Whether the array is a vararg factory's argument (`arrayOf(…)`, `intArrayOf(…)`), which
+        /// kotlinc replaces the call by, rather than `emptyArray()`, a call of its own.
+        vararg_factory: bool,
     },
     /// A checker-selected sized array construction. `initializer`, when present, is the already
     /// checked `(Int) -> element_type` function value. Common lowering may synthesize allocation
@@ -1187,6 +1229,9 @@ pub enum FirExprKind {
         function_type: ResolvedTy,
         reflective: bool,
         extension_receiver: Option<FirReceiver>,
+        /// Values selected at the reference site for the local function's leading context
+        /// parameters, bound into the reference exactly as for any other declaration.
+        context_arguments: Box<[FirReceiver]>,
         adaptation: Option<Box<FirReferenceAdaptation>>,
     },
     /// Reflection value supplied to a checked local delegated-property convention call: the
@@ -1218,6 +1263,9 @@ pub enum FirExprKind {
         binding: FirCallableReferenceBinding,
         dispatch_receiver: Option<FirReceiver>,
         extension_receiver: Option<FirReceiver>,
+        /// Values the reference site selected for the declaration's leading context parameters
+        /// (`CallableReferencesToContextual`); empty for any other reference.
+        context_arguments: Box<[FirReceiver]>,
         mutable: bool,
         substitutions: Box<[FirTypeSubstitution]>,
         adaptation: Option<Box<FirReferenceAdaptation>>,
@@ -1245,6 +1293,7 @@ pub enum FirExprKind {
         operation: FirBinaryOperation,
         lhs: FirExprId,
         rhs: FirExprId,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` with the equality mode the checker selected from the static operand types.
     Equality {
@@ -1366,213 +1415,6 @@ pub enum FirExprKind {
         statements: Box<[FirStatementId]>,
         result: Option<FirExprId>,
     },
-}
-
-impl FirExprKind {
-    fn storage_payload_bytes(&self) -> usize {
-        match self {
-            FirExprKind::Constant(FirConstant::String(value)) => value.len_utf16() * 2,
-            FirExprKind::Constant(
-                FirConstant::Int(_)
-                | FirConstant::Long(_)
-                | FirConstant::UInt(_)
-                | FirConstant::ULong(_)
-                | FirConstant::Double(_)
-                | FirConstant::Float(_)
-                | FirConstant::Boolean(_)
-                | FirConstant::Char(_)
-                | FirConstant::Null,
-            )
-            | FirExprKind::ImplicitReceiver { .. }
-            | FirExprKind::SingletonValue { .. }
-            | FirExprKind::EnumEntry { .. }
-            | FirExprKind::ClassifierPropertyRead { .. }
-            | FirExprKind::ValueRead(_)
-            | FirExprKind::ForwardedSuperArgument { .. }
-            | FirExprKind::CapturedValueRead { .. }
-            | FirExprKind::ClassStorageRead { .. }
-            | FirExprKind::ConstructorCaptureRead { .. }
-            | FirExprKind::ConstructorContextRead { .. }
-            | FirExprKind::ClassStorageSharedRead { .. }
-            | FirExprKind::ClassStorageSharedWrite { .. }
-            | FirExprKind::ConstructorCaptureSharedWrite { .. }
-            | FirExprKind::EnclosingClassStorageRead { .. }
-            | FirExprKind::LateinitFieldRead { .. }
-            | FirExprKind::CapturedValueWrite { .. }
-            | FirExprKind::ValueWrite { .. }
-            | FirExprKind::TypeOperation { .. }
-            | FirExprKind::ImplicitConversion { .. }
-            | FirExprKind::Unary { .. }
-            | FirExprKind::Binary { .. }
-            | FirExprKind::Equality { .. }
-            | FirExprKind::NullablePrimitiveComparison { .. }
-            | FirExprKind::NullableNumericComparison { .. }
-            | FirExprKind::Range { .. }
-            | FirExprKind::InRange { .. }
-            | FirExprKind::IndicesContainment { .. }
-            | FirExprKind::SafeCall { .. }
-            | FirExprKind::Elvis { .. }
-            | FirExprKind::Throw(_)
-            | FirExprKind::Jump { .. }
-            | FirExprKind::Conditional { .. } => 0,
-            FirExprKind::LateinitRead { name, .. } => name.len(),
-            FirExprKind::EnclosingReceiver { path }
-            | FirExprKind::CapturedImplicitReceiver { path, .. }
-            | FirExprKind::CapturedClassStorageRead { path, .. }
-            | FirExprKind::CapturedClassStorageSharedWrite { path, .. } => {
-                path.len() * std::mem::size_of::<DeclarationId>()
-            }
-            FirExprKind::ClassLiteral { .. } => 0,
-            FirExprKind::LocalPropertyReference { name, .. } => name.len(),
-            FirExprKind::LocalDelegateAccess { .. } => 0,
-            FirExprKind::AnnotationArray(expressions)
-            | FirExprKind::StringTemplate(expressions) => {
-                expressions.len() * std::mem::size_of::<FirExprId>()
-            }
-            FirExprKind::ArrayLiteral { elements, .. } => {
-                elements.len() * std::mem::size_of::<FirArrayElement>()
-            }
-            FirExprKind::ArrayConstruction { .. } => 0,
-            FirExprKind::PropertyRead {
-                target,
-                context_arguments,
-                substitutions,
-                ..
-            }
-            | FirExprKind::PropertyWrite {
-                target,
-                context_arguments,
-                substitutions,
-                ..
-            } => {
-                target.storage_payload_bytes()
-                    + context_arguments.len() * std::mem::size_of::<FirReceiver>()
-                    + substitutions.len() * std::mem::size_of::<FirTypeSubstitution>()
-            }
-            FirExprKind::BackingFieldRead { .. } | FirExprKind::BackingFieldWrite { .. } => 0,
-            FirExprKind::PluginExpression {
-                data,
-                types,
-                operands,
-                ..
-            } => {
-                data.len() * std::mem::size_of::<TypeName>()
-                    + types.len() * std::mem::size_of::<ResolvedTy>()
-                    + operands.len() * std::mem::size_of::<FirPluginOperand>()
-            }
-            FirExprKind::FunctionInvokeReference {
-                target_parameters,
-                reference_parameters,
-                ..
-            } => {
-                (target_parameters.len() + reference_parameters.len())
-                    * std::mem::size_of::<ResolvedTy>()
-            }
-            FirExprKind::CallableReference {
-                target,
-                substitutions,
-                adaptation,
-                ..
-            } => {
-                target.storage_payload_bytes()
-                    + substitutions.len() * std::mem::size_of::<FirTypeSubstitution>()
-                    + adaptation.as_deref().map_or(0, |adaptation| {
-                        std::mem::size_of::<FirReferenceAdaptation>()
-                            + adaptation.storage_payload_bytes()
-                    })
-            }
-            FirExprKind::PropertyReference {
-                target,
-                substitutions,
-                adaptation,
-                ..
-            } => {
-                target.storage_payload_bytes()
-                    + substitutions.len() * std::mem::size_of::<FirTypeSubstitution>()
-                    + adaptation.as_deref().map_or(0, |adaptation| {
-                        std::mem::size_of::<FirReferenceAdaptation>()
-                            + adaptation.storage_payload_bytes()
-                    })
-            }
-            FirExprKind::LocalCallableReference { adaptation, .. } => {
-                adaptation.as_deref().map_or(0, |adaptation| {
-                    std::mem::size_of::<FirReferenceAdaptation>()
-                        + adaptation.storage_payload_bytes()
-                })
-            }
-            FirExprKind::Call(call) => call.storage_payload_bytes(),
-            FirExprKind::ConstructorCall(call) => call.storage_payload_bytes(),
-            FirExprKind::AnonymousObject(object) => {
-                object.captures.len() * std::mem::size_of::<FirLocalClassCapture>()
-                    + object
-                        .captures
-                        .iter()
-                        .map(FirLocalClassCapture::storage_payload_bytes)
-                        .sum::<usize>()
-                    + std::mem::size_of_val(object.capture_order.as_ref())
-                    + object.delegate_arguments.len()
-                        * std::mem::size_of::<FirInterfaceDelegateArgument>()
-                    + object.super_arguments.len()
-                        * std::mem::size_of::<FirAnonymousSuperArgument>()
-            }
-            FirExprKind::LocalCall {
-                arguments,
-                parameter_types,
-                ..
-            } => {
-                arguments.len() * std::mem::size_of::<FirCallArgument>()
-                    + arguments
-                        .iter()
-                        .map(FirCallArgument::storage_payload_bytes)
-                        .sum::<usize>()
-                    + parameter_types.len() * std::mem::size_of::<ResolvedTy>()
-            }
-            FirExprKind::FunctionInvoke {
-                context_arguments,
-                arguments,
-                parameter_types,
-                ..
-            } => {
-                context_arguments.len() * std::mem::size_of::<FirReceiver>()
-                    + arguments.len() * std::mem::size_of::<FirCallArgument>()
-                    + arguments
-                        .iter()
-                        .map(FirCallArgument::storage_payload_bytes)
-                        .sum::<usize>()
-                    + parameter_types.len() * std::mem::size_of::<ResolvedTy>()
-            }
-            FirExprKind::ExtensionFunctionBinding {
-                target_parameters, ..
-            } => target_parameters.len() * std::mem::size_of::<ResolvedTy>(),
-            FirExprKind::ComparisonCall { call, .. }
-            | FirExprKind::ContainmentCall { call, .. }
-            | FirExprKind::ComparableRangeContainment { lower: call, .. } => {
-                call.storage_payload_bytes()
-            }
-            FirExprKind::Lambda {
-                type_parameters,
-                body,
-                ..
-            } => {
-                type_parameters.len() * std::mem::size_of::<TypeParameterId>()
-                    + std::mem::size_of::<FirBody>()
-                    + body.storage_payload_bytes()
-            }
-            FirExprKind::Try { catches, .. } => catches.len() * std::mem::size_of::<FirCatch>(),
-            FirExprKind::When { branches, .. } => {
-                branches.len() * std::mem::size_of::<FirWhenBranch>()
-                    + branches
-                        .iter()
-                        .map(|branch| {
-                            branch.conditions.len() * std::mem::size_of::<FirWhenCondition>()
-                        })
-                        .sum::<usize>()
-            }
-            FirExprKind::Block { statements, .. } => {
-                statements.len() * std::mem::size_of::<FirStatementId>()
-            }
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1783,6 +1625,9 @@ pub struct FirBody {
     /// Naming provenance of each expression the reference compiler realizes as a class of its own
     /// (a callable reference). A naming fact, not a lowering decision.
     generated_class_provenance: HashMap<FirExprId, FirGeneratedClassProvenance>,
+    /// Settled naming provenance of each local or anonymous class this body declares, where
+    /// resolution changed what the naming walk numbered before it.
+    settled_class_names: HashMap<DeclarationId, FirGeneratedClassProvenance>,
     /// Source forms checking normalized away, which metadata's constant-initializer rule reads.
     source_forms: HashMap<FirExprId, FirSourceForm>,
     /// Local-storage blocks originating from postfix `++`/`--`, whose checked shape snapshots the
@@ -1877,6 +1722,7 @@ impl FirBody {
             destructuring_loop_containers: HashSet::default(),
             debug_lines: Default::default(),
             generated_class_provenance: HashMap::default(),
+            settled_class_names: HashMap::default(),
             source_forms: HashMap::default(),
             postfix_updates: HashSet::default(),
             implicit_context_arguments: HashSet::default(),
@@ -2624,6 +2470,20 @@ impl FirBody {
         expression: FirExprId,
     ) -> Option<&FirGeneratedClassProvenance> {
         self.generated_class_provenance.get(&expression)
+    }
+
+    pub(crate) fn set_settled_class_name(
+        &mut self,
+        class: DeclarationId,
+        provenance: FirGeneratedClassProvenance,
+    ) {
+        self.settled_class_names.insert(class, provenance);
+    }
+
+    /// The settled naming provenance of local or anonymous class `class`, when it replaces the one
+    /// published with the class's declaration.
+    pub fn settled_class_name(&self, class: DeclarationId) -> Option<&FirGeneratedClassProvenance> {
+        self.settled_class_names.get(&class)
     }
 
     pub fn expr(&self, id: FirExprId) -> Option<&FirExpr> {

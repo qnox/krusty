@@ -15,6 +15,14 @@ pub enum AdaptedRefArgument {
     Vararg {
         values: Vec<usize>,
         whole_array: bool,
+        /// The single collected input is one kotlinc mapped as the whole array
+        /// ([`CallSig::vararg_element_mapped_whole`]), so the reference reports no vararg
+        /// conversion although it collects the input.
+        mapped_whole: bool,
+        /// The declaration's vararg parameter type after the reference's specialization, which
+        /// a collected vararg is built as (`Array<out String>` for `vararg xs: E` with `E :=
+        /// String`).
+        array: Ty,
     },
 }
 
@@ -25,6 +33,16 @@ pub(super) struct AdaptedReferenceSpecificity<'a> {
     pub(super) parameters: &'a [Ty],
     pub(super) plan: &'a [AdaptedRefArgument],
     pub(super) is_vararg: bool,
+}
+
+/// The type each input mapped onto a vararg of type `declared` must supply: the whole array, or
+/// one element read from it.
+pub(super) fn vararg_input_type(declared: Ty, whole_array: bool) -> Ty {
+    if whole_array {
+        declared
+    } else {
+        declared.array_read_elem().unwrap_or(declared)
+    }
 }
 
 /// Select the undominated adapted declarations, independently of where a provider found them.
@@ -111,6 +129,7 @@ fn adaptation_specificity_shape(params: &[Ty], plan: &[AdaptedRefArgument]) -> V
             AdaptedRefArgument::Vararg {
                 values,
                 whole_array: true,
+                ..
             } => {
                 if !values.is_empty() {
                     shape.push(declared);
@@ -136,6 +155,8 @@ pub(super) struct SpecializedGenericCallableReference {
     pub(super) receiver: Option<Ty>,
     pub(super) params: Vec<Ty>,
     pub(super) ret: Ty,
+    /// [`CallSig::vararg_element_mapped_whole`] of the specialized declaration.
+    pub(super) vararg_element_mapped_whole: bool,
     /// Final arguments in declaration-formal order. Selection owns inference; checked FIR merely
     /// publishes these bindings and lowering consumes them without reconstructing specialization
     /// from the adapted function shape.
@@ -307,6 +328,27 @@ pub(super) struct ReferenceExpectation<'a> {
     pub(super) bound_contexts: usize,
     /// Which of `params` the enclosing call declares as one of its own type variables.
     pub(super) type_variable_inputs: TypeVariableInputs,
+    /// The reproduced kotlinc profile of the compilation the reference is checked in.
+    pub(super) profile: crate::kotlin_version::ReferenceProfile,
+}
+
+/// The symbols a reference is selected among and the reproduced kotlinc profile it is selected under.
+#[derive(Clone, Copy)]
+pub(super) struct ReferenceSource<'a> {
+    pub(super) source: &'a dyn SymbolSource,
+    pub(super) profile: crate::kotlin_version::ReferenceProfile,
+}
+
+impl<'a> ReferenceSource<'a> {
+    pub(super) fn new(
+        source: &'a dyn SymbolSource,
+        reference: crate::kotlin_version::ReferenceProfile,
+    ) -> Self {
+        Self {
+            source,
+            profile: reference,
+        }
+    }
 }
 
 /// The inputs of an expected function type that the call passing the reference declares as one of
@@ -379,15 +421,40 @@ impl From<&'static crate::types::FnSig> for InstanceReferenceExpectation {
 ///
 /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
 fn input_supplies_whole_vararg(
-    quirks: crate::kotlin_version::Quirks,
+    profile: crate::kotlin_version::ReferenceProfile,
     inputs: TypeVariableInputs,
     index: usize,
     actual: Ty,
     declared: Ty,
 ) -> bool {
     !(inputs.has(index)
-        && quirks.has(crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement))
+        && profile
+            .has(crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement))
         && same_array_classifier(actual, declared)
+}
+
+/// Whether kotlinc maps the expected input at `index` onto a vararg `declared` as its whole array
+/// before [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`] (KT-90169) binds the vararg's
+/// element type to that input. kotlinc's mapping takes any array, primitive arrays included, whole
+/// when the vararg's element is the declaration's own type variable (`vararg xs: E` or `E?`); the
+/// adapter still collects the input as one element, but reflection reports no vararg conversion.
+/// An element that only mentions a type variable (`vararg xs: Array<E>`) or names none is mapped
+/// element-wise, as on later releases.
+///
+/// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
+fn element_input_mapped_whole(
+    profile: crate::kotlin_version::ReferenceProfile,
+    inputs: TypeVariableInputs,
+    index: usize,
+    actual: Ty,
+    declared: Ty,
+) -> bool {
+    inputs.has(index)
+        && profile.has(crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement)
+        && actual.non_null().is_array()
+        && declared
+            .array_read_elem()
+            .is_some_and(|element| matches!(element.non_null().kind(), TyKind::TyParam(..)))
 }
 
 pub(super) fn specialize_generic_signature(
@@ -403,8 +470,10 @@ pub(super) fn specialize_generic_signature(
         ret: expected_ret,
         bound_contexts,
         type_variable_inputs,
+        profile,
     } = expectation;
     let mut bindings = crate::symbol_resolver::GSigBinds::default();
+    let mut element_mapped_whole = false;
     if let (Some(declared), Some(actual)) = (generic.receiver, extension_receiver) {
         let mut inferred = crate::symbol_resolver::GSigBinds::default();
         crate::symbol_resolver::unify_ty_from_symbols(source, declared, actual, &mut inferred);
@@ -414,24 +483,22 @@ pub(super) fn specialize_generic_signature(
         let vararg = call_sig.vararg_index;
         // A whole array is the vararg's single input. When it is the last expected input, any
         // parameters after the vararg take their defaults (`vararg xs: E, k: Int = 0`).
-        let whole_vararg = vararg.is_some_and(|index| {
-            index
-                .checked_sub(bound_contexts)
-                .is_some_and(|expected_index| {
-                    expected.len() == expected_index + 1
-                        && expected
-                            .get(expected_index)
-                            .zip(generic.params.get(index))
-                            .is_some_and(|(&actual, &declared)| {
-                                input_supplies_whole_vararg(
-                                    crate::kotlin_version::Quirks::target(),
-                                    type_variable_inputs,
-                                    expected_index,
-                                    actual,
-                                    declared,
-                                )
-                            })
-                })
+        let last_vararg_input = vararg.and_then(|index| {
+            let expected_index = index.checked_sub(bound_contexts)?;
+            if expected.len() != expected_index + 1 {
+                return None;
+            }
+            Some((
+                expected_index,
+                *expected.get(expected_index)?,
+                *generic.params.get(index)?,
+            ))
+        });
+        let whole_vararg = last_vararg_input.is_some_and(|(index, actual, declared)| {
+            input_supplies_whole_vararg(profile, type_variable_inputs, index, actual, declared)
+        });
+        element_mapped_whole = last_vararg_input.is_some_and(|(index, actual, declared)| {
+            element_input_mapped_whole(profile, type_variable_inputs, index, actual, declared)
         });
         let actuals = expected
             .iter()
@@ -513,6 +580,7 @@ pub(super) fn specialize_generic_signature(
     Ok(SpecializedGenericCallableReference {
         receiver: specialized_receiver,
         params: values,
+        vararg_element_mapped_whole: element_mapped_whole,
         ret: crate::symbol_resolver::specialize_signature_output_type(
             source,
             generic.ret,
@@ -556,12 +624,13 @@ pub(super) fn specialize_candidate_with_type_arguments(
         specialized.params
     };
     function.callable.ret = specialized.ret;
+    function.call_sig.vararg_element_mapped_whole = specialized.vararg_element_mapped_whole;
     function.generic_sig = None;
     Ok(type_arguments)
 }
 
 pub(super) fn specialize_candidate(
-    source: &dyn SymbolSource,
+    reference: ReferenceSource<'_>,
     function: &mut FunctionInfo,
     bound_contexts: usize,
     extension_receiver: Option<Ty>,
@@ -570,7 +639,7 @@ pub(super) fn specialize_candidate(
     is_assignable: impl FnMut(Ty, Ty) -> bool,
 ) -> CallableRefSpecialization {
     specialize_candidate_with_type_arguments(
-        source,
+        reference.source,
         function,
         extension_receiver,
         ReferenceExpectation {
@@ -578,6 +647,7 @@ pub(super) fn specialize_candidate(
             ret: expected_ret,
             bound_contexts,
             type_variable_inputs: TypeVariableInputs::NONE,
+            profile: reference.profile,
         },
         is_assignable,
     )
@@ -664,12 +734,9 @@ pub(super) fn inputs_agree_with_result(
             AdaptedRefArgument::Vararg {
                 values,
                 whole_array,
+                ..
             } => {
-                let declared = if *whole_array {
-                    declared
-                } else {
-                    declared.array_read_elem().unwrap_or(declared)
-                };
+                let declared = vararg_input_type(declared, *whole_array);
                 values.iter().all(|value| {
                     expected
                         .params
@@ -715,14 +782,9 @@ pub(super) fn realize_expected_shape(
             AdaptedRefArgument::Vararg {
                 values,
                 whole_array,
+                ..
             } => {
-                let parameter = if *whole_array {
-                    target_parameter
-                } else {
-                    target_parameter
-                        .array_read_elem()
-                        .unwrap_or(target_parameter)
-                };
+                let parameter = vararg_input_type(target_parameter, *whole_array);
                 for value in values {
                     if let Some(expected_parameter) = parameters.get_mut(*value) {
                         *expected_parameter = specialize_occurrence(*expected_parameter, parameter);
@@ -815,6 +877,8 @@ pub(super) fn parameter_plan(
                 out.push(AdaptedRefArgument::Vararg {
                     values: vec![value],
                     whole_array: true,
+                    mapped_whole: false,
+                    array,
                 });
                 if map_from(
                     params,
@@ -840,6 +904,10 @@ pub(super) fn parameter_plan(
                 out.push(AdaptedRefArgument::Vararg {
                     values: (value..value + count).collect(),
                     whole_array: false,
+                    mapped_whole: call_sig.vararg_element_mapped_whole
+                        && count == 1
+                        && value + 1 == expected_params.len(),
+                    array,
                 });
                 if map_from(
                     params,
@@ -860,6 +928,8 @@ pub(super) fn parameter_plan(
                 out.push(AdaptedRefArgument::Vararg {
                     values: Vec::new(),
                     whole_array: false,
+                    mapped_whole: false,
+                    array,
                 });
             }
             if map_from(
@@ -939,6 +1009,7 @@ pub(super) fn parameter_plan(
 /// candidate whose own inferred signature may currently be under computation.
 fn select_adapted_bound_instance_candidate(
     source: &dyn SymbolSource,
+    profile: crate::kotlin_version::ReferenceProfile,
     overloads: &[FunctionInfo],
     bind_contexts: bool,
     expected: InstanceReferenceExpectation,
@@ -972,6 +1043,7 @@ fn select_adapted_bound_instance_candidate(
                     ret: Some(expected.ret),
                     bound_contexts,
                     type_variable_inputs,
+                    profile,
                 },
                 &mut is_assignable,
             )
@@ -1047,7 +1119,7 @@ fn select_adapted_bound_instance_candidate(
 /// returned argument plan owns only declaration value parameters. Bound and unbound callers share
 /// this entry point so they cannot drift into different specialization or overload-selection rules.
 pub(super) fn select_adapted_instance_candidate(
-    source: &dyn SymbolSource,
+    reference: ReferenceSource<'_>,
     overloads: &[FunctionInfo],
     bind_contexts: bool,
     unbound_receiver: Option<Ty>,
@@ -1084,7 +1156,8 @@ pub(super) fn select_adapted_instance_candidate(
         None => expected,
     };
     let (selected, mut plan, type_arguments) = select_adapted_bound_instance_candidate(
-        source,
+        reference.source,
+        reference.profile,
         overloads,
         bind_contexts,
         InstanceReferenceExpectation {
@@ -1193,7 +1266,7 @@ pub(super) fn shift_plan_values_from(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kotlin_version::{Quirk, Quirks};
+    use crate::kotlin_version::{Quirk, ReferenceProfile};
 
     fn formal(name: &str) -> Ty {
         Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any")))
@@ -1227,7 +1300,8 @@ mod tests {
     #[test]
     fn a_type_variable_input_takes_the_whole_vararg_only_without_the_quirk() {
         let quirk = Quirk::VarargReferenceTakesTypeVariableInputAsElement;
-        let with = Quirks::NONE.with(quirk, true);
+        let with = ReferenceProfile::default().with_quirk(quirk, true);
+        let without = with.with_quirk(quirk, false);
         let actual = Ty::array(Ty::String);
         let declared = Ty::array(Ty::out_projection(formal("ref:E")));
         let from_variable = TypeVariableInputs(1);
@@ -1239,22 +1313,64 @@ mod tests {
             declared
         ));
         assert!(input_supplies_whole_vararg(
-            Quirks::NONE,
+            without,
             from_variable,
             0,
             actual,
             declared
         ));
         // A concrete input takes the whole array either way.
-        for quirks in [with, Quirks::NONE] {
+        for profile in [with, without] {
             assert!(input_supplies_whole_vararg(
-                quirks,
+                profile,
                 TypeVariableInputs::NONE,
                 0,
                 actual,
                 declared
             ));
         }
+    }
+
+    #[test]
+    fn an_array_type_variable_input_maps_whole_onto_a_type_variable_element_under_the_quirk() {
+        let quirk = Quirk::VarargReferenceTakesTypeVariableInputAsElement;
+        let with = ReferenceProfile::default().with_quirk(quirk, true);
+        let without = with.with_quirk(quirk, false);
+        let element = formal("ref:E");
+        let vararg_of = |element| Ty::array(Ty::out_projection(element));
+        let from_variable = TypeVariableInputs(1);
+        let mapped = |profile, inputs, actual, declared| {
+            element_input_mapped_whole(profile, inputs, 0, actual, declared)
+        };
+        let strings = Ty::array(Ty::String);
+        let ints = Ty::obj("kotlin/IntArray");
+        // Any array, primitive arrays and a nullable input included, against `E` or `E?`.
+        for actual in [strings, ints, Ty::nullable(strings)] {
+            assert!(mapped(with, from_variable, actual, vararg_of(element)));
+            assert!(mapped(
+                with,
+                from_variable,
+                actual,
+                vararg_of(Ty::nullable(element))
+            ));
+        }
+        // Not without the quirk, for a concrete input, a non-array input, or an element that only
+        // mentions the type variable or names none.
+        assert!(!mapped(without, from_variable, strings, vararg_of(element)));
+        assert!(!mapped(
+            with,
+            TypeVariableInputs::NONE,
+            strings,
+            vararg_of(element)
+        ));
+        assert!(!mapped(with, from_variable, Ty::String, vararg_of(element)));
+        assert!(!mapped(
+            with,
+            from_variable,
+            strings,
+            vararg_of(Ty::array(element))
+        ));
+        assert!(!mapped(with, from_variable, strings, vararg_of(strings)));
     }
 
     #[test]

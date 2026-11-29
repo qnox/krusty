@@ -147,6 +147,47 @@ fn directly_spliceable_invocations(
 }
 
 impl BodyLowering<'_> {
+    /// Whether evaluating `default` runs an inline call, after which kotlinc's `$default` stub
+    /// writes its own line again.
+    fn restates_line_after_inline_call(&self, default: ExprId) -> bool {
+        let mut pending = vec![default];
+        while let Some(expression) = pending.pop() {
+            if self.ir.compiled_inline_call(expression).is_some()
+                || self.ir.is_inline_copy(expression)
+                || self.ir.external_inline_expansions.contains(&expression)
+            {
+                return true;
+            }
+            // A lambda literal's body runs where the lambda is called, not where it is created.
+            if let IrExpr::Lambda { captures, .. } = self.ir.expr(expression) {
+                pending.extend(captures);
+                continue;
+            }
+            crate::ir::for_each_child(&self.ir.exprs, expression, &mut |child| pending.push(child));
+        }
+        false
+    }
+
+    /// The code-free statement standing where a supplied parameter's default branch was.
+    fn dead_default_branch(
+        &mut self,
+        default: ExprId,
+        function: crate::ir::FunId,
+        frame: &inline_callee::InlineFrame,
+    ) -> ExprId {
+        let branch = self.ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: None,
+        });
+        if let Some(line) = self.ir.source_line(default).filter(|line| *line != 0) {
+            self.ir.set_source_line(branch, line);
+        }
+        frame.record_copy(self.ir, branch, function);
+        self.ir
+            .set_debug_local_provenance(branch, IrDebugLocalProvenance::DeadDefaultBranch);
+        branch
+    }
+
     /// Declare an omitted parameter's local, initialized by a copy of the declaration's checked
     /// default. The copy reads the expansion's preceding parameter locals and moves its own locals
     /// above the current temporaries. The checker numbers only parameters in scope before this
@@ -191,6 +232,11 @@ impl BodyLowering<'_> {
             named: true,
         });
         self.ir.call_operand_bindings.insert(declaration);
+        // The declaration stands on the default's own line, as kotlinc's `$default` body does.
+        if let Some(line) = self.ir.source_line(copy).filter(|line| *line != 0) {
+            self.ir.set_source_line(declaration, line);
+            self.ir.set_statement_line(declaration, line);
+        }
         Some((declaration, cloned))
     }
 
@@ -407,6 +453,26 @@ impl BodyLowering<'_> {
         } else {
             vec![None; operands.len()]
         };
+        // The defaults of the parameters this call supplies: the stub still restates a line after
+        // a default's inline call, and that mark outlives the removed branch.
+        let supplied_defaults = if operands.iter().any(Option::is_none) {
+            let receiver_offset =
+                operands.len() - self.ir.functions[function as usize].params.len();
+            let declared = self.ir.param_defaults(function)?;
+            operands
+                .iter()
+                .enumerate()
+                .map(|(index, operand)| {
+                    operand.as_ref()?;
+                    declared
+                        .get(index.checked_sub(receiver_offset)?)
+                        .copied()
+                        .flatten()
+                })
+                .collect::<Vec<_>>()
+        } else {
+            vec![None; operands.len()]
+        };
         // Decide every operand BEFORE anything is allocated. A declined expansion must leave the
         // arena exactly as it found it: a copy made for a parameter the expansion then refuses is
         // an orphan node, and a temporary allocated for it shifts every local index after it.
@@ -482,6 +548,18 @@ impl BodyLowering<'_> {
             };
             splice_lambda[index] = matches!(plan, InlineOperandPlan::Splice);
             plans.push(plan);
+        }
+        // A call that omits an argument runs the callee's default-argument body, whose extension
+        // receiver parameter the backend names after that body.
+        if plans
+            .iter()
+            .any(|plan| matches!(plan, InlineOperandPlan::Default))
+        {
+            for operand in &mut parameter_names {
+                if operand.local_role == IrInlineLocalRole::ExtensionReceiver {
+                    operand.local_role = IrInlineLocalRole::DefaultBodyExtensionReceiver;
+                }
+            }
         }
         let mut operand_declarations = Vec::new();
         let mut defaulted = Vec::new();
@@ -574,7 +652,17 @@ impl BodyLowering<'_> {
             default_lambda_implementations.push(impl_fn);
             inline_lambdas[index] = Some(lambda);
         }
-        for (index, slot) in defaulted {
+        let mut defaulted = defaulted.into_iter().peekable();
+        for index in 0..operands.len() {
+            let Some((_, slot)) = defaulted.next_if(|&(defaulted, _)| defaulted == index) else {
+                if let Some(default) = supplied_defaults[index]
+                    .filter(|&default| self.restates_line_after_inline_call(default))
+                {
+                    let branch = self.dead_default_branch(default, function, &frame);
+                    operand_declarations.push(branch);
+                }
+                continue;
+            };
             let default = defaults[index]?;
             let (declaration, cloned) = self.inline_default_declaration(
                 default,
@@ -583,16 +671,25 @@ impl BodyLowering<'_> {
                 operand_types[index],
                 (&bindings, &reified_bindings),
             )?;
-            default_copies.extend(cloned);
-            if let Some(parameter) = parameter_names.get(index) {
-                if let Some(source_name) = parameter.source_name.clone() {
-                    self.ir.value_names.insert(declaration, source_name);
-                }
-                self.ir.set_debug_local_provenance(
-                    declaration,
-                    IrDebugLocalProvenance::inline_value(parameter.local_role, 1),
-                );
+            // The default is the callee's own code: its lines map through the callee's source
+            // like the body's.
+            let mut copied = cloned.values().copied().collect::<Vec<_>>();
+            copied.sort_unstable();
+            for copy in copied {
+                frame.record_copy(self.ir, copy, function);
             }
+            frame.record_copy(self.ir, declaration, function);
+            default_copies.extend(cloned);
+            if let Some(source_name) = parameter_names
+                .get(index)
+                .and_then(|parameter| parameter.source_name.clone())
+            {
+                self.ir.value_names.insert(declaration, source_name);
+            }
+            self.ir.set_debug_local_provenance(
+                declaration,
+                IrDebugLocalProvenance::inline_value(IrInlineLocalRole::DefaultedValue, 1),
+            );
             operand_declarations.push(declaration);
         }
         crate::trace_compiler!(
@@ -753,12 +850,12 @@ impl BodyLowering<'_> {
                     self.ir.expr(copy).clone(),
                     self.ir.checked_return_depths.get(&copy).copied(),
                 ) {
+                    crate::inline_expansion::leaves_inline_frame(self.ir, copy);
                     returns.push(InlineReturn {
                         returned: copy,
                         value,
                         nested: true,
                     });
-                    self.ir.checked_return_depths.remove(&copy);
                 }
                 continue;
             }
@@ -809,18 +906,18 @@ impl BodyLowering<'_> {
                 IrExpr::Return(value) => Some(value),
                 _ => None,
             };
+            // A return that leaves this frame is represented by the block that replaces it, in
+            // EITHER shape, and its sparse depth fact is consumed with it: left on the
+            // replacement, an enclosing inline-lambda template would consume the same return a
+            // second time. A deeper one stays a return, one lexical frame nearer its target.
             if let Some(value) = returned {
-                returns.push(InlineReturn {
-                    returned: copy,
-                    value,
-                    nested: false,
-                });
-                // This return has crossed its checked callable boundary and will be represented by
-                // the block that replaces it, in EITHER shape. The sparse depth fact belongs to the
-                // old `Return` node; leaving it on the replacement makes an enclosing inline-lambda
-                // template try to consume the same return a second time. Removing it is a fact
-                // about the node, not a commitment to the loop shape, so it happens here.
-                self.ir.checked_return_depths.remove(&copy);
+                if crate::inline_expansion::leaves_inline_frame(self.ir, copy) {
+                    returns.push(InlineReturn {
+                        returned: copy,
+                        value,
+                        nested: false,
+                    });
+                }
             }
         }
         // An escaping lambda keeps its own implementation method. Specializing only the inline
@@ -1165,6 +1262,7 @@ impl BodyLowering<'_> {
             op: crate::ir::IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
+            ..
         } = self.ir.expr(operand).clone()
         else {
             return operand;
@@ -1173,11 +1271,11 @@ impl BodyLowering<'_> {
         if specialized == type_operand {
             return operand;
         }
-        let expression = self.ir.add_expr(IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::ImplicitCoercion,
+        let expression = self.ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
             arg,
-            type_operand: specialized,
-        });
+            specialized,
+        ));
         self.ir.set_logical_type(expression, specialized);
         expression
     }

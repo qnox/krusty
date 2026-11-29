@@ -31,7 +31,7 @@ use super::common::{self, byte_dump};
 
 #[path = "box_reference_classes/reference_verdict.rs"]
 mod reference_verdict;
-pub use reference_verdict::ReferenceFailure;
+pub use reference_verdict::{refusals, ReferenceFailure};
 
 /// The stable module identity for every single-module topology (ordinary, `// FILE:` multi-file,
 /// and mixed Java). It matches the module name krusty emits those cases under.
@@ -365,7 +365,7 @@ fn producing_jdk_identity() -> Result<&'static [u8], String> {
     static IDENTITY: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
     IDENTITY
         .get_or_init(|| {
-            let home = common::selected_java_home().ok_or_else(|| {
+            let home = common::jdk_homes::selected_java_home().ok_or_else(|| {
                 "no reference JDK is selected: set KRUSTY_REF_JAVA_HOME or JAVA_HOME".to_string()
             })?;
             common::producing_jdk::jdk_identity(Path::new(&home))
@@ -375,10 +375,10 @@ fn producing_jdk_identity() -> Result<&'static [u8], String> {
 }
 
 /// Exact modules image of the JDK that runs kotlinc and javac. This deliberately shares
-/// [`common::selected_java_home`]'s `KRUSTY_REF_JAVA_HOME`-before-`JAVA_HOME` precedence instead of
+/// [`common::jdk_homes::selected_java_home`]'s `KRUSTY_REF_JAVA_HOME`-before-`JAVA_HOME` precedence instead of
 /// consulting the compiler-under-test's independently selected frontend toolchain.
 fn producing_jdk_modules() -> Result<PathBuf, String> {
-    reference_jdk_modules(common::selected_java_home().as_deref())
+    reference_jdk_modules(common::jdk_homes::selected_java_home().as_deref())
 }
 
 fn reference_jdk_modules(home: Option<&str>) -> Result<PathBuf, String> {
@@ -939,8 +939,19 @@ fn compile_unit(
         let sources = join(&mut java_paths.iter());
         let output_dir = output.to_path_buf();
         let classpath = join(&mut unit.classpath.iter().chain(std::iter::once(&output_dir)));
-        let outcome =
-            common::javac_run_proc(&sources, &classpath, &output.to_string_lossy(), "", "");
+        let outcome = common::javac_run_on(
+            &super::box_jvm_compile::javac_target(
+                jdk.classpath_root(),
+                unit.arguments
+                    .iter()
+                    .any(|argument| argument == "-Xjvm-enable-preview"),
+            ),
+            &sources,
+            &classpath,
+            &output.to_string_lossy(),
+            "",
+            "",
+        );
         reference_verdict::javac_outcome(unit.module, outcome)?;
     }
 
@@ -985,34 +996,7 @@ fn write_group(dir: &Path, blocks: &[(String, String)]) -> Result<Vec<PathBuf>, 
 /// appears on the same line, so a real `a < !b` is left intact. Markers never span a line, so
 /// removing them preserves line numbers — and thus `LineNumberTable` bytes — on both sides.
 pub fn strip_diagnostic_markers(src: &str) -> String {
-    let b = src.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'<' && i + 2 < b.len() && b[i + 1] == b'!' && b[i + 2] == b'>' {
-            i += 3; // close marker `<!>`
-            continue;
-        }
-        if b[i] == b'<'
-            && i + 2 < b.len()
-            && b[i + 1] == b'!'
-            && (b[i + 2].is_ascii_uppercase() || b[i + 2] == b'_')
-        {
-            let mut j = i + 2;
-            while j + 1 < b.len() && b[j] != b'\n' && !(b[j] == b'!' && b[j + 1] == b'>') {
-                j += 1;
-            }
-            if j + 1 < b.len() && b[j] == b'!' && b[j + 1] == b'>' {
-                i = j + 2; // consume through `!>`
-                continue;
-            }
-        }
-        // A real `<` or any other byte (including UTF-8 continuation bytes, which are never `<`/`!`)
-        // is copied verbatim.
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8(out).expect("stripping ASCII markers preserves UTF-8")
+    super::diagnostic_markers::parse(src).text
 }
 
 struct ScratchDir(PathBuf);
@@ -1655,8 +1639,10 @@ mod tests {
 
     #[test]
     fn reference_test_only_properties_cover_each_declared_feature_state() {
-        let table = krusty::features::FeatureTable::for_version(krusty::kotlin_version::target())
-            .expect("the configured release has a feature table");
+        let table = krusty::features::FeatureTable::for_version(
+            krusty::kotlin_version::environment_release(),
+        )
+        .expect("the configured release has a feature table");
         let features = table
             .features()
             .iter()
@@ -1682,8 +1668,10 @@ mod tests {
 
     #[test]
     fn reference_test_only_property_reaches_the_direct_acceptance_oracle() {
-        let table = krusty::features::FeatureTable::for_version(krusty::kotlin_version::target())
-            .expect("the configured release has a feature table");
+        let table = krusty::features::FeatureTable::for_version(
+            krusty::kotlin_version::environment_release(),
+        )
+        .expect("the configured release has a feature table");
         let feature = table
             .features()
             .iter()

@@ -32,10 +32,11 @@ mod hidden_constructors;
 mod impl_call_parameters;
 mod inherited_default_calls;
 mod inline_body_slots;
+mod input_trace;
 mod interface_entries;
 mod lambda_slots;
 mod mangled_calls;
-mod member_names;
+pub(crate) mod member_names;
 mod module_members;
 mod module_static_calls;
 mod operand_nullness;
@@ -44,6 +45,7 @@ mod parameter_guards;
 mod private_accessor_calls;
 mod property_annotation_markers;
 mod property_references;
+mod realization_facts;
 mod reference_returns;
 mod representation;
 mod result_tail_boxing;
@@ -57,6 +59,7 @@ pub(crate) use declaration_inventory::ModuleValueClasses;
 mod tail_boxing;
 mod type_operation_roles;
 mod unboxing_rewrites;
+mod underlying_getter;
 mod value_boundaries;
 use tail_boxing::{box_nullable_vc_tail, box_ref_tail, box_tail, restore_boxed_suspension_tails};
 mod value_members;
@@ -70,7 +73,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrExpr, IrFile, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -80,7 +83,8 @@ use lambda_slots::{boxed_lambda_own_params_from, lambda_sam_params, lambda_slot_
 pub(crate) use member_names::{member_signature_is_mangled, suspend_lambda_invoke_name};
 use member_names::{vc_mangle, vc_mangle_once, vc_member_entry_name, vc_member_impl_name};
 pub(crate) use module_members::*;
-use operand_nullness::{operand_nonnull, operand_null_only};
+use operand_nullness::operand_null_only;
+pub(crate) use realization_facts::RealizationFacts;
 pub(crate) use representation::{
     boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
     is_boxed_value_class, type_operation_internal_name,
@@ -154,46 +158,14 @@ pub(crate) fn lower_value_classes(
     module: ModuleValueClasses<'_>,
     // The static each of this file's value classes realizes an inherited interface default with.
     inherited_default_statics: &InheritedDefaultStatics,
-    bridge_adaptations: &mut crate::bridge_adaptations::BridgeAdaptations,
-    override_results: &mut crate::override_results::OverrideResults,
-    // What the property-reference pass already selected for each synthesized reference class.
-    // Realizing those accessors over a carrier is the one thing left to decide about them, and it
-    // is decided from these recorded facts rather than from the reference's spelling.
-    property_reference_realizations: &mut crate::property_references::PropertyReferenceRealizations,
+    facts: RealizationFacts<'_>,
 ) -> bool {
     let ModuleValueClasses {
         underlying: module_value_classes,
         readable: module_readable_value_classes,
+        storage_properties,
     } = module;
-    krusty::trace_compiler!(
-        "value_classes",
-        "lower start classes={} functions={} expressions={}",
-        ir.classes.len(),
-        ir.functions.len(),
-        ir.exprs.len()
-    );
-    for (id, expression) in ir.exprs.iter().enumerate() {
-        match expression {
-            IrExpr::PropertyRead { owner, name, .. } => krusty::trace_compiler!(
-                "value_classes",
-                "input property read {id}: {}.{}",
-                owner,
-                name
-            ),
-            IrExpr::Call {
-                callee: call_callee,
-                ..
-            } if let Callee::Virtual { owner, name, .. } = &**call_callee => {
-                krusty::trace_compiler!(
-                    "value_classes",
-                    "input virtual call {id}: {}.{}",
-                    owner,
-                    name
-                )
-            }
-            _ => {}
-        }
-    }
+    input_trace::trace_inputs(ir);
     // Merge classpath `@JvmInline value class`es referenced by this file (`Result` → `Object`). They are
     // NOT in `ir.classes` (no synthesized members — their `-impl`/`box-impl` live on the classpath), so
     // they only contribute to the erasure map: every occurrence of their type erases to the underlying.
@@ -561,23 +533,13 @@ pub(crate) fn lower_value_classes(
         }
     }
 
-    // Each source value class's getter name keyed by its internal name (`A2` → `getValue`) — to
-    // recognize the legacy call-shaped form. Semantic property nodes use the source property-name map
-    // below and never derive meaning from a JVM getter spelling.
-    let mut vc_getters: HashMap<TypeName, String> = ir
-        .classes
-        .iter()
-        .filter(|c| c.is_value)
-        .filter_map(|c| {
-            c.fields
-                .first()
-                .map(|f| (c.fq_name, property_getter_name(&f.name)))
-        })
-        .collect();
-    vc_getters.extend(
-        external_underlying_properties
-            .iter()
-            .map(|(owner, property)| (*owner, property_getter_name(property))),
+    // The getters that read a value class's underlying property, to recognize the call-shaped form.
+    // Semantic property nodes use the source property-name map below and never derive meaning from
+    // a JVM getter spelling.
+    let vc_getters = underlying_getter::UnderlyingGetters::new(
+        ir,
+        &external_underlying_properties,
+        storage_properties,
     );
     let mut vc_properties: HashMap<TypeName, String> = ir
         .classes
@@ -925,20 +887,18 @@ pub(crate) fn lower_value_classes(
         }
         if !f.param_checks.is_empty() {
             for (k, chk) in f.param_checks.iter_mut().enumerate() {
-                // Drop the null-check when the param erased to a non-reference, OR when it was a
-                // value class whose unboxed underlying is itself null-capable (e.g. `X(val v: Int?)`
-                // erases to `Integer`, which the value `X(null)` leaves null) — kotlinc emits no
-                // `checkNotNullParameter` there. Ask the declaration-descriptor realization rather
-                // than [`is_ref`]: an ordinary type parameter is a generic reference boundary, but
-                // a value-class carrier can temporarily retain `TyParam<T : Int>` here and is emitted
-                // as the primitive bound (`I`). The guard must agree with that final physical slot.
-                // A lowered member's checks start after its carrier; `orig_params` has none. A
-                // parameter holding its box (a generic override's) is marked nullable there.
+                // Drop the null-check when the param erased to a non-reference, or when its declared
+                // value class unwraps to a carrier kotlinc leaves unguarded (`X(val v: Int?)`, a primitive
+                // carrier, `TyParam<T : Int>` emitted as `I`). A parameter holding its box (a
+                // generic override's, a lifted lambda's own) is physically a reference, so the
+                // declared type decides. A lowered member's checks start after its carrier.
                 let source_index =
                     k.checked_sub(usize::from(lowered_value_members.contains(&(fid as u32))));
-                let under_nullable = source_index
+                let declared_drops_guard = source_index
                     .and_then(|index| orig_params[fid].get(index))
-                    .is_some_and(|t| vc_underlying_nullable(&t.non_null(), &under));
+                    .is_some_and(|t| {
+                        is_vc_ty(t) && !parameter_guards::carrier_keeps_guard(&t.non_null(), &under)
+                    });
                 let physical_is_ref = f
                     .params
                     .get(k)
@@ -946,7 +906,7 @@ pub(crate) fn lower_value_classes(
                         jvm_tys(std::slice::from_ref(parameter)).into_iter().next()
                     })
                     .is_some_and(|parameter| is_ref(&parameter));
-                if chk.is_some() && (!physical_is_ref || under_nullable) {
+                if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
                     *chk = None;
                 }
             }
@@ -1112,6 +1072,7 @@ pub(crate) fn lower_value_classes(
                     owner,
                     name,
                     params: Some((params, ret)),
+                    target,
                     ..
                 } = &mut **call_callee
                 {
@@ -1121,7 +1082,7 @@ pub(crate) fn lower_value_classes(
                     if dispatch_receiver.is_some()
                         && module_value_classes.contains_key(owner)
                         && !cls_by_name.contains_key(owner)
-                        && vc_getters.get(owner) != Some(name)
+                        && !vc_getters.reads(owner, name, *target)
                     {
                         let impl_name =
                             vc_member_impl_name(name, params, ret, &callable_under, is_suspend);
@@ -1149,7 +1110,7 @@ pub(crate) fn lower_value_classes(
     let interface_entries = interface_entries::materialize(
         ir,
         &static_members,
-        override_results,
+        facts.override_results,
         |ir: &IrFile, member: u32| match realized_members.accessors.get(&member) {
             Some(accessor_entry) => accessor_entry.clone(),
             None => {
@@ -1170,7 +1131,7 @@ pub(crate) fn lower_value_classes(
         .iter()
         .map(|&function| {
             let target = &ir.functions[function as usize];
-            let result = override_results.physical_result(ir, function);
+            let result = facts.override_results.physical_result(ir, function);
             let realized = (target.name.clone(), target.params.clone(), result);
             (function, realized)
         })
@@ -1190,7 +1151,7 @@ pub(crate) fn lower_value_classes(
             lowered_member_targets: &lowered_member_targets,
             interface_entries: &interface_entries,
         },
-        bridge_adaptations,
+        facts.bridge_adaptations,
     );
 
     // 2. Erase class field + ctor-arg types; drop the `<init>` null-check on a constructor parameter
@@ -1277,7 +1238,7 @@ pub(crate) fn lower_value_classes(
                 method_keys.insert((b.name.clone(), desc)) || b.module_name_bridge
             })
             .collect::<Vec<_>>();
-        bridge_adaptations.retain(c.fq_name_id(), &kept);
+        facts.bridge_adaptations.retain(c.fq_name_id(), &kept);
         let mut kept = kept.into_iter();
         c.bridges
             .retain(|_| kept.next().expect("one answer per bridge"));
@@ -1297,8 +1258,7 @@ pub(crate) fn lower_value_classes(
             let IrExpr::TypeOp {
                 op: krusty::ir::IrTypeOp::Cast | krusty::ir::IrTypeOp::CastNonNull,
                 arg,
-                type_operand,
-            } = e
+                type_operand, .. } = e
             else {
                 return None;
             };
@@ -1583,6 +1543,7 @@ pub(crate) fn lower_value_classes(
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
+            ..
         } = expression
         else {
             continue;
@@ -1605,6 +1566,7 @@ pub(crate) fn lower_value_classes(
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
+            ..
         } = ir.expr(coercion)
         else {
             continue;
@@ -1848,6 +1810,7 @@ pub(crate) fn lower_value_classes(
                 op: krusty::ir::IrTypeOp::ImplicitCoercion,
                 arg,
                 type_operand,
+                ..
             } if type_operand.is_nullable()
                 && type_operand
                     .non_null()
@@ -1932,9 +1895,10 @@ pub(crate) fn lower_value_classes(
                 owner,
                 name,
                 params,
+                target,
                 ..
             } = &**call_callee
-                && (vc_getters.get(owner).is_some_and(|g| g == name)) =>
+                && vc_getters.reads(owner, name, *target) =>
             {
                 value_class_name(*owner, &under).map(|owner| Rw::Prop {
                     receiver: *receiver,
@@ -1961,11 +1925,9 @@ pub(crate) fn lower_value_classes(
                         if repr_ctx.unboxed_value_class(argument_value, &callable_under)
                             == Some(*owner)
                         {
-                            Some(Rw::Ctor(IrExpr::PrimitiveBinOp {
-                                op: krusty::ir::IrBinOp::Eq,
-                                lhs: *receiver,
-                                rhs: argument_value,
-                            }))
+                            let eq =
+                                IrExpr::primitive_bin_op(IrBinOp::Eq, *receiver, argument_value);
+                            Some(Rw::Ctor(eq))
                         } else {
                             let underlying = callable_under
                                 .get(owner)
@@ -2135,6 +2097,7 @@ pub(crate) fn lower_value_classes(
                 op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
                 lhs,
                 rhs,
+                ..
             }
             | IrExpr::Equality {
                 op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
@@ -2267,7 +2230,9 @@ pub(crate) fn lower_value_classes(
                 }
                 Some(expr)
             }
-            Some(Rw::VcCtorDefault(construction)) => Some(construction.realize(ir, id, &under)),
+            Some(Rw::VcCtorDefault(construction)) => {
+                Some(construction.realize(ir, id, &under, facts.default_call_operands))
+            }
             Some(Rw::Prop {
                 receiver,
                 owner,
@@ -2393,14 +2358,19 @@ pub(crate) fn lower_value_classes(
                 }
                 // The `-impl` of an override whose primitive result is boxed returns the wrapper.
                 let boxed_result = match (function, module_target) {
-                    (Some(function), _) => override_results
+                    (Some(function), _) => facts
+                        .override_results
                         .boxes(function)
                         .then(|| ir.functions[function as usize].ret),
-                    (None, Some(callable)) => override_results.boxed_callable_result(ir, callable),
+                    (None, Some(callable)) => {
+                        facts.override_results.boxed_callable_result(ir, callable)
+                    }
                     (None, None) => None,
                 };
                 if let Some(primitive) = boxed_result.filter(|_| !uses_default_stub) {
-                    override_results.record_static_member_call(id, primitive);
+                    facts
+                        .override_results
+                        .record_static_member_call(id, primitive);
                 }
                 let descriptor = if uses_default_stub {
                     name.push_str("$default");
@@ -2576,6 +2546,7 @@ pub(crate) fn lower_value_classes(
                     | krusty::ir::IrTypeOp::NotInstanceOf),
                 arg,
                 type_operand,
+                ..
             } = &ir.exprs[id as usize]
             {
                 let to_self = type_operand
@@ -2632,6 +2603,7 @@ pub(crate) fn lower_value_classes(
                 op: krusty::ir::IrTypeOp::ImplicitCoercion,
                 arg,
                 type_operand,
+                ..
             } = &ir.exprs[id as usize]
             {
                 // `null` coerced to a nullable reference-carried value class (`null as X?`) is the
@@ -2852,6 +2824,7 @@ pub(crate) fn lower_value_classes(
                 op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
                 lhs,
                 rhs,
+                ..
             }
             | IrExpr::Equality {
                 op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
@@ -3021,8 +2994,9 @@ pub(crate) fn lower_value_classes(
                 }
                 _ => None,
             };
-            if let IrExpr::Call { args, .. } = &ir.exprs[id as usize] {
+            if let IrExpr::Call { args, callee, .. } = &ir.exprs[id as usize] {
                 call_arguments::record_boundaries(
+                    callee,
                     ir.call_declared_params
                         .get(&id)
                         .map(|parameters| parameters.as_ref())
@@ -3076,69 +3050,6 @@ pub(crate) fn lower_value_classes(
                             .map(|(a, p)| (*a, *p))
                             .collect()
                     }
-                }
-                // A semantic sibling-source default call still carries only supplied arguments.
-                // Adapt each one against the provider declaration parameter that remains after
-                // removing omitted ordinals; JVM placeholders are created only after this pass.
-                IrExpr::Call {
-                    callee: call_callee,
-                    args,
-                    ..
-                } if let Callee::ModuleWithDefaults {
-                    target,
-                    default_provider,
-                    defaults,
-                    ..
-                } = &**call_callee =>
-                {
-                    args.iter()
-                        .zip(default_calls::supplied_provider_parameters(
-                            ir,
-                            *target,
-                            *default_provider,
-                            defaults,
-                        ))
-                        .map(|(argument, parameter)| {
-                            (
-                                repr_ctx.through_erased_generic_coercion(*argument).0,
-                                parameter,
-                            )
-                        })
-                        .collect()
-                }
-                // A sibling-source call has already crossed from its stable `Module` identity into
-                // the JVM `CrossFile` realization. Its retained finalized declaration signature is
-                // still the authoritative representation boundary: a concrete value class selected
-                // for a declaration type parameter must be BOXED into the erased generic slot. A
-                // member `$default` bridge additionally leads with its dispatch receiver and trails
-                // with masks/marker; neither is a Kotlin declaration parameter.
-                IrExpr::Call {
-                    callee: call_callee,
-                    args,
-                    ..
-                } if let Callee::CrossFile {
-                    module_target: Some(target),
-                    module_default_call,
-                    ..
-                } = &**call_callee =>
-                {
-                    ir.referenced_module_callables
-                        .get(target)
-                        .map(|callable| {
-                            let offset =
-                                usize::from(*module_default_call && callable.owner.is_some());
-                            args.iter()
-                                .skip(offset)
-                                .zip(callable.parameters.iter())
-                                .map(|(argument, parameter)| {
-                                    (
-                                        repr_ctx.through_erased_generic_coercion(*argument).0,
-                                        *parameter,
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
                 }
                 // `Array<T>.set(index, value)` stores into the receiver array's semantic element
                 // slot. Reference arrays of value classes keep boxed elements, so the value-class
@@ -3374,7 +3285,7 @@ pub(crate) fn lower_value_classes(
         }
         _ => true,
     });
-    substitution_coercions::drop_rebox_round_trips(&mut ops, ir);
+    substitution_coercions::drop_unmaterialized(&mut ops, ir);
     // Each `unbox-impl` realized over a suspend call whose CPS result is the value class's box, as
     // recorded for that exact call. A suspend function returning the same box hands that value
     // back as it is (see `restore_boxed_suspension_tails`).
@@ -3678,7 +3589,7 @@ pub(crate) fn lower_value_classes(
     property_annotation_markers::rename(ir, &callable_under);
 
     let realized =
-        property_references::realize(ir, &callable_under, property_reference_realizations);
+        property_references::realize(ir, &callable_under, facts.property_reference_realizations);
     type_operation_roles::record_primitive_array_type_operations(ir, &under);
     adapter_realization::realize(ir, &callable_under);
     realized
@@ -3781,15 +3692,6 @@ impl ReprCtx<'_> {
         repr(self, id)
     }
 
-    /// A selected call is non-null when its checked declaration returns a non-null type.
-    fn operand_nonnull(&self, id: ExprId) -> bool {
-        operand_nonnull(self.exprs, self.rets, self.fields, self.slots, id)
-            || matches!(
-                self.types.declared_result(id, self.under).map(Ty::kind),
-                Some(TyKind::Obj(..))
-            )
-    }
-
     /// Non-null value-class identity whose checked value is carried unboxed. Generated local reads
     /// can lose the declaration-oriented `repr` route after earlier IR normalization, while their
     /// exact semantic type remains attached to the expression. This consumes that existing fact; it
@@ -3834,6 +3736,7 @@ impl ReprCtx<'_> {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
+            ..
         } = &self.exprs[id as usize]
         {
             if !type_operand.non_null().is_ty_param() {
@@ -3905,6 +3808,7 @@ fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
+            ..
         } if type_operand
             .non_null()
             .obj_internal()
@@ -4060,6 +3964,7 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
             op: krusty::ir::IrTypeOp::Cast | krusty::ir::IrTypeOp::CastNonNull,
             type_operand,
             arg,
+            ..
         } if type_operand
             .non_null()
             .obj_internal()
@@ -4160,11 +4065,11 @@ fn prop_access(
             .physical_type(receiver)
             .is_some_and(|ty| ty.is_erased_top())
         {
-            ir.add_expr(IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::Cast,
-                arg: receiver,
-                type_operand: boxed_value_ty(x),
-            })
+            ir.add_expr(IrExpr::type_op(
+                krusty::ir::IrTypeOp::Cast,
+                receiver,
+                boxed_value_ty(x),
+            ))
         } else {
             receiver
         };
@@ -4204,11 +4109,7 @@ fn prop_access(
     } else {
         erase(&result, under)
     };
-    IrExpr::TypeOp {
-        op: krusty::ir::IrTypeOp::ImplicitCoercion,
-        arg: inner,
-        type_operand: target,
-    }
+    IrExpr::type_op(krusty::ir::IrTypeOp::ImplicitCoercion, inner, target)
 }
 
 /// Whether this value class's declared property crosses a generic JVM slot. The declaration's

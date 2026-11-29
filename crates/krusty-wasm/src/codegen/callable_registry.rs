@@ -185,7 +185,9 @@ impl CallableRegistry {
                 let file_local = ir.functions[function]
                     .dispatch_receiver
                     .and_then(|owner| ir.class_id_by_name(owner))
-                    .is_some_and(|class| ir.local_class_name_provenance.contains_key(&class));
+                    .is_some_and(|class| {
+                        krusty::backend::is_declared_in_executable_code(ir, class)
+                    });
                 if file_local {
                     for target in &targets {
                         if self
@@ -296,7 +298,7 @@ impl CallableRegistry {
                     external_target: Some(target),
                     defaults,
                     ..
-                } if defaults.is_empty() => {
+                } => {
                     let Some(identity) = callables
                         .callable(*target)
                         .and_then(|callable| callable.dependency_callable.as_ref())
@@ -306,12 +308,38 @@ impl CallableRegistry {
                     let Some(&index) = self.dependencies.get(identity) else {
                         continue;
                     };
+                    // A construction leaving arguments out is realized only through the default
+                    // entry its module exports under the constructor's identity.
+                    let default_entry = self.dependency_defaults.get(identity).copied();
+                    if !defaults.is_empty() && default_entry.is_none() {
+                        continue;
+                    }
                     targets.external.insert(*target, index);
                     let signature = self.signatures.get(identity).ok_or_else(|| {
                         "an emitted dependency constructor without its declared signature"
                             .to_owned()
                     })?;
                     targets.signatures.insert(*target, signature.clone());
+                    if let Some(entry) = default_entry {
+                        targets.external_defaults.insert(*target, entry);
+                        targets
+                            .external_default_signatures
+                            .insert(*target, signature.clone());
+                    }
+                    continue;
+                }
+                // A lambda converted to a `fun interface` is an instance of it, so the bodies of
+                // the interface's inherited defaults of this module are the object's members.
+                IrExpr::Lambda {
+                    sam: Some(target), ..
+                } => {
+                    for frame in &target.default_methods {
+                        if let Some(krusty::ir::IrSamMethod::Module(callable)) = frame.method {
+                            targets
+                                .module
+                                .insert(callable, self.module_index(callable, wasm));
+                        }
+                    }
                     continue;
                 }
                 IrExpr::Checked(operation) => {
@@ -493,7 +521,10 @@ impl CallableRegistry {
                             *operation
                                 != krusty::backend::BackendCompilerIntrinsic::PrimitiveHashCode
                         })
-                        .is_some_and(super::lower::is_direct_operation)
+                        .is_some_and(|operation| {
+                            super::lower::is_direct_operation(operation)
+                                || operation == krusty::backend::BackendCompilerIntrinsic::JsCode
+                        })
                         && !published
                     {
                         // Emission realizes this exact operation; there is no dependency entry.
@@ -953,6 +984,7 @@ mod tests {
             declares_parameter_defaults: false,
             composable_parameters: Default::default(),
             annotations: Box::new([]),
+            signature_polymorphic: false,
         }
     }
 
@@ -1322,6 +1354,7 @@ mod tests {
             &mut krusty::backend::CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
         let calls = registry
             .file_calls(
@@ -1369,6 +1402,7 @@ mod tests {
             &mut krusty::backend::CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
         let entry = declaration.default_entries[&function];
         let functions = registry
@@ -1454,6 +1488,7 @@ mod tests {
             &mut krusty::backend::CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
         let calls = registry
             .file_calls(
@@ -1521,6 +1556,7 @@ mod tests {
             &mut krusty::backend::CheckedBackendCallables::default(),
             |_| false,
             |_| false,
+            &[],
         );
         let entry = declaration.default_entries[&function];
         let functions = registry

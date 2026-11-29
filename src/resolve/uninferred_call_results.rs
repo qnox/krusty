@@ -10,6 +10,30 @@
 use super::*;
 
 impl Checker<'_> {
+    /// Type `e` as a statement whose value is discarded.
+    pub(super) fn expr_statement(&mut self, scope: &CheckerScope<'_>, e: ExprId) -> Ty {
+        self.discarded_exprs.insert(e);
+        let ty = self.expr_with_context(scope, e, false);
+        // kotlinc checks the last expression of a lambda coerced to `Unit` against `Unit`, so a
+        // call whose result is its own open formal infers it (`coerceToUnit { builder {} }`)
+        // unless the formal's bound excludes `Unit` (`T : Number` stays uninferred).
+        if self.lambda_returns.unit_coerced_tails.contains(&e)
+            && self.unbound_call_result_signature(e).is_some()
+            && ty
+                .ty_param_bound()
+                .is_some_and(|bound| self.receiver_is_assignable(Ty::Unit, bound))
+        {
+            return self.expr_expected(scope, e, Ty::Unit);
+        }
+        if !self.joined_branch_values.contains(&e)
+            && self.report_unbound_call_result_type_parameter(scope, e)
+        {
+            Ty::Error
+        } else {
+            ty
+        }
+    }
+
     /// Record a source constructor call's inferred declaration-order `bindings`, where a type
     /// parameter nothing bound is still `Ty::Error`. The captured type parameters of an inner or
     /// local classifier follow in normalized classifier order, as the dependency record does; they
@@ -141,11 +165,10 @@ impl Checker<'_> {
         else {
             return;
         };
-        self.diags.error(
+        self.diags.report_error(
             self.call_callee_name_span(call),
-            format!(
-                "cannot infer type for type parameter '{}'. Specify it explicitly.",
-                crate::types::type_parameter_source_name(formal)
+            crate::diagnostic_wording::cannot_infer_parameter_type(
+                crate::types::type_parameter_source_name(formal),
             ),
         );
     }

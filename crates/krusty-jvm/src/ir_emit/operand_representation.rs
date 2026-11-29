@@ -191,7 +191,8 @@ impl Emitter<'_> {
         else {
             return false;
         };
-        crate::call_result_boundaries::emits_as_call(self.ir, call)
+        (crate::call_result_boundaries::emits_as_call(self.ir, call)
+            || crate::reified_operations::returns_reified_safe_cast(self.ir, call))
             && self.transformed_result(call).is_none()
     }
 
@@ -299,6 +300,7 @@ impl Emitter<'_> {
                 op: krusty::ir::IrTypeOp::ImplicitCoercion,
                 arg,
                 type_operand,
+                ..
             } => {
                 // `!!` gives its non-null result a coercion of its own over the nullable one. Over
                 // a call-result boundary that keeps one JVM representation, that boundary's erased
@@ -308,6 +310,7 @@ impl Emitter<'_> {
                     op: krusty::ir::IrTypeOp::ImplicitCoercion,
                     arg: checked,
                     type_operand: nullable,
+                    ..
                 } = self.ir.expr(*arg)
                 {
                     if nullable.is_nullable()
@@ -383,6 +386,7 @@ impl Emitter<'_> {
                     op: krusty::ir::IrTypeOp::ImplicitCoercion,
                     arg,
                     type_operand,
+                    ..
                 } if ir_ty_to_jvm(type_operand).is_reference() => receiver = *arg,
                 _ => return None,
             }
@@ -399,6 +403,7 @@ impl Emitter<'_> {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
+            ..
         } = self.ir.expr(expression)
         else {
             return None;
@@ -584,7 +589,11 @@ impl Emitter<'_> {
                 semantic_scalar_adapter(semantic, physical),
             );
         } else if source_jvm.is_jvm_scalar() && physical.is_jvm_scalar() {
-            emit_num_conv(source_jvm, physical, code);
+            // An unsigned value already carries its exact bit pattern (a `UByte` literal is the
+            // `int` constant 0..=255); kotlinc stores it without narrowing.
+            if !semantic.non_null().is_unsigned() {
+                emit_num_conv(source_jvm, physical, code);
+            }
         } else if source_jvm.is_reference() && physical.is_reference() {
             self.coerce_declared_reference(source_jvm, destination_semantic, physical, code);
         }

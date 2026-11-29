@@ -2,6 +2,7 @@ use super::*;
 use crate::types::TyKind;
 
 mod actualized_expect_defaults;
+mod inferred_member_extension;
 mod local_class_provenance;
 
 /// The JVM provider over the toolchain classpath a box directive (`// WITH_STDLIB`) selects.
@@ -171,7 +172,7 @@ fn emission_pass_one_checks_inline_bodies_but_defers_ordinary_body_diagnostics()
     assert_eq!(diagnostics.diags.len(), 1);
     assert_eq!(diagnostics.diags[0].file, 0);
     assert_eq!(diagnostics.diags[0].span, crate::diag::Span::new(65, 72));
-    assert_eq!(diagnostics.diags[0].msg, "unresolved reference 'missing'.");
+    assert_eq!(diagnostics.diags[0].msg, "Unresolved reference 'missing'.");
 }
 
 #[test]
@@ -210,36 +211,9 @@ fn inferred_signature_reports_a_missing_member_during_pass_one() {
     );
     assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
     assert_eq!(diagnostics.diags[0].file, 0);
-    let expected = crate::diagnostic_wording::unresolved_reference_on("missing", Some("String"));
+    let expected =
+        crate::diagnostic_wording::unresolved_reference_on("missing", Some("String")).message;
     assert_eq!(diagnostics.diags[0].msg, expected);
-}
-
-#[test]
-fn inferred_member_extension_result_keeps_dispatch_type_arguments() {
-    let inputs = [SourceInput::kotlin(
-        "class Wrapper<T>(val value: T)\n\
-         open class Container<T>(private val value: T) {\n\
-             val String.wrapped get() = Wrapper(value)\n\
-         }\n\
-         class StringContainer(value: String) : Container<String>(value) {\n\
-             fun read(token: String): Int = token.wrapped.value.length\n\
-         }\n",
-    )
-    .with_file_stem("AppliedMemberExtension")];
-    let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
-        &inputs,
-        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
-        |_, _| {},
-        &mut diagnostics,
-    );
-
-    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
-    assert!(analysis.streamed.is_some());
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
-    assert!(census.failures.is_empty(), "{:?}", census.failures);
-    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
 
 #[test]
@@ -389,7 +363,7 @@ fn emission_pass_one_does_not_check_ordinary_members_beside_an_inline_member() {
     assert_eq!(diagnostics.diags.len(), 1);
     assert_eq!(diagnostics.diags[0].file, 0);
     assert_eq!(diagnostics.diags[0].span, crate::diag::Span::new(79, 86));
-    assert_eq!(diagnostics.diags[0].msg, "unresolved reference 'missing'.");
+    assert_eq!(diagnostics.diags[0].msg, "Unresolved reference 'missing'.");
 }
 
 #[test]
@@ -426,14 +400,14 @@ fn unresolved_body_local_classifier_header_is_checked_in_pass_two() {
         Some(crate::diag::Span::new(start, start + 7))
     );
     assert_eq!(census.failures[0].kind, "Rejected");
-    assert_eq!(census.failures[0].detail, "unresolved reference 'Missing'.");
+    assert_eq!(census.failures[0].detail, "Unresolved reference 'Missing'.");
     assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
     assert_eq!(diagnostics.diags[0].file, 0);
     assert_eq!(
         diagnostics.diags[0].span,
         crate::diag::Span::new(start, start + 7)
     );
-    assert_eq!(diagnostics.diags[0].msg, "unresolved reference 'Missing'.");
+    assert_eq!(diagnostics.diags[0].msg, "Unresolved reference 'Missing'.");
 }
 
 #[test]
@@ -3086,7 +3060,7 @@ fn signature_graph_rejects_an_eager_same_file_forward_read_before_pass_two() {
         [(
             0,
             Span::new(12, 17),
-            "variable 'later' must be initialized."
+            "Variable 'later' must be initialized."
         )],
     );
 }

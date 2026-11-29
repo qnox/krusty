@@ -71,9 +71,10 @@ the log names, and the default ones, are probed: `<name>.warmup.http.tsv` and st
 status (`000` for a host that does not answer), because Gradle reports any refused download as "not
 found".
 
-A project's job fails when the reference kotlinc build or the krusty build fails, after the
-comparison has recorded how far each got, so the project still appears in the report; the `summary`
-job runs either way.
+A project's job fails only when its reference kotlinc build fails, after the comparison has
+recorded how far it got, so the project still appears in the report; the `summary` job runs either
+way. A compilation krusty fails, and so a failed krusty build, is a result the report carries, not a
+job failure.
 
 The krusty build is also sampled: `perf` records every process at 99 Hz while it runs (the corpus
 binary keeps frame pointers), `hotspots.py` folds the krusty processes' call stacks, and
@@ -171,8 +172,9 @@ reads, cloned into the checkout first (intellij-community's project model reads 
 `android/`). The reference build is the project's own (`JvmCompile`, its builder
 with the embedded kotlinc), and in the krusty build each Kotlin-only action without source jars or
 compiler plugins is a `KrustyCompile` while the rest stay on the project's builder and count as
-misses with that reason. intellij-community is pinned at the last revision built with Kotlin 2.4.20
-exactly, and its target set is the Kotlin-only targets whose closures are smallest, up to about
+misses with that reason. intellij-community is pinned at its last revision on a 2.4 Kotlin release
+(2.4.21-RC); like a Gradle project's version pin, `0000-kotlin-2.4.21.patch` moves every Kotlin
+artifact it downloads to the release krusty supports, with that release's checksums. Its target set is the Kotlin-only targets whose closures are smallest, up to about
 10,000 source files in all, so both builds fit one runner job.
 
 A warm-up (`build --nobuild`) fetches every repository; each measured build starts from `bazel clean`
