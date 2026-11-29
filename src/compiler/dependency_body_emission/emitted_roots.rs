@@ -400,7 +400,7 @@ pub(super) fn declarations(
                 bodies,
                 &identity,
                 selected,
-                capabilities.target_represents_classifier,
+                capabilities.target_expands_constructors,
             ) {
                 state
                     .pending

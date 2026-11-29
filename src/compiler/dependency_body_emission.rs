@@ -174,6 +174,8 @@ pub(super) fn emit_dependencies<B: Backend>(
     }
     let target_represents_classifier =
         |classifier| backend.represents_dependency_classifier(classifier);
+    let target_expands_constructors =
+        |classifier| backend.expands_dependency_constructors(classifier);
     let dispatched_classes = backend.dispatched_dependency_classes();
     // One file's checked graph is its own; several files' graphs are checked again as one, so the
     // class hierarchy answers for every class any of them reaches.
@@ -210,7 +212,8 @@ pub(super) fn emit_dependencies<B: Backend>(
     let callees = KlibCalleeFacts::new(selected.iter().copied())
         .with_checked_dependency_facts(checked_facts)
         .with_enum_entries_factory(entries_factory.clone())
-        .with_target_classifiers(&target_represents_classifier);
+        .with_target_classifiers(&target_represents_classifier)
+        .with_target_constructor_expansion(&target_expands_constructors);
     let mut roots: Vec<crate::libraries::KlibBodyCallable<'_>> = Vec::new();
     for callable in selected.iter().copied().filter(|callable| {
         emitted_dependency_callables.contains(callable.identity())
@@ -437,6 +440,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
+            target_expands_constructors: &target_expands_constructors,
         };
         let closure = match emitted_roots::declarations(
             platform,
@@ -485,6 +489,7 @@ pub(super) fn emit_dependencies<B: Backend>(
         .with_object_defaults(object_defaults)
         .with_enum_entries_factory(entries_factory.clone())
         .with_target_classifiers(&target_represents_classifier)
+        .with_target_constructor_expansion(&target_expands_constructors)
         .with_expansion_copies(facts.inline_bodies());
         let capabilities = DependencyLeafCapabilities {
             unit: &unit,
@@ -494,6 +499,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
+            target_expands_constructors: &target_expands_constructors,
         };
         if !prepare_bodyless_externals(
             platform,
@@ -1108,6 +1114,7 @@ struct DependencyLeafCapabilities<'a> {
     target_realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
     target_realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
     target_represents_classifier: &'a dyn Fn(crate::types::TypeName) -> bool,
+    target_expands_constructors: &'a dyn Fn(crate::types::TypeName) -> bool,
 }
 
 impl DependencyLeafCapabilities<'_> {
@@ -1206,7 +1213,7 @@ fn prepare_bodyless_externals(
                         bodies,
                         &identity,
                         realization.klib_body_callable()?,
-                        capabilities.target_represents_classifier,
+                        capabilities.target_expands_constructors,
                     )
                 });
             if let Some(template) = template {

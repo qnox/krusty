@@ -266,6 +266,19 @@ impl Backend for CraneliftBackend {
         lower::represents_dependency_classifier(classifier)
     }
 
+    fn expands_dependency_constructors(
+        &self,
+        classifier: krusty::backend::DependencyClassifier,
+    ) -> bool {
+        lower::expands_dependency_constructors(classifier)
+    }
+
+    fn dependency_constructor_expansion(
+        &self,
+    ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {
+        std::rc::Rc::new(lower::expands_dependency_constructors)
+    }
+
     fn dependency_classifier_representation(
         &self,
     ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {

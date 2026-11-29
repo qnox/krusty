@@ -29,6 +29,9 @@ pub struct KlibCalleeFacts<'a> {
     class_type_oracle: Option<&'a dyn crate::assignable::TypeOracle>,
     /// The classifiers whose representation the target owns, and so their singleton values too.
     target_classifiers: Option<&'a dyn Fn(crate::types::TypeName) -> bool>,
+    /// The classifiers whose constructors that run statements after delegating the target leaves
+    /// to expand from their bodies.
+    target_constructor_expansion: Option<&'a dyn Fn(crate::types::TypeName) -> bool>,
     /// The checked call edge facts of reachable dependency members, by declaration.
     ///
     /// This and the other frozen graph facts are filled once, before lowering derives per-body
@@ -305,6 +308,14 @@ impl<'a> KlibCalleeFacts<'a> {
         self
     }
 
+    pub(crate) fn with_target_constructor_expansion(
+        mut self,
+        expands: &'a dyn Fn(crate::types::TypeName) -> bool,
+    ) -> Self {
+        self.target_constructor_expansion = Some(expands);
+        self
+    }
+
     /// Expand a call of a suspend inline function from its prepared copy in `copies`.
     pub(crate) fn with_expansion_copies(
         mut self,
@@ -339,6 +350,13 @@ impl<'a> KlibCalleeFacts<'a> {
     pub(super) fn target_represents(&self, classifier: crate::types::TypeName) -> bool {
         self.target_classifiers
             .is_some_and(|represents| represents(classifier))
+    }
+
+    /// Whether the target leaves a constructor of `classifier` that runs statements after
+    /// delegating to expand from its body.
+    pub(super) fn target_expands_constructors(&self, classifier: crate::types::TypeName) -> bool {
+        self.target_constructor_expansion
+            .is_some_and(|expands| expands(classifier))
     }
 
     pub(super) fn constructor_bound(

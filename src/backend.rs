@@ -254,6 +254,22 @@ pub trait Backend {
         std::rc::Rc::new(|_| false)
     }
 
+    /// Whether a constructor of the dependency class `classifier` that delegates to another
+    /// constructor of its class and then runs statements of its own expands from its body at each
+    /// call. A target that realizes such a construction itself keeps it; by default it expands for
+    /// every class the target [represents](Self::represents_dependency_classifier).
+    fn expands_dependency_constructors(&self, classifier: DependencyClassifier) -> bool {
+        self.represents_dependency_classifier(classifier)
+    }
+
+    /// [`expands_dependency_constructors`](Self::expands_dependency_constructors) as a value
+    /// common lowering keeps for the file.
+    fn dependency_constructor_expansion(
+        &self,
+    ) -> std::rc::Rc<dyn Fn(DependencyClassifier) -> bool> {
+        self.dependency_classifier_representation()
+    }
+
     /// The dependency classes this target lays out itself (each one it
     /// [represents](Self::represents_dependency_classifier)) whose values it dispatches a call of a
     /// supertype's member on, as it does a builtin class's: `CharSequence.length` on a

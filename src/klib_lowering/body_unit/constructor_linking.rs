@@ -109,7 +109,7 @@ impl<'s> Linker<'_, 's> {
         classifier: TypeName,
     ) -> Result<Option<super::super::body_lowering::ConstructorTemplate>, KlibBodyDeclineReason>
     {
-        if !self.sources.callees.target_represents(classifier) {
+        if !self.sources.callees.target_expands_constructors(classifier) {
             return Ok(None);
         }
         let identity = self.callee_identity(callee)?;
@@ -152,6 +152,16 @@ impl<'s> Linker<'_, 's> {
             })
             == Some(classifier);
         if !delegates_to_own_class {
+            return Ok(None);
+        }
+        // A constructor the compiler implements itself keeps its construction.
+        if self
+            .sources
+            .declarations
+            .external_callable_by_dependency(&identity)
+            .and_then(|(_, realization)| realization.callable.compiler_intrinsic)
+            .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
+        {
             return Ok(None);
         }
         let selected = match self.sources.callees.get(&identity) {

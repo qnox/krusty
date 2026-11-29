@@ -183,6 +183,17 @@ pub(in super::super) fn represents_dependency_classifier(internal: TypeName) -> 
         || standard_collection_implementation(internal).is_some()
 }
 
+/// The classifiers whose constructors that run statements after delegating expand from their
+/// bodies: a hash table's copy and load-factor constructors, which the runtime's construction
+/// does not realize. A list's constructors are all realized, and any other classifier the target
+/// lays out has its construction realized as well.
+pub(in super::super) fn expands_dependency_constructors(internal: TypeName) -> bool {
+    matches!(
+        standard_collection_implementation(internal),
+        Some(StandardCollectionImplementation::Map | StandardCollectionImplementation::Set)
+    )
+}
+
 pub(super) fn is_sequence(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/sequences/Sequence"])
 }

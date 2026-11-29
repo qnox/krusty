@@ -37,6 +37,8 @@ pub(super) struct CompiledInlineCalls {
     lowering: SameModuleInlining,
     /// Which dependency classifiers the backend lays out itself.
     target_representation: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
+    /// Which dependency classifiers' constructors the backend leaves to expand from their bodies.
+    target_constructor_expansion: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
 }
@@ -59,6 +61,24 @@ impl IrFile {
             .target_representation
             .as_ref()
             .is_some_and(|represents| represents(class))
+    }
+
+    /// Whether a constructor of the dependency classifier `class` that runs statements after
+    /// delegating expands from its body, rather than being realized by the backend.
+    pub fn target_expands_constructors(&self, class: crate::types::TypeName) -> bool {
+        self.compiled_inline_calls
+            .target_constructor_expansion
+            .as_ref()
+            .is_some_and(|expands| expands(class))
+    }
+
+    /// State which dependency classifiers' constructors expand from their bodies. Set once, before
+    /// any body is lowered.
+    pub fn set_target_constructor_expansion(
+        &mut self,
+        expands: std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>,
+    ) {
+        self.compiled_inline_calls.target_constructor_expansion = Some(expands);
     }
 
     /// State which dependency classifiers the backend lays out itself. Set once, before any body
@@ -182,6 +202,7 @@ impl InheritedFacts for CompiledInlineCalls {
         let Self {
             lowering: _,
             target_representation: _,
+            target_constructor_expansion: _,
             calls,
         } = self;
         calls.inherit(source, target);
@@ -191,6 +212,7 @@ impl InheritedFacts for CompiledInlineCalls {
         let Self {
             lowering: _,
             target_representation: _,
+            target_constructor_expansion: _,
             calls,
         } = self;
         calls.relocate(source, target);
