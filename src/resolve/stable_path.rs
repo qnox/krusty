@@ -1,7 +1,8 @@
 //! Stability and declared-type reads for smart-cast access paths.
 
-use super::scope::PathRoot;
+use super::scope::{PathRoot, PropertyPathStability};
 use super::{Checker, CheckerScope, NarrowPath, ReceiverFnValueOrigin, Span, Ty};
+use crate::libraries::PropertyReadStability;
 
 /// Bounded view of the checker facts needed to decide whether an access path can be read twice.
 pub(super) struct StablePathRead<'checker, 'source> {
@@ -54,13 +55,15 @@ impl<'checker, 'source> StablePathRead<'checker, 'source> {
             }
             // A top-level property at the root of a longer path re-enters its accessor.
             PathRoot::TopLevel(property) => {
-                return (property.stable && path.segments.is_empty()).then_some(property.ty);
+                return (property.stability == PropertyPathStability::Stable
+                    && path.segments.is_empty())
+                .then_some(property.ty);
             }
         };
         // Each segment is the declaration its read selected, with that selection's stability.
         for segment in &path.segments {
             ty.non_null().obj_internal()?;
-            ty = segment.stable.then_some(segment.ty)?;
+            ty = (segment.stability == PropertyPathStability::Stable).then_some(segment.ty)?;
         }
         Some(ty)
     }
@@ -83,6 +86,26 @@ impl<'checker, 'source> StablePathRead<'checker, 'source> {
                 .into_iter()
                 .find(|receiver| receiver.identity == *identity)
                 .map(|receiver| receiver.declared_ty),
+        }
+    }
+}
+
+impl PropertyPathStability {
+    pub(super) fn for_read(
+        stability: PropertyReadStability,
+        receiver_final: bool,
+        value_class_components: bool,
+    ) -> Self {
+        if stability.permits(receiver_final, value_class_components) {
+            return Self::Stable;
+        }
+        match stability {
+            PropertyReadStability::Mutable => Self::Mutable,
+            PropertyReadStability::Delegated => Self::Delegated,
+            PropertyReadStability::CustomGetter | PropertyReadStability::StableOnFinalReceiver => {
+                Self::OpenOrCustomGetter
+            }
+            _ => Self::Unstable,
         }
     }
 }

@@ -73,15 +73,12 @@ classes/kt1538.kt
 classes/kt2566_2.kt
 classes/kt3001.kt
 classes/typedDelegation.kt
-collectionLiterals/stdlibCollections.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
 companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
 companionBlocksAndExtensions/initializersEnumImplementingInterface.kt
-companionBlocksAndExtensions/initializersInParentInAnotherModule.kt
-companionBlocksAndExtensions/multiModule.kt
 compileKotlinAgainstKotlin/delegatedDefault.kt
 compileKotlinAgainstKotlin/inlineClasses/funInterface.kt
 compileKotlinAgainstKotlin/inlineClasses/suspendFunWithDefaultMangling.kt
@@ -99,8 +96,6 @@ compileKotlinAgainstKotlin/privateSuperTypeDefaults.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults2.kt
 compileKotlinAgainstKotlin/secondaryConstructors.kt
 compileKotlinAgainstKotlin/useDeserializedFunInterface.kt
-constants/comparisonFalse.kt
-constants/comparisonTrue.kt
 contextParameters/explicitPassing.kt
 contracts/kt39374.kt
 contracts/referenceToGenericInDeserializedContract.kt
@@ -272,7 +267,6 @@ enum/enumEntriesNameClashes.kt
 enum/enumEntryMembers.kt
 enum/sortEnumEntries.kt
 evaluate/intrinsicConst/charConstructor.kt
-evaluate/intrinsicConst/constTrim.kt
 evaluate/intrinsicConst/equals_after.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
 fakeOverride/intersectionInLocal.kt
@@ -349,7 +343,6 @@ inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerNested/passingOuterRef.kt
-intrinsics/trimMarginWithBlankString.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/innerClassInEnumEntryClass.kt
 jdk/iteratingOverHashMap.kt
@@ -377,7 +370,6 @@ multiplatform/k2/basic/substitutionOverrideInCommonModule.kt
 multiplatform/k2/basic/widerVisibilityInActualClassifier.kt
 multiplatform/k2/defaultArguments/kt67488.kt
 multiplatform/k2/delegation/delegationToExpectInterface_noNewMembers.kt
-multiplatform/k2/expectStatic.kt
 multiplatform/k2/hmpp/arrayDequeExtension.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflictDefaults.kt
@@ -499,7 +491,6 @@ specialBuiltins/throwableImpl.kt
 strings/kt2592.kt
 strings/kt3571.kt
 strings/surrogatePair.kt
-strings/trimOptimization.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt

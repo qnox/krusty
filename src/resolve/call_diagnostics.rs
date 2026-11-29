@@ -541,9 +541,9 @@ impl Checker<'_> {
             if candidate.classifier_static {
                 display.insert_str(0, "static ");
             }
-            self.diags.error(
+            self.diags.report_error(
                 self.call_callee_name_span(call),
-                format!("inapplicable candidate(s): {display}"),
+                crate::diagnostic_wording::inapplicable_candidate(&display),
             );
             self.diags.sort_source_order_from(checkpoint);
             return Some(Ty::Error);
@@ -612,9 +612,9 @@ impl Checker<'_> {
             let display = self.source_callable_display(candidate).unwrap_or_else(|| {
                 Self::callable_candidate_display(&candidate.callable.name, candidate)
             });
-            self.diags.error(
+            self.diags.report_error(
                 self.call_callee_name_span(call),
-                format!("inapplicable candidate(s): {display}"),
+                crate::diagnostic_wording::inapplicable_candidate(&display),
             );
         }
         true
@@ -726,10 +726,13 @@ impl Checker<'_> {
                 let expected = self.diagnostic_type_name(expected, &context);
                 let actual = self.diagnostic_type_name(diagnostic_actual, &context);
                 let formal = crate::types::type_parameter_source_name(formal);
-                self.diags.error(
+                self.diags.report_error(
                     type_argument.span,
-                    format!(
-                        "type argument is not within its bounds: type parameter '{formal} (of {declaration})' must be subtype of '{expected}', but actual: '{actual}'."
+                    crate::diagnostic_wording::upper_bound_violated(
+                        crate::diagnostic_wording::BoundViolationSite::Application,
+                        &format!("{formal} (of {declaration})"),
+                        &expected,
+                        &actual,
                     ),
                 );
             }
@@ -968,19 +971,21 @@ impl Checker<'_> {
     ) {
         let extensions = self.resolver().receiver_mismatched_extensions(name);
         if !extensions.is_empty() {
-            let message = match self.unique_most_specific_rejected(
+            let message: crate::diag::Finding = match self.unique_most_specific_rejected(
                 call_args.call,
                 call_args.args,
                 &extensions,
             ) {
-                Some(candidate) => format!(
-                    "candidate '{}' is inapplicable because of a receiver type mismatch.",
-                    self.receiver_mismatch_candidate_display(name, &candidate)
-                ),
-                None => self.receiver_mismatch_candidates_message(name, &extensions),
+                Some(candidate) => crate::diagnostic_wording::unresolved_reference_wrong_receiver(
+                    &self.receiver_mismatch_candidate_display(name, &candidate),
+                )
+                .into(),
+                None => self
+                    .receiver_mismatch_candidates_message(name, &extensions)
+                    .into(),
             };
             self.diags
-                .error(self.call_callee_name_span(call_args.call), message);
+                .report_finding(self.call_callee_name_span(call_args.call), message);
             return;
         }
         let message =
@@ -1260,9 +1265,9 @@ impl Checker<'_> {
         }
 
         let display = self.receiver_mismatch_candidate_display(name, candidate);
-        self.diags.error(
+        self.diags.report_error(
             self.call_callee_name_span(call),
-            format!("candidate '{display}' is inapplicable because of a receiver type mismatch."),
+            crate::diagnostic_wording::unresolved_reference_wrong_receiver(&display),
         );
 
         // Although the candidate is inapplicable, kotlinc retains its inferred result for the

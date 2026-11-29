@@ -5,7 +5,6 @@
 # The list only shrinks, except that a case new to the lane may be listed in the change that
 # adds it; a case the base already scored fails instead of being re-listed.
 annotations/annotationWithDefaultArgInDifferentModule.kt
-annotations/checkReturnValue.kt
 annotations/deserializedLocalClassArgument.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationEqHc.kt
@@ -62,7 +61,6 @@ arrays/forInUnsignedArray/forInUnsignedArrayWithIndexNoIndexVar.kt
 arrays/genericArrayInObjectLiteralConstructor.kt
 arrays/inlineInitializer.kt
 arrays/kt1291.kt
-arrays/kt4118.kt
 arrays/kt42932.kt
 arrays/kt47483.kt
 arrays/kt503.kt
@@ -323,7 +321,6 @@ collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
 companion/genericLambdaOnStringCompanion.kt
-companion/protectedConstValFromSuperCompanion.kt
 companionBlocksAndExtensions/callableReferences_block.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
 companionBlocksAndExtensions/companionExtensionsWithContext.kt
@@ -527,7 +524,6 @@ coroutines/featureIntersection/callableReference/bigArity.kt
 coroutines/featureIntersection/callableReference/bound/emptyLHS.kt
 coroutines/featureIntersection/callableReference/function/genericCallableReferencesWithNullableTypes.kt
 coroutines/featureIntersection/callableReference/longArgs.kt
-coroutines/featureIntersection/delegate.kt
 coroutines/featureIntersection/funInterface.kt
 coroutines/featureIntersection/funInterface/kt49294.kt
 coroutines/featureIntersection/funInterface/kt50950.kt
@@ -1001,7 +997,6 @@ extensionProperties/genericContextOverride.kt
 extensionProperties/inClassWithPrivateSetter.kt
 extensionProperties/kt9897.kt
 extensionProperties/kt9897_topLevel.kt
-fakeOverride/kt40180_2.kt
 fakeOverride/kt40180_3.kt
 fakeOverride/privateFakeOverrides0.kt
 fakeOverride/privateFakeOverrides1.kt
@@ -1149,11 +1144,8 @@ inference/pcla/issues/kt49160b.kt
 inference/pcla/issues/kt49887.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt60291c.kt
-inference/pcla/issues/kt60447a.kt
-inference/pcla/issues/kt60447b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
-inference/pcla/issues/kt65300g.kt
 inference/pcla/issues/kt65300i.kt
 inference/pcla/issues/kt65300j.kt
 inference/pcla/issues/kt66272.kt
@@ -1201,7 +1193,6 @@ inline/inline5.kt
 inline/inlineCallInsideStringTemplate.kt
 inline/inlineFunctionInLambda.kt
 inline/inlineInInlineWithLambdaPrivate.kt
-inline/innerInlineFunCapturesOuter.kt
 inline/iteratorOnInlineFunctionResult.kt
 inline/kt26117.kt
 inline/kt67024.kt
@@ -1218,7 +1209,6 @@ inline/rootConstructor.kt
 inline/safeCall.kt
 inline/severalClosures.kt
 inline/severalUsage.kt
-inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/kotlinReflect.kt
 inlineArgsInPlace/kt49370.kt
@@ -1742,7 +1732,6 @@ properties/lateinit/local/uninitializedRead.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
 properties/privatePropertyWithoutBackingField.kt
-publishedApi/simple.kt
 ranges/contains/evaluationOrderForCollection.kt
 ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
@@ -1989,7 +1978,7 @@ regressions/NestedLambdaResultRejectsMismatchedParameter.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/SpacedTypeAnnotationParenthesizedFunctionType.kt
-regressions/WidenedLiteralCallArgumentKeepsItsCandidate.kt
+regressions/StringConcatIndyChunkedAtTheSlotLimit.kt
 regressions/anonymousInterfaceDelegateOperands.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
@@ -2099,14 +2088,12 @@ regressions/memberExtensionNullableReceiverOverload.kt
 regressions/memberExtensionRecursiveOpenBound.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/boundExtensionReferences.kt
-regressions/multimodule/delegatedPropertiesExpandInlineLibraryConventions.kt
 regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyContextLambdaArguments.kt
 regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyInterfaceAppliedAbi.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
-regressions/multimodule/dependencyMemberContractInitialization.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
 regressions/multimodule/inlineLambdaSuspendCompletion.kt
 regressions/multimodule/inlineNarrowElementInRange.kt
@@ -2118,7 +2105,6 @@ regressions/multimodule/multimoduleExpectConstructorDefaultProvider.kt
 regressions/multimodule/multimoduleExpectDefaultProvider.kt
 regressions/multimodule/multimoduleExpectMemberDefaultProvider.kt
 regressions/multimodule/multimoduleFloatingBitReferences.kt
-regressions/multimodule/multimoduleInheritedGenericInlineMembers.kt
 regressions/multimodule/multimoduleLocalMemberExtensionExpectReceiver.kt
 regressions/multimodule/multimoduleOverriddenAnyMemberOnAliasActualizedBase.kt
 regressions/multimodule/multimoduleReifiedCallableOrigins.kt
@@ -2226,7 +2212,6 @@ sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/funInterfaceExtendsSuspendFunction.kt
 sam/funInterfaceExtendsSuspendFunction2.kt
-sam/kt59858.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 sam/topLevelConversions.kt
@@ -2236,7 +2221,6 @@ sealed/sealedInSameFile.kt
 secondaryConstructors/callFromLocalSubClass.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
-serialization/deserializedMembers.kt
 serialization/serializedDefaultArgs.kt
 smartCasts/genericSet.kt
 smartCasts/implicitMemberReceiver.kt

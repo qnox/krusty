@@ -218,7 +218,7 @@ fn an_int_plus_member_is_the_primitive_addition() {
     assert_eq!(
         realizations,
         [MemberRealization::Intrinsic(
-            CompilerIntrinsic::PrimitiveBinary(PrimitiveBinaryIntrinsic::Add)
+            CompilerIntrinsic::PrimitiveBinary(PrimitiveBinaryIntrinsic::Add, None)
         )]
     );
 }

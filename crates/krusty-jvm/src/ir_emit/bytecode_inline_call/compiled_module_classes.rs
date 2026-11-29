@@ -181,6 +181,11 @@ impl MethodBodies for ModuleClassBodies<'_> {
         self.dependencies.member_is_private(owner, name, descriptor)
     }
 
+    fn member_is_package_scoped(&self, owner: &str, name: &str, descriptor: &str) -> bool {
+        self.dependencies
+            .member_is_package_scoped(owner, name, descriptor)
+    }
+
     fn member_is_publicly_reachable(&self, owner: &str, name: &str, descriptor: &str) -> bool {
         self.dependencies
             .member_is_publicly_reachable(owner, name, descriptor)
@@ -192,6 +197,16 @@ impl MethodBodies for ModuleClassBodies<'_> {
 
     fn method_is_static(&self, owner: &str, name: &str, descriptor: &str) -> bool {
         self.dependencies.method_is_static(owner, name, descriptor)
+    }
+
+    fn companion_static_proxy(
+        &self,
+        owner: TypeName,
+        name: &str,
+        descriptor: &str,
+    ) -> Option<TypeName> {
+        self.dependencies
+            .companion_static_proxy(owner, name, descriptor)
     }
 
     fn property_read_access(&self, owner: TypeName, property: &str) -> Option<PropertyAccess> {

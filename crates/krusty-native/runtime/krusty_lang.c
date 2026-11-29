@@ -18,11 +18,8 @@ static void kt_divide_by_zero(void) {
     kt_throw(kt_throwable_new(&kt_type_arithmetic_exception, kt_string_utf8("/ by zero", 9)));
 }
 
-kt_int kt_div_int(kt_int a, kt_int b) {
-    if (b == 0) {
-        kt_divide_by_zero();
-        return 0;
-    }
+/* Generated code checks the divisor before calling these representation helpers. */
+kt_int kt_div_int_nonzero(kt_int a, kt_int b) {
     /* INT32_MIN / -1 overflows. Kotlin wraps to INT32_MIN; C leaves it undefined. */
     if (b == -1) {
         return (kt_int)(0u - (uint32_t)a);
@@ -30,15 +27,42 @@ kt_int kt_div_int(kt_int a, kt_int b) {
     return a / b;
 }
 
+kt_int kt_rem_int_nonzero(kt_int a, kt_int b) {
+    if (b == -1) {
+        return 0;
+    }
+    return a % b;
+}
+
+kt_long kt_div_long_nonzero(kt_long a, kt_long b) {
+    if (b == -1) {
+        return (kt_long)(0u - (uint64_t)a);
+    }
+    return a / b;
+}
+
+kt_long kt_rem_long_nonzero(kt_long a, kt_long b) {
+    if (b == -1) {
+        return 0;
+    }
+    return a % b;
+}
+
+/* Direct runtime callers still use the checked C ABI. */
+kt_int kt_div_int(kt_int a, kt_int b) {
+    if (b == 0) {
+        kt_divide_by_zero();
+        return 0;
+    }
+    return kt_div_int_nonzero(a, b);
+}
+
 kt_int kt_rem_int(kt_int a, kt_int b) {
     if (b == 0) {
         kt_divide_by_zero();
         return 0;
     }
-    if (b == -1) {
-        return 0;
-    }
-    return a % b;
+    return kt_rem_int_nonzero(a, b);
 }
 
 kt_long kt_div_long(kt_long a, kt_long b) {
@@ -46,10 +70,7 @@ kt_long kt_div_long(kt_long a, kt_long b) {
         kt_divide_by_zero();
         return 0;
     }
-    if (b == -1) {
-        return (kt_long)(0u - (uint64_t)a);
-    }
-    return a / b;
+    return kt_div_long_nonzero(a, b);
 }
 
 kt_long kt_rem_long(kt_long a, kt_long b) {
@@ -57,10 +78,7 @@ kt_long kt_rem_long(kt_long a, kt_long b) {
         kt_divide_by_zero();
         return 0;
     }
-    if (b == -1) {
-        return 0;
-    }
-    return a % b;
+    return kt_rem_long_nonzero(a, b);
 }
 
 /* `a.mod(b)` — the remainder carrying the DIVISOR's sign, where `%` carries the dividend's. Kotlin

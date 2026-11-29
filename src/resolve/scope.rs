@@ -174,14 +174,25 @@ pub(crate) enum PathRoot {
 }
 
 /// A selected property declaration, as the checker's selection of one read recorded it: the
-/// classifier (or file facade) declaring it, its declared name, the type that read has, and whether
-/// a second read through the same receiver returns the same value.
+/// classifier (or file facade) declaring it, its declared name, the type that read has, and the
+/// checked repeat-read stability on its selected receiver.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PathProperty {
     pub(crate) owner: TypeName,
     pub(crate) name: String,
     pub(crate) ty: Ty,
-    pub(crate) stable: bool,
+    pub(super) stability: PropertyPathStability,
+}
+
+/// Whether the same selected property read is stable on this receiver.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum PropertyPathStability {
+    #[default]
+    Unstable,
+    Stable,
+    Mutable,
+    OpenOrCustomGetter,
+    Delegated,
 }
 
 /// A recorded property-path narrowing. It sits in the frame of the scope that proved it and dies
@@ -296,6 +307,8 @@ pub(crate) struct Flow {
     /// later nullable-receiver use reports kotlinc's SMARTCAST_IMPOSSIBLE instead of the plain
     /// unsafe-call error.
     declined: Vec<(String, Ty)>,
+    /// A selector proved a read non-null, but the same property may yield a different value.
+    declined_property_paths: HashMap<NarrowPath, Ty>,
     /// Implications of stable values bound in this frame, by the value's access path. They live
     /// as long as the binding and lose a fact when the value it talks about is written.
     value_implications: HashMap<NarrowPath, ValueImplications>,
@@ -721,6 +734,21 @@ impl<'p, B> Scope<'p, B> {
         }
     }
 
+    /// Whether a write to `name` from this scope leaves a function rung before reaching the rung
+    /// that declares the binding: a lambda or local function body, which may run any number of
+    /// times, at any later point, rather than being an edge of the enclosing execution.
+    pub(crate) fn binding_crosses_function_rung(&self, name: &str, ns: Ns) -> bool {
+        for rung in self.ancestors() {
+            if rung.declared_here(name, ns) {
+                return false;
+            }
+            if matches!(rung.kind, ScopeKind::Function { .. }) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// This scope and every enclosing one, innermost first.
     pub(crate) fn ancestors<'s>(&'s self) -> impl Iterator<Item = &'s Scope<'p, B>> {
         std::iter::successors(Some(self), |s: &&'s Scope<'p, B>| s.parent)
@@ -1004,11 +1032,30 @@ impl<'p, B> Scope<'p, B> {
             .collect()
     }
 
+    pub(super) fn decline_property_cast(&self, path: NarrowPath, target: Ty) {
+        self.flow
+            .borrow_mut()
+            .declined_property_paths
+            .insert(path, target);
+    }
+
+    pub(super) fn declined_property_cast(&self, path: &NarrowPath) -> Option<Ty> {
+        self.ancestors().find_map(|rung| {
+            rung.flow
+                .borrow()
+                .declined_property_paths
+                .get(path)
+                .copied()
+        })
+    }
+
     /// Drop every path fact rooted at `root` in the whole chain: a write replaced that value.
     pub(crate) fn forget_paths_rooted_at(&self, root: &PathRoot) {
         for rung in self.ancestors() {
             let mut flow = rung.flow.borrow_mut();
             flow.paths.retain(|path, _| path.root != *root);
+            flow.declined_property_paths
+                .retain(|path, _| path.root != *root);
             flow.intersections.retain(|path, _| path.root != *root);
             flow.exclusions.retain(|path, _| path.root != *root);
         }
@@ -1068,6 +1115,11 @@ impl<'p, B> Scope<'p, B> {
     /// write does, because the enclosing frame outlives the conditional.
     pub(super) fn record_local_flow_fact(&self, name: &str, ty: Ty) {
         self.flow.borrow_mut().locals.insert(name.to_string(), ty);
+    }
+
+    /// Let a new lexical proof take precedence over this edge's earlier read fact.
+    pub(super) fn clear_local_flow_fact(&self, name: &str) {
+        self.flow.borrow_mut().locals.remove(name);
     }
 
     /// Record the straight-line read type of `name` for the rest of THIS scope, or with `None`

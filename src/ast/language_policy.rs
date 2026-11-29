@@ -15,11 +15,10 @@ pub struct FileLanguagePolicy {
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
-    /// `+AllowAccessToProtectedFieldFromSuperCompanion`: permit a subclass to read a protected
-    /// Kotlin property declared by a superclass companion. The upstream feature name describes
-    /// the JVM realization that motivated the rule; the frontend still resolves a property and
-    /// leaves its physical field/accessor realization to the backend.
-    pub allow_protected_super_companion_property_access: bool,
+    /// `+AllowAccessToProtectedFieldFromSuperCompanion`: a protected `const` or `@JvmField`
+    /// property of a superclass's companion is a static field of the superclass, which a subclass
+    /// may use. Without it only a `@JvmStatic` member is exposed.
+    pub protected_super_companion_fields_exposed: bool,
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,
@@ -99,6 +98,12 @@ pub struct FileLanguagePolicy {
     /// `+IntrinsicConstEvaluation`: a constant context (an annotation argument, a `const val`)
     /// also evaluates the intrinsic-const reads it otherwise rejects, such as an entry's `name`.
     pub intrinsic_const_evaluation: bool,
+    /// The return value checker mode in effect (`-Xreturn-value-checker`, else the language
+    /// version's default).
+    pub return_value_checker: crate::features::ReturnValueCheckerMode,
+    /// `+ReturnValueCheckerIsStable`: the ignorability annotations are accepted whatever the
+    /// checker mode, as the checker is no longer experimental.
+    pub return_value_checker_is_stable: bool,
     /// `+StrictEquals` on a release with strict equality for structural classes: the generated
     /// `equals` of a data or value class is bound to its own class, so an equality that holds
     /// proves the other operand has that class.
@@ -154,4 +159,7 @@ pub struct FileLanguagePolicy {
     /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
     /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
     pub references_to_synthetic_java_properties: bool,
+    /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
+    /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
+    pub assertions: Option<crate::types::AssertionCompilation>,
 }

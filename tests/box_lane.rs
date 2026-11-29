@@ -366,9 +366,13 @@ fn open_klib_inputs(
     if target == krusty::compilation_target::CompilationTarget::Native {
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
-        return krusty_native::NativeKlibInputs::open(inputs, native_target)
-            .map(krusty_native::NativeKlibInputs::into_parts)
-            .map_err(|error| error.to_string());
+        return krusty_native::NativeKlibInputs::open(
+            inputs,
+            native_target,
+            krusty::klib_libraries::KlibSignatureLink::default(),
+        )
+        .map(krusty_native::NativeKlibInputs::into_parts)
+        .map_err(|error| error.to_string());
     }
     krusty::klib_libraries::KlibLibraries::open(inputs)
         .map(|libraries| (libraries, Vec::new()))
@@ -403,6 +407,27 @@ pub fn compile<B: Backend>(
     module_name: &str,
     decline_prefix: &str,
 ) -> Result<CompiledProgram, Outcome> {
+    let features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
+    compile_with_features(
+        sources,
+        directive_source,
+        target,
+        backend,
+        module_name,
+        decline_prefix,
+        &features,
+    )
+}
+
+pub fn compile_with_features<B: Backend>(
+    sources: &[(String, String)],
+    directive_source: &str,
+    target: TestTarget,
+    backend: &B,
+    module_name: &str,
+    decline_prefix: &str,
+    features: &krusty::features::LangFeatures,
+) -> Result<CompiledProgram, Outcome> {
     let inputs = sources
         .iter()
         .map(|(stem, source)| SourceInput::kotlin(source).with_file_stem(stem))
@@ -424,10 +449,9 @@ pub fn compile<B: Backend>(
     } = stdlib_platform(compilation_target, &dependencies, &[]);
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
         .with_native_plugins(atomicfu_plugins(directive_source, compilation_target));
-    let features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
-        &inputs, platform, &features, &mut diags,
+        &inputs, platform, features, &mut diags,
     );
     if let Some(first) = first_error(&diags, 0) {
         return Err(Outcome::Frontend(first.msg.clone()));

@@ -54,6 +54,7 @@ mod callee;
 mod cast_targets;
 mod catches;
 mod checked_types;
+mod class_activation;
 mod companion_blocks;
 mod compiled_inline_calls;
 pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
@@ -149,6 +150,7 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 pub use crate::fir::{
     CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, SourceFileId,
 };
+pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
 pub use crate::types::EqualityMode;
 pub(crate) use annotations::PackagePropertyAnnotations;
@@ -165,9 +167,10 @@ pub use bridges::{
 };
 pub use callee::{Callee, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
 pub use catches::IrCatch;
+pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};
 pub use constants::IrConst;
-pub use constructors::IrSecondaryConstructorRole;
+pub use constructors::{CtorDelegateTarget, IrSecondaryConstructorRole};
 pub use constructors::{
     IrCapturedReceiver, IrConstructorCapture, IrCtorParameterProvenance,
     IrJvmValueClassSecondaryCtor,
@@ -496,14 +499,12 @@ pub enum IrExpr {
         /// suspension unless the value is still needed.
         named: bool,
     },
-    /// A built-in primitive binary operator (`+`/`-`/`<`/`==`/…) on numeric/boolean operands. One
-    /// parameterized node (not one-per-intrinsic): Kotlin IR models these as `IrCall` to the
-    /// operator function, but the built-in numeric/boolean ops are universal across backends, so a
-    /// single node lets each emit the native instruction (JVM `iadd`, JS `+`).
+    /// A built-in operator over primitive operands, carrying its checked zero-divisor outcome.
     PrimitiveBinOp {
         op: IrBinOp,
         lhs: ExprId,
         rhs: ExprId,
+        zero_divisor: Option<ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` whose mode was fixed by checking. Inlining copies `mode` unchanged; a
     /// backend realizes it and does not choose IEEE versus structural equality from the operand
@@ -1202,6 +1203,8 @@ pub struct IrClass {
     /// `Some(companion_fq)` on a class with a `companion object`: emit a `public static final
     /// <companion> Companion` field, initialized in this class's `<clinit>`.
     pub companion_class: Option<TypeName>,
+    /// What initializing this class initializes, and when ([`IrClassActivation`]).
+    pub activation: IrClassActivation,
     /// Kotlin names of compiler-generated classifiers this class publishes as direct nested
     /// declarations, in declaration order. Source-declared nested classifiers are represented by
     /// their own [`IrClass`] ownership; this list is only for generated declarations whose producer
@@ -1331,29 +1334,6 @@ impl IrClass {
     pub fn is_singleton(&self) -> bool {
         self.is_object || self.is_companion
     }
-}
-
-/// The delegation target of a secondary constructor.
-#[derive(Clone, Debug)]
-pub enum CtorDelegateTarget {
-    /// `this(args)` → `invokespecial` an own `<init>(target_params)` (the primary, or a sibling
-    /// secondary). The class init body runs in the reached constructor, not here.
-    This {
-        target_params: Vec<Ty>,
-        target: IrConstructorTarget,
-        default_masks: Vec<i32>,
-    },
-    /// `super(args)` (or implicit) → the exact checker-selected superclass constructor.
-    Super {
-        owner: TypeName,
-        target_params: Vec<Ty>,
-        target: IrConstructorTarget,
-        default_masks: Vec<i32>,
-    },
-    /// An enum secondary constructor with no written `this(…)` delegation. Kotlin implicitly
-    /// initializes the language enum base with the compiler-supplied entry name and ordinal; a
-    /// target backend chooses that base and its physical constructor prefix.
-    ImplicitEnumBase,
 }
 
 /// A JVM call bound to one synthesized property accessor.
@@ -2417,6 +2397,10 @@ pub struct IrFile {
     /// absent = public, or private for a singleton, whose constructor only a generated singleton
     /// records as public. It sets `@Metadata` `Constructor.flags` and the JVM access.
     pub ctor_visibilities: crate::fx_hash::HashMap<TypeName, crate::types::Visibility>,
+    /// The checker's return-value status of each class's PRIMARY constructor; absent = unspecified.
+    /// It sets `@Metadata` `Constructor.flags`.
+    pub ctor_return_value_statuses:
+        crate::fx_hash::HashMap<TypeName, crate::types::ReturnValueStatus>,
     /// Declaring class to indices in `statics` for class properties whose JVM field is static.
     pub declared_class_statics: crate::fx_hash::HashMap<TypeName, Vec<u32>>,
     /// (class internal name, property name) → 1-based source line of a BODY property's declaration.
@@ -2525,6 +2509,9 @@ pub struct IrFile {
     /// function/property override identities; emission never scans source/member spellings.
     pub jvm_overridden_call_realizations:
         crate::fx_hash::HashMap<ExprId, crate::libraries::OverriddenCallRealization>,
+    /// JVM call to a public inline member, realized as its inline handle → the virtual call its
+    /// dispatch-owner selection realized, which the call is when the splicer declines the body.
+    pub jvm_inline_member_dispatch: crate::fx_hash::HashMap<ExprId, Callee>,
     /// Exact provider-selected language-member roles retained on their call expressions. This is
     /// declaration identity data, not a spelling-based backend lookup.
     pub semantic_call_roles: crate::fx_hash::HashMap<ExprId, crate::types::SemanticCallRole>,
@@ -2722,51 +2709,6 @@ impl IrFile {
             self.method_visibilities.insert(function, visibility);
         }
     }
-    pub(crate) fn record_class_source_qualified_name(
-        &mut self,
-        class: ClassId,
-        name: impl Into<String>,
-    ) {
-        assert!(
-            self.class_source_qualified_names
-                .insert(class, KtString::from(name.into()))
-                .is_none(),
-            "a source classifier has one qualified declaration name"
-        );
-    }
-
-    pub(crate) fn class_source_qualified_name(&self, class: ClassId) -> Option<KtString> {
-        self.class_source_qualified_names.get(&class).cloned()
-    }
-
-    pub fn record_class_source_order(&mut self, class: ClassId, source_order: u32) {
-        assert!(
-            self.class_source_orders
-                .insert(class, source_order)
-                .is_none(),
-            "a source classifier has one stable declaration order"
-        );
-    }
-
-    pub fn class_source_order(&self, class: ClassId) -> Option<u32> {
-        self.class_source_orders.get(&class).copied()
-    }
-
-    pub(crate) fn record_class_diagnostic_span(&mut self, class: ClassId, span: crate::diag::Span) {
-        if let Some(recorded) = self.class_diagnostic_spans.get(&class) {
-            assert_eq!(
-                *recorded, span,
-                "a source classifier has one exact diagnostic span"
-            );
-        } else {
-            self.class_diagnostic_spans.insert(class, span);
-        }
-    }
-
-    pub fn class_diagnostic_span(&self, class: ClassId) -> Option<crate::diag::Span> {
-        self.class_diagnostic_spans.get(&class).copied()
-    }
-
     pub fn with_package(package: Option<String>) -> Self {
         IrFile {
             package,
@@ -2930,15 +2872,6 @@ impl IrFile {
         let id = self.classes.len() as u32;
         self.classes.push(c);
         id
-    }
-
-    /// Record that `function` is a method of `class`. Specialization copies this edge instead of
-    /// scanning every class method list to rediscover it.
-    pub fn note_class_method(&mut self, class: u32, function: FunId) {
-        self.class_method_owners
-            .entry(function)
-            .or_default()
-            .push(class);
     }
 }
 

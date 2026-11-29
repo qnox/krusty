@@ -8,7 +8,7 @@ use crate::features::LangFeatures;
 /// Pass-2 unit can resolve the same source under different language rules than Pass 1.
 pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.reference = features.reference();
-    file.assertions = features.assertions();
+    file.language.assertions = features.assertions();
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
     file.language.callable_references_to_contextual =
         features.has("CallableReferencesToContextual");
@@ -17,8 +17,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language
         .context_sensitive_resolution_using_expected_type =
         features.has("ContextSensitiveResolutionUsingExpectedType");
-    file.language
-        .allow_protected_super_companion_property_access =
+    file.language.protected_super_companion_fields_exposed =
         features.has("AllowAccessToProtectedFieldFromSuperCompanion");
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
     file.language
@@ -76,6 +75,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.no_when_branch_matched_with_subject =
         features.has("NoWhenBranchMatchedExceptionWithMessage");
     file.language.intrinsic_const_evaluation = features.has("IntrinsicConstEvaluation");
+    file.language.return_value_checker = features.return_value_checker_mode();
+    file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
     // kotlinc binds the generated structural `equals` under `StrictEquals` from the release that
     // introduced strict equality for structural classes; 2.4 leaves it unbound.
     file.language.structural_equality_bound = features.has("StrictEquals")

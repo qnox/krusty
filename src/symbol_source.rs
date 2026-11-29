@@ -83,6 +83,27 @@ impl SymbolNamespace {
     }
 }
 
+/// A protected member of a superclass's companion object, as a subclass uses it.
+#[derive(Clone, Copy)]
+pub struct CompanionMember<'a> {
+    /// The superclass whose companion declares the member.
+    pub outer: TypeName,
+    pub declaration: CompanionMemberDeclaration<'a>,
+    /// Whether a static field exposes the member (`AllowAccessToProtectedFieldFromSuperCompanion`):
+    /// a `const` or `@JvmField` property. A static method (`@JvmStatic`) always does.
+    pub fields_exposed: bool,
+}
+
+/// Exposure evidence for exactly the member selected by the checker.
+#[derive(Clone, Copy)]
+pub enum CompanionMemberDeclaration<'a> {
+    Source {
+        annotations: &'a [TypeName],
+        is_const: bool,
+    },
+    Dependency(crate::fir::ExternalCallableId),
+}
+
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
 /// surface that federates across sources; arg-dependent selection/binding lives above (the resolver).
 pub trait SymbolSource {
@@ -142,6 +163,14 @@ pub trait SymbolSource {
     /// applicable callable was removed before selection.
     fn api_withheld_callable(&self, _owner: TypeName, _name: &str) -> bool {
         false
+    }
+
+    /// How this platform treats a subclass's use of a protected member of its superclass's
+    /// companion object. `None` means the platform places no restriction on it; `Some(exposed)`
+    /// says whether the member is also a static member of the superclass, the only form the
+    /// platform supports.
+    fn companion_protected_member_exposure(&self, _member: CompanionMember<'_>) -> Option<bool> {
+        None
     }
 
     /// Whether the source this provider resolves for sees a callable it published. A refined
@@ -250,6 +279,12 @@ pub trait SymbolSource {
         None
     }
 
+    /// The entries of the enum `classifier` with the annotations each declaration states; see
+    /// [`crate::types::ClassifierFactSource::enum_entries`].
+    fn enum_entries(&self, _classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        None
+    }
+
     /// The annotation-configured call conventions the compilation's frontend plugins select. A
     /// compilation fact, published by the current-module provider.
     fn annotation_conventions(&self) -> &AnnotationConventions {
@@ -325,6 +360,12 @@ impl SymbolSource for CompositeSource<'_> {
             .any(|child| child.api_withheld_callable(owner, name))
     }
 
+    fn companion_protected_member_exposure(&self, member: CompanionMember<'_>) -> Option<bool> {
+        self.children
+            .iter()
+            .find_map(|child| child.companion_protected_member_exposure(member))
+    }
+
     fn actualized_expect(&self, internal: TypeName) -> Option<TypeName> {
         self.children
             .iter()
@@ -356,6 +397,12 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.serializable_class_elements(classifier))
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        self.children
+            .iter()
+            .find_map(|child| child.enum_entries(classifier))
     }
 
     fn annotation_conventions(&self) -> &AnnotationConventions {
@@ -566,6 +613,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
         self.source.api_withheld_callable(owner, name)
     }
 
+    fn companion_protected_member_exposure(&self, member: CompanionMember<'_>) -> Option<bool> {
+        self.source.companion_protected_member_exposure(member)
+    }
+
     fn actualized_expect(&self, internal: TypeName) -> Option<TypeName> {
         self.source.actualized_expect(internal)
     }
@@ -636,6 +687,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
         classifier: TypeName,
     ) -> Option<crate::types::SerializableClassElements> {
         self.source.serializable_class_elements(classifier)
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        self.source.enum_entries(classifier)
     }
 
     fn annotation_conventions(&self) -> &AnnotationConventions {

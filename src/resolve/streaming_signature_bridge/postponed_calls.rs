@@ -6,7 +6,7 @@
 //! ordinary selector, then exposes only the selected declaration's constraints for commitment.
 
 use super::*;
-use crate::types::TyKind;
+use crate::types::{collect_type_parameters, TyKind};
 
 pub(super) struct PostponedCallableFamily {
     callables: crate::libraries::Callables,
@@ -87,37 +87,6 @@ fn merge_active_constraints(
                 })
                 .or_insert(actual);
         }
-    }
-}
-
-pub(super) fn collect_type_parameters(
-    ty: Ty,
-    parameters: &mut crate::fx_hash::HashSet<&'static str>,
-) {
-    match ty.kind() {
-        TyKind::TyParam(name, _) | TyKind::Var(name, _) => {
-            parameters.insert(name.as_str());
-        }
-        TyKind::Nullable(inner)
-        | TyKind::PlatformNullable(inner)
-        | TyKind::MutabilityFlexible(inner)
-        | TyKind::InProjection(inner)
-        | TyKind::OutProjection(inner) => collect_type_parameters(inner, parameters),
-        // A star's upper bound is a computed capture fact, not a source occurrence that can
-        // constrain a postponed call's type parameters.
-        TyKind::StarProjection(_) => {}
-        TyKind::Obj(_, arguments) => {
-            for argument in arguments {
-                collect_type_parameters(*argument, parameters);
-            }
-        }
-        TyKind::Fun(signature) => {
-            for parameter in &signature.params {
-                collect_type_parameters(*parameter, parameters);
-            }
-            collect_type_parameters(signature.ret, parameters);
-        }
-        _ => {}
     }
 }
 
@@ -242,15 +211,22 @@ impl ProductionSignatureSemantics<'_> {
                 callables,
                 crate::symbol_resolver::FamilyArguments::Shared(&kinds),
             );
-            let parameters = match resolver.select_receiver_function_with_params(
+            use crate::symbol_resolver::CandidateSelection;
+            let all_typed = arguments
+                .iter()
+                .all(crate::fir::SigCallArgumentProbe::is_typed);
+            let parameters = match resolver.select_receiver_function_with_params_tracking(
                 receiver,
                 spelling,
-                projected.arguments(),
+                crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
                 type_arguments,
                 projected.callables(),
+                None,
             ) {
-                Some((_, parameters)) => parameters,
-                None => self.common_postponed_parameters(
+                CandidateSelection::Selected((_, parameters, _)) => parameters,
+                // Typed arguments need no shape: an ambiguous family leaves a nested call open.
+                CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
+                _ => self.common_postponed_parameters(
                     resolver,
                     arguments,
                     resolver.receiver_function_parameter_shapes(
@@ -619,10 +595,9 @@ impl ProductionSignatureSemantics<'_> {
                 )
             );
             let typed_refresh = refresh_typed_postponed
-                && matches!(
-                    arguments.get(source),
-                    Some(crate::fir::SigCallArgumentProbe::Typed(_))
-                );
+                && arguments
+                    .get(source)
+                    .is_some_and(crate::fir::SigCallArgumentProbe::is_typed);
             if contextual_call || postponed_callable || typed_refresh {
                 expectations[source] = parameters.get(slot).copied().and_then(|parameter| {
                     (contextual_call || parameter.non_null().is_fun())
@@ -676,26 +651,27 @@ impl ProductionSignatureSemantics<'_> {
             .collect()
     }
 
-    /// Commit the constraint a selected extension property's declared receiver puts on the active
-    /// variables the actual receiver mentions (`Buildee<UserKlass>.p` read on `Buildee<FT>`).
-    pub(super) fn commit_postponed_property_receiver(
+    /// Commit the constraint `actual <: expected` puts on the active postponed variables `actual`
+    /// mentions: a selected extension property's declared receiver read on `Buildee<FT>`, or the
+    /// `Unit` result a lambda's discarded tail relates to.
+    pub(super) fn commit_postponed_assignability(
         &self,
         scope: crate::fir::SignatureScope,
-        property: &crate::libraries::PropertyInfo,
-        receiver: Ty,
+        expected: Option<Ty>,
+        actual: Ty,
     ) {
-        let Some(declared) = property.receiver else {
+        let Some(expected) = expected else {
             return;
         };
         let variables = self.active_postponed_type_variables(scope);
-        if !crate::types::ty_mentions_param(receiver, &variables) {
+        if !crate::types::ty_mentions_param(actual, &variables) {
             return;
         }
         let active = variables.iter().map(|variable| variable.as_str()).collect();
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
         let constraints = crate::symbol_resolver::collect_assignability_constraints_from_symbols(
-            &source, declared, receiver,
+            &source, expected, actual,
         );
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         merge_active_constraints(&source, &mut bindings, constraints, &active);

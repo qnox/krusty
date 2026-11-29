@@ -222,28 +222,46 @@ impl FeatureTable {
         self.by_name.get(name).map(|&index| &self.features[index])
     }
 
-    /// The name this release knows `name` by: `name` itself, or the older feature a later release
-    /// split it from ([`RENAMED_FEATURES`]) when this release's table lacks it.
-    pub fn spelling_in_release<'a>(&self, name: &'a str) -> &'a str {
+    /// The names this release knows `name` by: `name` itself; the older feature a later release
+    /// split it from ([`RENAMED_FEATURES`]) when this release's table lacks it; or, for an older
+    /// feature this release has split, every feature it was split into.
+    pub fn spellings_in_release<'a>(&self, name: &'a str) -> Vec<&'a str> {
         if self.get(name).is_some() {
-            return name;
+            return vec![name];
         }
-        RENAMED_FEATURES
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .filter_map(|line| line.split_once('\t'))
-            .find(|&(current, older)| current == name && self.get(older).is_some())
-            .map_or(name, |(_, older)| older)
+        let renamed = || {
+            RENAMED_FEATURES
+                .lines()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .filter_map(|line| line.split_once('\t'))
+        };
+        if let Some((_, older)) =
+            renamed().find(|&(current, older)| current == name && self.get(older).is_some())
+        {
+            return vec![older];
+        }
+        let split: Vec<&str> = renamed()
+            .filter(|&(current, older)| older == name && self.get(current).is_some())
+            .map(|(current, _)| current)
+            .collect();
+        if split.is_empty() {
+            vec![name]
+        } else {
+            split
+        }
     }
 
-    /// The `-XXLanguage:` argument for one `// LANGUAGE:` token (`+Name` or `-Name`) under this
+    /// The `-XXLanguage:` arguments for one `// LANGUAGE:` token (`+Name` or `-Name`) under this
     /// release.
-    pub fn language_argument(&self, token: &str) -> String {
+    pub fn language_arguments(&self, token: &str) -> Vec<String> {
         let (sign, name) = match token.as_bytes().first() {
             Some(b'+' | b'-') => token.split_at(1),
             _ => ("", token),
         };
-        format!("-XXLanguage:{sign}{}", self.spelling_in_release(name))
+        self.spellings_in_release(name)
+            .into_iter()
+            .map(|spelling| format!("-XXLanguage:{sign}{spelling}"))
+            .collect()
     }
 
     /// The features `-progressive` enables, in declaration order.
@@ -346,20 +364,36 @@ mod tests {
     fn a_feature_a_later_release_split_keeps_its_older_spelling_here() {
         let table = FeatureTable::for_version(KotlinVersion::V2_4_21).unwrap();
         assert_eq!(
-            table.language_argument("+CompanionBlocks"),
-            "-XXLanguage:+CompanionBlocksAndExtensions"
+            table.language_arguments("+CompanionBlocks"),
+            ["-XXLanguage:+CompanionBlocksAndExtensions"]
         );
         assert_eq!(
-            table.language_argument("-CompanionExtensions"),
-            "-XXLanguage:-CompanionBlocksAndExtensions"
+            table.language_arguments("-CompanionExtensions"),
+            ["-XXLanguage:-CompanionBlocksAndExtensions"]
         );
         assert_eq!(
-            table.language_argument("+ContextParameters"),
-            "-XXLanguage:+ContextParameters"
+            table.language_arguments("+ContextParameters"),
+            ["-XXLanguage:+ContextParameters"]
         );
         assert_eq!(
-            table.language_argument("+NoSuchFeature"),
-            "-XXLanguage:+NoSuchFeature"
+            table.language_arguments("+NoSuchFeature"),
+            ["-XXLanguage:+NoSuchFeature"]
+        );
+    }
+
+    #[test]
+    fn an_older_feature_a_release_split_names_every_part() {
+        let table = FeatureTable::for_version(KotlinVersion::V2_5_0_RC2).unwrap();
+        assert_eq!(
+            table.language_arguments("+CompanionBlocksAndExtensions"),
+            [
+                "-XXLanguage:+CompanionBlocks",
+                "-XXLanguage:+CompanionExtensions"
+            ]
+        );
+        assert_eq!(
+            table.language_arguments("+CompanionBlocks"),
+            ["-XXLanguage:+CompanionBlocks"]
         );
     }
 

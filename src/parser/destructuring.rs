@@ -26,7 +26,7 @@ impl Parser<'_> {
         // kotlinc points a disabled bracket form at the `[`, and a disabled paren form at each
         // component's `val`/`var`. Record those spans for the frontend to report after it has
         // decided the file still joins the module.
-        if !self.name_based_destructuring && close == TokenKind::RBracket {
+        if !self.syntax.name_based_destructuring && close == TokenKind::RBracket {
             self.file
                 .destructuring
                 .ungated_bracket_spans
@@ -39,7 +39,7 @@ impl Parser<'_> {
         loop {
             let is_var = self.at(TokenKind::KwVar);
             if is_var || self.at(TokenKind::KwVal) {
-                if !self.name_based_destructuring && close == TokenKind::RParen {
+                if !self.syntax.name_based_destructuring && close == TokenKind::RParen {
                     self.file
                         .destructuring
                         .ungated_full_form_spans
@@ -115,7 +115,7 @@ impl Parser<'_> {
                 let name = self.ident_or_error("variable name");
                 let name_span = self.declaration_name_span;
                 let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
-                let implicit = self.short_form_destructuring && close == TokenKind::RParen;
+                let implicit = self.syntax.short_form_destructuring && close == TokenKind::RParen;
                 let source_property = self.destructure_property(
                     &name,
                     implicit,
@@ -154,7 +154,14 @@ impl Parser<'_> {
             return statement;
         }
 
+        let unnamed = self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
         let name = self.ident_or_error("variable name");
+        if unnamed && !self.syntax.unnamed_local_variables {
+            self.file
+                .destructuring
+                .ungated_unnamed_locals
+                .push(self.declaration_name_span);
+        }
         let ty = if self.eat(TokenKind::Colon) {
             Some(self.parse_type())
         } else {
@@ -214,7 +221,7 @@ impl Parser<'_> {
     /// Square-bracket destructuring is parsed at every language level. The `[` span is retained so
     /// the frontend can report the language-version diagnostic after module admission.
     pub(super) fn note_ungated_bracket_destructure(&mut self) {
-        if !self.name_based_destructuring {
+        if !self.syntax.name_based_destructuring {
             self.file
                 .destructuring
                 .ungated_bracket_spans
@@ -238,7 +245,7 @@ impl Parser<'_> {
         full_form: bool,
         entry_type: &mut Option<TypeRef>,
     ) -> Option<DestructureProperty> {
-        let consume = self.at(TokenKind::Eq) && (paren || self.name_based_destructuring);
+        let consume = self.at(TokenKind::Eq) && (paren || self.syntax.name_based_destructuring);
         if consume {
             let operator = self.tok().span;
             self.bump();
@@ -247,11 +254,11 @@ impl Parser<'_> {
                 *entry_type = Some(self.parse_type());
             }
             let binds = if !paren {
-                self.name_based_destructuring
+                self.syntax.name_based_destructuring
             } else if full_form {
                 true
             } else {
-                self.short_form_destructuring
+                self.syntax.short_form_destructuring
             };
             if binds {
                 Some(DestructureProperty::Renamed(source))

@@ -165,7 +165,7 @@ fn primitive_int_arithmetic(
         .map(ResolvedCall::compiler_intrinsic)
     {
         None => true,
-        Some(Some(CompilerIntrinsic::PrimitiveBinary(intrinsic))) => intrinsic == expected,
+        Some(Some(CompilerIntrinsic::PrimitiveBinary(intrinsic, _))) => intrinsic == expected,
         Some(Some(_)) | Some(None) => false,
     }
 }

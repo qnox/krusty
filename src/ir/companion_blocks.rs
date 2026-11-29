@@ -37,9 +37,11 @@ pub struct IrCompanionBlockProperty {
     /// field annotations travel with the stable block-property record instead of being joined by
     /// field spelling.
     pub field_annotations: crate::ir::DeclarationAnnotations,
-    /// The property's resolved declaration annotations, including those with binary or SOURCE
-    /// retention: what its storage's modifiers (`@Volatile`, `@Transient`) are read from.
+    /// Resolved Kotlin annotation identities of the declaration. A target backend interprets
+    /// the ones in its namespace (a JVM `@JvmField` makes the storage the property's surface).
     pub annotations: Box<[TypeName]>,
+    /// The checked declaration flags, which decide what a target may realize the storage as.
+    pub flags: crate::fir::DeclarationFlags,
     pub ty: Ty,
     pub is_var: bool,
     pub is_const: bool,

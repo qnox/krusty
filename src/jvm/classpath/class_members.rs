@@ -13,6 +13,22 @@ use crate::jvm::metadata::{FunctionName, KotlinMembers, PackageMemberNames};
 use crate::types::{Ty, TypeName, Visibility};
 
 impl Classpath {
+    /// Whether the outer class publishes a static bridge with the selected member's JVM signature.
+    pub(crate) fn has_static_companion_bridge(
+        &self,
+        outer: TypeName,
+        callable: &crate::libraries::LibraryCallable,
+    ) -> bool {
+        self.find_name(outer).is_some_and(|class| {
+            class.methods.iter().any(|method| {
+                method.is_static()
+                    && !method.is_private()
+                    && method.name == callable.physical_name()
+                    && method.descriptor == callable.descriptor
+            })
+        })
+    }
+
     /// The functions, properties, and constructors `class` declares. When they do not decode, the
     /// failure is recorded and the lookup sees none, as it sees nothing once any class load fails.
     pub fn class_members<'a>(&self, class: &'a ClassInfo) -> &'a KotlinMembers {

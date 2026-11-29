@@ -94,7 +94,7 @@ mod enum_entry_construction;
 mod enum_entry_subclass;
 mod enum_reflection_call;
 mod enum_synthetic_fields;
-pub use emit_options::{EmitOptions, DEFAULT_METADATA_VERSION};
+pub use emit_options::{EmitOptions, StringConcatMode, DEFAULT_METADATA_VERSION};
 mod explicit_backing_fields;
 mod field_read;
 mod field_visibility;
@@ -522,7 +522,7 @@ pub(super) struct EmitEnv<'a> {
     /// `-java-parameters`: name each declared parameter in a `MethodParameters` attribute.
     java_parameters: bool,
     /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
-    inline_string_concat: bool,
+    string_concat: StringConcatMode,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     inline_scopes_numbers: bool,
     /// The `@kotlin.Metadata` `mv` (`-language-version`, or [`DEFAULT_METADATA_VERSION`]) and
@@ -909,21 +909,12 @@ fn emit_jvm_interface_companion_surface(
                     let Some(init) = static_fields::clinit_initializer(ir, s) else {
                         continue;
                     };
-                    let pc = clinit.bytes.len() as u16;
-                    if let Some(&line) = c
-                        .companion_class
-                        .as_ref()
-                        .and_then(|companion| ir.prop_decl_lines.get(&(*companion, s.name.clone())))
-                    {
-                        if line != 0 {
-                            clinit_lines.push((pc, line));
-                        }
-                    }
-                    emitter.emit_static_initializer_store(
-                        &fq_name,
+                    emitter.emit_interface_clinit_store(
+                        c,
                         static_index,
                         init,
                         &mut clinit,
+                        &mut clinit_lines,
                     );
                 }
             }
@@ -4538,7 +4529,7 @@ struct Emitter<'a> {
     /// Independent realization strategies for plain lambdas and SAM conversions.
     lambda_modes: LambdaModes,
     /// `-Xstring-concat=inline`: never build a concatenation with `invokedynamic`.
-    inline_string_concat: bool,
+    string_concat: StringConcatMode,
     /// The scope numbering of the method being emitted, under `-Xuse-inline-scopes-numbers`.
     inline_scopes: Option<krusty::jvm::inliner::InlineScopes>,
     /// Placed lambdas whose bodies are being emitted, innermost last, with their callers' numbering.
@@ -4664,7 +4655,7 @@ impl<'a> Emitter<'a> {
             operand_lines: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
-            inline_string_concat: env.inline_string_concat,
+            string_concat: env.string_concat,
             inline_scopes: env
                 .inline_scopes_numbers
                 .then(krusty::jvm::inliner::InlineScopes::default),

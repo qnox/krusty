@@ -437,8 +437,7 @@ impl Body<'_> {
             return Err("a suspend functional interface".into());
         }
         // The object answers `equals`, `hashCode` and `toString` with the function value's own
-        // members, and implements only the abstract method: no body of an interface default
-        // stands on this object yet.
+        // members.
         if target.requires_object_dispatch {
             return Err("a functional interface whose method is a `kotlin.Any` member".into());
         }
@@ -454,23 +453,43 @@ impl Body<'_> {
                 "a functional interface without its checked selected dispatch frame".into(),
             );
         }
-        let mut implemented = Vec::new();
         for frame in &target.dispatch_methods {
             if frame.parameters.len() != target.parameters.len() {
                 return Err("a SAM alias with a different declared parameter count".into());
             }
-            if frame.method == Some(krusty::ir::IrSamMethod::FunctionTypeInvoke) {
-                // Function-value construction already installed this checked family's erased
-                // invocation protocol. It is not a nominal interface member needing a new thunk.
-                let protocol = self
-                    .runtime
-                    .objects
-                    .interfaces
-                    .function_invoke(self.module, frame.parameters.len());
-                if !self.runtime.objects.interfaces.implements(record, protocol) {
-                    return Err("a SAM function frame without its invocation protocol".into());
+        }
+        // The module's interface numbers hold what the checked plan places there
+        // (`class_tables::lambda_object`), the same object every backend builds.
+        if let krusty::ir::IrSamMethod::Module(method) = target.method_target {
+            self.implement_lambda_object(record, invoke, method, target)?;
+        } else if target
+            .default_methods
+            .iter()
+            .any(|frame| matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
+        {
+            return Err("a dependency's functional interface inheriting a module default".into());
+        }
+        // A member of a dependency's interface the converted member's family declares is named by
+        // its published identity, not by a number of this module.
+        let mut implemented = Vec::new();
+        for frame in &target.dispatch_methods {
+            match frame.method {
+                Some(krusty::ir::IrSamMethod::FunctionTypeInvoke) => {
+                    // Function-value construction already installed this checked family's erased
+                    // invocation protocol. It is not a nominal interface member needing a new
+                    // thunk.
+                    let protocol = self
+                        .runtime
+                        .objects
+                        .interfaces
+                        .function_invoke(self.module, frame.parameters.len());
+                    if !self.runtime.objects.interfaces.implements(record, protocol) {
+                        return Err("a SAM function frame without its invocation protocol".into());
+                    }
+                    continue;
                 }
-                continue;
+                Some(krusty::ir::IrSamMethod::External(_)) => {}
+                _ => continue,
             }
             let (member, library) = self.sam_dispatch_member(frame)?;
             if implemented.contains(&member)
@@ -498,64 +517,12 @@ impl Body<'_> {
             }
             implemented.push(member);
         }
-        for frame in &target.default_methods {
-            // The body of an interface default of this module implements its member for the
-            // object, as it does for a class inheriting it.
-            let Some(krusty::ir::IrSamMethod::Module(callable)) = frame.method else {
-                return Err("a functional interface inheriting a dependency's default".into());
-            };
-            let (member, params, result) = self.sam_member(callable)?;
-            if implemented.contains(&member)
-                || self.runtime.objects.interfaces.implements(record, member)
-            {
-                continue;
-            }
-            let function = self
-                .calls
-                .module(callable)
-                .ok_or("an interface default with no emitted body")?;
-            self.runtime
-                .objects
-                .interfaces
-                .implement(record, member, function)?;
-            implemented.push(member);
-            // An ancestor member the default redeclares at other carriers has a slot of its own,
-            // which a bridge at the ancestor's signature fills, as kotlinc's does.
-            let default = (params.as_slice(), result);
-            let mut ancestors = Vec::new();
-            for edge in self.ir.function_overrides.values().flatten() {
-                if edge.implementation
-                    != krusty::fir::ResolvedFunctionOverrideTarget::Module(callable)
-                    || !edge.overridden_is_interface
-                {
-                    continue;
-                }
-                if let krusty::fir::ResolvedFunctionOverrideTarget::Module(overridden) =
-                    edge.overridden
-                {
-                    ancestors.push(overridden);
-                }
-            }
-            for overridden in ancestors {
-                let (ancestor, ancestor_params, ancestor_result) = self.sam_member(overridden)?;
-                if (ancestor_params.as_slice(), ancestor_result) == default
-                    || implemented.contains(&ancestor)
-                    || self.runtime.objects.interfaces.implements(record, ancestor)
-                {
-                    continue;
-                }
-                let bridge = self.sam_default_bridge(
-                    function,
-                    ancestor,
-                    (&ancestor_params, ancestor_result),
-                    default,
-                )?;
-                self.runtime
-                    .objects
-                    .interfaces
-                    .implement(record, ancestor, bridge)?;
-                implemented.push(ancestor);
-            }
+        if target
+            .default_methods
+            .iter()
+            .any(|frame| !matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
+        {
+            return Err("a functional interface inheriting a dependency's default".into());
         }
         let interfaces = &mut self.runtime.objects.interfaces;
         let hierarchy = self
@@ -567,6 +534,118 @@ impl Body<'_> {
             .map(|applied| applied.classifier);
         for interface in std::iter::once(target.classifier).chain(hierarchy) {
             interfaces.instance_of(record, interface);
+        }
+        Ok(())
+    }
+
+    /// Implement each number of the module's interfaces the object implements with what the
+    /// checked plan places there: the lambda's thunk where the converted member stands, the
+    /// default body (or a bridge to it at an ancestor's carriers) the plan names, or the body an
+    /// implementor inherits where the plan names nothing.
+    fn implement_lambda_object(
+        &mut self,
+        record: crate::interface_dispatch::ClassRef,
+        invoke: u32,
+        method: krusty::fir::CallableId,
+        target: &krusty::ir::IrSamTarget,
+    ) -> Result<(), Unsupported> {
+        use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
+        use krusty::backend::class_tables::module_slots::PlanKey;
+        use krusty::backend::class_tables::Slot;
+        let object = lambda_object(self.ir, self.numbers, target)?;
+        if object.any_slot.is_some() {
+            return Err("a functional interface whose method is a `kotlin.Any` member".into());
+        }
+        let frame = target
+            .dispatch_methods
+            .iter()
+            .find(|frame| frame.method == Some(target.method_target))
+            .ok_or("a functional interface without its checked selected dispatch frame")?;
+        let (frame_params, frame_result) = (frame.parameters.clone(), frame.result);
+        let (method_params, method_result) = self
+            .numbers
+            .function_carriers(PlanKey::Callable(method))
+            .map(|(params, result)| (params.to_vec(), result))
+            .ok_or("an interface member with no carriers")?;
+        let ir = self.ir;
+        for (number, entry) in object.entries {
+            let function = |index: u32| {
+                self.functions
+                    .get(index as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or("an interface default with no emitted body")
+            };
+            let (member, function) = match entry {
+                LambdaEntry::Lambda => {
+                    let member =
+                        self.sam_numbered_member(number, method_params.clone(), method_result)?;
+                    let thunk =
+                        self.sam_dispatch_thunk(invoke, member, &frame_params, frame_result)?;
+                    (member, thunk)
+                }
+                LambdaEntry::LambdaAt(declared) => {
+                    // A declaration the converted member overrides at other carriers (a generic
+                    // parent's erased member) answers through a thunk at its own carriers.
+                    let (params, result) = self
+                        .numbers
+                        .function_carriers(PlanKey::Callable(declared))
+                        .map(|(params, result)| (params.to_vec(), result))
+                        .ok_or("an overridden functional interface member with no carriers")?;
+                    let member = self.sam_numbered_member(number, params.clone(), result)?;
+                    let thunk = self.sam_dispatch_thunk(invoke, member, &params, result)?;
+                    (member, thunk)
+                }
+                LambdaEntry::Body(Slot::Function(id)) => {
+                    let declaration = &ir.functions[id as usize];
+                    let body = function(id)?;
+                    let member = self.sam_numbered_member(
+                        number,
+                        declaration.params.clone(),
+                        declaration.ret,
+                    )?;
+                    (member, body)
+                }
+                LambdaEntry::Body(Slot::Bridge {
+                    declared,
+                    target_slot: None,
+                    target,
+                }) => {
+                    let body = function(target)?;
+                    let (declared, target) = (
+                        &ir.functions[declared as usize],
+                        &ir.functions[target as usize],
+                    );
+                    let member =
+                        self.sam_numbered_member(number, declared.params.clone(), declared.ret)?;
+                    let bridge = self.sam_default_bridge(
+                        body,
+                        member,
+                        (&declared.params, declared.ret),
+                        (&target.params, target.ret),
+                    )?;
+                    (member, bridge)
+                }
+                LambdaEntry::Body(_) => {
+                    return Err("a functional interface member whose body is no function".into())
+                }
+                LambdaEntry::ModuleFunction(callable) => {
+                    let (params, result) = self
+                        .numbers
+                        .function_carriers(PlanKey::Callable(callable))
+                        .map(|(params, result)| (params.to_vec(), result))
+                        .ok_or("an interface default of another file with no carriers")?;
+                    let body = self
+                        .calls
+                        .module(callable)
+                        .ok_or("an interface default with no emitted body")?;
+                    (self.sam_numbered_member(number, params, result)?, body)
+                }
+            };
+            self.runtime
+                .objects
+                .interfaces
+                .implement(record, member, function)?;
         }
         Ok(())
     }
