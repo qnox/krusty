@@ -220,6 +220,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: INLINE_OBJECT_NESTED_FIELD,
+            java: &[],
             with_defect: Outcome::Answer(
                 "ERROR:NoSuchFieldError:Class MainKt$box$$inlined$untyped$1 does not have member \
                  field 'MainKt$box$$inlined$untyped$1$1 nested'"

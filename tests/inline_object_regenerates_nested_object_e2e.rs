@@ -5,7 +5,7 @@
 //! regenerated, uses the nested copy. kotlinc before 2.5 miscompiles the program (KT-20245), so the
 //! default oracle cannot run it; the 2.5 conformance lanes compare it with kotlinc.
 
-use krusty::kotlin_version::{Quirk, Quirks};
+use krusty::kotlin_version::{Quirk, ReferenceProfile};
 
 use super::common;
 
@@ -15,7 +15,7 @@ const PROGRAM: &str = include_str!("box_regressions/inlineObjectRegeneratesNeste
 /// `value`: kotlinc before 2.5 declares the field with the original nested class's type
 /// ([`Quirk::InlineObjectFieldKeepsOriginalNestedType`]), and krusty reproduces that by default.
 fn jvm_answer(stem: &str) -> String {
-    if Quirks::of_release(krusty::kotlin_version::environment_release())
+    if ReferenceProfile::of_release(krusty::kotlin_version::environment_release())
         .has(Quirk::InlineObjectFieldKeepsOriginalNestedType)
     {
         format!(
