@@ -1,3 +1,6 @@
+// TARGET_BACKEND: JVM
+// FULL_JDK
+// PLATFORM-SPECIFIC: a Java record is a JVM class; its component accessor is a Java declaration.
 // FILE: MyRec.java
 public record MyRec(String name) {
     public String getName() {
