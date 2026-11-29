@@ -9,7 +9,43 @@ use super::*;
 
 mod dependency_members;
 
-pub use dependency_members::InheritedDependencyMember;
+pub use dependency_members::{AnnotationConstructorDefaults, InheritedDependencyMember};
+
+/// The value-parameter facts of an actual callable that decide whether its parameter count can
+/// answer an `expect` one's.
+#[derive(Clone, Copy, Debug)]
+struct ActualParameterCount {
+    count: usize,
+    /// The callable is a constructor of an annotation class.
+    annotation_constructor: bool,
+    /// Every value parameter has a default value.
+    every_parameter_defaulted: bool,
+}
+
+/// kotlinc's `valueParametersCountCompatible`: counts differ only between two annotation
+/// constructors, when the `expect` one declares nothing and the actual defaults everything. One
+/// rule for an actual declared in source and for a dependency's (a Java annotation's elements).
+fn value_parameter_counts_compatible(
+    expect_count: usize,
+    expect_annotation_constructor: bool,
+    actual: ActualParameterCount,
+) -> bool {
+    expect_count == actual.count
+        || (expect_count == 0
+            && expect_annotation_constructor
+            && actual.annotation_constructor
+            && actual.every_parameter_defaulted)
+}
+
+/// Whether `constructor` belongs to an annotation class.
+fn annotation_constructor(headers: &StreamedHeaderModule, constructor: DeclarationId) -> bool {
+    headers
+        .declarations
+        .anchor(constructor)
+        .and_then(|anchor| anchor.owner)
+        .and_then(|owner| headers.stub(owner))
+        .is_some_and(|owner| owner.flags.has(DeclarationFlags::ANNOTATION_CLASS))
+}
 
 /// Match top-level multiplatform headers using compact Pass-1 facts and resolver-published
 /// classifier identities. The returned stable ids identify expect declarations shadowed by a
@@ -970,40 +1006,30 @@ pub fn actualization(
         };
         let expect_parameters = headers.syntax.parameters(expect_parameters);
         let candidate_parameters = headers.syntax.parameters(candidate_parameters);
-        // kotlinc's `valueParametersCountCompatible`: counts differ only between two annotation
-        // constructors, when the `expect` one declares nothing and the actual defaults everything.
-        let counts_compatible = expect_parameters.len() == candidate_parameters.len()
-            || (expect_parameters.is_empty()
-                && annotation_constructor(headers, expect)
-                && annotation_constructor(headers, candidate)
-                && candidate_parameters
+        value_parameter_counts_compatible(
+            expect_parameters.len(),
+            annotation_constructor(headers, expect),
+            ActualParameterCount {
+                count: candidate_parameters.len(),
+                annotation_constructor: annotation_constructor(headers, candidate),
+                every_parameter_defaulted: candidate_parameters
                     .iter()
-                    .all(|parameter| parameter.flags.has_default()));
-        counts_compatible
-            && expect_parameters
-                .iter()
-                .zip(candidate_parameters)
-                .all(|(expect, candidate)| {
-                    expect.flags.is_vararg() == candidate.flags.is_vararg()
-                        && type_shape_matches(
-                            headers,
-                            expect.ty,
-                            candidate.ty,
-                            &type_parameters,
-                            actualized_aliases,
-                            scope,
-                        )
-                })
-    }
-
-    /// Whether `constructor` belongs to an annotation class.
-    fn annotation_constructor(headers: &StreamedHeaderModule, constructor: DeclarationId) -> bool {
-        headers
-            .declarations
-            .anchor(constructor)
-            .and_then(|anchor| anchor.owner)
-            .and_then(|owner| headers.stub(owner))
-            .is_some_and(|owner| owner.flags.has(DeclarationFlags::ANNOTATION_CLASS))
+                    .all(|parameter| parameter.flags.has_default()),
+            },
+        ) && expect_parameters
+            .iter()
+            .zip(candidate_parameters)
+            .all(|(expect, candidate)| {
+                expect.flags.is_vararg() == candidate.flags.is_vararg()
+                    && type_shape_matches(
+                        headers,
+                        expect.ty,
+                        candidate.ty,
+                        &type_parameters,
+                        actualized_aliases,
+                        scope,
+                    )
+            })
     }
 
     /// The one candidate that answers for `expect`, or none.
@@ -1937,6 +1963,7 @@ mod tests {
             operator: false,
             infix: false,
             inline: false,
+            annotation_constructor: None,
         }
     }
 
@@ -1954,6 +1981,7 @@ mod tests {
             operator: false,
             infix: false,
             inline: false,
+            annotation_constructor: None,
         }
     }
 
@@ -2051,6 +2079,7 @@ mod tests {
             operator: true,
             infix: true,
             inline: true,
+            annotation_constructor: None,
             ..inherited_function("plus", &[token], token)
         };
         let plain = |token: crate::types::Ty| inherited_function("plus", &[token], token);

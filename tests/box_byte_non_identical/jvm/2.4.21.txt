@@ -265,7 +265,6 @@ classes/kt2566_2.kt
 classes/kt343.kt
 classes/kt471.kt
 classes/kt496.kt
-classes/kt500.kt
 classes/kt5347.kt
 classes/kt633.kt
 classes/kt723.kt
@@ -1010,18 +1009,12 @@ fp/remainderVsModFloat.kt
 fullValueClasses/basicSyntax.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
-fullValueClasses/initializationOrderWithAbstractProperty.kt
 fullValueClasses/inner.kt
 fullValueClasses/interopWithInlineClasses.kt
 fullValueClasses/kt70461.kt
 fullValueClasses/lateinit.kt
 fullValueClasses/nestedEquals.kt
-fullValueClasses/nonFinal.kt
-fullValueClasses/nonFinalDelegationSideEffects.kt
-fullValueClasses/nonFinalMultiFieldSideEffects.kt
 fullValueClasses/nonFinalSecondaryConstructorSideEffects.kt
-fullValueClasses/nonFinalSingleFieldSideEffects.kt
-fullValueClasses/nonFinalThisInInitSideEffects.kt
 fullValueClasses/recursive.kt
 fullValueClasses/reservedNames.kt
 fullValueClasses/vararg.kt
@@ -1177,7 +1170,6 @@ inline/inline21.kt
 inline/inline26.kt
 inline/inline5.kt
 inline/inlineCallInsideStringTemplate.kt
-inline/inlineInInlineWithLambdaPrivate.kt
 inline/iteratorOnInlineFunctionResult.kt
 inline/kt26117.kt
 inline/kt67024.kt
@@ -1208,8 +1200,6 @@ inlineClasses/anonymousObjectAsDefaultParamSingleFile.kt
 inlineClasses/boundCallableReferencePassedToInlineFunction.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
-inlineClasses/boxNullableForFakeOverrideGeneric.kt
-inlineClasses/boxNullableForFakeOverrideGeneric2.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingType.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingTypeGeneric.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingTypeGeneric2.kt
