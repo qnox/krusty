@@ -526,6 +526,24 @@ pub struct PluginResolution {
 }
 
 impl Options {
+    /// Whether kotlinc fails this command line too: some error is not one of krusty's own
+    /// refusals.
+    pub fn fails_kotlinc_too(&self) -> bool {
+        self.errors
+            .iter()
+            .any(|error| !self.refusals.contains(error))
+    }
+
+    /// The exit status for a command line whose `errors` are reported: 1 where kotlinc fails it
+    /// too, 2 where only krusty's own refusals remain.
+    pub fn error_exit_status(&self) -> i32 {
+        if self.fails_kotlinc_too() {
+            1
+        } else {
+            2
+        }
+    }
+
     /// Report something kotlinc compiles that krusty does not implement.
     fn refuse(&mut self, refusal: String) {
         self.refusals.push(refusal.clone());
