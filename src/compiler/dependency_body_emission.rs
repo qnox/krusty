@@ -1184,7 +1184,14 @@ fn prepare_bodyless_externals(
             match capabilities
                 .callees
                 .constructor_initialization_callees(&identity, bodies)
-            {
+                .and_then(|edges| match edges {
+                    Some(edges) => Ok(Some(edges)),
+                    // A class the target lays out runs this constructor's own statements at
+                    // each caller, as the closure walks them.
+                    None => capabilities
+                        .callees
+                        .target_class_constructor_callees(&identity, bodies),
+                }) {
                 Ok(edges) => edges.unwrap_or_default(),
                 Err(reason) => {
                     diags.error(
