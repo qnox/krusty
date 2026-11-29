@@ -584,6 +584,18 @@ impl Body<'_> {
                         self.sam_dispatch_thunk(invoke, member, &frame_params, frame_result)?;
                     (member, thunk)
                 }
+                LambdaEntry::LambdaAt(declared) => {
+                    // A declaration the converted member overrides at other carriers (a generic
+                    // parent's erased member) answers through a thunk at its own carriers.
+                    let (params, result) = self
+                        .numbers
+                        .function_carriers(PlanKey::Callable(declared))
+                        .map(|(params, result)| (params.to_vec(), result))
+                        .ok_or("an overridden functional interface member with no carriers")?;
+                    let member = self.sam_numbered_member(number, params.clone(), result)?;
+                    let thunk = self.sam_dispatch_thunk(invoke, member, &params, result)?;
+                    (member, thunk)
+                }
                 LambdaEntry::Body(Slot::Function(id)) => {
                     let declaration = &ir.functions[id as usize];
                     let body = function(id)?;
