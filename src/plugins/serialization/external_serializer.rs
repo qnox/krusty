@@ -33,10 +33,22 @@ pub enum ExternalSerializer {
         field: Box<str>,
         companion: TypeName,
         type_parameters: usize,
+        /// Whether the classifier is a sealed or an abstract base, which decides what argument
+        /// serializers its accessor is handed.
+        base: Option<PolymorphicBase>,
     },
     /// An interface with no serializer of its own: kotlinx.serialization serializes it
     /// polymorphically, as `PolymorphicSerializer(<interface>::class)`.
     Polymorphic,
+}
+
+/// How a classifier's generated `serializer(…)` treats its type arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolymorphicBase {
+    /// A sealed class or interface: its serializer reads the argument serializers it is given.
+    Sealed,
+    /// An abstract class: its `PolymorphicSerializer` never reads them.
+    Abstract,
 }
 
 /// The serializer kotlinc's plugin generated for `classifier`, a `@Serializable` declaration with no
@@ -87,6 +99,13 @@ fn companion_serializer(declaration: &ClassifierDeclarationFacts) -> Option<Exte
         field: field.clone(),
         companion: *companion,
         type_parameters: declaration.own_type_parameter_count,
+        base: if declaration.is_sealed {
+            Some(PolymorphicBase::Sealed)
+        } else if declaration.is_abstract && declaration.kind == ClassifierDeclarationKind::Class {
+            Some(PolymorphicBase::Abstract)
+        } else {
+            None
+        },
     })
 }
 
@@ -115,6 +134,7 @@ mod tests {
         ClassifierDeclarationFacts {
             kind,
             is_abstract: false,
+            is_sealed: false,
             own_type_parameter_count: 0,
             companion: Some((Box::from("Companion"), type_name("dep/Kind$Companion"))),
             qualified_name: Some(Box::from("dep.Kind")),
@@ -129,6 +149,7 @@ mod tests {
             field: Box::from("Companion"),
             companion: type_name("dep/Kind$Companion"),
             type_parameters: 0,
+            base: None,
         };
         assert_eq!(
             generated_external_serializer(classifier, &facts(ClassifierDeclarationKind::Enum), &[]),
@@ -143,7 +164,12 @@ mod tests {
                 },
                 &[]
             ),
-            Some(companion)
+            Some(ExternalSerializer::Companion {
+                field: Box::from("Companion"),
+                companion: type_name("dep/Kind$Companion"),
+                type_parameters: 0,
+                base: Some(PolymorphicBase::Abstract),
+            })
         );
         assert_eq!(
             generated_external_serializer(
@@ -158,6 +184,7 @@ mod tests {
                 field: Box::from("Companion"),
                 companion: type_name("dep/Kind$Companion"),
                 type_parameters: 2,
+                base: None,
             })
         );
         assert_eq!(

@@ -2056,6 +2056,7 @@ mod tests {
                 crate::types::ClassifierDeclarationFacts {
                     kind: crate::types::ClassifierDeclarationKind::Object,
                     is_abstract: false,
+                    is_sealed: false,
                     own_type_parameter_count: 0,
                     companion: None,
                     qualified_name: Some(Box::from("fixtures.Singleton")),
@@ -2112,6 +2113,7 @@ mod tests {
                 crate::types::ClassifierDeclarationFacts {
                     kind: crate::types::ClassifierDeclarationKind::Object,
                     is_abstract: false,
+                    is_sealed: false,
                     own_type_parameter_count: 0,
                     companion: None,
                     qualified_name: Some(Box::from("fixtures.Singleton")),
