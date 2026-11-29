@@ -38,3 +38,12 @@ fn array_constructor_references_are_classes() {
             .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
     }
 }
+
+const OVERLOADS: &str =
+    include_str!("box_regressions/arrayConstructorReferenceOverloadEquality.kt");
+
+#[test]
+fn array_constructor_reference_overloads_have_distinct_identities() {
+    common::expect_box_ok_with_stdlib(OVERLOADS, "ArrayConstructorReferenceOverloadEquality");
+    common::expect_native_box(OVERLOADS, "ArrayConstructorReferenceOverloadEquality", "OK");
+}

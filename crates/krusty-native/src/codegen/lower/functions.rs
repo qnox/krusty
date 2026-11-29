@@ -247,13 +247,16 @@ fn declaration_reference_identity(
             classifier,
             operation,
         } => format!(
-            "classifier_{}_{}",
+            "classifier_{}_{}_{}",
             super::super::super::symbols::c_identifier(&classifier.render()),
             match operation {
                 krusty::ir::IrClassifierCallable::EnumValueOf => "enum_value_of",
                 krusty::ir::IrClassifierCallable::SamConstructor => "sam_constructor",
                 krusty::ir::IrClassifierCallable::ArrayConstructor => "array_constructor",
-            }
+            },
+            // The array classifier has one constructor per arity, so its identity carries the
+            // declaration's parameter count.
+            reference.declaration_parameters.len()
         ),
     };
     Ok(ReferenceIdentity::Local(format!(
