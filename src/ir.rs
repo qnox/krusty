@@ -2524,6 +2524,9 @@ pub struct IrFile {
     /// function/property override identities; emission never scans source/member spellings.
     pub jvm_overridden_call_realizations:
         crate::fx_hash::HashMap<ExprId, crate::libraries::OverriddenCallRealization>,
+    /// JVM call to a public inline member, realized as its inline handle → the virtual call its
+    /// dispatch-owner selection realized, which the call is when the splicer declines the body.
+    pub jvm_inline_member_dispatch: crate::fx_hash::HashMap<ExprId, Callee>,
     /// Exact provider-selected language-member roles retained on their call expressions. This is
     /// declaration identity data, not a spelling-based backend lookup.
     pub semantic_call_roles: crate::fx_hash::HashMap<ExprId, crate::types::SemanticCallRole>,
@@ -2929,15 +2932,6 @@ impl IrFile {
         let id = self.classes.len() as u32;
         self.classes.push(c);
         id
-    }
-
-    /// Record that `function` is a method of `class`. Specialization copies this edge instead of
-    /// scanning every class method list to rediscover it.
-    pub fn note_class_method(&mut self, class: u32, function: FunId) {
-        self.class_method_owners
-            .entry(function)
-            .or_default()
-            .push(class);
     }
 }
 
