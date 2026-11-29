@@ -1179,7 +1179,6 @@ inline/blocksMaterialization.kt
 inline/callableReference.kt
 inline/callableReferenceOfLocalFun.kt
 inline/callableReferenceOfLocalKT77102.kt
-inline/classDeclarationInsideInline.kt
 inline/coercionToUnit.kt
 inline/crossModuleTypeOf.kt
 inline/defaultArgsLateinitLowering.kt
