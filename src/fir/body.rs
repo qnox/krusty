@@ -898,8 +898,6 @@ pub struct FirReferenceAdaptation {
 }
 
 impl FirReferenceAdaptation {
-    /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
-    /// kotlinc's argument mapping did not take as the whole array.
     /// Whether the reference differs from a plain one to the same declaration: binding context
     /// arguments alone is not an adaptation, since kotlinc keeps the plain reference for a
     /// reference whose value parameters pass through in order.
@@ -919,6 +917,8 @@ impl FirReferenceAdaptation {
             || (self.result_type.get() == Ty::Unit && declaration_result != Ty::Unit)
     }
 
+    /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
+    /// kotlinc's argument mapping did not take as the whole array.
     pub fn vararg_conversion(&self) -> bool {
         self.arguments.iter().any(|argument| {
             matches!(

@@ -18,19 +18,6 @@ pub(super) enum FunctionReferenceRealizationTarget {
     Invalid,
 }
 
-fn adapted_flags(
-    adaptation: &krusty::fir::FirReferenceAdaptation,
-    declaration_result: Ty,
-    constructor: bool,
-) -> i32 {
-    let vararg_conversion = adaptation.vararg_conversion() && !constructor;
-    let unit_conversion =
-        adaptation.result_type.get() == Ty::Unit && declaration_result != Ty::Unit;
-    i32::from(vararg_conversion)
-        | (i32::from(adaptation.suspend_conversion) << 1)
-        | (i32::from(unit_conversion) << 2)
-}
-
 /// The JVM type of a reflected declaration slot specialized through a covariant capture. The
 /// capture records its exact upper bound, which is the declaration's erased value type. An `in`
 /// projection records only a lower bound and remains intact for the descriptor boundary to erase
@@ -396,18 +383,8 @@ fn realize_adapter_reference(
         ir.set_method_visibility(reference.adapter, krusty::types::Visibility::Public);
         ir.synthetic_methods.insert(reference.adapter);
     }
-    // Converting an ordinary function to a `suspend` function type adapts it even when nothing
-    // else about the call changes.
-    let suspend_conversion = function_type.suspend && !reference.declaration_suspend;
-    // kotlinc reports a vararg conversion only for a function: a constructor reference collecting
-    // its inputs into a vararg keeps the plain flag.
-    let constructor = matches!(
-        reference.target,
-        krusty::ir::IrCallableReferenceTarget::Constructor { .. }
-    );
-    let adaptation_flags = reference.adaptation.as_deref().map_or(0, |adaptation| {
-        adapted_flags(adaptation, reference.declaration_result, constructor)
-    }) | (i32::from(suspend_conversion) << 1);
+    let adaptation_flags = i32::from(reference.adaptation_flags());
+    let adapted = reference.is_adapted();
     let capture_fields = local_capture_fields(ir, &reference).unwrap_or_else(|| {
         (0..reference.captures.len() - bound_contexts)
             .map(|index| format!("$captured${index}"))
@@ -553,11 +530,6 @@ fn realize_adapter_reference(
             return Err(FunctionReferenceRealizationTarget::Invalid);
         }
     };
-    let adapted = reference
-        .adaptation
-        .as_deref()
-        .is_some_and(|adaptation| adaptation.changes_invocation(reference.declaration_result))
-        || suspend_conversion;
     let bound = reference.bound_receiver.is_some();
     let continuation = Ty::obj("kotlin/coroutines/Continuation");
     let mut invoke_parameters = function_type.params.clone();

@@ -98,23 +98,13 @@ impl Body<'_> {
         let TyKind::Fun(function) = reference.function_type.non_null().kind() else {
             return Err("a callable reference without its checked function type".into());
         };
-        let suspend_conversion = function.suspend && !reference.declaration_suspend;
-        let mut flags = u8::from(suspend_conversion) << 1;
-        if let Some(adaptation) = reference.adaptation.as_deref() {
-            let vararg_conversion = adaptation.vararg_conversion();
-            let unit_conversion = adaptation.result_type.get() == Ty::Unit
-                && reference.declaration_result != Ty::Unit;
-            flags |= u8::from(vararg_conversion)
-                | (u8::from(adaptation.suspend_conversion) << 1)
-                | (u8::from(unit_conversion) << 2);
-        }
         self.runtime.callable_references.kind(ReferenceKind {
             declaration,
             bound: reference.bound_receiver.is_some(),
             reflection_owner: reference.reflection_owner,
             arity: function.params.len(),
-            adapted: reference.adaptation.is_some() || suspend_conversion,
-            adaptation_flags: flags,
+            adapted: reference.is_adapted(),
+            adaptation_flags: reference.adaptation_flags(),
         })
     }
 }
