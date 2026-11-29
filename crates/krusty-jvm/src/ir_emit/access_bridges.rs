@@ -199,6 +199,10 @@ pub(super) struct ProtectedMemberAccessBridge {
     /// The instance field a protected `@JvmField` property's bridge reads or writes in place of
     /// an accessor, which such a property does not have.
     field: Option<String>,
+    /// The backing field a default accessor's bridge reads or writes in the bridge owner's own
+    /// class, as kotlinc's accessor inlines the default accessor it stands for. The use site still
+    /// calls the accessor-named bridge.
+    backing_field: Option<String>,
 }
 
 impl ProtectedMemberAccessBridge {
@@ -218,6 +222,7 @@ impl ProtectedMemberAccessBridge {
             target_parameters,
             result: ir_ty_to_jvm(&result),
             field: None,
+            backing_field: None,
         }
     }
 
@@ -265,6 +270,90 @@ fn protected_bridge_owner(
             !bridge_owner.matches(physical_owner)
                 && bridge_owner.namespace() != target_owner.namespace()
         })
+}
+
+/// The class whose `access$` bridge a protected member read from a non-private inline function's
+/// body goes through. The body is copied into other classes, which may not be subclasses of the
+/// member's owner, so kotlinc routes every such access through an accessor on the class that
+/// declares the inline function, even when the member lives in that class itself.
+fn exported_protected_bridge_owner(
+    ir: &IrFile,
+    caller: Option<krusty::ir::ClassId>,
+    export_private: bool,
+) -> Option<krusty::types::TypeName> {
+    let caller = caller.filter(|_| export_private)?;
+    Some(ir.classes.get(caller as usize)?.fq_name)
+}
+
+/// The bridge a protected property of this module's class goes through when a non-private inline
+/// function of `caller` reads or writes it. The accessor body of a default accessor in the bridge
+/// owner's own class is the backing field access; any other accessor is called on `$this`.
+fn exported_source_property_bridge(
+    ir: &IrFile,
+    expression: krusty::ir::ExprId,
+    caller: Option<krusty::ir::ClassId>,
+) -> Option<ProtectedMemberAccessBridge> {
+    let caller = caller?;
+    let (owner, name, write) = match ir.expr(expression) {
+        IrExpr::PropertyRead { owner, name, .. } => (*owner, name.as_str(), false),
+        IrExpr::PropertyWrite { owner, name, .. } => (*owner, name.as_str(), true),
+        _ => return None,
+    };
+    let mut current = ir.class_id_by_name(owner)?;
+    let mut seen = krusty::fx_hash::HashSet::default();
+    let (declaring, property) = loop {
+        if !seen.insert(current) {
+            return None;
+        }
+        let class = ir.classes.get(current as usize)?;
+        if let Some(property) = class
+            .properties
+            .iter()
+            .find(|property| property.name == name && property.context_params.is_empty())
+        {
+            break (current, property);
+        }
+        current = ir.class_id_by_name(class.superclass)?;
+    };
+    let visibility = if write {
+        property.setter_visibility
+    } else {
+        property.visibility
+    };
+    if visibility != krusty::types::Visibility::Protected {
+        return None;
+    }
+    let accessor = if write {
+        krusty::names::property_setter_name(&property.name)
+    } else {
+        krusty::names::property_getter_name(&property.name)
+    };
+    let value = jvm_declared_ty(&property.ty);
+    let declared_accessor = if write {
+        property.setter
+    } else {
+        property.getter
+    };
+    let backing_field = (declaring == caller
+        && declared_accessor.is_none()
+        && property.delegate_field.is_none())
+    .then_some(property.backing_field)
+    .flatten()
+    .map(|field| super::instance_field_names::backing_field_name(ir, declaring, field as usize));
+    Some(ProtectedMemberAccessBridge {
+        owner: ir.classes.get(caller as usize)?.fq_name,
+        name: accessor,
+        target_parameters: if write { vec![value] } else { Vec::new() },
+        bridge_parameters: if write { vec![value] } else { Vec::new() },
+        result: if write { Ty::Unit } else { value },
+        parameter_names: if write {
+            vec![Some("<set-?>".to_owned())]
+        } else {
+            Vec::new()
+        },
+        field: None,
+        backing_field,
+    })
 }
 
 /// The source class that encloses `caller` and may call protected `target`.
@@ -509,10 +598,13 @@ pub(super) fn cross_owner_member_calls(
                                     && ir.class_id_by_name(*enclosing).is_some()
                             })
                         });
-                    if let Some(bridge_owner) = bridge_owner.filter(|bridge_owner| {
-                        !bridge_owner.matches(owner)
-                            && bridge_owner.namespace() != target_class.fq_name_id().namespace()
-                    }) {
+                    let bridge_owner = bridge_owner
+                        .filter(|bridge_owner| {
+                            !bridge_owner.matches(owner)
+                                && bridge_owner.namespace() != target_class.fq_name_id().namespace()
+                        })
+                        .or_else(|| exported_protected_bridge_owner(ir, caller, export_private));
+                    if let Some(bridge_owner) = bridge_owner {
                         let function = &ir.functions[target as usize];
                         let target_parameters = jvm_function_params(ir, target);
                         let bridge_parameters = ir
@@ -550,6 +642,7 @@ pub(super) fn cross_owner_member_calls(
                                 result: jvm_declared_ty(&function.ret),
                                 parameter_names,
                                 field: None,
+                                backing_field: None,
                             },
                         );
                     }
@@ -603,6 +696,9 @@ pub(super) fn cross_owner_member_calls(
                     if callable.visibility == krusty::types::Visibility::Protected {
                         if let Some(bridge_owner) =
                             protected_bridge_owner(ir, expression, receiver, owner, target_owner)
+                                .or_else(|| {
+                                    exported_protected_bridge_owner(ir, caller, export_private)
+                                })
                         {
                             krusty::trace_compiler!(
                                 "emit",
@@ -627,6 +723,7 @@ pub(super) fn cross_owner_member_calls(
                                         .map(|identity| identity.source_name.clone())
                                         .collect(),
                                     field: None,
+                                    backing_field: None,
                                 },
                             );
                         }
@@ -677,6 +774,7 @@ pub(super) fn cross_owner_member_calls(
                     };
                     if let Some(bridge_owner) =
                         protected_bridge_owner(ir, expression, receiver, owner, target_owner)
+                            .or_else(|| exported_protected_bridge_owner(ir, caller, export_private))
                     {
                         let mut target_parameters = property.context_parameters.clone();
                         if let Some(extension) = property.extension_receiver {
@@ -711,9 +809,15 @@ pub(super) fn cross_owner_member_calls(
                                     .collect(),
                                 result: jvm_declared_ty(&result),
                                 parameter_names,
+                                backing_field: None,
                             },
                         );
                     }
+                }
+            }
+            if export_private && !protected.contains_key(&expression) {
+                if let Some(bridge) = exported_source_property_bridge(ir, expression, caller) {
+                    protected.insert(expression, bridge);
                 }
             }
             if let std::collections::hash_map::Entry::Vacant(e) = protected.entry(expression) {
@@ -754,6 +858,7 @@ pub(super) fn cross_owner_member_calls(
                                     result: jvm_declared_ty(&dependency.result),
                                     parameter_names: dependency.parameter_names.into_vec(),
                                     field: None,
+                                    backing_field: None,
                                 });
                             }
                         }
@@ -808,6 +913,11 @@ pub(super) fn emit_protected_member_access_bridge(
             .sum(),
     );
     if let Some(field) = &bridge.field {
+        emit_protected_field_access(bridge, field, owner, cw, line, code);
+        set_protected_bridge_locals(bridge, owner, &bridge_name, &bridge_descriptor, cw);
+        return;
+    }
+    if let Some(field) = &bridge.backing_field {
         emit_protected_field_access(bridge, field, owner, cw, line, code);
         set_protected_bridge_locals(bridge, owner, &bridge_name, &bridge_descriptor, cw);
         return;
