@@ -685,6 +685,7 @@ fn materialize_member_extension_property(
             getter,
             setter,
             visibility: property.visibility,
+            setter_visibility: setter_visibility(index, property.declaration, property.visibility),
             type_params,
             return_value_status: Default::default(),
             accessor_annotations: ir

@@ -835,7 +835,7 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
             has_constant: false,
             is_const: false,
             modifiers: ext.modifiers,
-            setter_visibility: ext.visibility,
+            setter_visibility: ext.setter_visibility,
             tparam: None,
             receiver: Some(ext.receiver),
             type_params: ext.type_params.clone(),
