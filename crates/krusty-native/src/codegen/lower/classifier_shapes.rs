@@ -350,16 +350,16 @@ pub(super) fn collection_shape(
     })
 }
 
-/// The runtime marker a type check against one of Kotlin's read-only mapped collection interfaces
-/// tests: every runtime collection and every class implementing the interface wears it.
+/// The runtime marker a type check against one of Kotlin's mapped collection interfaces tests:
+/// every runtime collection and every class implementing the interface wears it. A mutable
+/// interface has a marker of its own, which the runtime's growable collections wear and its
+/// read-only ones do not, as Kotlin/Native's `listOf` answer is no `MutableList`.
 pub(super) fn collection_check_descriptor(
     classifiers: &dyn BackendClassifierSource,
     internal: TypeName,
 ) -> Option<&'static str> {
     match classifiers.classifier(internal)?.role? {
-        ClassifierRole::MappedCollection(collection) if !collection.mutable => {
-            exact_collection_descriptor(collection)
-        }
+        ClassifierRole::MappedCollection(collection) => exact_collection_descriptor(collection),
         _ => None,
     }
 }
