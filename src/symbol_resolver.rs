@@ -2827,10 +2827,19 @@ fn resolved_member_from_info_tracking(
 
 /// The member property of a family a reference names, with or without context parameters.
 fn referenced_member_property_from_callables(callables: &Callables) -> Option<PropertyInfo> {
+    referenced_visible_member_property(callables, |_| true)
+}
+
+/// [`referenced_member_property_from_callables`] over the declarations the use site can see.
+fn referenced_visible_member_property(
+    callables: &Callables,
+    visible: impl Fn(&PropertyInfo) -> bool,
+) -> Option<PropertyInfo> {
     callables
         .properties()
         .iter()
         .filter(|property| property.kind == PropKind::Member && property.readable())
+        .filter(|property| visible(property))
         .min_by_key(|property| property.receiver_rank)
         .cloned()
 }

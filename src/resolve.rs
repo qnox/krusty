@@ -28056,19 +28056,20 @@ impl<'a> Checker<'a> {
                 Some(Symbol::Member(facets)) => CallableRefCandidates {
                     // Only a property the use site can see is referenced: a private field is not a
                     // candidate beside the accessor-backed property of the same name.
-                    property: facets.property_ref.clone().and_then(|_| {
-                        self.resolver()
-                            .member_property_reference_where(recv, name, |property| {
-                                Some((
-                                    self.receiver_property_accessible(
-                                        property.visibility,
-                                        property.owner,
-                                        recv,
-                                        property.getter.external_identity,
-                                    ),
-                                    property.context_count,
-                                ))
-                            })
+                    property: facets.property_ref.clone().and_then(|selected| {
+                        self.resolver().member_property_reference_where(
+                            recv,
+                            name,
+                            selected,
+                            |property| {
+                                self.receiver_property_accessible(
+                                    property.visibility,
+                                    property.owner,
+                                    recv,
+                                    property.getter.external_identity,
+                                )
+                            },
+                        )
                     }),
                     method: facets.method_ref.clone(),
                     overloads: facets.overloads.clone(),

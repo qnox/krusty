@@ -313,12 +313,15 @@ impl SymbolResolver<'_> {
         &self,
         recv: Ty,
         name: &str,
-        property_applicable: impl Fn(&crate::libraries::PropertyInfo) -> Option<(bool, usize)>,
+        resolved: super::ResolvedPropertyRef,
+        visible: impl Fn(&crate::libraries::PropertyInfo) -> bool,
     ) -> Option<super::ResolvedPropertyRef> {
-        let selected = self
-            .select_member_property_applicable_where(recv, name, property_applicable)?
-            .property?;
+        // An intersection receiver selects through its components, not one family.
+        if hierarchy_projection::intersection_components(recv.non_null()).is_some() {
+            return Some(resolved);
+        }
         let family = self.receiver_callable_inventory(recv, name).accessible;
+        let selected = super::referenced_visible_member_property(&family, visible)?;
         super::build_property_reference_from_declaration(recv, name, &selected, family.properties())
     }
 
