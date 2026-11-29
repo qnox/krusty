@@ -79,7 +79,7 @@ impl Checker<'_> {
     /// Whether a function type returning `expected` admits a value whose result is not `Unit`
     /// through unit conversion.
     pub(super) fn unit_conversion_admits_result(&self, expected: Ty) -> bool {
-        self.file.unit_conversions_on_arbitrary_expressions && expected == Ty::Unit
+        self.file.language.unit_conversions_on_arbitrary_expressions && expected == Ty::Unit
     }
 
     /// Whether the function value `actual` fits a function-typed parameter `expected` whose

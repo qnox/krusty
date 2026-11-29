@@ -98,8 +98,11 @@ impl Checker<'_> {
     ) -> bool {
         let (parents, binary) = self.direct_supertype_names(classifier);
         let missing = missing_inherited_supertypes(&self.fed_source(), parents, binary);
-        let warning =
-            severity == Severity::Eager && !self.file.allow_eager_supertype_accessibility_checks;
+        let warning = severity == Severity::Eager
+            && !self
+                .file
+                .language
+                .allow_eager_supertype_accessibility_checks;
         for supertype in &missing {
             let supertype = access_control::owner_display(*supertype);
             if warning {

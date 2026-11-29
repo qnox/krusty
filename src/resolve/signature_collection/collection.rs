@@ -1264,7 +1264,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             .is_some_and(|name| name == type_name("kotlin/jvm/JvmInline"))
                     });
                     let copy_annotations = DataCopyAnnotations::of(&table, i as u32, c);
-                    let respects_ctor_visibility = file.data_copy_respects_ctor_visibility;
+                    let respects_ctor_visibility = file.language.data_copy_respects_ctor_visibility;
                     copy_annotations.check(classifier_is_data, respects_ctor_visibility, diags);
                     let value_representation = c.value_class_keyword(file).map(|keyword| {
                         ValueClassDeclaration {
@@ -1276,7 +1276,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         }
                         .representation(
                             target,
-                            file.unsupported_full_value_classes.as_ref(),
+                            file.language.unsupported_full_value_classes.as_ref(),
                             diags,
                         )
                     });

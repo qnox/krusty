@@ -26,7 +26,7 @@ impl Checker<'_> {
     /// Called once `expression` is typed, under the policies its own annotations opened: remember
     /// that it suppresses the report, and report it when its value is discarded.
     pub(super) fn finish_return_value_check(&mut self, expression: ExprId, ty: Ty) {
-        if self.file.return_value_checker == ReturnValueCheckerMode::Disabled {
+        if self.file.language.return_value_checker == ReturnValueCheckerMode::Disabled {
             return;
         }
         if self.suppresses_diagnostic("RETURN_VALUE_NOT_USED") {

@@ -285,7 +285,7 @@ impl Checker<'_> {
                             PropertyPathStability::for_read(
                                 property.read_stability,
                                 receiver_final,
-                                self.file.smart_cast_value_class_components,
+                                self.file.language.smart_cast_value_class_components,
                             )
                         },
                     ),
