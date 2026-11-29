@@ -88,6 +88,12 @@ pub(super) fn java_qualified_type(
         .and_then(super::super::jvm_class_map::wrapper_to_kotlin_prim_name)
         .map(super::super::classpath::kotlin_name_to_ty)
         .unwrap_or(ty);
+    apply_java_nullability(ty, nullability)
+}
+
+/// Fix `ty`'s nullability as a Java qualifier states it, keeping the mutability interval of a Java
+/// collection.
+fn apply_java_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
     match nullability {
         // `@NotNull T` is `T & Any`: a nullable argument substituted for `T` stays non-null. A
         // collection keeps the mutability its Java type leaves open: `@NotNull List<T>` is
@@ -128,10 +134,7 @@ fn qualify_written_type(arguments: &mut [Ty], path: &[TypePathStep], nullability
 
 fn qualify_argument(ty: Ty, path: &[TypePathStep], nullability: JavaNullability) -> Ty {
     let Some((step, rest)) = path.split_first() else {
-        return match nullability {
-            JavaNullability::NotNull => ty.definitely_non_null(),
-            JavaNullability::Nullable => Ty::nullable(ty),
-        };
+        return apply_java_nullability(ty.non_null(), Some(nullability));
     };
     match (step, ty.kind()) {
         (TypePathStep::WildcardBound, TyKind::OutProjection(bound)) => {

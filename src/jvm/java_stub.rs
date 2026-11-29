@@ -401,9 +401,19 @@ impl Resolver<'_> {
         path: &mut Vec<TypeAnnotationStep>,
         out: &mut Vec<TypeAnnotation>,
     ) {
-        let ([segment], 0) = (ty.segments.as_slice(), ty.array) else {
+        // The arguments belong to the last written segment; a package-qualified spelling
+        // (`java.util.List<...>`) has segments before it. A nested classifier or an enclosing
+        // type with arguments of its own is addressed by path steps the stub does not write.
+        let nested_depth = self
+            .internal_of_with_depth(&ty.name)
+            .map_or(0, |resolved| resolved.nested_depth);
+        let (Some((segment, enclosing)), 0, 0) = (ty.segments.split_last(), ty.array, nested_depth)
+        else {
             return;
         };
+        if enclosing.iter().any(|segment| !segment.args.is_empty()) {
+            return;
+        }
         for (index, argument) in segment.args.iter().enumerate() {
             let Ok(index) = u8::try_from(index) else {
                 return;
