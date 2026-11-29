@@ -56,6 +56,10 @@ pub(super) enum T {
     ListString,
     /// `List<Any?>`.
     ListNullableAny,
+    /// `List<P>`.
+    ListP,
+    /// `ArrayList<Any?>`.
+    ArrayListNullableAny,
     /// `Comparable<Any?>`.
     ComparableNullableAny,
     /// The type parameter `P : Any?` of a generic `demo` function.
@@ -126,7 +130,8 @@ impl T {
             T::NullableInt => "Int",
             T::NullableString => "String",
             T::NullableNothing => "Nothing",
-            T::ListString | T::ListNullableAny => "List",
+            T::ListString | T::ListNullableAny | T::ListP => "List",
+            T::ArrayListNullableAny => "ArrayList",
             T::ComparableNullableAny => "Comparable",
             T::ArrayP
             | T::ArrayOutString
@@ -148,7 +153,9 @@ impl T {
     fn package(self) -> &'static str {
         match self {
             T::DemoBox => "demo",
-            T::ListString | T::ListNullableAny => "kotlin/collections",
+            T::ListString | T::ListNullableAny | T::ListP | T::ArrayListNullableAny => {
+                "kotlin/collections"
+            }
             _ => "kotlin",
         }
     }
@@ -157,8 +164,10 @@ impl T {
     fn arguments(self) -> &'static [T] {
         match self {
             T::ListString => &[T::String],
-            T::ListNullableAny | T::ComparableNullableAny => &[T::NullableAny],
-            T::ArrayP => &[T::P],
+            T::ListNullableAny | T::ArrayListNullableAny | T::ComparableNullableAny => {
+                &[T::NullableAny]
+            }
+            T::ListP | T::ArrayP => &[T::P],
             T::ArrayOutString => &[T::String],
             T::ArrayOutNullableAny => &[T::NullableAny],
             T::ArrayQ => &[T::Q],

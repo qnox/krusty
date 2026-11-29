@@ -1131,6 +1131,86 @@ fn an_implicit_cast_of_a_primitive_to_another_application_of_its_supertype_boxes
 }
 
 #[test]
+fn only_an_explicit_retyping_supplies_the_applied_supertype_at_a_return() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    struct ArrayListIsList;
+    impl crate::assignable::TypeOracle for ArrayListIsList {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            if ty == array_list() {
+                vec![Ty::obj_args("kotlin/collections/List", ty.type_args())]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn array_list() -> Ty {
+        Ty::obj_args(
+            "kotlin/collections/ArrayList",
+            &[Ty::nullable(Ty::obj("kotlin/Any"))],
+        )
+    }
+
+    let demo = demo(
+        &[
+            ("cast", &[T::ArrayListNullableAny], T::ListP),
+            ("uncast", &[T::ArrayListNullableAny], T::ListP),
+        ],
+        |name, body| {
+            let value = body.param(0);
+            let returned = if name == "cast" {
+                body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::ListP)
+            } else {
+                value
+            };
+            Some(vec![body.ret(returned)])
+        },
+    );
+    let classes = ArrayListIsList;
+    let facts = KlibCalleeFacts::default().with_type_oracle(&classes);
+    let mut uncast = DependencyBodyUnit::default();
+    let decline = uncast
+        .lower_function(demo.callable("uncast"), &demo.bodies, &facts)
+        .unwrap_err();
+    assert_eq!(decline.reason(), &KlibBodyDeclineReason::ImplicitConversion);
+    assert_unit_is_empty(&uncast);
+
+    let mut cast = DependencyBodyUnit::default();
+    cast.lower_function(demo.callable("cast"), &demo.bodies, &facts)
+        .expect("the serialized cast supplies the logical return type");
+    let ir = cast.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns its explicitly retyped value");
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.expr(returned)
+    else {
+        panic!(
+            "expected a representation coercion, got {:?}",
+            ir.expr(returned)
+        );
+    };
+    assert_eq!(
+        type_operand.obj_internal(),
+        Some(crate::types::type_name("kotlin/collections/List"))
+    );
+    assert!(matches!(type_operand.type_args(), [argument] if argument.is_ty_param()));
+    assert_eq!(ir.checked_type(returned), Some(*type_operand));
+    assert_eq!(ir.checked_type(*arg), Some(array_list()));
+}
+
+#[test]
 fn an_implicit_cast_to_the_value_type_adds_nothing() {
     let demo = demo(&[("f", &[T::Int], T::Int)], |_, body| {
         let a = body.param(0);
