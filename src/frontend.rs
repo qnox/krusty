@@ -20,7 +20,8 @@ mod inline_preparation;
 mod library_classifiers;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, ResolvedNamingFacts, SettledGeneratedClassNames,
+    settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
+    SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
@@ -299,18 +300,6 @@ impl ReparseSource {
 
     pub(crate) fn is_java(&self) -> bool {
         self.kind == SourceKind::Java
-    }
-
-    pub(crate) fn recursive_type_of(&self, module_features: &LangFeatures) -> bool {
-        module_features
-            .for_source(&self.text)
-            .has("JvmSupportRecursiveTypeOf")
-    }
-
-    pub(crate) fn wraps_tail_call_continuations(&self, module_features: &LangFeatures) -> bool {
-        module_features
-            .for_source(&self.text)
-            .has("WrapContinuationForTailCallFunctions")
     }
 
     pub(crate) fn source_line_count(&self) -> u32 {
