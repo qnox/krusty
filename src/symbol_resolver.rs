@@ -1130,12 +1130,19 @@ impl<'a> SymbolResolver<'a> {
                     .unwrap_or(receiver);
                 let parameters =
                     logical_call_params(&self.src, candidate, binding_receiver, args, type_args);
-                // A candidate the typed arguments already contradict is no shape for the lambda:
-                // the call is decided among the ones they leave applicable.
+                // A candidate the explicit type arguments or the typed arguments already
+                // contradict is no shape for the lambda: the call is decided among the others.
                 (parameters.len() == args.len()
                     && parameters.iter().zip(args).all(|(parameter, argument)| {
                         argument.fits_parameter(self.lib, &self.src, *parameter)
-                    }))
+                    })
+                    && overload_selection::generic_function_call_admits(
+                        &self.src,
+                        candidate,
+                        binding_receiver,
+                        args,
+                        type_args,
+                    ))
                 .then_some(parameters)
             })
             .collect()
