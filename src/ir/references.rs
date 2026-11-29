@@ -203,6 +203,48 @@ pub struct IrCallableReference {
 }
 
 impl IrCallableReference {
+    /// How an adapted reference converts its invocation, in a form two references share only when
+    /// they convert it identically, which is what their equality compares besides the
+    /// declaration. `None` for a reference that is not adapted.
+    pub fn adaptation_identity(&self) -> Option<String> {
+        use crate::fir::FirAdaptedReferenceArgument as Argument;
+        let adaptation = self.adaptation.as_deref()?;
+        if !adaptation.changes_invocation(self.declaration_result) {
+            return None;
+        }
+        let arity = match self.function_type.non_null().kind() {
+            crate::types::TyKind::Fun(signature) => signature.params.len(),
+            _ => 0,
+        };
+        let arguments = adaptation
+            .arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::Value(ordinal) => format!("v{ordinal}"),
+                Argument::Context => "c".to_owned(),
+                Argument::Default => "d".to_owned(),
+                Argument::Vararg {
+                    values,
+                    whole_array,
+                    ..
+                } => format!(
+                    "g{}{}",
+                    u8::from(*whole_array),
+                    values
+                        .iter()
+                        .map(|value| format!("v{value}"))
+                        .collect::<String>()
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join("_");
+        Some(format!(
+            "a{arity}{}{}_{arguments}",
+            u8::from(adaptation.suspend_conversion),
+            u8::from(adaptation.result_type.get() == Ty::Unit)
+        ))
+    }
+
     /// The `captures` slots holding values bound for the declaration's context parameters. They
     /// are the leading captures, and two references to the same declaration are equal only when
     /// these values are equal as well, exactly as for the bound receiver.
