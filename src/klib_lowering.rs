@@ -38,6 +38,7 @@ mod klib_types;
 pub(crate) mod local_values;
 mod lowering_checkpoint;
 mod object_instances;
+mod plugin_function;
 mod primitive_calls;
 mod private_signature_classes;
 mod range_membership;
@@ -61,6 +62,7 @@ pub(crate) use class_initialization::{
 pub(crate) use closure_forms::emitted_closure_function;
 pub(crate) use indices_bounds::bound_member as indices_bound_member;
 pub(crate) use intercepted_continuation::expansion_member;
+pub use plugin_function::{klib_function, KlibFunction};
 
 /// The classifier a serialized object symbol names, when its signature names a class.
 pub(crate) fn object_classifier(
