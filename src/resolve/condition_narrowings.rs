@@ -67,6 +67,55 @@ impl Checker<'_> {
         (result, declined)
     }
 
+    /// The facts that hold whichever alternative was taken: a path narrowed by every alternative is
+    /// narrowed to the common supertype of the types the alternatives proved for it
+    /// (`is A, is B` and `x is A || x is B` both prove the supertype `A` and `B` share).
+    pub(super) fn joined_alternative_narrowings(
+        &self,
+        alternatives: &[Vec<FlowNarrowing>],
+    ) -> Vec<FlowNarrowing> {
+        let Some((first, rest)) = alternatives.split_first() else {
+            return Vec::new();
+        };
+        let mut joined: Vec<FlowNarrowing> = Vec::new();
+        for (path, _) in first {
+            if joined.iter().any(|(seen, _)| seen == path) {
+                continue;
+            }
+            let proven = |alternative: &Vec<FlowNarrowing>| {
+                let types = alternative
+                    .iter()
+                    .filter(|(candidate, _)| candidate == path)
+                    .map(|&(_, ty)| ty)
+                    .collect::<Vec<_>>();
+                match types.as_slice() {
+                    [] => None,
+                    [ty] => Some(*ty),
+                    _ => Some(Ty::intersection(&types)),
+                }
+            };
+            let Some(mut ty) = proven(first) else {
+                continue;
+            };
+            let mut common = true;
+            for alternative in rest {
+                match proven(alternative)
+                    .and_then(|other| self.semantic_common_supertype(ty, other))
+                {
+                    Some(next) => ty = next,
+                    None => {
+                        common = false;
+                        break;
+                    }
+                }
+            }
+            if common && ty.non_null() != Ty::obj("kotlin/Any") {
+                joined.push((path.clone(), ty));
+            }
+        }
+        joined
+    }
+
     pub(super) fn collect_condition_narrowings(
         &self,
         scope: &CheckerScope<'_>,
@@ -118,6 +167,16 @@ impl Checker<'_> {
             if combines {
                 self.collect_condition_narrowings(scope, lhs, truth, out, declined);
                 self.collect_condition_narrowings(scope, rhs, truth, out, declined);
+                return;
+            }
+            // `a || b` true (and `a && b` false) proves what holds on either side, so a path both
+            // sides narrow is known to be their common supertype.
+            let alternatives = (truth && op == BinOp::Or) || (!truth && op == BinOp::And);
+            if alternatives {
+                let (mut left, mut right) = (Vec::new(), Vec::new());
+                self.collect_condition_narrowings(scope, lhs, truth, &mut left, declined);
+                self.collect_condition_narrowings(scope, rhs, truth, &mut right, declined);
+                out.extend(self.joined_alternative_narrowings(&[left, right]));
                 return;
             }
         }

@@ -43313,13 +43313,12 @@ impl<'a> Checker<'a> {
                     fallthrough_declined.append(&mut declined);
                 }
                 // A single condition establishes its true-branch facts in the arm body. Conditions
-                // separated by commas are alternatives, so none of their facts holds for every
-                // path into the body.
+                // separated by commas are alternatives: only what every one of them proves holds.
                 let (mut arm_casts, mut arm_declined) = match arm.conditions.as_slice() {
                     [condition] => {
                         self.when_condition_narrowings(cond_scope, subject, *condition, true)
                     }
-                    _ => (Vec::new(), Vec::new()),
+                    conditions => self.when_alternative_narrowings(cond_scope, subject, conditions),
                 };
                 // `when (this) { is B -> … }` narrows the implicit receiver to `B` in that arm's
                 // body (the `when`-subject analog of `if (this is B)`).
