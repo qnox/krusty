@@ -286,6 +286,7 @@ fn lower(
         &builtins,
         ir,
         &mut calls,
+        None,
     )?;
     ir.inline_fns.insert(template);
     ir.inline_only_fns.insert(template);
@@ -348,7 +349,7 @@ fn lower_constructor(
     let body = BodyLowering::new(arena, lowered, &header, &builtins, ir, &mut calls)
         .constructor_template_body(&this, statements)?;
     ir.functions[template as usize].body = Some(body);
-    publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls)?;
+    publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls, None)?;
     ir.inline_fns.insert(template);
     ir.inline_only_fns.insert(template);
     Ok(template)
