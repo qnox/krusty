@@ -387,11 +387,9 @@ fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 funInterface/equality/localFunctionReferences.kt
 funInterface/funInterfaceWithSuspendMethod.kt
-funInterface/kt41670.kt
 funInterface/kt49384.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt
-funInterface/nonAbstractMethod.kt
 funInterface/nullableSam.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt

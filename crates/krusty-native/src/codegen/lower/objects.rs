@@ -758,7 +758,7 @@ impl<'a> FileLowering<'a> {
 
     pub(super) fn any_vtable(&mut self) -> Result<Vec<FuncId>, Unsupported> {
         let mut entries = Vec::with_capacity(3);
-        for symbol in ["kt_any_equals", "kt_any_hash_code", "kt_any_to_string"] {
+        for symbol in model::KOTLIN_ANY_SLOTS {
             let (params, ret) = any_member(symbol).expect("a kotlin.Any member");
             entries.push(self.import(symbol, &params, ret)?);
         }
