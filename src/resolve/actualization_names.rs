@@ -481,15 +481,22 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
     let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target) else {
         return members;
     };
-    let record = |parameters: &[crate::types::Ty]| crate::fir::InheritedDependencyMember {
-        kind: crate::fir::DeclarationKind::Constructor,
-        name: String::new(),
-        parameters: parameters.into(),
-        result: crate::types::Ty::Unit,
-        mutable: false,
-        operator: false,
-        infix: false,
-        inline: false,
+    let annotation = class.kind == crate::libraries::TypeKind::Annotation;
+    let record = |parameters: &[crate::types::Ty], defaults: crate::libraries::ParamFlags| {
+        crate::fir::InheritedDependencyMember {
+            kind: crate::fir::DeclarationKind::Constructor,
+            name: String::new(),
+            parameters: parameters.into(),
+            result: crate::types::Ty::Unit,
+            mutable: false,
+            operator: false,
+            infix: false,
+            inline: false,
+            annotation_constructor: annotation.then(|| crate::fir::AnnotationConstructorDefaults {
+                every_parameter_defaulted: (0..parameters.len())
+                    .all(|index| defaults.get(index).copied().unwrap_or(false)),
+            }),
+        }
     };
     let unprojected = (crate::fir::DeclarationKind::Constructor, String::new());
     for constructor in class
@@ -506,10 +513,13 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
         {
             members.unprojected.push(unprojected.clone());
         } else {
-            members.records.push(record(&constructor.params));
+            members.records.push(record(
+                &constructor.params,
+                constructor.call_sig.param_defaults,
+            ));
         }
     }
-    if !class.is_kotlin && class.kind == crate::libraries::TypeKind::Annotation {
+    if !class.is_kotlin && annotation {
         for list in class
             .named_parameter_lists
             .iter()
@@ -518,7 +528,7 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
             if list.vararg.is_some() || list.types.len() != list.names.len() {
                 members.unprojected.push(unprojected.clone());
             } else {
-                members.records.push(record(&list.types));
+                members.records.push(record(&list.types, list.defaults));
             }
         }
     }
@@ -617,6 +627,7 @@ fn inherited_members(
                 operator: false,
                 infix: false,
                 inline: false,
+                annotation_constructor: None,
             });
             continue;
         }
@@ -629,6 +640,7 @@ fn inherited_members(
             operator: function.flags.operator,
             infix: function.flags.infix,
             inline: function.flags.inline != crate::libraries::InlineKind::None,
+            annotation_constructor: None,
         });
     }
     for property in callables.properties() {
@@ -665,6 +677,7 @@ fn inherited_members(
             operator: false,
             infix: false,
             inline: false,
+            annotation_constructor: None,
         });
     }
     members

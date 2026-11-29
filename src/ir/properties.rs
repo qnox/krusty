@@ -285,6 +285,10 @@ pub struct IrPropertyModifiers {
     pub delegated: bool,
     pub lateinit: bool,
     pub member_kind: IrMemberKind,
+    /// The getter / setter is declared `inline` (`inline val`, or `inline` on the accessor); the
+    /// accessor flag word's `isInline` bit.
+    pub getter_inline: bool,
+    pub setter_inline: bool,
 }
 
 /// How a class member came to be, as Kotlin metadata's `MEMBER_KIND` records it.

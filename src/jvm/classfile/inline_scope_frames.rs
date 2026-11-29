@@ -251,13 +251,36 @@ impl<'c> Naming<'c> {
         );
         let owned: Vec<usize> = self.owned(this.id).collect();
         for entry in owned {
-            self.names[entry] = inline_scopes::numbered_name(
-                &self.code.local_entries[entry].3,
-                this.scope,
-                None,
-                None,
-            );
+            let scope = self.owning_scope(entry, frame);
+            self.names[entry] =
+                inline_scopes::numbered_name(&self.code.local_entries[entry].3, scope, None, None);
         }
+    }
+
+    /// The scope a local of `frame` is numbered under: kotlinc attributes a value to the first
+    /// marker that starts inside the value's range, which is the frame's own unless the value's
+    /// range also holds an inlining the callee's defaults ran before the frame's marker.
+    fn owning_scope(&self, entry: usize, frame: usize) -> i32 {
+        let frames = self.frames();
+        let (start, length, ..) = &self.code.local_entries[entry];
+        let end = length.map_or(u16::MAX, |length| start.saturating_add(length));
+        let Some(own) = self.markers[frame].map(|marker| self.code.local_entries[marker].0) else {
+            return frames[frame].scope;
+        };
+        self.code
+            .local_entries
+            .iter()
+            .zip(&self.code.local_entry_placements)
+            .filter(|((at, _, _, name, _), placement)| {
+                matches!(placement, LocalEntryPlacement::Plain)
+                    && *at >= *start
+                    && *at < end
+                    && *at < own
+                    && inline_scopes::is_marker(name)
+            })
+            .filter_map(|((at, _, _, name, _), _)| Some((*at, inline_scopes::scope_number(name)?)))
+            .min()
+            .map_or(frames[frame].scope, |(_, scope)| scope)
     }
 
     /// `computeSurroundingScopeNumber` for a lambda of the callee: the nearest enclosing callee
