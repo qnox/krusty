@@ -665,7 +665,6 @@ coroutines/localFunctions/named/defaultArgument.kt
 coroutines/localFunctions/named/extension.kt
 coroutines/localFunctions/named/infix.kt
 coroutines/localFunctions/named/insideLambda.kt
-coroutines/localFunctions/named/nestedLocals.kt
 coroutines/localFunctions/named/simpleSuspensionPoint.kt
 coroutines/localFunctions/named/stateMachine.kt
 coroutines/localFunctions/named/withArguments.kt
