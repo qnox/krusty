@@ -1291,6 +1291,14 @@ impl Checker<'_> {
     ) -> crate::symbol_resolver::GSigBinds {
         let mut proven_bindings = crate::symbol_resolver::GSigBinds::default();
         for (formal, &upper) in contextual {
+            // Only a value argument passed for the bare formal proves it; a binding the formal
+            // gets through another formal's bound (`C : R`) leaves later lambda results free
+            // to widen it.
+            if !signature.params.iter().any(|declared| {
+                matches!(declared.non_null().kind(), TyKind::TyParam(name, _) if name == *formal)
+            }) {
+                continue;
+            }
             let Some(proven) = evidence.get(formal.as_str()).copied() else {
                 continue;
             };
