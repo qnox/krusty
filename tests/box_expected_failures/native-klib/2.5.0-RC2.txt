@@ -305,8 +305,6 @@ fir/kt68806.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
-fullValueClasses/multiModuleAbstractValueBaseDispatch.kt
-fullValueClasses/multiModuleRegularFromAbstractValue.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/kt49384.kt
 funInterface/kt77685-sam.kt
