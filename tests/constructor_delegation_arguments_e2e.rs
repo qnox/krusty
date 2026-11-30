@@ -72,3 +72,20 @@ class Other : Base {
 ",
     );
 }
+
+#[test]
+fn a_delegation_argument_type_mismatch_matches_kotlinc() {
+    matches_kotlinc(
+        "Mismatch.kt",
+        "\
+class Box {
+    constructor(x: Int) : this(\"a\")
+}
+
+open class Base(val item: Int)
+class Child : Base {
+    constructor() : super(\"a\")
+}
+",
+    );
+}

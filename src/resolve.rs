@@ -30801,11 +30801,24 @@ impl<'a> Checker<'a> {
                 resolved: selected, ..
             } => *selected,
             SourceConstructorSelection::NoMatch { rejected, .. } => {
+                // kotlinc's candidates for `this(...)` include the delegating constructor, so its
+                // rejection, not the narrower selection's, says which argument does not fit.
+                let (reported_candidates, reported_rejections) = if reporting_candidates.is_empty()
+                {
+                    (&candidates, rejected)
+                } else {
+                    match self.select_source_constructor(scope, arguments, &reporting_candidates) {
+                        SourceConstructorSelection::NoMatch { rejected, .. } => {
+                            (&reporting_candidates, rejected)
+                        }
+                        _ => (&candidates, rejected),
+                    }
+                };
                 if !self.report_single_constructor_argument_mismatches(
                     scope,
                     arguments,
-                    &candidates,
-                    &rejected,
+                    reported_candidates,
+                    &reported_rejections,
                 ) && !self.report_delegation_mapping_error(
                     if keyword == Span::new(0, 0) {
                         span
