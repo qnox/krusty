@@ -265,8 +265,7 @@ pub fn plan_modules(
 
     let mut plans = Vec::new();
     // A Kotlin declaration is not its path. Each dependency file is inventoried once per plan.
-    let mut kotlin_declarations: HashMap<PathBuf, (Vec<String>, Vec<krusty::types::TypeName>)> =
-        HashMap::new();
+    let mut kotlin_declarations: HashMap<PathBuf, CachedDeclarations> = HashMap::new();
     for (index, module) in model.modules.iter().enumerate() {
         let (checked, java) = &owned[index];
         if checked.is_empty() {
@@ -457,6 +456,12 @@ fn reference_targets(checked: &[PathBuf]) -> ReferenceTargets {
     }
 }
 
+/// The language features and published classifiers of one dependency file.
+struct CachedDeclarations {
+    features: Vec<String>,
+    classifiers: Vec<krusty::types::TypeName>,
+}
+
 /// Named dependency sources first. Java also ranks a star-imported package ahead of the rest.
 ///
 /// The plan's file budget is shared. Path order drops a sibling the module actually calls.
@@ -465,9 +470,7 @@ fn rank_dependency_sources(
     targets: &ReferenceTargets,
     extension: &str,
     rank_packages: bool,
-    mut kotlin_declarations: Option<
-        &mut HashMap<PathBuf, (Vec<String>, Vec<krusty::types::TypeName>)>,
-    >,
+    mut kotlin_declarations: Option<&mut HashMap<PathBuf, CachedDeclarations>>,
     features: &[String],
 ) -> RankedFiles {
     if targets.types.is_empty() && !(rank_packages && !targets.packages.is_empty()) {
@@ -541,17 +544,23 @@ fn rank_dependency_sources(
 fn kotlin_declares_target(
     path: &Path,
     targets: &ReferenceTargets,
-    cache: &mut HashMap<PathBuf, (Vec<String>, Vec<krusty::types::TypeName>)>,
+    cache: &mut HashMap<PathBuf, CachedDeclarations>,
     features: &[String],
 ) -> bool {
     let declared = cache
         .entry(path.to_path_buf())
-        .or_insert_with(|| (features.to_vec(), published_classifiers(path, features)));
-    if declared.0.as_slice() != features {
-        *declared = (features.to_vec(), published_classifiers(path, features));
+        .or_insert_with(|| CachedDeclarations {
+            features: features.to_vec(),
+            classifiers: published_classifiers(path, features),
+        });
+    if declared.features.as_slice() != features {
+        *declared = CachedDeclarations {
+            features: features.to_vec(),
+            classifiers: published_classifiers(path, features),
+        };
     }
     declared
-        .1
+        .classifiers
         .iter()
         .any(|name| targets.type_paths.iter().any(|path| name.matches(path)))
 }
