@@ -1310,6 +1310,14 @@ fn kotlin_codegen_box_conformance() {
     {
         add_runtime_jar(Some(jar), true);
     }
+    // `// WITH_SERIALIZATION` cases run against the kotlinx.serialization runtime the plugin's
+    // generated code calls.
+    for jar in [
+        krusty::toolchain::serialization_core_jar(),
+        krusty::toolchain::serialization_json_jar(),
+    ] {
+        add_runtime_jar(jar, true);
+    }
     let runtime_classpath = plain_jars.join(":");
     let reflect_runtime_classpath = reflect_jars.join(":");
     eprintln!("box setup: Kotlin runtime jars ready");
