@@ -10,6 +10,16 @@ pub fn jvm_can_emit(ir: &IrFile) -> bool {
     first_residual(ir).is_none()
 }
 
+/// The diagnostic for a file the JVM emitter must decline, or `None` when it can be emitted. A
+/// declined file also traces every residual node.
+pub fn decline_reason(ir: &IrFile) -> Option<String> {
+    let residual = first_residual(ir)?;
+    trace_residual_nodes(ir);
+    Some(format!(
+        "krusty: JVM emission declined the file: {residual}"
+    ))
+}
+
 /// The first thing that keeps the file from being emitted, described for a diagnostic: a node
 /// kind the JVM never emits (and which pass was meant to consume it), or a type or callee shape no
 /// realization pass resolved. The text names IR constructs only, never source spellings.
