@@ -1534,12 +1534,17 @@ pub(super) fn scalar_member(
             // `sb.insert(index, value)`: the index is an `Int` the generator hands over unboxed, the
             // value a reference rendered through its own `toString` as `append` renders it. It
             // answers the builder itself.
-            ("insert", [Ty::Int, _]) if owner.classifier_matches("kotlin/text/StringBuilder") => {
-                return Some((
-                    "kt_string_builder_insert",
-                    vec![reference, Ty::Int, reference],
-                    reference,
-                ));
+            // A `CharArray` inserts the characters it holds, an array of anything else is no
+            // overload the runtime realizes.
+            ("insert", [Ty::Int, value])
+                if owner.classifier_matches("kotlin/text/StringBuilder") =>
+            {
+                let symbol = match value.array_elem() {
+                    Some(Ty::Char) => "kt_string_builder_insert_chars",
+                    Some(_) => return None,
+                    None => "kt_string_builder_insert",
+                };
+                return Some((symbol, vec![reference, Ty::Int, reference], reference));
             }
             // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
             // result, which the call site already knows.

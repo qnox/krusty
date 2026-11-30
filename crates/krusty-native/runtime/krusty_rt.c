@@ -1426,52 +1426,6 @@ static void kt_string_builder_reserve(KRef self, kt_int additional) {
     builder->storage = replacement;
 }
 
-/* `sb.insert(index, value)`: the value's text, by `toString` as `append` renders it, placed at the
-   UTF-16 unit `index`, which must lie within `0..length`. Answers the receiver. A refused index or
-   a `toString` that threw leaves the builder as it was with the exception pending. */
-KRef kt_string_builder_insert(KRef self, kt_int index, KRef value) {
-    kt_int units = kt_string_length(self);
-    if (index < 0 || index > units) {
-        kt_index_out_of_bounds(index, units);
-        return self;
-    }
-    KRef text = kt_to_string(value);
-    if (kt_pending_exception() != NULL) {
-        return self;
-    }
-    kt_int length = 0;
-    const char *bytes = kt_text_of(text, &length);
-    /* An index between the halves of a surrogate pair splits the character's four bytes into the
-       three-byte form of each half, around the text. */
-    kt_string_builder_reserve(self, length + 2);
-    bytes = kt_text_of(text, &length);
-    kt_boolean split = 0;
-    kt_int at = kt_string_offset(self, index, &split);
-    KStringBuilder *builder = (KStringBuilder *)self;
-    char *storage = kt_bytes_of((KByteArray *)builder->storage);
-    kt_int old_tail = at + (split ? 4 : 0);
-    kt_int new_tail = at + (split ? 3 : 0) + length + (split ? 3 : 0);
-    uint32_t rest = 0;
-    if (split) {
-        kt_int width = 0;
-        rest = kt_code_point_at(storage, at, &width) - 0x10000u;
-    }
-    /* The tail moves from its end, as the two ranges may overlap. */
-    for (kt_int i = builder->byte_length - old_tail; i > 0; i--) {
-        storage[new_tail + i - 1] = storage[old_tail + i - 1];
-    }
-    kt_int head = at;
-    if (split) {
-        head += kt_render_char((kt_char)(0xD800u + (rest >> 10)), storage + head);
-    }
-    memcpy(storage + head, bytes, (size_t)length);
-    if (split) {
-        kt_render_char((kt_char)(0xDC00u + (rest & 0x3FFu)), storage + head + length);
-    }
-    builder->byte_length += new_tail - old_tail;
-    return self;
-}
-
 /* `sb.setLength(n)`, by UTF-16 UNIT as Kotlin counts. Shorter truncates; longer pads with NUL, as
    Java's own does. A length between the halves of a surrogate pair keeps the HIGH half, as
    Kotlin's builder does: the text is cut to the character's start and the lone half written in its

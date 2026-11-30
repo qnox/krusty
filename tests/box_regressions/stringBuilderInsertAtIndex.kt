@@ -22,6 +22,9 @@ fun box(): String {
     if (pair.length != 3 || pair[0].code != 0xD83D || pair[1] != 'X' || pair[2].code != 0xDE00) {
         return "fail between surrogate halves"
     }
+    val chars = StringBuilder("ad")
+    chars.insert(1, charArrayOf('b', 'c'))
+    if (chars.toString() != "abcd") return "fail char array: $chars"
     if (evaluated != 1) return "fail value not evaluated before the index check"
     return "OK"
 }

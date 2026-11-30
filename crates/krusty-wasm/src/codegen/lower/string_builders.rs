@@ -56,9 +56,28 @@ enum Member {
     AppendRangeOf(Ty),
     /// `insert(index, value)`: the value at a unit of the builder, rendered as an `append`
     /// renders it.
-    Insert,
+    Insert(Inserted),
     Length,
     Get,
+}
+
+/// What an `insert` overload inserts, by the parameter it declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Inserted {
+    /// A value rendered through its own `toString`, as `append` renders it.
+    Rendered,
+    /// A `CharArray`, inserted as the characters it holds.
+    Chars,
+}
+
+/// The overload of `insert(Int, value)` whose `value` parameter is `param`. An array other than a
+/// `CharArray` is no overload the runtime realizes: its `toString` is not what is inserted.
+fn inserted(param: Ty) -> Option<Inserted> {
+    match param.array_elem() {
+        Some(Ty::Char) => Some(Inserted::Chars),
+        Some(_) => None,
+        None => Some(Inserted::Rendered),
+    }
 }
 
 /// The parameter type an `append` overload declares, as what it appends.
@@ -93,8 +112,9 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         ("appendRange", [value, Ty::Int, Ty::Int]) if fact.ret == builder_type() => {
             Some(Member::AppendRangeOf(*value))
         }
-        // Every overload renders its value as a string, whatever it declares.
-        ("insert", [Ty::Int, _]) if fact.ret == builder_type() => Some(Member::Insert),
+        ("insert", [Ty::Int, value]) if fact.ret == builder_type() => {
+            inserted(*value).map(Member::Insert)
+        }
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
         _ => None,
@@ -238,17 +258,32 @@ impl Body<'_> {
             (Member::AppendRangeOf(declared), [value, start, end]) => {
                 self.append_range(declared, *value, *start, *end)?;
             }
-            (Member::Insert, [index, value]) => {
+            (Member::Insert(kind), [index, value]) => {
                 // Both operands are evaluated, in order, before `insert` checks its index, which
                 // lies within `0..=length` or throws before the value is rendered.
                 let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
-                let carried = super::carrier(fact.params[1])?
-                    .ok_or("a StringBuilder insertion of a value with no carrier")?;
+                // The `CharArray` is converted to its string where it is evaluated; any other
+                // value is kept as it is and rendered after the check.
+                let carried = match kind {
+                    Inserted::Chars => {
+                        super::carrier(Ty::String)?.ok_or("a string with no carrier")?
+                    }
+                    Inserted::Rendered => super::carrier(fact.params[1])?
+                        .ok_or("a StringBuilder insertion of a value with no carrier")?,
+                };
                 let inserted = self.local(carried);
                 self.code.local_set(builder);
                 self.value(*index, Ty::Int)?;
                 self.code.local_set(offset);
-                self.value(*value, fact.params[1])?;
+                match kind {
+                    Inserted::Chars => {
+                        self.char_array_to_string(
+                            krusty::libraries::CharArrayRange::Whole,
+                            &[*value],
+                        )?;
+                    }
+                    Inserted::Rendered => self.value(*value, fact.params[1])?,
+                }
                 self.code
                     .local_set(inserted)
                     .local_get(offset)
@@ -261,7 +296,9 @@ impl Body<'_> {
                     .local_get(builder)
                     .local_get(offset)
                     .local_get(inserted);
-                self.stacked_string_of(fact.params[1])?;
+                if kind == Inserted::Rendered {
+                    self.stacked_string_of(fact.params[1])?;
+                }
                 self.code.call(insert_string);
             }
             (Member::Length, []) => {
