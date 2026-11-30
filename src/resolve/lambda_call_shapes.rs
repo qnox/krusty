@@ -865,7 +865,7 @@ impl Checker<'_> {
             let contextual = self
                 .contextual_lambda_result_bindings(&result_semantic, expected)
                 .ok()?;
-            let mut evidence = self.mapped_generic_call_bindings(
+            let evidence = self.mapped_generic_call_bindings(
                 overload,
                 receiver,
                 (args, arg_tys),
@@ -873,19 +873,13 @@ impl Checker<'_> {
                 whole_array_varargs,
                 type_args,
             );
-            for (formal, proven) in
-                self.postponed_producer_evidence(&semantic, argument_map, args, &contextual)
-            {
-                evidence.entry(formal).or_insert(proven);
-            }
-            let proven = self.result_upper_bounds_proven_by_arguments(
+            for (formal, actual) in self.expected_result_bindings(
                 &result_semantic,
-                &evidence,
-                &contextual,
-            );
-            for (formal, actual) in contextual {
+                evidence,
+                (Some(argument_map), args),
+                contextual,
+            ) {
                 if !fixed_expectation_formals.contains(&formal) {
-                    let actual = proven.get(formal.as_str()).copied().unwrap_or(actual);
                     binds.insert(formal, actual);
                     expectation_binds.insert(formal, actual);
                     fixed_expectation_formals.insert(formal);
@@ -1253,6 +1247,81 @@ impl Checker<'_> {
             }
         }
         evidence
+    }
+
+    /// The formals the already-typed value arguments bind in a known signature; an argument spread
+    /// or passed as a whole array to the vararg parameter binds the array type.
+    pub(super) fn known_signature_argument_bindings(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        partial: &[Option<Ty>],
+        vararg_index: Option<usize>,
+        (parameter_indices, args): (Option<&[usize]>, &[ExprId]),
+    ) -> crate::symbol_resolver::GSigBinds {
+        crate::symbol_resolver::infer_generic_call_bindings(
+            signature,
+            partial.iter().enumerate().filter_map(|(argument, actual)| {
+                let actual = (*actual)?;
+                let parameter = parameter_indices
+                    .and_then(|parameters| parameters.get(argument))
+                    .copied()
+                    .unwrap_or(argument);
+                let whole_array = vararg_index == Some(parameter)
+                    && args.get(argument).is_some_and(|expression| {
+                        self.file.is_spread_arg(*expression)
+                            || self.resolved_whole_array_vararg_args.contains(expression)
+                    });
+                Some((parameter, actual, whole_array))
+            }),
+            vararg_index,
+        )
+    }
+
+    /// The formals bound by the value arguments typed so far (`partial`, at `indices` into the
+    /// signature's parameters) in a signature the symbol source declares.
+    pub(super) fn partial_argument_evidence(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        (indices, partial): (&[usize], &[Option<Ty>]),
+        vararg_index: Option<usize>,
+    ) -> crate::symbol_resolver::GSigBinds {
+        crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &self.fed_source(),
+            signature,
+            indices
+                .iter()
+                .zip(partial)
+                .filter_map(|(&parameter, actual)| Some((parameter, (*actual)?, false))),
+            vararg_index,
+        )
+    }
+
+    /// The bindings the expected result gives the formals of a call, each kept at the type its
+    /// value argument already proves (`evidence`, plus postponed producers) when that satisfies the
+    /// expected upper bound.
+    pub(super) fn expected_result_bindings(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        mut evidence: crate::symbol_resolver::GSigBinds,
+        (parameter_indices, args): (Option<&[usize]>, &[ExprId]),
+        contextual: crate::symbol_resolver::GSigBinds,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let identity: Vec<usize> = (0..args.len()).collect();
+        let parameter_indices = parameter_indices.unwrap_or(&identity);
+        for (formal, proven) in
+            self.postponed_producer_evidence(signature, parameter_indices, args, &contextual)
+        {
+            evidence.entry(formal).or_insert(proven);
+        }
+        let proven =
+            self.result_upper_bounds_proven_by_arguments(signature, &evidence, &contextual);
+        contextual
+            .into_iter()
+            .map(|(formal, actual)| {
+                let actual = proven.get(formal.as_str()).copied().unwrap_or(actual);
+                (formal, actual)
+            })
+            .collect()
     }
 
     /// A producer's own result shape (`MutableMap<K, V>` with `K` and `V` still open) specialized
