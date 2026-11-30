@@ -38364,12 +38364,7 @@ impl<'a> Checker<'a> {
         if expected == Ty::Error || actual == Ty::Error {
             return;
         }
-        // A star expected for a value is a function type's star result: a value is assignable to
-        // what that star reads as, its bound.
-        let expected = match expected.kind() {
-            TyKind::StarProjection(bound) => bound,
-            _ => expected,
-        };
+        let expected = lambda_call_shapes::star_expectation_as_bound(expected);
         let declared_expected = expected;
         let declared_actual = actual;
         let expected = self.declared_function_semantic_type(expected);
@@ -47442,20 +47437,7 @@ impl<'a> Checker<'a> {
             has_receiver,
             result_constraint,
         } = shape;
-        // A lambda reads its inputs and result through the function type's projection: a star
-        // input is `Nothing` and a star result its bound, however the expected type reached here.
-        let signature = match lambda_call_shapes::projected_function_shape(Ty::fun_with_shape(
-            signature.params.clone(),
-            signature.ret,
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
-        ))
-        .kind()
-        {
-            TyKind::Fun(projected) => projected,
-            _ => signature,
-        };
+        let signature = lambda_call_shapes::projected_lambda_signature(signature);
         // A generic callable parameter can become a complete function type only after call-site
         // substitution (`listOf<Canvas.() -> Unit> { ... }`). In that case the declaration-side
         // metadata has no independently decoded input vector, but `signature` is already the exact
