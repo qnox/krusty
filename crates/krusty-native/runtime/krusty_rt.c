@@ -1426,6 +1426,36 @@ static void kt_string_builder_reserve(KRef self, kt_int additional) {
     builder->storage = replacement;
 }
 
+/* `sb.insert(index, value)`: the value's text, by `toString` as `append` renders it, placed at the
+   UTF-16 unit `index`, which must lie within `0..length`. Answers the receiver. A refused index or
+   a `toString` that threw leaves the builder as it was with the exception pending. */
+KRef kt_string_builder_insert(KRef self, kt_int index, KRef value) {
+    kt_int units = kt_string_length(self);
+    if (index < 0 || index > units) {
+        kt_index_out_of_bounds(index, units);
+        return self;
+    }
+    KRef text = kt_to_string(value);
+    if (kt_pending_exception() != NULL) {
+        return self;
+    }
+    kt_int length = 0;
+    const char *bytes = kt_text_of(text, &length);
+    kt_string_builder_reserve(self, length);
+    bytes = kt_text_of(text, &length);
+    kt_boolean split = 0;
+    kt_int at = kt_string_offset(self, index, &split);
+    KStringBuilder *builder = (KStringBuilder *)self;
+    char *storage = kt_bytes_of((KByteArray *)builder->storage);
+    /* The tail moves up from its end, as the two ranges may overlap. */
+    for (kt_int i = builder->byte_length - at; i > 0; i--) {
+        storage[at + length + i - 1] = storage[at + i - 1];
+    }
+    memcpy(storage + at, bytes, (size_t)length);
+    builder->byte_length += length;
+    return self;
+}
+
 /* `sb.setLength(n)`, by UTF-16 UNIT as Kotlin counts. Shorter truncates; longer pads with NUL, as
    Java's own does. A length between the halves of a surrogate pair keeps the HIGH half, as
    Kotlin's builder does: the text is cut to the character's start and the lone half written in its

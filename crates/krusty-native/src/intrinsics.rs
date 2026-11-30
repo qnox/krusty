@@ -1531,6 +1531,16 @@ pub(super) fn scalar_member(
                     Ty::Unit,
                 ));
             }
+            // `sb.insert(index, value)`: the index is an `Int` the generator hands over unboxed, the
+            // value a reference rendered through its own `toString` as `append` renders it. It
+            // answers the builder itself.
+            ("insert", [Ty::Int, _]) if owner.classifier_matches("kotlin/text/StringBuilder") => {
+                return Some((
+                    "kt_string_builder_insert",
+                    vec![reference, Ty::Int, reference],
+                    reference,
+                ));
+            }
             // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
             // result, which the call site already knows.
             ("subSequence", [Ty::Int, Ty::Int])

@@ -54,6 +54,9 @@ enum Member {
     /// `appendRange(value, startIndex, endIndex)` of the declared `value` type: a `CharSequence`
     /// or a `CharArray`.
     AppendRangeOf(Ty),
+    /// `insert(index, value)`: the value at a unit of the builder, rendered as an `append`
+    /// renders it.
+    Insert,
     Length,
     Get,
 }
@@ -90,6 +93,8 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         ("appendRange", [value, Ty::Int, Ty::Int]) if fact.ret == builder_type() => {
             Some(Member::AppendRangeOf(*value))
         }
+        // Every overload renders its value as a string, whatever it declares.
+        ("insert", [Ty::Int, _]) if fact.ret == builder_type() => Some(Member::Insert),
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
         _ => None,
@@ -178,11 +183,12 @@ impl Body<'_> {
         }
         self.value(receiver, builder_type())?;
         let builders = &self.runtime.string_builders;
-        let (append_string, append_char, length, get) = (
+        let (append_string, append_char, length, get, insert_string) = (
             builders.append_string,
             builders.append_char,
             builders.length,
             builders.get,
+            builders.insert_string,
         );
         match (member, args) {
             (Member::Append(Appended::String), [value]) => {
@@ -231,6 +237,24 @@ impl Body<'_> {
             }
             (Member::AppendRangeOf(declared), [value, start, end]) => {
                 self.append_range(declared, *value, *start, *end)?;
+            }
+            (Member::Insert, [index, value]) => {
+                // The index lies within `0..=length`, or `insert` throws before it renders the
+                // value.
+                let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
+                self.code.local_set(builder);
+                self.value(*index, Ty::Int)?;
+                self.code
+                    .local_tee(offset)
+                    .local_get(builder)
+                    .call(length)
+                    .i32_const(1)
+                    .op(ADD32);
+                self.throw_unless_index_below()?;
+                self.code.local_get(builder).local_get(offset);
+                self.value(*value, fact.params[1])?;
+                self.stacked_string_of(fact.params[1])?;
+                self.code.call(insert_string);
             }
             (Member::Length, []) => {
                 self.code.call(length);
