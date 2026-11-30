@@ -33747,12 +33747,7 @@ impl<'a> Checker<'a> {
                                 })
                                 .map(|candidate| candidate.callable.owner)
                         });
-                        self.report_unmatched_function_override(
-                            cl,
-                            m,
-                            final_owner,
-                            &declarations,
-                        );
+                        self.report_unmatched_function_override(cl, m, final_owner, &declarations);
                     }
                 }
                 if !self.signature_defaults_only || default_owned_class {
