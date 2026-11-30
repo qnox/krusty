@@ -1136,8 +1136,11 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if !jvm_can_emit(ir) {
+    if let Some(residual) = emission_readiness::first_residual(ir) {
         emission_readiness::trace_residual_nodes(ir);
+        env.run.set_emit_error(format!(
+            "krusty: JVM emission declined the file: {residual}"
+        ));
         return None;
     }
     *env.run.inline_bail.borrow_mut() = None;

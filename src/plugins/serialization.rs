@@ -2674,6 +2674,15 @@ mod tests {
             !crate::jvm::emission_readiness::jvm_can_emit(&ir),
             "a surviving PluginPlaceholder must be declined by jvm_can_emit"
         );
+        let residual = crate::jvm::emission_readiness::first_residual(&ir)
+            .expect("a surviving placeholder is reported");
+        assert!(
+            residual.starts_with("expression #")
+                && residual.ends_with(
+                    "is an unspecialized `serialization` plugin placeholder `encodeToString`"
+                ),
+            "unexpected residual description: {residual}"
+        );
         // After specialization the file is emittable again.
         specialize_expression_placeholders(&mut ir, &PluginContext::default());
         assert!(crate::jvm::emission_readiness::jvm_can_emit(&ir));
