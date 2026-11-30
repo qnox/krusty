@@ -2970,8 +2970,6 @@ compiler/testData/diagnostics/tests/inference/samConversionTopLevelFeatureDisabl
 compiler/testData/diagnostics/tests/inference/selectOfLambdaWithExtension.kt
 compiler/testData/diagnostics/tests/inference/smartCastFork.kt
 compiler/testData/diagnostics/tests/inference/specialCallsWithCallableReferences.kt
-compiler/testData/diagnostics/tests/inference/starApproximation.kt
-compiler/testData/diagnostics/tests/inference/starApproximationBangBang.kt
 compiler/testData/diagnostics/tests/inference/starApproximationFlexible.kt
 compiler/testData/diagnostics/tests/inference/substitutions/substitutionOfTypeEnhancement.kt
 compiler/testData/diagnostics/tests/inference/tooEagerSmartcast.kt
@@ -3372,7 +3370,6 @@ compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverrides
 compiler/testData/diagnostics/tests/j+k/types/notNullTypeParameterWithKotlinNullable.kt
 compiler/testData/diagnostics/tests/j+k/types/notNullTypeParameterWithKotlinNullablePreciseLowerConstraints.kt
 compiler/testData/diagnostics/tests/j+k/withTestConnection3.kt
-compiler/testData/diagnostics/tests/j+k/wrongVarianceInJava.kt
 compiler/testData/diagnostics/tests/jSpecifySimple.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractFakeOverrideSuperCall.kt

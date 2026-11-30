@@ -440,7 +440,6 @@ compiler/testData/diagnostics/tests/inapplicableTargetPropertyImmutableInPrimary
 compiler/testData/diagnostics/tests/incorrectSuperCall.kt
 compiler/testData/diagnostics/tests/inference/anonymousFunctionAgainsSuspendFunctionType.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureTypeOnlyOnTopLevel.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/capturedAssignment.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt46727.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt49101.kt
 compiler/testData/diagnostics/tests/inference/coerceFunctionLiteralToSuspend.kt
@@ -1260,7 +1259,6 @@ compiler/testData/diagnostics/testsWithStdLib/functionX.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/annotationsForResolve/exactAnnotationWithUpperBoundConstraint.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/annotationsForResolve/kt26698.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/annotationsForResolve/onlyInputTypes.kt
-compiler/testData/diagnostics/testsWithStdLib/inference/annotationsForResolve/onlyInputTypesCaptured.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/annotationsForResolve/onlyInputTypesCommonConstraintSystem.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/annotationsForResolve/resolveWithOnlyInputTypesAnnotation.kt
 compiler/testData/diagnostics/testsWithStdLib/instar.kt
