@@ -334,6 +334,15 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     if sub == sup {
         return true;
     }
+    // A capture is rigid: its platform form (`Cap!`, a Java parameter read through a projection)
+    // admits what the capture admits, and null.
+    if let TyKind::PlatformNullable(inner) = sup.kind() {
+        if inner.is_captured() {
+            return sub == Ty::Null
+                || assignable_inner(cx, oracle, sub, inner)
+                || assignable_inner(cx, oracle, sub, Ty::nullable(inner));
+        }
+    }
     // A type parameter's semantic identity is its key. The carried bound is constraint metadata and
     // may be normalized differently while a generic call is instantiated (`Any` versus `Any?`).
     if matches!(

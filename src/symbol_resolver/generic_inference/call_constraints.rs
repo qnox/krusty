@@ -493,6 +493,17 @@ impl CallInferenceConstraints {
         {
             return false;
         }
+        // A capture is evidence only as a whole argument; one nested in a type is read through
+        // the projection it was made from, so the value that contributes it and the projection
+        // it was written as are one lower bound.
+        let actual = if matches!(position, ConstraintPosition::Lower)
+            && actual.mentions_capture()
+            && !actual.non_null().is_captured()
+        {
+            actual.approximate_captures()
+        } else {
+            actual
+        };
         match position {
             ConstraintPosition::Lower => {
                 let inputs = self.lower_inputs.entry(name.to_string()).or_default();
@@ -506,10 +517,14 @@ impl CallInferenceConstraints {
                 // applicable, while the VALUE read out of it is approximated where it is recorded.
                 // A second, concrete constraint merges as before, which strips the projection and
                 // widens — an invariant occurrence then rejects the write, exactly as kotlinc does.
-                let merged = merge_inferred_lower_bounds_from_symbols(
-                    source,
-                    &inputs.iter().map(|(actual, _)| *actual).collect::<Vec<_>>(),
-                );
+                // One type contributed twice (by two origins) is one lower bound, not a join.
+                let mut distinct = Vec::with_capacity(inputs.len());
+                for (actual, _) in inputs.iter() {
+                    if !distinct.contains(actual) {
+                        distinct.push(*actual);
+                    }
+                }
+                let merged = merge_inferred_lower_bounds_from_symbols(source, &distinct);
                 self.lower
                     .insert(crate::types::TyParamName::new(name), merged);
             }

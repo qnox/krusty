@@ -543,6 +543,14 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             {
                 return;
             }
+            // A variable bound to a type that holds a capture (`T` of `b.checkType {}` for a
+            // `MutableList<Cap>` receiver) is that type read through its projections: only a
+            // capture that is the whole argument is a type of its own for the call to relate.
+            let actual = if actual.mentions_capture() && !actual.non_null().is_captured() {
+                actual.approximate_captures()
+            } else {
+                actual
+            };
             match binds.entry(n) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(actual);

@@ -568,7 +568,6 @@ compiler/testData/diagnostics/tests/callableReference/unused.kt
 compiler/testData/diagnostics/tests/callableReference/whitespacesInExpression.kt
 compiler/testData/diagnostics/tests/callableReference/withQuestionMarks.kt
 compiler/testData/diagnostics/tests/callingProtectedFromInline.kt
-compiler/testData/diagnostics/tests/capturedTypesSubtyping.kt
 compiler/testData/diagnostics/tests/cast.kt
 compiler/testData/diagnostics/tests/cast/AsArray.kt
 compiler/testData/diagnostics/tests/cast/AsErasedError.kt
@@ -2327,7 +2326,6 @@ compiler/testData/diagnostics/tests/generics/innerClasses/outerArgumentsRequired
 compiler/testData/diagnostics/tests/generics/innerClasses/parameterShadowing.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/qualifiedOuter.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/qualifiedTypesResolution.kt
-compiler/testData/diagnostics/tests/generics/innerClasses/simpleOutUseSite.kt
 compiler/testData/diagnostics/tests/generics/invalidArgumentsNumberInWhere.kt
 compiler/testData/diagnostics/tests/generics/kt30590.kt
 compiler/testData/diagnostics/tests/generics/kt34729.kt
@@ -2347,7 +2345,6 @@ compiler/testData/diagnostics/tests/generics/nullability/tpBoundsViolation.kt
 compiler/testData/diagnostics/tests/generics/nullability/tpBoundsViolationVariance.kt
 compiler/testData/diagnostics/tests/generics/nullability/tpInBounds.kt
 compiler/testData/diagnostics/tests/generics/outerTypeParametersInNestedClasses.kt
-compiler/testData/diagnostics/tests/generics/projectionsScope/addAll.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/extensionReceiverTypeMismatch.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/kt7296.kt
 compiler/testData/diagnostics/tests/generics/projectionsScope/multipleArgumentProjectedOut.kt
@@ -2552,7 +2549,6 @@ compiler/testData/diagnostics/tests/inference/commonSystem/lessSpecificTypeForAr
 compiler/testData/diagnostics/tests/inference/commonSystem/lessSpecificTypeForArgumentCallWithExactAnnotation_ni.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/postponedCompletionWithExactAnnotation.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/postponedCompletionWithExactAnnotation_ni.kt
-compiler/testData/diagnostics/tests/inference/commonSystem/selectFromTwoIncompatibleTypes.kt
 compiler/testData/diagnostics/tests/inference/completeInferenceIfManyFailed.kt
 compiler/testData/diagnostics/tests/inference/completion/anonymousFunction.kt
 compiler/testData/diagnostics/tests/inference/completion/anonymousFunctionAsRunArgumentInAssignment.kt
@@ -2972,8 +2968,6 @@ compiler/testData/diagnostics/tests/inference/samConversionTopLevelFeatureDisabl
 compiler/testData/diagnostics/tests/inference/selectOfLambdaWithExtension.kt
 compiler/testData/diagnostics/tests/inference/smartCastFork.kt
 compiler/testData/diagnostics/tests/inference/specialCallsWithCallableReferences.kt
-compiler/testData/diagnostics/tests/inference/starApproximation.kt
-compiler/testData/diagnostics/tests/inference/starApproximationBangBang.kt
 compiler/testData/diagnostics/tests/inference/starApproximationFlexible.kt
 compiler/testData/diagnostics/tests/inference/substitutions/substitutionOfTypeEnhancement.kt
 compiler/testData/diagnostics/tests/inference/tooEagerSmartcast.kt
@@ -4372,7 +4366,6 @@ compiler/testData/diagnostics/tests/platformTypes/rawTypes/interdependentTypePar
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/lostRawTypeAfterElvis.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/nonProjectedInnerErasure.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/nonRawArraysInRawType.kt
-compiler/testData/diagnostics/tests/platformTypes/rawTypes/nonTrivialErasure.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/rawEnhancment.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/rawSupertype.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/rawSupertypeOverride.kt

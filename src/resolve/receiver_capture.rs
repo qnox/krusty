@@ -12,7 +12,7 @@ use std::cell::RefCell;
 
 use crate::fx_hash::HashMap;
 use crate::libraries::LibraryType;
-use crate::types::{CaptureId, Ty, TyKind};
+use crate::types::{CaptureId, Ty, TyKind, TypeVariance};
 
 use super::scope::PathRoot;
 use super::{Checker, ExprId};
@@ -96,6 +96,22 @@ impl Checker<'_> {
                         if !is_use_site(argument) {
                             return argument;
                         }
+                        // A projection that says what the formal's declared variance already
+                        // says is no projection: `*` and `out X` on an `out` formal read as the
+                        // formal's bound and `X`, and `in X` on an `in` formal as `X`. Nothing is
+                        // unknown that a capture would have to stand for.
+                        let declared =
+                            crate::assignable::TypeOracle::type_param_variance(self, owner, index);
+                        match (argument.kind(), declared) {
+                            (TyKind::StarProjection(_), TypeVariance::Out) => {
+                                return formals[index];
+                            }
+                            (TyKind::OutProjection(inner), TypeVariance::Out)
+                            | (TyKind::InProjection(inner), TypeVariance::In) => {
+                                return inner;
+                            }
+                            _ => {}
+                        }
                         let id = self.receiver_captures.id(site, index, argument);
                         Ty::captured(id, argument, formals[index])
                     })
@@ -136,14 +152,15 @@ fn formal_bounds(classifier: &LibraryType, arguments: &[Ty]) -> Vec<Ty> {
             bindings.insert(crate::types::TyParamName::new(formal), read);
         }
     }
+    let bound_of = |index: usize, bindings: &crate::types::TyParamBindings| {
+        classifier
+            .type_param_bounds()
+            .get(index)
+            .and_then(|bounds| bounds.first())
+            .map(|&bound| crate::types::ty_subst_keep_unbound_closed(bound, bindings))
+            .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+    };
     (0..arguments.len())
-        .map(|index| {
-            classifier
-                .type_param_bounds()
-                .get(index)
-                .and_then(|bounds| bounds.first())
-                .map(|&bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
-                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-        })
+        .map(|index| bound_of(index, &bindings))
         .collect()
 }

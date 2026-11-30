@@ -269,6 +269,11 @@ impl<'a> Checker<'a> {
             span,
             expected_result,
         } = call;
+        // A value typed by a capture selects its operators through the bound the capture reads.
+        let receiver = match receiver.kind() {
+            TyKind::Captured(_, bounds) => bounds.upper,
+            _ => receiver,
+        };
         // `downTo` and the legacy `until` range spellings are represented by RangeKind in the AST,
         // but their Kotlin declarations are `infix`, not `operator`. They still go through the same
         // semantic callable selection and checked-FIR handoff as the operator range conventions.

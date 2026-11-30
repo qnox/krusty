@@ -1584,6 +1584,45 @@ pub struct ResolvedEnumEntry {
     pub declaration: Option<crate::fir::DeclarationId>,
 }
 
+impl ResolvedCall {
+    /// The result a call publishes: a capture its solution left in it reads as `approximate`.
+    fn map_result(&mut self, approximate: &dyn Fn(Ty) -> Ty) {
+        let approximate_ret = |ret: &mut Ty| {
+            if ret.mentions_capture() {
+                *ret = approximate(*ret);
+            }
+        };
+        match self {
+            Self::Member(member) => {
+                approximate_ret(&mut member.ret);
+                approximate_ret(&mut member.member.ret);
+            }
+            Self::TopLevel(call) => approximate_ret(&mut call.callable.ret),
+            Self::Companion(member) => approximate_ret(&mut member.ret),
+            Self::Extension(call) => approximate_ret(&mut call.callable.ret),
+            Self::MemberExtension { ret, .. } => approximate_ret(ret),
+            Self::LocalFunction(_) => {}
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// Each selected call's recorded result with the captures its solution left in it
+    /// approximated as a call's expression type is, so the two agree at publication.
+    fn approximate_selected_call_results(&mut self) {
+        let mut calls = std::mem::take(&mut self.resolved_calls);
+        let approximate = |ty: Ty| {
+            ty.approximate_result_captures_with(&|classifier, index| {
+                crate::assignable::TypeOracle::type_param_variance(&*self, classifier, index)
+            })
+        };
+        for call in calls.values_mut() {
+            call.map_result(&approximate);
+        }
+        self.resolved_calls = calls;
+    }
+}
+
 impl ResolvedExtensionCall {
     fn library(callable: crate::libraries::LibraryCallable) -> Self {
         // `(contexts…, receiver, values…)`: the receiver sits after the context prefix, and only the
@@ -24403,6 +24442,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
             HashMap::default()
         }
     };
+    c.approximate_selected_call_results();
     let Checker {
         selected_external_members: _,
         receiver_captures: _,
@@ -38399,7 +38439,9 @@ impl<'a> Checker<'a> {
         // In Kotlin every type is a subtype of `Any`. Representation changes needed when a value
         // crosses that boundary belong to emission, but the source-level relation remains one-way:
         // `Any` never becomes an arbitrary concrete type without an explicit cast.
-        if expected.is_erased_top() {
+        // A capture is rigid: its upper bound being `Any` makes it no more the top type than a
+        // declaration's type parameter is.
+        if expected.is_erased_top() && !expected.non_null().is_captured() {
             return;
         }
         if primitive_reference::reaches_reference(self, actual, expected) {
@@ -38690,12 +38732,20 @@ impl<'a> Checker<'a> {
         // A call completes before its consumer reads it: kotlinc approximates a captured type its
         // result mentions, so a capture never leaves the call that introduced it. A property read
         // keeps the capture, which is how two members of one receiver share it.
+        // A result that is checked against an expectation naming a capture is that capture's
+        // to relate: `mc.addAll(arrayListOf())` solves `arrayListOf`'s variable to the capture.
         let t = if matches!(
             self.file.expr(e),
             Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
         ) && t.mentions_capture()
+            && !expected.is_some_and(|expected| expected.mentions_capture())
         {
-            self.set(e, t.approximate_result_captures())
+            self.set(
+                e,
+                t.approximate_result_captures_with(&|classifier, index| {
+                    crate::assignable::TypeOracle::type_param_variance(self, classifier, index)
+                }),
+            )
         } else {
             t
         };
