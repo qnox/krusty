@@ -6,6 +6,10 @@ typealias Names = List<String>
 
 fun <T> same(value: T): T = value
 
+class Source {
+    fun <T> values(): List<T> = emptyList()
+}
+
 class Registry {
     val handlers = mutableListOf<Handler<Int>>()
     val frozen = listOf<Handler<Int>>()
@@ -13,6 +17,9 @@ class Registry {
     val byName = mapOf<String, Handler<Int>>()
     val both = Pair<Handler<Int>, Names>({ it.length }, listOf("x"))
     val echoed = same<Handler<Int>>({ it.length + 1 })
+
+    val source: Source? = Source()
+    val viaSafeCall = source?.values<Handler<Int>>()
 
     fun fresh() = mutableListOf<Names>()
 }
@@ -26,6 +33,7 @@ fun box(): String {
     if (registry.byName.isNotEmpty()) return "byName"
     if (registry.both.first("ab") != 2 || registry.both.second != listOf("x")) return "both"
     if (registry.echoed("ab") != 3) return "echoed"
+    if (registry.viaSafeCall?.isEmpty() != true) return "safe call"
     val names = registry.fresh()
     names.add(listOf("a"))
     if (names.single() != listOf("a")) return "fresh"

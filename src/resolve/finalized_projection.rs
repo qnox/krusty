@@ -594,7 +594,7 @@ fn single_abbreviation_spelling(
             (result, Vec::<(usize, crate::types::Ty)>::new()),
             |(current, mut parents), &index| {
                 let index = usize::try_from(index).ok()?;
-                let child = *current.type_args().get(index)?;
+                let child = *current.non_null().type_args().get(index)?;
                 parents.push((index, current));
                 Some((child, parents))
             },
@@ -604,7 +604,7 @@ fn single_abbreviation_spelling(
                 .into_iter()
                 .rev()
                 .fold(alias, |child, (index, parent)| {
-                    let mut args = vec![Spelled::default(); parent.type_args().len()];
+                    let mut args = vec![Spelled::default(); parent.non_null().type_args().len()];
                     args[index] = child;
                     Spelled {
                         args,
