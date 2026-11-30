@@ -25013,8 +25013,8 @@ struct MemberExtensionFunctionShape {
 }
 
 /// Which secondary constructor's delegation is being resolved, and how to report it.
-/// `delegates_to_this` is the `CtorDelegation::This` arm. The keyword identifies the clause a
-/// mapping failure is reported on.
+/// `delegates_to_this` is the `CtorDelegation::This` arm. The label and keyword identify the
+/// clause a mapping failure is reported on.
 struct CtorDelegationSite<'a> {
     class: DeclId,
     secondary: usize,
@@ -25026,6 +25026,10 @@ struct CtorDelegationSite<'a> {
     argument_names: &'a [Option<Span>],
     /// The delegating class's name, which a `this(...)` delegation's target constructors belong to.
     class_name: &'a str,
+    /// Every constructor `this(...)` can name, including the delegating one, when a failure is
+    /// reported; empty for a delegation whose selection candidates are all of them.
+    reporting_candidates: Vec<CtorDelegationCandidate>,
+    label: &'a str,
 }
 
 /// The arguments of a member-EXTENSION call, grouped so the resolution entry point stays under the
@@ -30061,29 +30065,35 @@ impl<'a> Checker<'a> {
         arguments: &CtorDelegationCall,
         candidates: Vec<CtorDelegationCandidate>,
     ) {
-        let omitted = !site.delegates_to_this && site.keyword == Span::new(0, 0);
-        if !omitted
-            && self.note_supertype_initialization_without_primary(site.class, site.secondary)
-        {
+        let CtorDelegationSite {
+            class,
+            secondary,
+            span,
+            delegates_to_this,
+            keyword,
+            argument_names,
+            class_name,
+            reporting_candidates,
+            label,
+        } = site;
+        let omitted = !delegates_to_this && keyword == Span::new(0, 0);
+        if !omitted && self.note_supertype_initialization_without_primary(class, secondary) {
             return;
         }
-        let delegating = site.delegates_to_this.then_some(site.secondary);
+        let delegating = delegates_to_this.then_some(secondary);
         let selected = match self.select_source_constructor(scope, arguments, &candidates, true) {
             SourceConstructorSelection::NoMatch { .. }
             | SourceConstructorSelection::Ambiguous { .. }
                 if omitted =>
             {
-                self.report_omitted_superclass_failure(site.class, site.secondary, site.span);
+                self.report_omitted_superclass_failure(class, secondary, span);
                 return;
             }
             SourceConstructorSelection::Selected {
                 candidate_index,
                 resolved: selected,
             } => {
-                if omitted
-                    && self
-                        .note_supertype_initialization_without_primary(site.class, site.secondary)
-                {
+                if omitted && self.note_supertype_initialization_without_primary(class, secondary) {
                     return;
                 }
                 if Self::selected_constructor_is_delegating(
@@ -30092,8 +30102,8 @@ impl<'a> Checker<'a> {
                     delegating,
                 ) {
                     let span = self
-                        .delegation_keyword_span(site.class, site.secondary)
-                        .unwrap_or(site.span);
+                        .delegation_keyword_span(class, secondary)
+                        .unwrap_or(span);
                     self.diags
                         .error(span, "there's a cycle in the delegation calls chain.");
                     return;
@@ -30101,34 +30111,44 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                if !self.report_rejected_delegation(
+                let reported = self.report_rejected_delegation(
                     scope,
                     arguments,
                     &candidates,
                     &rejected,
-                    (site.class, site.secondary, site.span),
-                ) {
-                    self.report_delegation_mapping_error(
-                        if site.keyword == Span::new(0, 0) {
-                            site.span
+                    (class, secondary, span),
+                );
+                if !reported
+                    && !self.report_delegation_mapping_error(
+                        if keyword == Span::new(0, 0) {
+                            span
                         } else {
-                            site.keyword
+                            keyword
                         },
-                        site.class_name,
+                        class_name,
                         arguments,
-                        site.argument_names,
-                        &candidates,
+                        argument_names,
+                        if reporting_candidates.is_empty() {
+                            &candidates
+                        } else {
+                            &reporting_candidates
+                        },
+                    )
+                {
+                    self.diags.error(
+                        span,
+                        format!("krusty: {label}(...) has no matching target constructor"),
                     );
                 }
                 return;
             }
             SourceConstructorSelection::Ambiguous { tied } => {
                 let span = self
-                    .delegation_keyword_span(site.class, site.secondary)
-                    .unwrap_or(site.span);
+                    .delegation_keyword_span(class, secondary)
+                    .unwrap_or(span);
                 self.report_ambiguous_constructor_delegation(
                     scope,
-                    site.class,
+                    class,
                     span,
                     &candidates,
                     &tied,
@@ -30137,9 +30157,9 @@ impl<'a> Checker<'a> {
             }
         };
         if let Some(receiver) = &selected.outer_receiver {
-            self.mark_selected_implicit_receiver_used(scope, receiver, site.class);
+            self.mark_selected_implicit_receiver_used(scope, receiver, class);
         }
-        if self.report_selected_delegation_diagnostic(site.span, &selected) {
+        if self.report_selected_delegation_diagnostic(span, &selected) {
             return;
         }
         for (index, ((&argument, &expected), &declared)) in arguments
@@ -30200,7 +30220,7 @@ impl<'a> Checker<'a> {
         }
         self.record_whole_array_delegation_arguments(arguments, &selected);
         self.resolved_ctor_delegations
-            .insert((site.class, site.secondary), selected);
+            .insert((class, secondary), selected);
     }
 
     /// A MODULE class declared in THIS file's package, by source name (`Wrapper`, or the dotted
@@ -34390,6 +34410,8 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
+                                reporting_candidates: Vec::new(),
+                                label: "this",
                             },
                             delegation,
                             candidates,
@@ -34408,6 +34430,8 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
+                                reporting_candidates: Vec::new(),
+                                label: "super",
                             },
                             delegation,
                             candidates,
@@ -34428,6 +34452,8 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
+                                reporting_candidates: Vec::new(),
+                                label: "super",
                             },
                             current_owner,
                         );
