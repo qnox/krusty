@@ -291,12 +291,19 @@ fn lower_constructor(
     mut calls: TemplateCalls<'_>,
 ) -> Result<FunId, KlibBodyDeclineReason> {
     let callable = declaration.callable;
-    if super::class_initialization::delegation_within_class(callable, calls.bodies)?.is_none() {
+    let represents = |classifier| ir.target_represents(classifier);
+    let target = super::class_initialization::ConstructorExpansionTarget {
+        represents: &represents,
+        inlining: ir.same_module_inlining(),
+    };
+    let Some(delegation) =
+        super::class_initialization::expanded_constructor(callable, calls.bodies, target)?
+    else {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "a constructor that runs no statements after a delegation within its class",
+            "a constructor its callers leave to the target",
         ));
-    }
-    let class = super::class_headers::authenticate(callable, calls.bodies)?;
+    };
+    let class = delegation.header;
     let this = class
         .class
         .this_receiver

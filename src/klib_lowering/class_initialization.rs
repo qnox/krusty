@@ -855,7 +855,7 @@ pub(super) struct DelegationWithinClass<'a, 'b> {
     pub(super) statements: &'b [KlibIrStatement],
 }
 
-pub(super) fn delegation_within_class<'a, 'b>(
+fn delegation_within_class<'a, 'b>(
     selected: KlibBodyCallable<'a>,
     bodies: &'b KlibDeclarationBodies,
 ) -> Result<Option<DelegationWithinClass<'a, 'b>>, KlibBodyDeclineReason> {
@@ -894,17 +894,58 @@ pub(super) fn delegation_within_class<'a, 'b>(
     }))
 }
 
+/// Where a dependency constructor's callers would expand its body.
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorExpansionTarget<'t> {
+    /// Whether the target lays a classifier out itself.
+    pub(super) represents: &'t dyn Fn(crate::types::TypeName) -> bool,
+    pub(super) inlining: crate::ir::SameModuleInlining,
+}
+
+impl<'t> ConstructorExpansionTarget<'t> {
+    /// A dependency body unit, which expands every inline call it links in IR
+    /// (`inline_functions::expand_calls`) whatever the backend does with source inline calls.
+    pub(super) fn dependency_unit(represents: &'t dyn Fn(crate::types::TypeName) -> bool) -> Self {
+        Self {
+            represents,
+            inlining: crate::ir::SameModuleInlining::ExpandInIr,
+        }
+    }
+}
+
+/// The one decision every caller of a dependency constructor shares, the source template, both
+/// dependency prewalks and the body unit's linker: the constructor is expanded at its callers when
+/// the target expands inline bodies in IR, lays the constructor's class out itself, the compiler
+/// does not supply the constructor's whole behavior, and the constructor delegates within its
+/// class and then runs statements of its own ([`delegation_within_class`]). kotlinc runs those
+/// statements; the target builds only the instance the delegation names.
+pub(super) fn expanded_constructor<'a, 'b>(
+    selected: KlibBodyCallable<'a>,
+    bodies: &'b KlibDeclarationBodies,
+    target: ConstructorExpansionTarget<'_>,
+) -> Result<Option<DelegationWithinClass<'a, 'b>>, KlibBodyDeclineReason> {
+    if target.inlining != crate::ir::SameModuleInlining::ExpandInIr
+        || selected
+            .compiler_intrinsic()
+            .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
+    {
+        return Ok(None);
+    }
+    Ok(delegation_within_class(selected, bodies)?
+        .filter(|delegation| (target.represents)(delegation.header.contract.classifier)))
+}
+
 /// The edges of the statements a caller runs for a constructor of a class the target lays out,
-/// the same [`delegation_within_class`] lowering expands. The class itself stays the target's: no
+/// the same [`expanded_constructor`] lowering expands. The class itself stays the target's: no
 /// unit materializes it.
 pub(super) fn target_class_delegation_callees(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
     callees: &super::KlibCalleeFacts<'_>,
 ) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
-    let Some(delegation) = delegation_within_class(selected, bodies)?
-        .filter(|delegation| callees.target_represents(delegation.header.contract.classifier))
-    else {
+    let represents = |classifier| callees.target_represents(classifier);
+    let target = ConstructorExpansionTarget::dependency_unit(&represents);
+    let Some(delegation) = expanded_constructor(selected, bodies, target)? else {
         return Ok(None);
     };
     let header = &delegation.header;
