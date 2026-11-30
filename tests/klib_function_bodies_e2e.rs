@@ -19,6 +19,7 @@ use crate::common;
 const PROGRAM: &str = include_str!("box_regressions/multimodule/libraryTopLevelFunctionBodies.kt");
 const CLASS_PROGRAM: &str = include_str!("box_regressions/multimodule/libraryClassBodies.kt");
 const CLASS_FORMS_PROGRAM: &str = include_str!("box_regressions/multimodule/libraryClassForms.kt");
+const TYPE_ALIASES: &str = include_str!("box_regressions/multimodule/libraryTypeAliases.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
 const LAMBDAS: &str = include_str!("box_regressions/multimodule/libraryLambdaBodies.kt");
@@ -389,6 +390,16 @@ fn kotlinc_native_runs_a_program_against_krusty_written_concatenations() {
 #[test]
 fn kotlinc_reads_krusty_written_class_forms_as_it_writes_them() {
     assert_kotlinc_dump(CLASS_FORMS_PROGRAM, "krusty-class-forms-dump");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_type_alias_uses_as_it_writes_them() {
+    assert_kotlinc_dump(TYPE_ALIASES, "krusty-type-aliases-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_type_alias_uses() {
+    kotlinc_native_runs(TYPE_ALIASES, "type-aliases");
 }
 
 /// `klib dump-ir` prints the same tree for the library module of `program` whether krusty or
