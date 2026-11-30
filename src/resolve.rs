@@ -10485,9 +10485,16 @@ impl<'a> Checker<'a> {
                     && args
                         .iter()
                         .any(|&a| matches!(self.file.expr(a), Expr::Lambda { .. }))
-                    && top_level_functions
-                        .top_level()
-                        .any(|o| o.flags.inline.must_inline());
+                    && top_level_functions.top_level().any(|o| {
+                        // Only an overload that can take this call's arguments and has a function
+                        // parameter inlines the lambda: an unrelated inline-only overload of the
+                        // same name (`listOf()`) is no evidence for `listOf({ x: Int -> x })`.
+                        o.flags.inline.must_inline()
+                            && o.value_params().len() >= args.len()
+                            && o.value_params().iter().any(|&parameter| {
+                                self.functional_parameter_shape(parameter).is_some()
+                            })
+                    });
                 let this_member_partial = if has_lambda_argument {
                     Some(
                         args.iter()
