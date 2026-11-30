@@ -338,7 +338,6 @@ evaluate/intrinsicConst/charConstructor.kt
 evaluate/ubyteOperations.kt
 evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionDifferentReceivers.kt
-extensionFunctions/extensionFunctionInValueClass.kt
 extensionFunctions/extensionFunctionWithExtensionAsAReceiver.kt
 extensionFunctions/thisMethodInObjectLiteral.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
