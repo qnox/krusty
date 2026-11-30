@@ -342,7 +342,12 @@ impl BodyLowering<'_> {
             mode: SelectedOperandMode::Materialized,
         })?;
         self.record_inlined_type_parameter_receiver(&statements, receiver, declared_receiver);
-        self.reuse_plain_local_arguments(&mut statements, &mut args, declared_parameters);
+        self.bind_plain_local_arguments(
+            &mut statements,
+            &mut args,
+            lambda_parameter,
+            declared_parameters,
+        );
         for omitted in &defaults {
             let default = plan_defaults
                 .iter()
@@ -1168,20 +1173,20 @@ impl BodyLowering<'_> {
         self.ir.record_inline_declared_type(declaration, declared);
     }
 
-    /// An argument that is already a local is read from that local.
+    /// An argument that is already a local, and that nothing writes during the call.
     ///
-    /// The plan materializes every operand so a lambda literal can be found and spliced. kotlinc's
-    /// inline codegen reuses the local an argument reads (`genOrGetLocal`) instead of storing a
-    /// copy, so the copy would be a second slot the reference compiler does not emit: the
-    /// invocation and the lambda frame read the caller's local directly. A local a later operand
-    /// writes keeps its copy, which holds the value the argument read. So does a local whose
-    /// scalar representation differs from the declared parameter's (`shouldPutGeneralValue`): an
-    /// `Int` or `Int`-backed value-class local passed as a type parameter `B` is copied, a
-    /// `String` one is reused.
-    fn reuse_plain_local_arguments(
+    /// The plan materializes every operand so a lambda literal can be found and spliced. A plain
+    /// local function argument has no template: the invocation reads the caller's local directly.
+    /// Any other plain local argument keeps its binding as a copy that marks no line, kotlinc's
+    /// `putArgumentToLocalVal` of `genOrGetLocal`'s `StackValue.Local`, and records the declared
+    /// type of the parameter it binds. Reading the copy or the local is the same value; the
+    /// backend decides from its representation of both types whether the copy takes storage
+    /// (kotlinc's JVM `shouldPutGeneralValue`).
+    fn bind_plain_local_arguments(
         &mut self,
         statements: &mut Vec<ExprId>,
         args: &mut [ExprId],
+        lambda_parameter: usize,
         declared_parameters: &[ResolvedTy],
     ) {
         for argument in 0..args.len() {
@@ -1217,79 +1222,34 @@ impl BodyLowering<'_> {
                     matches!(self.ir.expr(operand), IrExpr::GetValue(read) if *read == slot)
                 })
                 .count();
-            let general = declared_parameters.get(argument).is_some_and(|declared| {
-                self.scalar_represented(declared.get()) != self.scalar_represented(local)
-            });
             let rewritten = statements[position + 1..]
                 .iter()
                 .any(|&later| self.writes_value(later, source));
-            if reads == 1 && !general && !rewritten {
-                args[argument] = init;
-                statements.remove(position);
-            } else {
-                // The copy is `putArgumentToLocalVal` of `genOrGetLocal`'s `StackValue.Local`: it
-                // loads and stores without visiting the source reference, so it marks no line.
-                let load = self.ir.add_expr(IrExpr::GetValue(source));
-                let copy = self.ir.add_expr(IrExpr::Variable {
-                    index: slot,
-                    ty: local,
-                    init: Some(load),
-                    named: false,
-                });
-                if self.ir.call_operand_bindings.remove(&statements[position]) {
-                    self.ir.call_operand_bindings.insert(copy);
+            if argument == lambda_parameter {
+                if reads == 1 {
+                    args[argument] = init;
+                    statements.remove(position);
                 }
-                statements[position] = copy;
+                continue;
             }
-        }
-    }
-
-    /// Whether a value of `ty` is a scalar rather than a reference: a built-in scalar, or a
-    /// non-null value class whose terminal underlying type is one (`IC(val x: Int)`).
-    fn scalar_represented(&self, ty: Ty) -> bool {
-        let mut ty = ty;
-        let mut seen = crate::fx_hash::HashSet::default();
-        loop {
-            if ty.scalar_value_repr().is_some() {
-                return true;
+            let load = self.ir.add_expr(IrExpr::GetValue(source));
+            let copy = self.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty: local,
+                init: Some(load),
+                named: false,
+            });
+            if self.ir.call_operand_bindings.remove(&statements[position]) {
+                self.ir.call_operand_bindings.insert(copy);
             }
-            if ty.non_null() != ty {
-                return false;
+            if reads == 1 && !rewritten {
+                let declared = declared_parameters
+                    .get(argument)
+                    .map_or(local, |declared| declared.get());
+                self.ir.record_local_operand_parameter(copy, declared);
             }
-            let Some(class) = ty.obj_internal().filter(|class| seen.insert(*class)) else {
-                return false;
-            };
-            let Some(underlying) = self.value_class_underlying(class) else {
-                return false;
-            };
-            ty = underlying;
+            statements[position] = copy;
         }
-    }
-
-    /// The declared underlying type of value class `class`: its constructor property, which a
-    /// same-file class has as a checked property before its body is lowered.
-    fn value_class_underlying(&self, class: crate::types::TypeName) -> Option<Ty> {
-        if let Some(underlying) = self.ir.value_class_underlying_name(class) {
-            return Some(underlying);
-        }
-        let declaration = self.index.classifier_declaration(class)?;
-        let header = self.index.declaration_header(declaration)?;
-        if !header.flags.has(crate::fir::DeclarationFlags::VALUE)
-            && !header.flags.has(crate::fir::DeclarationFlags::FULL_VALUE)
-        {
-            return None;
-        }
-        let owner = *self.ir.checked_classifier_classes.get(&declaration)?;
-        self.ir
-            .checked_properties
-            .values()
-            .find(|property| {
-                property.class == Some(owner)
-                    && property
-                        .flags
-                        .has(crate::fir::DeclarationFlags::PROPERTY_PARAMETER)
-            })
-            .map(|property| property.ty)
     }
 
     /// An erased `FunctionN.invoke`, including a `Unit` specialization.

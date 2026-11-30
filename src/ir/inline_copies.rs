@@ -42,6 +42,11 @@ pub(super) struct InlineExpansions {
     /// expressions carry the specialized semantic type. A backend may use the declaration type
     /// for physical storage and debug representation.
     declared_inline_types: HashMap<ExprId, Ty>,
+    /// An inline call's operand binding that only copies a local nothing writes during the call,
+    /// with the declared type of the parameter it binds. Both readings are the same value; the
+    /// backend decides from its own representation of the two types whether the binding reuses
+    /// the local's storage or copies it.
+    local_operand_parameters: HashMap<ExprId, Ty>,
     /// Same-module inline-expansion blocks whose trailing value crosses the copied function's
     /// frame boundary. The copied body produces the physical value; its caller adapts or discards
     /// that value only after the frame's debug locals have ended.
@@ -193,6 +198,32 @@ impl IrFile {
             .get_mut(&declaration)
     }
 
+    /// Record `declaration` as an operand binding that copies an unwritten local into a parameter
+    /// declared as `parameter`.
+    pub fn record_local_operand_parameter(&mut self, declaration: ExprId, parameter: Ty) {
+        self.inline_expansions
+            .local_operand_parameters
+            .insert(declaration, parameter);
+    }
+
+    pub fn local_operand_parameter(&self, declaration: ExprId) -> Option<Ty> {
+        self.inline_expansions
+            .local_operand_parameters
+            .get(&declaration)
+            .copied()
+    }
+
+    pub(crate) fn local_operand_parameters(&self) -> impl Iterator<Item = Ty> + '_ {
+        self.inline_expansions
+            .local_operand_parameters
+            .values()
+            .copied()
+    }
+
+    pub(crate) fn local_operand_parameters_mut(&mut self) -> impl Iterator<Item = &mut Ty> {
+        self.inline_expansions.local_operand_parameters.values_mut()
+    }
+
     pub(crate) fn mark_inline_result_boundary(&mut self, expression: ExprId) {
         self.inline_expansions.result_boundaries.insert(expression);
     }
@@ -236,6 +267,7 @@ impl InheritedFacts for InlineExpansions {
             unread_operands,
             provenance,
             declared_inline_types,
+            local_operand_parameters,
             result_boundaries,
             retained_unit_lines,
         } = self;
@@ -247,6 +279,7 @@ impl InheritedFacts for InlineExpansions {
             provenance.entry(target).or_default().extend(frames);
         }
         declared_inline_types.inherit(source, target);
+        local_operand_parameters.inherit(source, target);
         result_boundaries.inherit(source, target);
         retained_unit_lines.inherit(source, target);
     }
@@ -257,6 +290,7 @@ impl InheritedFacts for InlineExpansions {
             unread_operands,
             provenance,
             declared_inline_types,
+            local_operand_parameters,
             result_boundaries,
             retained_unit_lines,
         } = self;
@@ -265,6 +299,7 @@ impl InheritedFacts for InlineExpansions {
             unread_operands,
             provenance,
             declared_inline_types,
+            local_operand_parameters,
             result_boundaries,
             retained_unit_lines,
         ] {

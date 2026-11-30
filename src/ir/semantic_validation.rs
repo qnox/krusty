@@ -715,6 +715,7 @@ impl IrFile {
             self.deferred_local_types.values().copied(),
         )?;
         reject_all("inline declaration", self.inline_declared_types())?;
+        reject_all("inline local operand", self.local_operand_parameters())?;
         reject_all("exhaustive when", self.whens.exhaustive.values().copied())?;
         reject_all(
             "physical expression",

@@ -1643,6 +1643,8 @@ impl super::IrFile {
             .for_each(|value| *value = ty(*value, names));
         self.inline_declared_types_mut()
             .for_each(|value| *value = ty(*value, names));
+        self.local_operand_parameters_mut()
+            .for_each(|value| *value = ty(*value, names));
         self.whens
             .exhaustive
             .values_mut()

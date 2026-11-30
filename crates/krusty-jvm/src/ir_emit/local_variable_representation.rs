@@ -194,6 +194,38 @@ impl Emitter<'_> {
         self.copied_frames.default_slots = after;
     }
 
+    /// kotlinc's `genOrGetLocal` passes an inline call a plain local argument as that local's own
+    /// slot, unless `shouldPutGeneralValue` holds: the parameter's JVM type and the local's
+    /// disagree on being primitive (an `Int`, or an `Int`-backed value class, passed as `T`).
+    /// Common lowering records such a binding with its declared parameter type; when the two
+    /// representations agree, the binding names the local's slot and stores nothing.
+    fn shares_local_operand(
+        &mut self,
+        declaration: ExprId,
+        index: u32,
+        initializer: Option<ExprId>,
+    ) -> bool {
+        let Some(parameter) = self.ir.local_operand_parameter(declaration) else {
+            return false;
+        };
+        let Some(IrExpr::GetValue(source)) = initializer.map(|value| self.ir.expr(value)) else {
+            return false;
+        };
+        let source = *source;
+        if self.unassigned_values.contains(&source) {
+            return false;
+        }
+        let Some(&(slot, source_ty)) = self.slots.get(&source) else {
+            return false;
+        };
+        let primitive = |ty: Ty| ty.scalar_value_repr().is_some();
+        if primitive(ir_ty_to_jvm(&stored_value_ty(parameter))) != primitive(source_ty) {
+            return false;
+        }
+        self.slots.insert(index, (slot, source_ty));
+        true
+    }
+
     pub(super) fn emit_local_variable(
         &mut self,
         declaration: ExprId,
@@ -203,6 +235,9 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        if self.shares_local_operand(declaration, index, initializer) {
+            return;
+        }
         // A mutable captured local is represented explicitly by a `RefNew` initializer. Its source
         // type remains semantic, while the local slot stores the backend's holder.
         let slot_ty = initializer
