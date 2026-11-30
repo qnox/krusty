@@ -1153,8 +1153,21 @@ fn finish_callable_body(
         let value = roots
             .pop()
             .ok_or(FirLoweringFailure::MissingBodyResult { origin })?;
+        // A body that ends by reading a `Nothing` value produces no result: kotlinc drops the read
+        // and the backend completes the return with its own default for the physical type.
+        let implicit_end = implicit_return_end(ir, value);
+        let reads_nothing = result.non_null() != crate::types::Ty::Nothing
+            && reads_value_only(ir, value)
+            && ir
+                .logical_type(value)
+                .is_some_and(|ty| !ty.is_nullable() && ty.non_null() == crate::types::Ty::Nothing);
+        let value = if reads_nothing {
+            ir.add_expr(crate::ir::IrExpr::NoResult)
+        } else {
+            value
+        };
         let return_value = ir.add_expr(crate::ir::IrExpr::Return(Some(value)));
-        if let Some(end) = implicit_return_end(ir, value) {
+        if let Some(end) = implicit_end {
             ir.mark_implicit_return_end_line(return_value, end);
         }
         roots.push(return_value);
@@ -1178,6 +1191,20 @@ fn finish_callable_body(
         );
     }
     Ok(body)
+}
+
+/// Whether `expression` is a plain local read, possibly in blocks that hold nothing else.
+fn reads_value_only(ir: &IrFile, mut expression: ExprId) -> bool {
+    loop {
+        match ir.expr(expression) {
+            crate::ir::IrExpr::GetValue(_) => return true,
+            crate::ir::IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts.is_empty() => expression = *value,
+            _ => return false,
+        }
+    }
 }
 
 /// The end line of a `Unit` expression body's trailing root. A checked `CoerceToUnit` wraps the

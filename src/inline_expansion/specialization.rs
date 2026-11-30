@@ -206,6 +206,7 @@ fn specialize_typed_expression(
         | IrExpr::ReifiedTypeOp { .. }
         | IrExpr::Lambda { sam: None, .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }

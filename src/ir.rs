@@ -777,6 +777,10 @@ pub enum IrExpr {
     /// kotlin/Unit.INSTANCE:Lkotlin/Unit;` — what a `Unit`-returning lambda body yields so its
     /// `FunctionN.invoke` returns an `Object`. Another backend realizes the unit value differently.
     UnitInstance,
+    /// The result of a callable whose body ends without producing one: a lambda whose last
+    /// expression reads a `Nothing` value, which kotlinc drops. The backend completes it with its
+    /// own default result for the callable's physical return.
+    NoResult,
     /// The enclosing suspend function's own `Continuation` — the receiver bound to the lambda parameter
     /// of `suspendCoroutineUninterceptedOrReturn { c -> … }`. Common lowering emits this placeholder;
     /// the CPS pass rewrites it to the real continuation value once the trailing `Continuation`

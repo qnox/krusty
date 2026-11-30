@@ -33,7 +33,7 @@ fun box(): String {
     val rule = Rule.create { type -> if (type == type) seen++ }
     rule.fire()
     starParameter { value -> value.hashCode() }
-    starParameterAndResult { value -> value.toString() }
+    starParameterAndResult { value -> value }
     if (starResult { 42 } != 42) return "FAIL2"
     return if (seen == 1) "OK" else "FAIL: $seen"
 }
