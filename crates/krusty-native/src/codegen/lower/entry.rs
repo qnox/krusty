@@ -111,11 +111,14 @@ impl<'a> FileLowering<'a> {
             // This file's top-level properties initialize before the entry, through the same
             // once-only function a cross-file call uses. A second call, from another file, is a
             // return.
+            let uncaught_ref = self.module.declare_func_in_func(uncaught, builder.func);
+            // An initializer that threw has left its exception pending: the program ends here,
+            // reporting it, before any later initializer or the entry runs.
             for eager in &eager_files {
                 let eager_ref = self.module.declare_func_in_func(*eager, builder.func);
                 builder.ins().call(eager_ref, &[]);
+                builder.ins().call(uncaught_ref, &[]);
             }
-            let uncaught_ref = self.module.declare_func_in_func(uncaught, builder.func);
             let file_init_ref = self.module.declare_func_in_func(file_init, builder.func);
             builder.ins().call(file_init_ref, &[]);
             if statics_may_throw {
