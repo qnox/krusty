@@ -5,25 +5,43 @@ use std::process::Command;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+/// The command that executes a fixture once to settle it: no inherited environment, so a stub
+/// that reacts to `GITHUB_OUTPUT` or similar cannot write into the surrounding run, the fixture's
+/// own directory as its working directory, and its own process group so the whole group can be
+/// killed.
+#[cfg(unix)]
+fn probe_command(path: &Path) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut probe = Command::new(path);
+    probe
+        .env_clear()
+        .current_dir(path.parent().expect("a fixture has a directory"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    probe
+}
+
 /// Make `path`, a script this test just wrote, executable and safe to run.
 ///
 /// A parallel test's `fork` can inherit the writable descriptor `fs::write` still has open and
 /// keep it until its own `exec`, so executing the new file in that window fails with `ETXTBSY`
 /// ("text file busy"). The probe below executes the file until that stops: once it has run, every
-/// process that inherited the descriptor has exec'd and no new one can inherit a closed one.
+/// process that inherited the descriptor has exec'd and no new one can inherit a closed one. The
+/// probe's whole process group is killed at once, so a fixture's own children do not outlive it.
 #[cfg(unix)]
 fn make_executable(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make fixture executable");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        match Command::new(path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
+        match probe_command(path).spawn() {
             Ok(mut probe) => {
-                let _ = probe.kill();
+                let group = i32::try_from(probe.id()).expect("a process id fits i32");
+                // SAFETY: `kill` with a negative pid signals the probe's own process group.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
                 let _ = probe.wait();
                 return;
             }
@@ -36,6 +54,49 @@ fn make_executable(path: &Path) {
             Err(error) => panic!("execute fixture {}: {error}", path.display()),
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_settling_probe_runs_in_a_clean_environment_in_the_fixtures_directory() {
+    let temp = std::env::temp_dir().join(format!(
+        "krusty-executable-fixture-probe-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&temp).expect("create the fixture directory");
+    let script = temp.join("fixture");
+    fs::write(&script, "#!/bin/sh\n{ env; pwd; } >seen.txt\n").expect("write the fixture");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod the fixture");
+    // Retry like the helper: another test's fork may still hold the descriptor.
+    let status = loop {
+        match probe_command(&script)
+            .stdout(std::process::Stdio::null())
+            .status()
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            other => break other.expect("run the probe"),
+        }
+    };
+    assert!(status.success());
+    let seen = fs::read_to_string(temp.join("seen.txt")).expect("the probe records what it saw");
+    let canonical = fs::canonicalize(&temp).expect("canonical fixture directory");
+    let lines = seen.lines().collect::<Vec<_>>();
+    assert!(
+        lines.iter().all(|line| line.starts_with('/')
+            || line.starts_with("PWD=")
+            || line.starts_with("SHLVL=")
+            || line.starts_with("_=")
+            || line.starts_with("OLDPWD=")),
+        "the probe inherited the environment: {seen}"
+    );
+    assert_eq!(
+        lines.last().map(PathBuf::from),
+        Some(canonical),
+        "the probe ran in the fixture's directory"
+    );
+    fs::remove_dir_all(temp).expect("remove the fixture directory");
 }
 
 #[cfg(unix)]
