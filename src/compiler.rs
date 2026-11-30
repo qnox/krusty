@@ -204,7 +204,9 @@ fn emit_analyzed_into<B: Backend>(
     let dispatched_classes = backend.dispatched_dependency_classes();
     let backend_module_facts = match crate::backend::BackendModuleFacts::from_resolved_index(&index)
     {
-        Ok(facts) if backend.numbers_slots() => facts.with_classes(&index),
+        Ok(facts) if backend.numbers_slots() => facts.with_classes(&index, &|classifier| {
+            backend.represents_dependency_classifier(classifier)
+        }),
         Ok(facts) => facts,
         Err(error) => {
             diags.error(

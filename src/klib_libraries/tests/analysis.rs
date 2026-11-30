@@ -227,8 +227,10 @@ fn inline_template_superclasses_are_frozen_in_pass_one() {
     }
     // The backends read the fact from the frozen module classes: the class has its dependency
     // shape, and the support unit materializing it lays it out for a subclass in another file.
-    let classes =
-        crate::backend::class_tables::module_classes::ModuleClasses::from_resolved_index(index);
+    let classes = crate::backend::class_tables::module_classes::ModuleClasses::from_resolved_index(
+        index,
+        &|_| false,
+    );
     assert!(classes.is_dependency_class(observable));
     assert!(classes.is_inline_template_superclass(observable));
     assert_eq!(classes.subclasses_of(observable).count(), 0);
