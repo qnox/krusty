@@ -849,14 +849,12 @@ impl Checker<'_> {
                                             parameter =
                                                 parameter.array_read_elem().unwrap_or(parameter);
                                         }
-                                        let actual = arg_tys[argument];
-                                        self.receiver_is_assignable(actual, parameter)
-                                            || call_arg_kind(self.file, args[argument], actual)
-                                                .adapts_integer_literal_to(parameter)
-                                            || self.call_result_can_bind_expected(
-                                                args[argument],
-                                                parameter,
-                                            )
+                                        self.argument_fits_equality_substitution(
+                                            scope,
+                                            args[argument],
+                                            arg_tys[argument],
+                                            parameter,
+                                        )
                                     },
                                 )
                             },

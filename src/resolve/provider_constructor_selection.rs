@@ -563,11 +563,12 @@ impl Checker<'_> {
                                                     .unwrap_or(parameter);
                                             }
                                             let expression = args[source_argument];
-                                            let nominal = self.expr_types[expression.0 as usize];
-                                            let contextual = self.argument_type_for_expected(
-                                                scope, expression, nominal, parameter,
-                                            );
-                                            self.receiver_is_assignable(contextual, parameter)
+                                            self.argument_fits_equality_substitution(
+                                                scope,
+                                                expression,
+                                                self.expr_types[expression.0 as usize],
+                                                parameter,
+                                            )
                                         },
                                     );
                                     contributed && fits
