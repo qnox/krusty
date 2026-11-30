@@ -103,7 +103,7 @@ impl Emitter<'_> {
             IrExpr::Block {
                 value: Some(value), ..
             } => self.semantic_non_null_within(*value, visiting_expressions, visiting_values),
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 branches.iter().any(|(condition, _)| condition.is_none())
                     && branches.iter().all(|&(_, value)| {
                         self.semantic_non_null_within(value, visiting_expressions, visiting_values)
@@ -234,7 +234,7 @@ impl Emitter<'_> {
             IrExpr::Block {
                 value: Some(value), ..
             } => self.expression_reference_ty(*value, visiting_values),
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 let mut common = None;
                 let mut saw_null = false;
                 for &(_, value) in branches {

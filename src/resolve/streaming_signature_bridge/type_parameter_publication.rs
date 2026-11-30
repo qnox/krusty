@@ -581,7 +581,7 @@ fn mentions_external_formal(ty: Ty, own_formals: &[crate::types::TyParamName]) -
 mod tests {
     use super::*;
     use crate::diag::DiagSink;
-    use crate::features::LangFeatures;
+    use crate::features::Session;
     use crate::libraries::EmptySymbolSource;
     use crate::source::SourceInput;
 
@@ -601,10 +601,10 @@ mod tests {
         "#;
         let inputs = [SourceInput::kotlin(source).with_file_stem("RecursiveBoundStar")];
         let mut diagnostics = DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &inputs,
             crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
 
@@ -677,10 +677,10 @@ mod tests {
         "#;
         let inputs = [SourceInput::kotlin(source).with_file_stem("GenericLocalOverrides")];
         let mut diagnostics = DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &inputs,
             crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
 

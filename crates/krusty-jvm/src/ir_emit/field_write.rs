@@ -152,10 +152,11 @@ impl Emitter<'_> {
         // that ran on another line hands the line back to the statement.
         // A property initializer whose value was inlined forgot the line in effect
         // (`markLineNumberAfterInlineIfNeeded`), so its `putfield` writes that line again: an
-        // entry of the inlined call's, which the constructor's curated table keeps.
+        // entry of the inlined call's, which the constructor's curated table keeps. A delegate's
+        // store is on its property's line, which its `x$delegate` field records.
         if self.ir.property_initializer_stores.contains(&statement) {
             super::debug_lines::restore_initializer_store_line(
-                self.ir.statement_line(statement),
+                initializer_line.or_else(|| self.ir.statement_line(statement)),
                 code,
             );
         }

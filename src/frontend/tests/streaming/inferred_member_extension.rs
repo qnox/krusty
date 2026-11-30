@@ -13,10 +13,10 @@ fn inferred_member_extension_result_keeps_dispatch_type_arguments() {
     )
     .with_file_stem("AppliedMemberExtension")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &crate::features::Session::default(),
         |_, _| {},
         &mut diagnostics,
     );

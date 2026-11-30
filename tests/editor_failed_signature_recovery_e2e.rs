@@ -4,7 +4,7 @@
 //! The editor pipeline checks bodies against the partial finalized declaration index, while its
 //! source symbol projection retains successfully finalized signatures. A module with a single
 //! genuine error is the state an editor sits in most of the time, so these go through the editor
-//! entry point (`analyze_source_set_prefix_with_features`) rather than the batch compiler's
+//! entry point (`analyze_source_set_prefix_in`) rather than the batch compiler's
 //! streaming pass.
 
 use super::common;
@@ -20,12 +20,12 @@ fn editor_diagnostics(source: &str) -> Vec<String> {
     );
     let inputs = [krusty::frontend::SourceInput::kotlin(source)];
     let mut diags = krusty::diag::DiagSink::new();
-    let _ = krusty::frontend::analyze_source_set_prefix_with_features(
+    let _ = krusty::frontend::analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     let names = krusty::diag::DiagnosticNames::Hidden;

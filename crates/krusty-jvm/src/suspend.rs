@@ -736,7 +736,7 @@ fn promote_diverging_tail_to_statement(ir: &mut IrFile, body: ExprId) {
 fn desugar_returns_under(ir: &mut IrFile, s: ExprId, suspend_set: &HashSet<u32>, ret_ty: &Ty) {
     match ir.exprs[s as usize].clone() {
         IrExpr::Block { .. } => desugar_tail_suspend(ir, s, suspend_set, ret_ty),
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             for (_, body) in branches {
                 // A bare `0 -> return a()` arm: the arm body IS the `Return`, so it becomes the
                 // two-statement block the flattener can walk.
@@ -2120,7 +2120,7 @@ impl Flat<'_> {
             return None;
         };
         let (index, ty, init) = (*index, *ty, *init);
-        let IrExpr::When { branches } = &self.ir.exprs[init as usize] else {
+        let IrExpr::When { branches, .. } = &self.ir.exprs[init as usize] else {
             return None;
         };
         let branches = branches.clone();
@@ -2505,7 +2505,7 @@ impl Flat<'_> {
                             self.flatten(&inner, cur, after);
                             return;
                         }
-                        IrExpr::When { branches } => {
+                        IrExpr::When { branches, .. } => {
                             self.split_when_statement(branches, out, cur, &stmts[i + 1..], after);
                             return;
                         }
@@ -2527,7 +2527,7 @@ impl Flat<'_> {
             // (`if (c) continue`): a loop-jump can only transfer control from a state via a tail `goto`, so
             // the branch must live in its own state (where its `Continue`/`Break` becomes a `goto` to the
             // loop's cont/break state) — exactly the state-split `emit_when_stmt` performs.
-            if let IrExpr::When { branches } = &self.ir.exprs[stmt as usize] {
+            if let IrExpr::When { branches, .. } = &self.ir.exprs[stmt as usize] {
                 if expr_calls_suspend(self.ir, stmt, self.suspend)
                     || self.expr_has_loop_jump(stmt)
                     || self.expr_jumps_to_active_frame(stmt)

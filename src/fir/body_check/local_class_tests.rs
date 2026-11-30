@@ -3,6 +3,7 @@ mod enum_entry_properties;
 
 use super::test_support::{checked_function_body, root_expression};
 use super::*;
+use crate::features::Session;
 use crate::types::TyKind;
 
 #[derive(Default)]
@@ -39,10 +40,10 @@ fn checked_streamed_owned_bodies(
 fn production_frontend_ok(source: &str) {
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("FirLocalClass")];
     let mut diagnostics = crate::diag::DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_streaming_with_features(
+    let analysis = crate::frontend::analyze_source_set_streaming(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
@@ -1754,10 +1755,10 @@ fn retained_default_capture_keeps_the_earlier_parameter_and_stored_field() {
         }): Token = token\n";
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("DefaultCapture")];
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

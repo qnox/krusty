@@ -191,6 +191,7 @@ impl Realizer<'_> {
         let false_value = self.add_checked(IrExpr::Const(IrConst::Boolean(false)), Ty::Boolean);
         let conjunction = IrExpr::When {
             branches: vec![(Some(first), second), (None, false_value)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         };
         if ordered.statements.is_empty() {
             conjunction

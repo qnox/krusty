@@ -25,7 +25,7 @@ fn is_unboxed_vc(exprs: &[IrExpr], id: ExprId, x: TypeName) -> bool {
 /// `when`/block tails so each branch is boxed (a `null` branch is left alone).
 pub(super) fn box_tail(ir: &mut IrFile, id: ExprId, x: TypeName) {
     match &ir.exprs[id as usize] {
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             let rs: Vec<ExprId> = branches.iter().map(|(_, r)| *r).collect();
             for r in rs {
                 box_tail(ir, r, x);
@@ -63,7 +63,7 @@ pub(super) fn restore_boxed_suspension_tails(
     unboxes: &HashSet<ExprId>,
 ) {
     match &ir.exprs[id as usize] {
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             let tails: Vec<ExprId> = branches.iter().map(|(_, tail)| *tail).collect();
             for tail in tails {
                 restore_boxed_suspension_tails(ir, tail, unboxes);
@@ -131,7 +131,7 @@ pub(super) fn box_ref_tail(ir: &mut IrFile, id: ExprId, x: TypeName, inputs: Rep
         return;
     }
     match &ir.exprs[id as usize] {
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             let rs: Vec<ExprId> = branches.iter().map(|(_, r)| *r).collect();
             for r in rs {
                 box_ref_tail(ir, r, x, inputs);
@@ -178,7 +178,7 @@ pub(super) fn box_nullable_vc_tail(
     match ir.exprs[id as usize].clone() {
         // Control flow whose branch RESULTS are tails (they inherit `is_tail`); a `when`/`if` CONDITION
         // is a plain sub-expression that may itself contain a `return` to box.
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             for (cond, body) in branches {
                 if let Some(c) = cond {
                     recur(ir, c, false);

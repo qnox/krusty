@@ -721,8 +721,16 @@ pub(crate) fn class_message(
             }
         };
         let accessors = &p.accessor_annotations;
+        let inline = |inline: bool| {
+            if inline {
+                property_flags::ACCESSOR_IS_INLINE
+            } else {
+                0
+            }
+        };
         let getter_flags = shared
             | not_default(p.modifiers.declared_getter)
+            | inline(p.modifiers.getter_inline)
             | u64::from(accessors.getter.declares_annotations());
         if getter_flags != default_accessor {
             prop.field_varint(7, getter_flags); // Property.getter_flags = 7
@@ -733,6 +741,7 @@ pub(crate) fn class_message(
             let setter_flags = (shared & !property_flags::VISIBILITY_MASK)
                 | visibility_flags(p.setter_visibility)
                 | not_default(setter_is_not_default(p))
+                | inline(p.modifiers.setter_inline)
                 | u64::from(accessors.setter.declares_annotations());
             if setter_flags != default_accessor {
                 prop.field_varint(8, setter_flags); // Property.setter_flags = 8

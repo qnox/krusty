@@ -443,6 +443,7 @@ pub(super) fn fills(
         });
         let guarded = ir.add_expr(IrExpr::When {
             branches: vec![(Some(omitted), fill)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         ir.set_logical_type(guarded, Ty::Unit);
         fills.push(guarded);

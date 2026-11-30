@@ -283,7 +283,12 @@ mod tests {
             dispatch_receiver: None,
             param_checks: Vec::new(),
         });
-        let mut started = super::super::super::Started::new(WasmTarget::Wasi);
+        let mut started = super::super::super::Started::new(
+            WasmTarget::Wasi,
+            crate::codegen::library_behavior::of(
+                krusty::kotlin_version::ReferenceProfile::default(),
+            ),
+        );
         let properties = krusty::backend::local_properties::realize(&mut ir)
             .expect("the body declares no local delegated property");
         super::super::lower_alone(&ir, &properties, &mut started).expect("the cell body lowers");
@@ -394,7 +399,12 @@ mod tests {
         });
         let properties = krusty::backend::local_properties::realize(&mut ir)
             .expect("no local delegated properties");
-        let mut started = super::super::super::Started::new(WasmTarget::Wasi);
+        let mut started = super::super::super::Started::new(
+            WasmTarget::Wasi,
+            crate::codegen::library_behavior::of(
+                krusty::kotlin_version::ReferenceProfile::default(),
+            ),
+        );
         super::super::lower_alone(&ir, &properties, &mut started).map(|_| ())
     }
 

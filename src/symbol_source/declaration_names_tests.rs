@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::Session;
 use crate::libraries::ClassifierDeclarationKey as Key;
 use crate::types::{type_name, ClassifierDeclarationName};
 use std::cell::Cell;
@@ -43,10 +44,10 @@ fn declaration_name_query_distinguishes_alias_and_class_with_equal_flattened_ide
     let source =
         "package name_query\nclass Owner { class Member }\ntypealias `Owner$Member` = String\n";
     let mut diagnostics = crate::diag::DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(source)],
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
@@ -151,10 +152,10 @@ fn declaration_name_query_caches_absent_unknown_and_known_records_per_snapshot()
 fn declaration_name_query_reads_source_and_alias_own_headers_by_identity() {
     let source = "package name_query\nclass `Literal$Name`\nclass `Owner$Literal` { class `Child$Name` }\ntypealias `Alias$Own` = `Literal$Name`\n";
     let mut diagnostics = crate::diag::DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(source)],
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);

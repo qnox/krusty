@@ -91,7 +91,11 @@ pub(super) fn property_signature(
             })
             .flatten(),
         field: storage.map(|storage| JvmFieldSignature {
-            name: None,
+            // The physical field when it is not the property's own name: a delegated property's
+            // `x$delegate`, or a mangled one.
+            name: storage_index
+                .map(|storage| ir.static_field_jvm_name(storage).to_string())
+                .filter(|physical| *physical != property.name),
             desc: Some(type_descriptor(storage.ty)).filter(|physical| {
                 super::super::metadata_method_signatures::requires_field_signature(
                     property.ty,

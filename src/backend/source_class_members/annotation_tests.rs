@@ -132,13 +132,13 @@ fn checked_annotation_sources(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = crate::diag::DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         sources,
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
                 .expect("JVM provider initialization"),
         )),
-        &crate::features::LangFeatures::new(),
+        &crate::features::Session::default(),
         &mut diagnostics,
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);

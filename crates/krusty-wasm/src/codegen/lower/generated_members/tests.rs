@@ -52,7 +52,12 @@ fn an_unrelated_emitted_lambda_does_not_prevent_hashing_an_erased_primitive() {
         ir.set_logical_type(hashed, Ty::Int);
         value_function(&mut ir, "hash", Ty::Int, hashed);
         let properties = krusty::backend::local_properties::realize(&mut ir).unwrap();
-        let mut started = super::super::super::Started::new(target);
+        let mut started = super::super::super::Started::new(
+            target,
+            crate::codegen::library_behavior::of(
+                krusty::kotlin_version::ReferenceProfile::default(),
+            ),
+        );
         assert_eq!(
             super::super::lower_alone(&ir, &properties, &mut started).map(|_| ()),
             Ok(())
@@ -83,7 +88,12 @@ fn a_unit_property_hash_does_not_dispatch_through_any() {
             ir.set_logical_type(hashed, Ty::Int);
             value_function(&mut ir, "hash", Ty::Int, hashed);
             let properties = krusty::backend::local_properties::realize(&mut ir).unwrap();
-            let mut started = super::super::super::Started::new(target);
+            let mut started = super::super::super::Started::new(
+                target,
+                crate::codegen::library_behavior::of(
+                    krusty::kotlin_version::ReferenceProfile::default(),
+                ),
+            );
             assert_eq!(
                 super::super::lower_alone(&ir, &properties, &mut started).map(|_| ()),
                 Ok(())

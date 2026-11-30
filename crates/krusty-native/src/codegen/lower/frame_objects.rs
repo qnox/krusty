@@ -166,15 +166,12 @@ impl BodyLowering<'_, '_, '_> {
         {
             return None;
         }
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Getter(target))
-            });
-        if through_slot.is_some() {
-            return None;
+        match self.member_access(class, index, model::AccessorRole::Getter)? {
+            model::MemberPropertyAccess::Field(field) => Some(field),
+            model::MemberPropertyAccess::Dispatch(_) | model::MemberPropertyAccess::Accessor(_) => {
+                None
+            }
         }
-        property.backing_field
     }
 
     /// Build a frame object of `class` held by `local`: one variable per field, zero to begin
