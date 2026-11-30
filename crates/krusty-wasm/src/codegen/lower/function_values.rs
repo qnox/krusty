@@ -311,7 +311,31 @@ impl Body<'_> {
                 .struct_get(layout.structure, field + layout.first);
         }
         for (index, &param) in own.iter().enumerate() {
-            entry.local_get(index as u32 + 1);
+            let argument = index as u32 + 1;
+            // The caller passes whatever the function type's erased parameter holds, so the
+            // body's declared class is checked here, as kotlinc-wasm's bridge does: another
+            // class throws `ClassCastException` instead of trapping in the cast below.
+            let tested = param.non_null();
+            if self.interface_of_type(tested).is_some()
+                || self.class_of_type(tested).is_some()
+                || tested == Ty::String
+            {
+                // The test is emitted into the entry's own code and locals, which follow its
+                // parameters.
+                let first_local = own.len() as u32 + 1;
+                std::mem::swap(&mut self.code, &mut entry);
+                std::mem::swap(&mut self.locals, &mut locals);
+                let enclosing_next =
+                    std::mem::replace(&mut self.next_local, first_local + self.locals.len() as u32);
+                self.code.local_get(argument);
+                let tested = self.reference_type_test(tested, true);
+                let thrown = tested.and_then(|()| self.throw_class_cast_unless());
+                self.next_local = enclosing_next;
+                std::mem::swap(&mut self.locals, &mut locals);
+                std::mem::swap(&mut self.code, &mut entry);
+                thrown?;
+            }
+            entry.local_get(argument);
             self.unpack_argument(&mut entry, param)?;
         }
         entry.call(body);
