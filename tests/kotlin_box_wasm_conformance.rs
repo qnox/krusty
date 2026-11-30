@@ -2222,3 +2222,11 @@ fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
         super::box_klib_bytes::assert_reference_program_answers(target);
     }
 }
+
+#[test]
+fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
+        "wasmLibraryObjectRead",
+    );
+}
