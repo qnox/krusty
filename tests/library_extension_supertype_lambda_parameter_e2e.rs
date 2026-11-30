@@ -41,3 +41,26 @@ fn lambda_parameter_declared_as_receiver_supertype_realizes() {
         "OK"
     );
 }
+
+#[test]
+fn closeable_use_with_supertype_parameter_matches_kotlinc_bytes() {
+    let stdlib = [common::stdlib_jar()];
+    let classes = common::compile_in_process_metadata_cp_module_target(
+        PROGRAM,
+        "LibraryExtensionSupertypeLambdaParameter",
+        &stdlib,
+        "main",
+        None,
+    )
+    .expect("the program compiles");
+    for (class, _) in &classes {
+        common::byte_diff_against_kotlinc_cp(
+            "LibraryExtensionSupertypeLambdaParameter",
+            PROGRAM,
+            class,
+            &stdlib,
+        )
+        .expect("reference kotlinc is provisioned")
+        .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
+    }
+}
