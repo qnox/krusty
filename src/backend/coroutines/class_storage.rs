@@ -276,6 +276,7 @@ impl MachineStorage for ContinuationFields {
                 // `throwOnFailure` is a top-level extension on `Result<*>`. Its receiver is
                 // represented as argument zero in an external dependency call.
                 extension_receiver_parameter: Some(0),
+                relational_operator: false,
             }),
             dispatch_receiver: None,
             args: vec![result],

@@ -1549,7 +1549,7 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
         crate::fir::FirIntrinsic::ArrayGet => crate::ir::IrIntrinsic::ArrayGet,
         crate::fir::FirIntrinsic::ArraySet => crate::ir::IrIntrinsic::ArraySet,
         crate::fir::FirIntrinsic::StringGet => crate::ir::IrIntrinsic::StringGet,
-        crate::fir::FirIntrinsic::StringPlus => {
+        crate::fir::FirIntrinsic::StringPlus { .. } => {
             unreachable!("a String.plus call is a concatenation, lowered with its flattened parts")
         }
         crate::fir::FirIntrinsic::NullableAnyToString => {

@@ -18,6 +18,7 @@ mod catch_clauses;
 mod checked_hierarchy;
 mod checked_operand_types;
 mod checked_substitutions;
+mod concatenation_forms;
 mod enum_realization;
 mod external_constructions;
 mod external_references;
@@ -431,7 +432,7 @@ fn nullable_type_test_expands_from_its_checked_target() {
     )));
     // kotlinc's `oror`: a plain `when` answering `true` for `null`, else the instance test.
     assert!(ir.exprs.iter().any(|expression| match expression {
-        IrExpr::When { branches } => matches!(
+        IrExpr::When { branches, .. } => matches!(
             branches.as_slice(),
             [(Some(null_test), when_null), (None, instance_test)]
                 if matches!(ir.expr(*null_test), IrExpr::PrimitiveBinOp { op: IrBinOp::RefEq, .. })

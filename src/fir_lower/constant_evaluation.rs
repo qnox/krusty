@@ -185,6 +185,28 @@ impl ConstantEvaluation {
         runs
     }
 
+    /// The constant `expression` stands for, a literal included.
+    pub(super) fn value(
+        &mut self,
+        body: &FirBody,
+        expression: FirExprId,
+    ) -> Option<EvaluatedConstant> {
+        self.evaluate(body, expression)
+    }
+
+    /// The text of the constants `expressions` stand for, one after another, as one `String`.
+    pub(super) fn joined_text(
+        &mut self,
+        body: &FirBody,
+        expressions: &[FirExprId],
+    ) -> Option<FirConstant> {
+        let mut text = KtStringBuf::new();
+        for &expression in expressions {
+            push_text(&self.evaluate(body, expression)?, &mut text)?;
+        }
+        Some(FirConstant::String(text.finish()))
+    }
+
     fn evaluate(&mut self, body: &FirBody, expression: FirExprId) -> Option<EvaluatedConstant> {
         if self.temporaries.contains(&expression) {
             return None;
@@ -741,7 +763,7 @@ fn intrinsic(
                 ty: Ty::Char,
             })
         }
-        (FirIntrinsic::StringPlus, receiver, [other]) => {
+        (FirIntrinsic::StringPlus { .. }, receiver, [other]) => {
             let mut text = KtStringBuf::new();
             push_text(&receiver, &mut text)?;
             push_text(other, &mut text)?;

@@ -1224,7 +1224,7 @@ impl super::Emitter<'_> {
                     _ => code.ineg(),
                 }
             }
-            IrExpr::StringConcat(parts) => self.emit_string_concat(e, parts, code),
+            IrExpr::StringConcat(parts, ..) => self.emit_string_concat(e, parts, code),
             IrExpr::EnumEntry { classifier, name } => {
                 let fq_name = classifier.render();
                 let desc = format!("L{fq_name};");
@@ -1373,7 +1373,7 @@ impl super::Emitter<'_> {
                 }
                 code.invokestatic(m, 1, 1);
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 if !self.emit_short_circuit_value(e, code) {
                     self.emit_when(e, branches, false, code);
                 }

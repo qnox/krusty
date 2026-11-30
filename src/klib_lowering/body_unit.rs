@@ -1947,6 +1947,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
+                    relational_operator: false,
                 },
                 receiver: intrinsic.receiver(),
                 params: intrinsic.params().to_vec(),
@@ -2011,6 +2012,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     defaults: Vec::new(),
                     extension_receiver_parameter: extension_receiver
                         .then_some(context_count as u32),
+                    relational_operator: false,
                 },
                 receiver,
                 params: params.to_vec(),
@@ -2287,6 +2289,7 @@ impl<'s> Linker<'_, 's> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
+                relational_operator: false,
             },
             receiver,
             params: params.to_vec(),

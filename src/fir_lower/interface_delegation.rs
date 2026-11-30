@@ -733,6 +733,7 @@ fn delegated_call(
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
+                relational_operator: false,
             },
             (0..semantic_parameters.len())
                 .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))

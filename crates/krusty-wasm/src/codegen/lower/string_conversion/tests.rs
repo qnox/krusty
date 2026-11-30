@@ -50,7 +50,10 @@ fn all_four_unsigned_scalar_widths_lower_through_templates_and_the_selected_intr
                 let value = if intrinsic {
                     conversion(&mut ir, ty, Some(receiver), Vec::new())
                 } else {
-                    ir.add_expr(IrExpr::StringConcat(vec![receiver]))
+                    ir.add_expr(IrExpr::StringConcat(
+                        vec![receiver],
+                        krusty::ir::IrConcatForm::Template,
+                    ))
                 };
                 ir.set_logical_type(value, Ty::String);
                 assert_eq!(lower(ir, value, target), Ok(()), "{ty:?}");
@@ -103,7 +106,10 @@ fn ordinary_string_conversion_supports_nullable_and_erased_unsigned_boxes() {
             let mut ir = IrFile::default();
             let null = ir.add_expr(IrExpr::Const(IrConst::Null));
             ir.set_logical_type(null, Ty::nullable(ty));
-            let value = ir.add_expr(IrExpr::StringConcat(vec![null]));
+            let value = ir.add_expr(IrExpr::StringConcat(
+                vec![null],
+                krusty::ir::IrConcatForm::Template,
+            ));
             ir.set_logical_type(value, Ty::String);
             assert_eq!(lower(ir, value, target), Ok(()),);
 
@@ -115,7 +121,10 @@ fn ordinary_string_conversion_supports_nullable_and_erased_unsigned_boxes() {
                 Ty::obj_name(krusty::types::wk::any()),
             ));
             ir.set_logical_type(erased, Ty::obj_name(krusty::types::wk::any()));
-            let value = ir.add_expr(IrExpr::StringConcat(vec![erased]));
+            let value = ir.add_expr(IrExpr::StringConcat(
+                vec![erased],
+                krusty::ir::IrConcatForm::Template,
+            ));
             ir.set_logical_type(value, Ty::String);
             assert_eq!(lower(ir, value, target), Ok(()),);
         }
@@ -154,7 +163,10 @@ fn rendering_parameter(ty: Ty) -> IrFile {
     let mut ir = IrFile::default();
     let parameter = ir.add_expr(IrExpr::GetValue(0));
     ir.set_logical_type(parameter, ty);
-    let text = ir.add_expr(IrExpr::StringConcat(vec![parameter]));
+    let text = ir.add_expr(IrExpr::StringConcat(
+        vec![parameter],
+        krusty::ir::IrConcatForm::Template,
+    ));
     ir.set_logical_type(text, Ty::String);
     ir.add_fun(IrFunction {
         name: "render".to_owned(),

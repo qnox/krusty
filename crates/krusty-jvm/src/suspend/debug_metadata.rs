@@ -153,7 +153,7 @@ fn collect_suspension_lines(
                 collect_suspension_lines(ir, item, suspend_functions, next, out);
             }
         }
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             for (index, (condition, body)) in branches.iter().enumerate() {
                 let next_condition = branches[index + 1..].iter().find_map(|(condition, _)| {
                     condition.and_then(|condition| expression_source_line(ir, condition))

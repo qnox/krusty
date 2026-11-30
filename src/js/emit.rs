@@ -358,7 +358,7 @@ fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
         // A `when`/`if` in STATEMENT position → an `if / else if / else` chain with STATEMENT bodies.
         // Rendering it as the expression ternary (the `other` arm below) would evaluate a `break`,
         // `continue` or `return` branch as a value and drop it — e.g. `if (c) break` would no-op.
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             let mut first = true;
             for (cond, body) in branches {
                 indent(depth, out);
@@ -404,7 +404,7 @@ fn jumps(ir: &IrFile, e: u32) -> bool {
 /// a jump returns nothing.
 fn emit_return(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
     match ir.expr(e) {
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             for (index, (cond, body)) in branches.iter().enumerate() {
                 indent(depth, out);
                 match cond {
@@ -707,7 +707,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                 _ => unreachable!("checked equality has equality operator {op:?}"),
             }
         }
-        IrExpr::StringConcat(parts) => {
+        IrExpr::StringConcat(parts, ..) => {
             let parts = parts
                 .iter()
                 .map(|&part| format!(" + String({})", emit_expr(ir, part, inst)))
@@ -1014,7 +1014,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                 _ => a,
             }
         }
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             let mut s = String::new();
             let mut closes = 0;
             let mut tail = "undefined".to_string();

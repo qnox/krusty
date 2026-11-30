@@ -186,7 +186,8 @@ pub use constructors::{
 };
 pub use enums::{EnumSwitchRegistration, IrCheckedEnumEntryBody, IrEnumEntry};
 pub use expression_provenance::{
-    EnumValueOfDeclaration, IrBuiltinCall, IrBuiltinCallKind, IrShortCircuitKind,
+    EnumValueOfDeclaration, IrBuiltinCall, IrBuiltinCallKind, IrConcatForm, IrConcatStep,
+    IrShortCircuitKind, IrWhenOrigin,
 };
 pub use field_flags::IrfFlags;
 pub use fields::IrField;
@@ -450,6 +451,8 @@ pub enum IrExpr {
     /// branch with a `None` condition.
     When {
         branches: Vec<(Option<ExprId>, ExprId)>,
+        /// The source form the node realizes: kotlinc's IR keeps it as the `when`'s origin.
+        origin: IrWhenOrigin,
     },
     /// `IrTypeOperatorCall` — `is`/`!is`/`as`/`as?`/implicit casts/coercions. Build with
     /// [`IrExpr::type_op`]; a pattern names the fields it reads and ends in `..`.
@@ -525,7 +528,7 @@ pub enum IrExpr {
     /// values, with empty constant chunks dropped). The JVM backend emits it as kotlinc does: a single
     /// part → `String.valueOf(part)`; multiple parts → one `StringBuilder` with a typed `append` per part
     /// and a final `toString()` (vs the old `String.plus` chain, which made one StringBuilder per `+`).
-    StringConcat(Vec<ExprId>),
+    StringConcat(Vec<ExprId>, IrConcatForm),
     /// Read a PROPERTY of `owner` — the Kotlin operation, with no accessor in it. A property is a
     /// declaration, not a method: `Dispatchers.IO` names the property `IO` on `kotlinx/coroutines/
     /// Dispatchers`, and there is no `getIO` anywhere in the language. HOW the read is realized — a field

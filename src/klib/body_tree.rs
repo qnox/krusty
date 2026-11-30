@@ -71,6 +71,17 @@ impl FunctionBody {
         id
     }
 
+    /// Gives the call `id` the origin of the source form it realizes; `None` when `id` is no call.
+    pub(super) fn set_call_origin(&mut self, id: BodyExprId, origin: &'static str) -> Option<()> {
+        match &mut self.exprs[id.0 as usize].kind {
+            BodyKind::Call { origin: slot, .. } => {
+                *slot = Some(origin);
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn expr(&self, id: BodyExprId) -> &BodyExpr {
         &self.exprs[id.0 as usize]
     }
@@ -524,7 +535,7 @@ impl Translation<'_, '_> {
                     },
                 )
             }
-            IrExpr::When { branches } => self.when(expression, branches),
+            IrExpr::When { branches, origin } => self.when(expression, branches, *origin),
             IrExpr::TypeOp {
                 op,
                 arg,
@@ -555,12 +566,19 @@ impl Translation<'_, '_> {
                     },
                 )
             }
-            IrExpr::StringConcat(parts) => {
+            IrExpr::StringConcat(parts, form) => {
                 let parts = parts
                     .iter()
                     .map(|part| self.expr(*part))
                     .collect::<Option<Vec<_>>>()?;
-                self.push(Ty::String, BodyKind::StringConcat(parts))
+                match form {
+                    crate::ir::IrConcatForm::Source(source) => self.concatenation(source, &parts),
+                    // A shape common IR did not record is written as one template over the parts,
+                    // which reads the same.
+                    crate::ir::IrConcatForm::Template | crate::ir::IrConcatForm::Flattened => {
+                        self.push(Ty::String, BodyKind::StringConcat(parts))
+                    }
+                }
             }
             IrExpr::Call {
                 callee,
@@ -758,6 +776,7 @@ impl Translation<'_, '_> {
         &mut self,
         expression: ExprId,
         branches: &[(Option<ExprId>, ExprId)],
+        origin: crate::ir::IrWhenOrigin,
     ) -> Option<BodyExprId> {
         let mut translated = Vec::with_capacity(branches.len());
         for (condition, result) in branches {
@@ -787,7 +806,11 @@ impl Translation<'_, '_> {
             ty,
             BodyKind::When {
                 branches: translated,
-                origin: None,
+                origin: match origin {
+                    crate::ir::IrWhenOrigin::If => Some("IF"),
+                    crate::ir::IrWhenOrigin::When => Some("WHEN"),
+                    crate::ir::IrWhenOrigin::Synthesized => None,
+                },
             },
         )
     }
@@ -922,6 +945,16 @@ impl Translation<'_, '_> {
                     }
                 }
                 let left = self.expr(lhs)?;
+                // The `compareTo` convention call the operator selected carries its origin.
+                if let IrExpr::Call { callee, .. } = ir.expr(lhs) {
+                    if let Callee::External {
+                        relational_operator: true,
+                        ..
+                    } = &**callee
+                    {
+                        self.body.set_call_origin(left, relation_origin(op))?;
+                    }
+                }
                 let right = self.expr(rhs)?;
                 return self.relation(op, left, right);
             }
@@ -958,6 +991,64 @@ impl Translation<'_, '_> {
         }
         let target = member_signature(self.ty(left), name, Some(self.ty(right)))?;
         self.push(ty, call(target, vec![left, right], origin))
+    }
+
+    /// The concatenation `steps` spell over `parts`: a template is kotlinc's
+    /// `STRING_CONCATENATION`, a `String` addition its `String.plus` call (the `String?`
+    /// extension for a nullable receiver), and an `Any?.toString()` operand its extension call.
+    fn concatenation(
+        &mut self,
+        steps: &[crate::ir::IrConcatStep],
+        parts: &[BodyExprId],
+    ) -> Option<BodyExprId> {
+        use crate::ir::IrConcatStep;
+        let mut values = Vec::new();
+        for step in steps {
+            let value = match step {
+                IrConcatStep::Part(index) => parts.get(*index as usize).copied()?,
+                IrConcatStep::Constant(constant) => {
+                    self.push(constant_type(constant)?, BodyKind::Const(constant.clone()))?
+                }
+                IrConcatStep::Template(count) => {
+                    let start = values.len().checked_sub(*count as usize)?;
+                    let entries = values.split_off(start);
+                    self.push(Ty::String, BodyKind::StringConcat(entries))?
+                }
+                IrConcatStep::Plus {
+                    operator,
+                    nullable_receiver,
+                } => {
+                    let appended = values.pop()?;
+                    let receiver = values.pop()?;
+                    let receiver_ty = self.ty(receiver);
+                    let target = if *nullable_receiver {
+                        if receiver_ty.non_null() != Ty::String {
+                            return None;
+                        }
+                        nullable_string_plus()?
+                    } else {
+                        if receiver_ty != Ty::String {
+                            return None;
+                        }
+                        string_plus()?
+                    };
+                    let origin = operator.then_some("PLUS");
+                    self.push(Ty::String, call(target, vec![receiver, appended], origin))?
+                }
+                IrConcatStep::NullableToString => {
+                    let receiver = values.pop()?;
+                    self.push(
+                        Ty::String,
+                        call(nullable_any_to_string()?, vec![receiver], None),
+                    )?
+                }
+            };
+            values.push(value);
+        }
+        match values.as_slice() {
+            [value] => Some(*value),
+            _ => None,
+        }
     }
 
     /// The builtin relation `op` over two operands of one type.
@@ -1014,7 +1105,7 @@ impl Translation<'_, '_> {
                 ret,
                 substitutions,
                 defaults,
-                extension_receiver_parameter: _,
+                ..
             } if substitutions.is_empty() && defaults.is_empty() => {
                 let fact = self.scope.callables.callable(*target)?;
                 if params.len() != args.len() || generic(fact) {
@@ -1476,6 +1567,75 @@ fn member_signature(receiver: Ty, name: &str, parameter: Option<Ty>) -> Option<C
     Some(CallTarget::Public(signature))
 }
 
+/// `kotlin.String.plus(Any?)`, the member a `String` addition calls.
+fn nullable_any() -> KotlinType {
+    KotlinType::Class {
+        internal: "kotlin/Any".to_owned(),
+        args: Vec::new(),
+        nullable: true,
+        shape: Default::default(),
+    }
+}
+
+/// The public `kotlin` declaration `name`: the member of `class`, or a top-level extension of
+/// `receiver`, over `params`.
+fn kotlin_callable(
+    class: Option<&str>,
+    name: &str,
+    receiver: Option<&KotlinType>,
+    params: Vec<&KotlinType>,
+) -> Option<CallTarget> {
+    let package = ["kotlin".to_owned()];
+    let classes = class
+        .map(|class| ClassScope {
+            name: crate::types::TypeName::from(class).segment_ref(),
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    let signature = callable_signature(
+        DeclarationContainer::<KotlinType> {
+            package: &package,
+            classes: &classes,
+            native_interop_library: false,
+        },
+        &CallableShape {
+            name,
+            contexts: Vec::new(),
+            receiver,
+            params,
+            vararg: None,
+            type_parameters: Vec::new(),
+            expect: false,
+            placement: Placement::Ordinary,
+        },
+    )
+    .ok()?;
+    Some(CallTarget::Public(signature))
+}
+
+/// `kotlin.String.plus(Any?)`.
+fn string_plus() -> Option<CallTarget> {
+    kotlin_callable(Some("kotlin/String"), "plus", None, vec![&nullable_any()])
+}
+
+/// `kotlin.plus`, the `String?` extension `plus(Any?)`.
+fn nullable_string_plus() -> Option<CallTarget> {
+    let receiver = KotlinType::Class {
+        internal: "kotlin/String".to_owned(),
+        args: Vec::new(),
+        nullable: true,
+        shape: Default::default(),
+    };
+    kotlin_callable(None, "plus", Some(&receiver), vec![&nullable_any()])
+}
+
+/// `kotlin.toString`, the `Any?` extension.
+fn nullable_any_to_string() -> Option<CallTarget> {
+    kotlin_callable(None, "toString", Some(&nullable_any()), Vec::new())
+}
+
 fn constant_type(constant: &IrConst) -> Option<Ty> {
     Some(match constant {
         IrConst::Null => Ty::nullable(Ty::Nothing),
@@ -1483,6 +1643,7 @@ fn constant_type(constant: &IrConst) -> Option<Ty> {
         IrConst::Int(_) => Ty::Int,
         IrConst::Long(_) => Ty::Long,
         IrConst::Double(_) => Ty::Double,
+        IrConst::Char(_) => Ty::Char,
         // A string with a lone surrogate has no UTF-8 spelling in the string table.
         IrConst::String(value) if value.as_str().is_some() => Ty::String,
         _ => return None,

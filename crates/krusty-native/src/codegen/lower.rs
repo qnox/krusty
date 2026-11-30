@@ -1561,7 +1561,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // debug-local table yet, so it consumes the marker exactly as the JavaScript backend
             // does instead of rejecting an otherwise ordinary inline expansion.
             IrExpr::InlineFrameMarker => {}
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 self.when(&branches, None)?;
             }
             IrExpr::While {
@@ -1975,7 +1975,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     None => Ok(None),
                 }
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 let result = self.checked_type(id);
                 self.when(&branches, result)
             }
@@ -2017,7 +2017,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             operation @ IrExpr::PrimitiveBinOp { .. } => self.primitive_binary(id, operation),
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs),
             IrExpr::PrimitiveNeg { operand, ty } => self.negate(operand, ty),
-            IrExpr::StringConcat(parts) => self.concat(&parts),
+            IrExpr::StringConcat(parts, ..) => self.concat(&parts),
             IrExpr::BottomValue {
                 producer,
                 completion,

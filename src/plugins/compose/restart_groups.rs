@@ -605,6 +605,7 @@ fn lambda_group(ir: &mut IrFile, runtime: &ComposeRuntime, lambda: &ComposableLa
     });
     let branch = ir.add_expr(IrExpr::When {
         branches: vec![(Some(execute), executed), (None, skipped)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(branch, Ty::Unit);
     statements.push(branch);
@@ -1098,6 +1099,7 @@ fn dirty_preamble(
                     runtime::call(ir, &runtime.changed_instance, Some(composer), vec![value]);
                 let when = ir.add_expr(IrExpr::When {
                     branches: vec![(Some(by_value), by_value_call), (None, by_identity)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 ir.whens.exhaustive.insert(when, Ty::Boolean);
                 when
@@ -1107,6 +1109,7 @@ fn dirty_preamble(
         let same = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SAME, slot))));
         let state = ir.add_expr(IrExpr::When {
             branches: vec![(Some(compared), different), (None, same)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         ir.whens.exhaustive.insert(state, Ty::Int);
         let update = or_into(ir, dirty, state);
@@ -1127,6 +1130,7 @@ fn dirty_preamble(
                         (Some(uncertain), update),
                         (None, otherwise),
                     ],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 ir.whens.exhaustive.insert(when, Ty::Unit);
                 when
@@ -1183,6 +1187,7 @@ fn if_then(ir: &mut IrFile, condition: ExprId, statement: ExprId) -> ExprId {
     });
     let when = ir.add_expr(IrExpr::When {
         branches: vec![(Some(condition), then), (None, otherwise)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(when, Ty::Unit);
     when
@@ -1217,6 +1222,7 @@ fn short_circuit_or(ir: &mut IrFile, left: ExprId, right: ExprId) -> ExprId {
     let yes = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
     let or = ir.add_expr(IrExpr::When {
         branches: vec![(Some(left), yes), (None, right)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(or, Ty::Boolean);
     ir.short_circuits.insert(or, IrShortCircuitKind::Or);
@@ -1290,6 +1296,7 @@ fn restart_group(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
     });
     let branch = ir.add_expr(IrExpr::When {
         branches: vec![(Some(execute), executed), (None, skipped)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(branch, Ty::Unit);
     // kotlinc's plugin builds the test and the code around the body without offsets: only the
@@ -1442,6 +1449,7 @@ fn update_scope(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableFu
     let null_result = ir.add_expr(IrExpr::UnitInstance);
     let guarded = ir.add_expr(IrExpr::When {
         branches: vec![(Some(condition), null_result), (None, update)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(guarded, Ty::Unit);
     ir.set_logical_type(guarded, Ty::Unit);
