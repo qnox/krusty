@@ -12,7 +12,6 @@
 use std::collections::HashSet;
 
 use crate::ir::{FunId, IrFile, IrLambdaForm};
-use crate::kotlin_version::Quirk;
 
 /// How one file's top-level initializers are scheduled.
 #[derive(Debug)]
@@ -40,11 +39,11 @@ impl FileInitializationPlan {
     }
 
     /// The plan Kotlin/Wasm follows: a release with
-    /// [`Quirk::WasmLambdaRunInitializesItsFile`] also initializes a file when one of its lambda
+    /// [`crate::kotlin_version::Quirk::WasmLambdaRunInitializesItsFile`] also initializes a file when one of its lambda
     /// literals runs.
     pub fn for_wasm(ir: &IrFile) -> Self {
         let mut plan = Self::new(ir);
-        if ir.reference.has(Quirk::WasmLambdaRunInitializesItsFile) {
+        if ir.reproduces_wasm_lambda_run_file_initialization() {
             plan.entered_functions.extend(
                 ir.lambda_origins
                     .iter()
