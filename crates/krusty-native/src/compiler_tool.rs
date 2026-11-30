@@ -20,7 +20,7 @@ use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::{
     write_entries_archive, write_entries_directory, KlibPlatform, KlibStamp,
 };
-use krusty::klib_libraries::{KlibLibraryInput, KlibSignatureLink, KlibStdlibSemantics};
+use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 use krusty::plugins::cli::PluginConfig;
 use krusty::source::{SourceFragment, SourceInput};
 
@@ -145,18 +145,6 @@ pub struct NativeCompiled {
     pub warnings: String,
 }
 
-/// How a program compiled under `profile` links a signature several of its libraries declare: as
-/// kotlinc-native does, to the last library declaring it
-/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), or to the
-/// declaration each call was bound to.
-fn signature_link(profile: krusty::kotlin_version::ReferenceProfile) -> KlibSignatureLink {
-    if profile.has(krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt) {
-        KlibSignatureLink::LastLibrary
-    } else {
-        KlibSignatureLink::DeclaringModule
-    }
-}
-
 /// Compile and link the program `options` describe and write it.
 pub fn compile_native(
     options: &NativeCompileOptions,
@@ -174,6 +162,7 @@ pub fn compile_native(
             .filter(|stem| !stem.is_empty())
             .ok_or_else(|| failed(format!("`{}` names no program", output.display())))?,
     };
+    let session = krusty::features::Session::new(options.features.clone(), &module_name);
     let stdlib =
         krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::Native).ok_or_else(|| {
             failed(
@@ -195,7 +184,7 @@ pub fn compile_native(
     let opened = NativeKlibInputs::open(
         &inputs,
         options.target,
-        signature_link(options.features.reference()),
+        crate::signature_link(session.reference()),
     )
     .map_err(|error| failed(error.to_string()))?;
     let dependencies = options
@@ -257,7 +246,7 @@ pub fn compile_native(
     let plugins = krusty::plugins::command_line::resolve(
         &options.plugins,
         &[],
-        &module_name,
+        session.module_name(),
         &reproduced_releases,
     );
     if !plugins.errors.is_empty() {
@@ -270,32 +259,31 @@ pub fn compile_native(
         .collect::<String>();
 
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
         krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries))
             .with_native_plugins(plugins.native),
-        &options.features,
-        &module_name,
+        &session,
         &mut diags,
     );
     let artifacts = match options.produce {
         NativeProduct::Program => {
             let backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
-            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &module_name, &mut diags)
+            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
         NativeProduct::Library { .. } => {
             let backend = KlibBackend::new(
                 KlibPlatform::Native,
                 KlibStamp::new(
-                    options.features.release(),
-                    options.features.language_version(),
+                    session.features().release(),
+                    session.features().language_version(),
                 ),
             )
             .with_native_target(options.target)
             .map_err(|error| failed(error.to_string()))?
             .with_dependencies(dependencies)
             .requiring_executable_ir();
-            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &module_name, &mut diags)
+            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
     };
     let rendered = paths

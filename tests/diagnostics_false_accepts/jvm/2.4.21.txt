@@ -405,7 +405,6 @@ compiler/testData/diagnostics/tests/fullValueClasses/vararg.kt
 compiler/testData/diagnostics/tests/funInterface/functionDelegateClashOnJvm.kt
 compiler/testData/diagnostics/tests/funInterfaceDeclaration.kt
 compiler/testData/diagnostics/tests/functionAsExpression/NonSuspendAnonFuncAsInitializerOfSuspendFunctionType.kt
-compiler/testData/diagnostics/tests/functionLiterals/kt7383_starProjectedFunction.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnNoCoercionToUnit.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnSecondUnit.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnUnitAndDontCareType.kt

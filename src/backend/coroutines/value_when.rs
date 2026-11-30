@@ -103,7 +103,7 @@ pub(super) fn bind_value_when_to_fresh_local(
     if !suspends && !exits_loop {
         return None;
     }
-    let IrExpr::When { branches } = ir.exprs[when_expr as usize].clone() else {
+    let IrExpr::When { branches, .. } = ir.exprs[when_expr as usize].clone() else {
         return None;
     };
     let tmp = max_value_index(ir) + 1;
@@ -154,7 +154,7 @@ pub(super) fn normalize_value_when(ir: &mut IrFile, expression: ExprId) -> Optio
     match ir.exprs[expression as usize].clone() {
         IrExpr::When { .. } => Some(expression),
         operation @ IrExpr::TypeOp { arg, .. } => {
-            let IrExpr::When { branches } = ir.exprs[arg as usize].clone() else {
+            let IrExpr::When { branches, origin } = ir.exprs[arg as usize].clone() else {
                 return None;
             };
             let branches = branches
@@ -181,7 +181,7 @@ pub(super) fn normalize_value_when(ir: &mut IrFile, expression: ExprId) -> Optio
             if ir.whens.exhaustive.contains_key(&arg) {
                 // The checked original can be exhaustive without an `else`. Conversion changes
                 // its result, not the checked coverage of its unchanged conditions.
-                let converted = ir.add_expr(IrExpr::When { branches });
+                let converted = ir.add_expr(IrExpr::When { branches, origin });
                 ir.whens.exhaustive.insert(converted, result);
                 Some(converted)
             } else {

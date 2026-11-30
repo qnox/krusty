@@ -508,14 +508,16 @@ fn krusty_ir_at(
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("the JVM provider"),
     );
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &krusty::features::LangFeatures::from_source_in_environment(&text),
+        &krusty::features::Session::from(
+            krusty::features::LangFeatures::from_source_in_environment(&text),
+        ),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diags,
     );
-    let module = krusty::plugin_ir::plugin_module_ir(analysis, &stems, paths, "main", &mut diags);
+    let module = krusty::plugin_ir::plugin_module_ir(analysis, &stems, paths, &mut diags);
     (module, diags)
 }
 

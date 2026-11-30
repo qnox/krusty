@@ -57,7 +57,7 @@ pub struct ResolvedSignature {
     /// the result type (`val text = StringBuilder()` has type `java.lang.StringBuilder`
     /// abbreviated as `kotlin.text.StringBuilder`). It never takes part in type identity: only
     /// `@Metadata` reads it, as the declaration's `abbreviatedType`.
-    pub result_abbreviation: Option<ResolvedTypeAbbreviation>,
+    pub result_abbreviation: Option<ResolvedTypeAbbreviations>,
     /// The typealias application an explicit result is written as (`fun names(): Names`). A
     /// call's result carries it, so a declaration inferred from that call records it as well.
     pub declared_result_alias: Option<crate::libraries::DeclaredResultAlias>,
@@ -76,6 +76,54 @@ pub struct ResolvedTypeAbbreviation {
     /// The alias use is marked `?` (`Names?`, `Foo<T>?`). An alias whose own expansion is
     /// nullable (`typealias MaybeNames = Names?`) abbreviates a nullable type unmarked.
     pub marked_nullable: bool,
+}
+
+/// The typealias applications an inferred result is spelled through: kotlinc attaches an
+/// abbreviation to every node of the result that was reached through an alias, so a result can
+/// carry several, each at its own `argument_path`. Never empty.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedTypeAbbreviations(Box<[ResolvedTypeAbbreviation]>);
+
+impl ResolvedTypeAbbreviations {
+    /// The abbreviations of one result, or `None` when it has none.
+    pub fn new(abbreviations: impl IntoIterator<Item = ResolvedTypeAbbreviation>) -> Option<Self> {
+        let abbreviations: Box<[_]> = abbreviations.into_iter().collect();
+        (!abbreviations.is_empty()).then_some(Self(abbreviations))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ResolvedTypeAbbreviation> {
+        self.0.iter()
+    }
+
+    /// The abbreviation of the result root itself.
+    pub fn root(&self) -> Option<&ResolvedTypeAbbreviation> {
+        self.0
+            .iter()
+            .find(|abbreviation| abbreviation.argument_path.is_empty())
+    }
+
+    /// The same abbreviations, for the result's argument `index`: each path gains the step down.
+    pub fn below(self, index: u32) -> Self {
+        Self(
+            self.0
+                .into_vec()
+                .into_iter()
+                .map(|mut abbreviation| {
+                    let mut path = Vec::with_capacity(abbreviation.argument_path.len() + 1);
+                    path.push(index);
+                    path.extend_from_slice(&abbreviation.argument_path);
+                    abbreviation.argument_path = path.into_boxed_slice();
+                    abbreviation
+                })
+                .collect(),
+        )
+    }
+}
+
+impl From<ResolvedTypeAbbreviation> for ResolvedTypeAbbreviations {
+    fn from(abbreviation: ResolvedTypeAbbreviation) -> Self {
+        Self(Box::new([abbreviation]))
+    }
 }
 
 impl ResolvedTypeAbbreviation {
@@ -104,7 +152,7 @@ impl ResolvedSignature {
     pub(crate) fn result_alias(&self) -> Option<crate::libraries::DeclaredResultAlias> {
         self.result_abbreviation
             .as_ref()
-            .filter(|abbreviation| abbreviation.argument_path.is_empty())
+            .and_then(ResolvedTypeAbbreviations::root)
             .map(|abbreviation| {
                 crate::libraries::DeclaredResultAlias::new(
                     abbreviation.alias,

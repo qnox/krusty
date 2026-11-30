@@ -12,7 +12,7 @@ use crate::ir::Spelled;
 use crate::ir::{ClassId, ExprId, IrExpr, IrFile, IrTypeOp};
 use crate::plugins::PluginContext;
 
-use super::ExternalSerializer;
+use super::{ExternalSerializer, PolymorphicBase};
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
 #[derive(Clone)]
@@ -485,24 +485,9 @@ fn serializer_plan(
         if generated_serializer_accessor(ir, fq_name, arity).is_some() {
             let mut arguments = Vec::with_capacity(arity);
             for index in 0..arity {
-                // A star projection names no type to serialize: kotlinc hands the sealed class's
-                // accessor a `UnitSerializer` for it, as it does for an abstract class.
-                let projected_star = type_args
-                    .get(index)
-                    .is_some_and(|argument| matches!(argument.kind(), TyKind::StarProjection(_)));
-                arguments.push(if is_sealed && !projected_star {
-                    type_argument_serializer_plan(
-                        ir,
-                        ctx,
-                        type_args.get(index)?,
-                        scope,
-                        annotated.arg(index),
-                    )?
-                } else {
-                    ElementSerializerPlan::ExternalSingleton(crate::types::type_name(
-                        "kotlinx/serialization/internal/UnitSerializer",
-                    ))
-                });
+                arguments.push(polymorphic_base_argument_plan(
+                    ir, ctx, type_args, index, is_sealed, scope, annotated,
+                )?);
             }
             return Some(ElementSerializerPlan::Generated {
                 classifier: fq_name,
@@ -724,15 +709,30 @@ fn serializer_plan(
             field,
             companion,
             type_parameters,
+            base,
         }) => {
             if type_args.len() != *type_parameters {
                 return None;
             }
-            let arguments = type_args
-                .iter()
-                .enumerate()
-                .map(|(index, argument)| {
-                    type_argument_serializer_plan(ir, ctx, argument, scope, annotated.arg(index))
+            // The same rule a base this file declares follows, whichever file declares it.
+            let arguments = (0..type_args.len())
+                .map(|index| match base {
+                    Some(base) => polymorphic_base_argument_plan(
+                        ir,
+                        ctx,
+                        type_args,
+                        index,
+                        *base == PolymorphicBase::Sealed,
+                        scope,
+                        annotated,
+                    ),
+                    None => type_argument_serializer_plan(
+                        ir,
+                        ctx,
+                        &type_args[index],
+                        scope,
+                        annotated.arg(index),
+                    ),
                 })
                 .collect::<Option<Vec<_>>>()?;
             return Some(ElementSerializerPlan::ExternalCompanion {
@@ -773,6 +773,31 @@ fn serializer_plan(
         return Some(ElementSerializerPlan::Builtin(builtin.serializer));
     }
     None
+}
+
+/// The serializer a sealed or abstract base's generated `serializer(…)` is handed for its type
+/// parameter `index`. kotlinc hands an abstract class a `UnitSerializer` for each, since its
+/// `PolymorphicSerializer` never reads them, and does the same for a sealed type's star projection,
+/// which names no type to serialize.
+fn polymorphic_base_argument_plan(
+    ir: &IrFile,
+    ctx: &PluginContext,
+    type_args: &[Ty],
+    index: usize,
+    is_sealed: bool,
+    scope: TypeParameterSerializers<'_>,
+    annotated: &Spelled,
+) -> Option<ElementSerializerPlan> {
+    let projected_star = type_args
+        .get(index)
+        .is_some_and(|argument| matches!(argument.kind(), TyKind::StarProjection(_)));
+    if is_sealed && !projected_star {
+        type_argument_serializer_plan(ir, ctx, type_args.get(index)?, scope, annotated.arg(index))
+    } else {
+        Some(ElementSerializerPlan::ExternalSingleton(
+            crate::types::type_name("kotlinx/serialization/internal/UnitSerializer"),
+        ))
+    }
 }
 
 /// Select a serializer passed as one generic serializer factory's type argument. A nullable
@@ -957,6 +982,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 array_type: Ty::obj_args("kotlin/Array", &[class_ty(KSERIALIZER_FQ)]),
                 spreads: vec![false; elements.len()],
                 elements,
+                spreads_read_when_filled: Default::default(),
             });
             build_contextual_property_serializer(ir, classifier, fallback, arguments)
         }

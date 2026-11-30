@@ -880,6 +880,14 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
     );
 }
 
+#[test]
+fn wasm_a_hash_set_copies_the_collection_it_is_given() {
+    expect_wasm_box(
+        include_str!("box_regressions/hashSetCopyConstructor.kt"),
+        "hashSetCopyConstructor",
+    );
+}
+
 /// A discarded value-class result is popped as the generic slot holds it. The program builds
 /// that slot with `arrayListOf`, whose private collection overrides `Collection.size`.
 #[test]
@@ -2205,4 +2213,12 @@ fn wasm_links_a_library_s_public_inline_members_from_its_klib() {
         ),
         "wasmPublicInlineMemberNonLocalReturn",
     );
+}
+
+/// kotlinc-wasm's own program is each Wasm lane's oracle for every owned box regression.
+#[test]
+fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
+    for target in [TestTarget::WasmJs, TestTarget::WasmWasi] {
+        super::box_klib_bytes::assert_reference_program_answers(target);
+    }
 }

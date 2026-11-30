@@ -137,6 +137,10 @@ pub enum Callee {
         /// ordinals exclude this receiver; target realization consumes this exact semantic fact
         /// instead of inferring source shape from a physical provider descriptor.
         extension_receiver_parameter: Option<u32>,
+        /// The call is the `compareTo` convention call a relational operator (`a < b`) selected,
+        /// as [`IrIntrinsic::PrimitiveCompare`]'s flag says of a primitive one. kotlinc's IR gives
+        /// it the operator's origin.
+        relational_operator: bool,
     },
     /// A resolved classpath static method — `invokestatic owner.name:descriptor`. Used for stdlib
     /// extension/top-level functions resolved from the classpath (`StringsKt.repeat`, `RangesKt.until`),

@@ -638,6 +638,7 @@ fn conversion_kind(kind: &FirConversionKind) -> &'static str {
         FirConversionKind::NumericConversion { .. } => "numeric conversion",
         FirConversionKind::NullabilityWidening { .. } => "nullability widening",
         FirConversionKind::SmartCast { .. } => "smart cast",
+        FirConversionKind::BoundView { .. } => "type-parameter bound view",
         FirConversionKind::Sam(_) => "SAM conversion",
         FirConversionKind::PlatformNarrowing { .. } => "platform-type narrowing",
         FirConversionKind::FunctionValue { .. } => "function value conversion",

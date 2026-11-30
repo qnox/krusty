@@ -503,6 +503,14 @@ kt_boolean kt_units_next(KUnits *units, kt_char *out) {
     return 1;
 }
 
+static kt_int kt_library_quirks = KT_LIBRARY_STRING_ORDER_IS_SIGN |
+                                   KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |
+                                   KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER;
+
+void kt_runtime_library_quirks(kt_int quirks) { kt_library_quirks = quirks; }
+
+kt_boolean kt_library_quirk(kt_int quirk) { return (kt_library_quirks & quirk) != 0; }
+
 kt_int kt_string_compare_to(KRef a, KRef b) {
     KUnits left = kt_units_of(a);
     KUnits right = kt_units_of(b);
@@ -511,14 +519,20 @@ kt_int kt_string_compare_to(KRef a, KRef b) {
         kt_char y = 0;
         kt_boolean has_left = kt_units_next(&left, &x);
         kt_boolean has_right = kt_units_next(&right, &y);
+        /* The difference of the first units that differ, or of the lengths when one string is a
+           prefix of the other. Kotlin/Native's `compareTo` answers only its sign. */
+        kt_int difference = 0;
         if (!has_left || !has_right) {
-            /* One is a prefix of the other, or they are equal: the length difference, which is the
-               magnitude Java's own `compareTo` answers and a program may print. */
-            return kt_string_length(a) - kt_string_length(b);
+            difference = kt_string_length(a) - kt_string_length(b);
+        } else if (x != y) {
+            difference = (kt_int)x - (kt_int)y;
+        } else {
+            continue;
         }
-        if (x != y) {
-            return (kt_int)x - (kt_int)y;
+        if (kt_library_quirks & KT_LIBRARY_STRING_ORDER_IS_SIGN) {
+            return (difference > 0) - (difference < 0);
         }
+        return difference;
     }
 }
 
@@ -685,6 +699,22 @@ KRef kt_string_substring(KRef self, kt_int start, kt_int end) {
     /* Kotlin/Native's type, as `kt_text_index_out_of_bounds` has it, and the JVM's wording,
        `Range [-1, 2) out of bounds for length 3`. */
     kt_int length = kt_string_length(self);
+    if (self->header.type != &kt_type_string &&
+        (kt_library_quirks & KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT)) {
+        /* A `StringBuilder` checks as Kotlin/Native's `AbstractList.checkBoundsIndexes` does: an
+           index outside its length first, then a start past the end as an illegal argument. */
+        if (start < 0 || end > length) {
+            KRef message = kt_bounds_text("startIndex: ", start, ", endIndex: ", end, ", size: ",
+                                          length);
+            kt_throw(kt_throwable_new(&kt_type_index_out_of_bounds_exception, message));
+            return self;
+        }
+        if (start > end) {
+            KRef message = kt_bounds_text("startIndex: ", start, " > endIndex: ", end, NULL, 0);
+            kt_throw(kt_throwable_new(&kt_type_illegal_argument_exception, message));
+            return self;
+        }
+    }
     if (start < 0 || end > length || start > end) {
         KRef message = kt_bounds_text("Range [", start, ", ", end, ") out of bounds for length ",
                                       length);

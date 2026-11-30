@@ -136,6 +136,7 @@ use call_applicability::{ArgSlots, CallCandidateScore};
 mod array_type_validity;
 mod call_constraints;
 mod call_diagnostics;
+mod call_mapping_failure;
 mod call_result_constraint;
 mod call_result_templates;
 mod callable_candidate_selection;
@@ -170,8 +171,10 @@ mod cast_erasure;
 mod cast_narrowing;
 mod catch_flow;
 mod checker_module_symbols;
+mod checker_symbol_environment;
 mod scope_type_parameter_bounds;
 use checker_module_symbols::CheckerModuleSymbols;
+use checker_symbol_environment::CheckerSymbolEnvironment;
 mod checker_symbol_queries;
 mod class_body_bindings;
 mod classifier_associated;
@@ -510,7 +513,8 @@ pub(crate) use dependency_body_call_edges::{
 pub(crate) use dependency_platform::DependencyPlatform;
 use extension_reference_selection::ExtensionReferenceChoice;
 pub(crate) use finalized_projection::{
-    project_finalized_signatures, publish_declared_spellings, publish_stable_declaration_metadata,
+    project_finalized_signatures, publish_compile_time_constants, publish_declared_spellings,
+    publish_stable_declaration_metadata,
 };
 pub use for_loop_iteration::{IterationPlans, LoopMemberProperty};
 pub(crate) use inspection_analysis::{
@@ -1138,16 +1142,7 @@ pub(crate) fn map_call_sig_args_with_trailing(
     sig: &CallSig,
     trailing_lambda: bool,
 ) -> Result<Vec<Option<ExprId>>, CallArgMappingFailure> {
-    map_call_args(
-        args,
-        names,
-        &sig.param_names,
-        parameter_count,
-        sig.required,
-        &sig.param_defaults,
-        sig.vararg_index,
-        trailing_lambda,
-    )
+    crate::libraries::map_call_sig_args(args, names, parameter_count, sig, trailing_lambda)
 }
 
 /// The one mapping failure worth reporting, when every candidate failed for the SAME reason.
@@ -1378,6 +1373,8 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
+    /// The bound a type-parameter receiver's member is dispatched through. See `bound_receiver_view`.
+    pub(crate) selected_bound_receivers: HashMap<ExprId, Ty>,
     /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
     /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
     pub(crate) unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
@@ -8387,6 +8384,16 @@ impl<'a> Checker<'a> {
                         self.set(receiver, classifier_receiver);
                         return Ty::Error;
                     }
+                    if self.report_static_call_mapping_failure(
+                        scope,
+                        call,
+                        args,
+                        (&explicit_type_args, &rejected_candidates),
+                        call_diagnostics,
+                    ) {
+                        self.set(receiver, classifier_receiver);
+                        return Ty::Error;
+                    }
                     if self.resolved_type_name(classifier).is_some() {
                         if self.libraries.inherits_classifier_callables(classifier) {
                             let owner = match self.file.expr(receiver) {
@@ -8418,17 +8425,9 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 let receiver_diag_mark = self.diags.diags.len();
-                let mut rt = self.expr(scope, receiver);
-                rt = self.capture_receiver(receiver, rt);
-                if let Some(view) = self.receiver_intersection_view(scope, receiver) {
-                    rt = view;
-                }
-                if let Some(projected) = self
-                    .flow_intersection_member_receiver(scope, receiver, &name)
-                    .or_else(|| self.type_parameter_member_receiver(scope, rt, &name))
-                {
-                    rt = self.project_receiver_view(receiver, projected);
-                }
+                let rt = self.expr(scope, receiver);
+                let rt = self.capture_receiver(receiver, rt);
+                let rt = self.member_call_receiver_view(scope, receiver, rt, &name);
                 let receiver_callables = if rt != Ty::Error {
                     self.stable_receiver_callables(rt, &name)
                 } else {
@@ -14308,11 +14307,10 @@ impl<'a> Checker<'a> {
             self.unnarrowed_explicit_property_receiver(scope, access, receiver_ty, &name, true)
         {
             receiver_ty = declared;
-        } else if let Some(projected) = self
-            .flow_intersection_property_receiver(scope, receiver, &name, true)
-            .or_else(|| self.type_parameter_member_receiver(scope, receiver_ty, &name))
+        } else if let Some(view) =
+            self.property_receiver_view(scope, receiver, receiver_ty, &name, true)
         {
-            receiver_ty = self.project_receiver_view(receiver, projected);
+            receiver_ty = view;
         } else if let Some(projected) =
             self.nominal_intersection_property_receiver(receiver_ty, &name, true)
         {
@@ -15758,10 +15756,10 @@ fun after(): Int = 2
             .iter()
             .map(|source| crate::frontend::SourceInput::kotlin(source))
             .collect::<Vec<_>>();
-        let analysis = crate::frontend::analyze_source_set_with_features_and_prepare_retained(
+        let analysis = crate::frontend::analyze_source_set_in_and_prepare_retained(
             &inputs,
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &LangFeatures::new(),
+            &crate::features::Session::default(),
             prepare_symbols,
             &mut diagnostics,
         );
@@ -18510,10 +18508,10 @@ fun box(): String {
              class Base : Foo3 {\n\
                  fun read(): String = \"OK\".prop\n\
              }";
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::source::SourceInput::kotlin(source).with_file_stem("Diamond")],
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert_no_diags(&diagnostics);
@@ -20228,10 +20226,10 @@ fun box(): String {
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let inputs = [crate::frontend::SourceInput::kotlin(source)];
-        let mut analysis = crate::frontend::analyze_source_set_with_features(
+        let mut analysis = crate::frontend::analyze_source_set_in(
             &inputs,
             jvm_platform(Box::new(platform)),
-            &LangFeatures::from_source(source),
+            &crate::features::Session::from(LangFeatures::from_source(source)),
             &mut diagnostics,
         );
         let index = analysis
@@ -22438,10 +22436,10 @@ fun use(counter: Counter) {
                       }";
         let mut diagnostics = DiagSink::new();
         let inputs = [crate::frontend::SourceInput::kotlin(source)];
-        let mut analysis = crate::frontend::analyze_source_set_with_features_and_prepare_retained(
+        let mut analysis = crate::frontend::analyze_source_set_in_and_prepare_retained(
             &inputs,
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &LangFeatures::new(),
+            &crate::features::Session::default(),
             |_, symbols| {
                 // Keep interface search active when superclass metadata is external.
                 symbols
@@ -23226,58 +23224,6 @@ fn make_checker<'a>(
     )
 }
 
-trait CheckerSymbolEnvironment {
-    fn libraries(&self) -> &dyn SemanticPlatform;
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins;
-    fn compilation_id(&self) -> u64;
-    fn pass_one_symbols(&self) -> Option<&SymbolTable>;
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable>;
-}
-
-impl CheckerSymbolEnvironment for SymbolTable {
-    fn libraries(&self) -> &dyn SemanticPlatform {
-        &*self.libraries
-    }
-
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
-        &self.native_plugins
-    }
-
-    fn compilation_id(&self) -> u64 {
-        self.compilation_id
-    }
-
-    fn pass_one_symbols(&self) -> Option<&SymbolTable> {
-        Some(self)
-    }
-
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
-        Some(self)
-    }
-}
-
-impl CheckerSymbolEnvironment for PassTwoSymbols {
-    fn libraries(&self) -> &dyn SemanticPlatform {
-        &*self.libraries
-    }
-
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
-        &self.native_plugins
-    }
-
-    fn compilation_id(&self) -> u64 {
-        self.compilation_id
-    }
-
-    fn pass_one_symbols(&self) -> Option<&SymbolTable> {
-        None
-    }
-
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
-        None
-    }
-}
-
 struct CheckerIndexes<'a> {
     resolved_index: Option<&'a crate::fir::ResolvedModuleIndex>,
     active_declarations: Option<&'a crate::fir::ActiveSourceDeclarations>,
@@ -23324,6 +23270,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         source_package: source_package::identity(file.package.as_deref()),
         libraries: syms.libraries(),
         native_plugins: syms.native_plugins(),
+        session: syms.session(),
         compilation_id: syms.compilation_id(),
         demand_name: None,
         demand_call: None,
@@ -23467,6 +23414,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
         selected_value_smartcasts: HashMap::default(),
+        selected_bound_receivers: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
         equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
@@ -24499,6 +24447,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         equality_bound_parameters,
         selected_generic_calls,
         selected_value_smartcasts,
+        selected_bound_receivers,
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
@@ -24844,6 +24793,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         checked_local_supertypes,
         selected_generic_calls,
         selected_value_smartcasts,
+        selected_bound_receivers,
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
@@ -25275,6 +25225,8 @@ struct Checker<'a> {
     /// The compilation's native plugins, whose frontend checkers see each source class
     /// (`plugin_class_checks`).
     native_plugins: &'a crate::plugins::registry::NativePlugins,
+    /// The compilation session: the module name the plugin hosts see.
+    session: &'a crate::features::Session,
     /// Compilation-scoped identity used only to intern declaration-owned generic variables.
     compilation_id: u64,
     /// This compilation's declarations as a [`SymbolSource`], federated OVER the classpath by the resolver
@@ -25623,6 +25575,7 @@ struct Checker<'a> {
     inferred_expression_intersections:
         HashMap<ExprId, intersection_inference::InferredIntersection>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
+    selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
@@ -29010,49 +28963,6 @@ impl<'a> Checker<'a> {
             .flatten()
     }
 
-    fn report_call_arg_mapping_error(
-        &mut self,
-        call: ExprId,
-        args: &[ExprId],
-        failure: CallArgMappingFailure,
-    ) {
-        crate::trace_compiler!(
-            "resolve",
-            "argument mapping failure call={call:?} expression={:?} errors={:?}",
-            self.file.expr(call),
-            failure.errors,
-        );
-        // kotlinc lists one call's mapping errors in source order; where they share a position,
-        // in the order mapping found them.
-        let reported_from = self.diags.diags.len();
-        for error in failure.errors {
-            let finding = error.finding();
-            let compiler_span = match &error {
-                CallArgMappingError::NoParameterNamed { argument, .. }
-                | CallArgMappingError::AlreadyPassed { argument } => self
-                    .call_argument_name_span(call, *argument)
-                    .unwrap_or_else(|| self.call_argument_list_span(call, args)),
-                CallArgMappingError::PositionalAfterNamed { argument }
-                | CallArgMappingError::TooManyArguments { argument, .. }
-                | CallArgMappingError::TrailingLambdaOnVararg { argument } => args
-                    .get(*argument)
-                    .map(|argument| self.span(*argument))
-                    .unwrap_or_else(|| self.call_argument_list_span(call, args)),
-                CallArgMappingError::MissingRequired { .. } => self.call_callee_name_span(call),
-            };
-            if error.highlights_callee() {
-                self.diags.error_with_editor_span(
-                    compiler_span,
-                    self.call_callee_name_span(call),
-                    finding,
-                );
-            } else {
-                self.diags.report_finding(compiler_span, finding);
-            }
-        }
-        self.diags.sort_source_order_from(reported_from);
-    }
-
     fn report_callable_arg_mapping_error(
         &mut self,
         call: ExprId,
@@ -32386,8 +32296,9 @@ impl<'a> Checker<'a> {
                         self.null_branch_narrowings(scope, operand, &mut out, declined);
                     }
                 } else if matches!(op, BinOp::Eq | BinOp::RefEq) != for_else {
-                    // `x?.p == v` holds only when every `?.` held, as long as `v` cannot be null:
-                    // the safe-call chain's receivers are non-null where the equality is known.
+                    // `x == v` holds only when `x` equals a value that cannot be null, so `x` is
+                    // non-null where the equality is known; for a safe-call chain (`x?.p == v`) that
+                    // proves every `?.` receiver non-null.
                     let never_null = |expression: ExprId| {
                         self.expr_types
                             .get(expression.0 as usize)
@@ -32397,13 +32308,11 @@ impl<'a> Checker<'a> {
                                     && !ty.upper_bound_admits_null()
                             })
                     };
-                    let safe_call = match (self.file.expr(lhs), self.file.expr(rhs)) {
-                        (Expr::SafeCall { .. }, _) if never_null(rhs) => Some(lhs),
-                        (_, Expr::SafeCall { .. }) if never_null(lhs) => Some(rhs),
-                        _ => None,
-                    };
-                    if let Some(safe_call) = safe_call {
-                        self.null_check_narrowings(scope, safe_call, &mut out, declined);
+                    if never_null(rhs) {
+                        self.null_check_narrowings(scope, lhs, &mut out, declined);
+                    }
+                    if never_null(lhs) {
+                        self.null_check_narrowings(scope, rhs, &mut out, declined);
                     }
                     // When equality is known to hold, the compiler-known bound on either selected
                     // `equals` receiver proves the opposite stable operand has that classifier.
@@ -38387,6 +38296,7 @@ impl<'a> Checker<'a> {
         if expected == Ty::Error || actual == Ty::Error {
             return;
         }
+        let expected = lambda_call_shapes::star_expectation_as_bound(expected);
         let declared_expected = expected;
         let declared_actual = actual;
         let expected = self.declared_function_semantic_type(expected);
@@ -43483,11 +43393,10 @@ impl<'a> Checker<'a> {
                 self.unnarrowed_explicit_property_receiver(scope, (e, receiver), rt, &name, false)
             {
                 rt = declared;
-            } else if let Some(projected) = self
-                .flow_intersection_property_receiver(scope, receiver, &name, false)
-                .or_else(|| self.type_parameter_member_receiver(scope, rt, &name))
+            } else if let Some(view) =
+                self.property_receiver_view(scope, receiver, rt, &name, false)
             {
-                rt = self.project_receiver_view(receiver, projected);
+                rt = view;
             } else if let Some(projected) =
                 self.nominal_intersection_property_receiver(rt, &name, false)
             {
@@ -47473,6 +47382,7 @@ impl<'a> Checker<'a> {
             has_receiver,
             result_constraint,
         } = shape;
+        let signature = lambda_call_shapes::projected_lambda_signature(signature);
         // A generic callable parameter can become a complete function type only after call-site
         // substitution (`listOf<Canvas.() -> Unit> { ... }`). In that case the declaration-side
         // metadata has no independently decoded input vector, but `signature` is already the exact

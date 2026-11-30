@@ -76,11 +76,13 @@ impl Body<'_> {
         args: &[u32],
     ) -> Result<(), Unsupported> {
         match operation {
-            IrIntrinsic::ArrayGet => {
+            IrIntrinsic::ArrayGet {
+                element_null_is_class_cast,
+            } => {
                 let (Some(receiver), [index]) = (receiver, args) else {
                     return Err("an array read with malformed operands".into());
                 };
-                self.array_get(receiver, *index)
+                self.array_get(receiver, *index, element_null_is_class_cast.wasm)
             }
             IrIntrinsic::ArraySet => {
                 let (Some(receiver), [index, value]) = (receiver, args) else {

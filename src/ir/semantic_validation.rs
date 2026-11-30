@@ -79,7 +79,7 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::GeneratedPropertyHash { ty }
         | IrIntrinsic::GeneratedPropertyArrayToString { ty } => reject("intrinsic property", *ty),
         IrIntrinsic::Assert { .. }
-        | IrIntrinsic::ArrayGet
+        | IrIntrinsic::ArrayGet { .. }
         | IrIntrinsic::ArraySet
         | IrIntrinsic::ArraySize
         | IrIntrinsic::StringGet
@@ -394,7 +394,7 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }

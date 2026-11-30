@@ -227,6 +227,7 @@ fn java_function_signature_keeps_boxed_slot_flexibility_when_semanticized() {
             &Default::default(),
             &[],
             None,
+            &Default::default(),
             None,
         )
         .expect("Java function-typed generic signature");

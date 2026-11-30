@@ -95,6 +95,7 @@ impl Checker<'_> {
         for error in failure.errors {
             let argument = match &error {
                 CallArgMappingError::NoParameterNamed { argument, .. }
+                | CallArgMappingError::NamedArgumentNotAllowed { argument }
                 | CallArgMappingError::AlreadyPassed { argument }
                 | CallArgMappingError::PositionalAfterNamed { argument }
                 | CallArgMappingError::TooManyArguments { argument, .. }

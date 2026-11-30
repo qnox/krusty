@@ -3,7 +3,7 @@
 //! `TODO()` throws `kotlin.NotImplementedError`, resolved from the stdlib on the classpath.
 
 use krusty::diag::DiagSink;
-use krusty::frontend::{analyze_source_set_with_features, SourceInput};
+use krusty::frontend::{analyze_source_set_in, SourceInput};
 
 use super::common;
 
@@ -32,7 +32,7 @@ fn diverging_property_initializer_runs() {
     // Sanity: the checker accepts it with the same semantic classpath used for compilation.
     let mut d = DiagSink::new();
     let inputs = [SourceInput::kotlin(SRC)];
-    let _ = analyze_source_set_with_features(
+    let _ = analyze_source_set_in(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
@@ -40,7 +40,7 @@ fn diverging_property_initializer_runs() {
             ))
             .expect("JVM provider initialization"),
         )),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         &mut d,
     );
     assert!(

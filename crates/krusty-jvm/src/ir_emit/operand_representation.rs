@@ -220,6 +220,7 @@ impl Emitter<'_> {
             array_type,
             elements,
             spreads,
+            ..
         } = self.ir.expr(expression).clone()
         {
             if let Some(physical) = super::vararg::emit_consumed_reference_copy(

@@ -91,7 +91,7 @@ impl Emitter<'_> {
                 {
                     return;
                 }
-                IrExpr::When { branches } => {
+                IrExpr::When { branches, .. } => {
                     self.emit_when(expression, branches, true, code);
                     return;
                 }
@@ -285,7 +285,7 @@ impl Emitter<'_> {
             IrExpr::Block { stmts, value } => value
                 .or_else(|| stmts.last().copied())
                 .is_some_and(|tail| self.ends_in_polymorphic_call(tail)),
-            IrExpr::When { branches } => branches
+            IrExpr::When { branches, .. } => branches
                 .iter()
                 .any(|(_, body)| self.ends_in_polymorphic_call(*body)),
             IrExpr::Try { body, catches, .. } => {

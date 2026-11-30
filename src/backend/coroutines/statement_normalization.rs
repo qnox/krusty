@@ -21,7 +21,7 @@ pub fn normalize_statement_try_results(ir: &mut IrFile, expression: ExprId, stat
                 normalize_statement_try_results(ir, value, statement);
             }
         }
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             for (condition, body) in branches {
                 if let Some(condition) = condition {
                     normalize_statement_try_results(ir, condition, false);
