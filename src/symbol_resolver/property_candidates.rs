@@ -209,6 +209,7 @@ impl SymbolResolver<'_> {
         receiver: Ty,
         name: &str,
         access: PropertyAccess,
+        equal: EqualCandidates,
         properties: impl IntoIterator<Item = &'p PropertyInfo>,
     ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
         let mut properties = properties.into_iter().peekable();
@@ -249,6 +250,9 @@ impl SymbolResolver<'_> {
         };
         candidates.retain(|(rank, _)| *rank == nearest);
         retain_most_specific_properties(&self.src, &mut candidates);
+        if equal == EqualCandidates::FirstDeclared {
+            candidates.truncate(1);
+        }
         match candidates.as_mut_slice() {
             [(_, property)] => Ok(Some(specialize_property(
                 &self.src,

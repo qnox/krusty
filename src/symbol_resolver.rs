@@ -154,7 +154,8 @@ use property_candidates::source_property_visible;
 pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
-    AmbiguousExtensionProperty, MemberFacets, ResolvedPropertySetter, SymRecv, Symbol,
+    AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
+    Symbol,
 };
 pub(crate) use sam::{semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature};
 use scope_level_callables::{
@@ -1123,7 +1124,23 @@ impl<'a> SymbolResolver<'a> {
         receiver: Ty,
         name: &str,
     ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        self.select_extension_property_for_access(receiver, name, PropertyAccess::Read)
+        self.select_extension_property_for_access(
+            receiver,
+            name,
+            PropertyAccess::Read,
+            EqualCandidates::Ambiguous,
+        )
+    }
+
+    /// [`Self::select_extension_property`] for a property that an invoke call reaches, where the
+    /// caller decides whether equally specific candidates stay ambiguous.
+    pub fn extension_property_for_invoke(
+        &self,
+        receiver: Ty,
+        name: &str,
+        equal: EqualCandidates,
+    ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
+        self.select_extension_property_for_access(receiver, name, PropertyAccess::Read, equal)
     }
 
     pub(crate) fn select_extension_property_for_write(
@@ -1131,7 +1148,12 @@ impl<'a> SymbolResolver<'a> {
         receiver: Ty,
         name: &str,
     ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
-        self.select_extension_property_for_access(receiver, name, PropertyAccess::Write)
+        self.select_extension_property_for_access(
+            receiver,
+            name,
+            PropertyAccess::Write,
+            EqualCandidates::Ambiguous,
+        )
     }
 
     fn select_extension_property_for_access(
@@ -1139,13 +1161,14 @@ impl<'a> SymbolResolver<'a> {
         receiver: Ty,
         name: &str,
         access: PropertyAccess,
+        equal: EqualCandidates,
     ) -> Result<Option<PropertyInfo>, AmbiguousExtensionProperty> {
         let levels = self.symbol_levels_in_scope(name);
         for symbols in &levels {
             let visible = level_properties(symbols)
                 .filter(|property| source_property_visible(self.lib, property));
-            if let Some(property) =
-                self.select_extension_property_from_callables(receiver, name, access, visible)?
+            if let Some(property) = self
+                .select_extension_property_from_callables(receiver, name, access, equal, visible)?
             {
                 return Ok(Some(property));
             }
@@ -1156,7 +1179,7 @@ impl<'a> SymbolResolver<'a> {
         // kotlinc's visibility error is one applicability group across the tower: once no level
         // has a visible extension property, the invisible ones of every level compete together.
         let all = levels.iter().flat_map(|symbols| level_properties(symbols));
-        self.select_extension_property_from_callables(receiver, name, access, all)
+        self.select_extension_property_from_callables(receiver, name, access, equal, all)
     }
 
     /// Classify one interned type identity. The type-side counterpart of [`resolve_symbol`].
@@ -1543,6 +1566,7 @@ impl<'a> SymbolResolver<'a> {
                         ty,
                         name,
                         PropertyAccess::Read,
+                        EqualCandidates::Ambiguous,
                         callables.properties(),
                     )
                     .ok()
