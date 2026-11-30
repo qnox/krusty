@@ -849,6 +849,8 @@ fn own_delegation_callees(
 /// or one that delegates to a superclass constructor, is the target's construction.
 pub(super) struct DelegationWithinClass<'a, 'b> {
     pub(super) header: ClassMemberHeader<'a, 'b>,
+    /// The constructor of the class it delegates to.
+    pub(super) target: KlibDependencyCallable,
     /// The constructor's statements, the delegation first.
     pub(super) statements: &'b [KlibIrStatement],
 }
@@ -881,7 +883,15 @@ pub(super) fn delegation_within_class<'a, 'b>(
     {
         return Ok(None);
     }
-    Ok(Some(DelegationWithinClass { header, statements }))
+    let target = KlibDependencyCallable {
+        module: header.contract.module.clone(),
+        declaration: KlibDeclarationSignature::Public(target.clone()),
+    };
+    Ok(Some(DelegationWithinClass {
+        header,
+        target,
+        statements,
+    }))
 }
 
 /// The edges of the statements a caller runs for a constructor of a class the target lays out,
@@ -918,6 +928,7 @@ pub(super) fn target_class_delegation_callees(
                     KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
                 }
             })
+            .chain(std::iter::once(delegation.target.clone()))
             .collect(),
     ))
 }
