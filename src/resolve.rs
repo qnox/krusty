@@ -527,6 +527,7 @@ use integer_constants::{
 use lambda_expectation::{
     functional_argument_expectation, module_member_lambda_shape, shaped_argument_inlining,
     written_inline_modifier, FunctionalArgumentExpectation, MemberLambdaShape,
+    WrittenCallArguments,
 };
 pub use lambda_returns::ReturnTarget;
 use lambda_returns::{call_implicit_lambda_label, LambdaResultConstraint, LambdaReturnScopes};
@@ -11271,6 +11272,18 @@ impl<'a> Checker<'a> {
                         // semantic function type as their expected shape. The callable-reference
                         // resolver owns default/vararg/suspend adaptation for every declaration
                         // source; argument checking must not run a top-level-only selector first.
+                        // A vararg parameter is declared as the array, but each argument packed into it
+                        // has the ELEMENT type, so `vararg x: (Int) -> Int` takes a reference as `(Int)
+                        // -> Int`, as a lambda argument does below.
+                        let packed_vararg =
+                            sig.vararg_index == Some(pi) && !self.file.is_spread_arg(a);
+                        let packed_element = |parameter: Ty| {
+                            if packed_vararg {
+                                parameter.array_read_elem().unwrap_or(parameter)
+                            } else {
+                                parameter
+                            }
+                        };
                         let generic_expected = sig.generic_sig.as_ref().and_then(|generic| {
                             let source = self.fed_source();
                             let expected_bindings =
@@ -11283,14 +11296,14 @@ impl<'a> Checker<'a> {
                                     &callable_reference_constraints,
                                 );
                             generic.params.get(pi).copied().map(|expected| {
-                                crate::symbol_resolver::ty_subst_keep_unbound(
+                                packed_element(crate::symbol_resolver::ty_subst_keep_unbound(
                                     expected,
                                     &expected_bindings,
-                                )
+                                ))
                             })
                         });
-                        let expected_parameter =
-                            generic_expected.or_else(|| sig.params.get(pi).copied());
+                        let expected_parameter = generic_expected
+                            .or_else(|| sig.params.get(pi).copied().map(packed_element));
                         let expected_callable = expected_parameter
                             .and_then(|parameter| self.functional_parameter_shape(parameter));
                         if matches!(self.file.expr(a), Expr::CallableRef { .. }) {
@@ -11353,7 +11366,9 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                                 if let Some(generic) = sig.generic_sig.as_ref() {
-                                    if let Some(&declared_parameter) = generic.params.get(pi) {
+                                    if let Some(declared_parameter) =
+                                        generic.params.get(pi).copied().map(packed_element)
+                                    {
                                         let argument = CallArgKind::CallableReference {
                                             nominal: checked,
                                             function: semantic_checked,
@@ -39041,9 +39056,12 @@ impl<'a> Checker<'a> {
                 member,
                 generic_member,
                 &contextual,
-                args,
-                arg_names,
-                trailing_lambda,
+                WrittenCallArguments {
+                    args,
+                    names: arg_names,
+                    trailing_lambda,
+                    is_spread: &|argument| self.file.is_spread_arg(argument),
+                },
             )
         });
         // A member normally supplies the call's lambda shape. A member that needs lambda-to-SAM

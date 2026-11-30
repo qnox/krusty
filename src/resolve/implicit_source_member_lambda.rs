@@ -7,7 +7,9 @@
 use crate::ast::ExprId;
 use crate::types::Ty;
 
-use super::lambda_expectation::{module_member_lambda_shape, MemberLambdaShape};
+use super::lambda_expectation::{
+    module_member_lambda_shape, MemberLambdaShape, WrittenCallArguments,
+};
 use super::{Checker, CheckerScope, PartialArguments};
 
 impl Checker<'_> {
@@ -51,9 +53,12 @@ impl Checker<'_> {
                     &member,
                     generic_member.as_ref(),
                     &contextual,
-                    args,
-                    arg_names.as_deref(),
-                    self.file.call_has_trailing_lambda.contains(&call.0),
+                    WrittenCallArguments {
+                        args,
+                        names: arg_names.as_deref(),
+                        trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
+                        is_spread: &|argument| self.file.is_spread_arg(argument),
+                    },
                 )
                 .map(|shape| (depth, shape))
             })

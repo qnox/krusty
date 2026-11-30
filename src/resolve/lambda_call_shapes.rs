@@ -367,6 +367,8 @@ impl Checker<'_> {
                 binds.entry(formal).or_insert(actual);
             }
         }
+        let whole_array_varargs =
+            named_whole_array_varargs(argument_parameters, arg_names, &candidate.call_sig);
         let expectations: Vec<_> = argument_parameters
             .iter()
             .copied()
@@ -382,6 +384,19 @@ impl Checker<'_> {
                     semantic.params.get(parameter_index).copied().map(|param| {
                         crate::symbol_resolver::ty_subst_keep_unbound(param, &binds)
                     })?;
+                // A vararg is declared as the array, but each argument packed into it has the
+                // element type, which is the function shape a lambda or reference takes.
+                let packed_element = candidate.call_sig.vararg_index == Some(parameter_index)
+                    && !whole_array_varargs
+                        .get(source_index)
+                        .copied()
+                        .unwrap_or(false)
+                    && !self.file.is_spread_arg(args[source_index]);
+                let param = if packed_element {
+                    param.array_read_elem().unwrap_or(param)
+                } else {
+                    param
+                };
                 functional_argument_expectation(
                     self.libraries,
                     &self.fed_source(),

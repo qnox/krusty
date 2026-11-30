@@ -56,15 +56,27 @@ pub(super) struct MemberLambdaShape {
     pub(super) inlined: Vec<bool>,
 }
 
+/// The written arguments of a call whose lambda shapes a member supplies.
+pub(super) struct WrittenCallArguments<'a> {
+    pub(super) args: &'a [crate::ast::ExprId],
+    pub(super) names: Option<&'a [Option<String>]>,
+    pub(super) trailing_lambda: bool,
+    pub(super) is_spread: &'a dyn Fn(crate::ast::ExprId) -> bool,
+}
+
 pub(super) fn module_member_lambda_shape(
     source: &dyn SymbolSource,
     member: &crate::libraries::LibraryMember,
     generic_member: Option<&GenericMemberPlan>,
     contextual: &ContextualCallShape,
-    args: &[crate::ast::ExprId],
-    names: Option<&[Option<String>]>,
-    trailing_lambda: bool,
+    written: WrittenCallArguments<'_>,
 ) -> Option<MemberLambdaShape> {
+    let WrittenCallArguments {
+        args,
+        names,
+        trailing_lambda,
+        is_spread,
+    } = written;
     let visible_indices = call_argument_parameter_indices(
         args.len(),
         contextual.params.len(),
@@ -76,18 +88,36 @@ pub(super) fn module_member_lambda_shape(
         .into_iter()
         .map(|parameter| contextual.parameter_indices.get(parameter).copied())
         .collect::<Option<Vec<_>>>()?;
+    // A vararg is declared as the array, but each argument packed into it has the element type,
+    // which is the shape a lambda or callable reference there takes.
+    let packed = indices
+        .iter()
+        .zip(args)
+        .map(|(&parameter, &argument)| {
+            member.call_sig.vararg_index == Some(parameter) && !is_spread(argument)
+        })
+        .collect::<Vec<_>>();
+    let element = |parameter: Ty, packed: bool| {
+        if packed {
+            parameter.array_read_elem().unwrap_or(parameter)
+        } else {
+            parameter
+        }
+    };
     Some(MemberLambdaShape {
         param_types: indices
             .iter()
-            .map(|&parameter| {
+            .zip(&packed)
+            .map(|(&parameter, &packed)| {
                 generic_member
-                    .and_then(|plan| generic_member_lambda_params(source, plan, parameter))
-                    .or_else(|| module_member_lambda_params(source, member, parameter))
+                    .and_then(|plan| generic_member_lambda_params(source, plan, parameter, packed))
+                    .or_else(|| module_member_lambda_params(source, member, parameter, packed))
             })
             .collect(),
         expected_types: indices
             .iter()
-            .map(|&parameter| {
+            .zip(&packed)
+            .map(|(&parameter, &packed)| {
                 generic_member
                     .and_then(|plan| {
                         plan.method
@@ -103,11 +133,13 @@ pub(super) fn module_member_lambda_shape(
                             })
                     })
                     .or_else(|| member.params.get(parameter).copied())
+                    .map(|shape| element(shape, packed))
             })
             .collect(),
         signatures: indices
             .iter()
-            .map(|&parameter| {
+            .zip(&packed)
+            .map(|(&parameter, &packed)| {
                 let semantic = generic_member
                     .and_then(|plan| {
                         plan.method
@@ -128,7 +160,8 @@ pub(super) fn module_member_lambda_shape(
                             .as_ref()
                             .and_then(|signature| signature.params.get(parameter).copied())
                     })
-                    .or_else(|| member.params.get(parameter).copied());
+                    .or_else(|| member.params.get(parameter).copied())
+                    .map(|shape| element(shape, packed));
                 match semantic.map(Ty::kind) {
                     Some(TyKind::Fun(signature)) => Some(signature),
                     _ => None,

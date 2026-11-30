@@ -640,9 +640,15 @@ pub(super) fn generic_member_lambda_params(
     source: &dyn SymbolSource,
     plan: &GenericMemberPlan,
     parameter: usize,
+    packed_vararg: bool,
 ) -> Option<Vec<Ty>> {
     let shape = *plan.method.signature.params.get(parameter)?;
     let target = apply_inference_bindings(shape, &plan.call_bindings);
+    let target = if packed_vararg {
+        target.array_read_elem().unwrap_or(target)
+    } else {
+        target
+    };
     match target.non_null().kind() {
         TyKind::Fun(signature) => Some(signature.params.clone()),
         _ => crate::symbol_resolver::semantic_sam_signature(source, target).map(|sam| sam.params),
@@ -653,8 +659,14 @@ pub(super) fn module_member_lambda_params(
     source: &dyn SymbolSource,
     member: &crate::libraries::LibraryMember,
     parameter: usize,
+    packed_vararg: bool,
 ) -> Option<Vec<Ty>> {
     let param = *member.params.get(parameter)?;
+    let param = if packed_vararg {
+        param.array_read_elem().unwrap_or(param)
+    } else {
+        param
+    };
     match param.kind() {
         TyKind::Fun(function) => Some(
             member
