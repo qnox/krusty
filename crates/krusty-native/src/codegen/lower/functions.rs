@@ -529,7 +529,9 @@ impl<'a> FileLowering<'a> {
                         function_invokes,
                         interfaces,
                         kotlin_name,
+                        dependency_members,
                     } = self.sam_table(target, &base, impl_fn, &storage)?;
+                    self.define_dependency_records(descriptor, &base, &dependency_members)?;
                     let marker = match &identity {
                         Some(name) => {
                             let marker = self.scoped_reference_identity_marker(name)?;
@@ -704,6 +706,9 @@ impl<'a> FileLowering<'a> {
         if target.suspend {
             return Err("a suspend functional interface".into());
         }
+        if matches!(target.method_target, krusty::ir::IrSamMethod::External(_)) {
+            return self.dependency_sam_table(target, base, impl_fn, captures);
+        }
         let numbers = self.model.numbers();
         let object =
             lambda_object(self.ir, numbers, target).map_err(|reason| declined!("{reason}"))?;
@@ -821,6 +826,119 @@ impl<'a> FileLowering<'a> {
             function_invokes,
             interfaces,
             kotlin_name: target.classifier.render().replace(['/', '$'], "."),
+            dependency_members: Vec::new(),
+        })
+    }
+
+    /// The tables of the object a lambda becomes when it is converted to a `fun interface`
+    /// whose converted member a dependency declares.
+    ///
+    /// A member of a dependency's interface has no number of this module: the object answers it
+    /// by the member's KLIB identity, which the link joins to the number every caller of the
+    /// member uses (`native::interface_calls`). Each declaration the converted member's override
+    /// family names gets its own entry over the one lambda body, at that declaration's own
+    /// carriers, as a class overriding the member at several declarations does.
+    fn dependency_sam_table(
+        &mut self,
+        target: &krusty::ir::IrSamTarget,
+        base: &str,
+        impl_fn: u32,
+        captures: &CaptureStorage,
+    ) -> Result<SamTables, Unsupported> {
+        // The object answers `equals`, `hashCode` and `toString` with the function value's own.
+        if target.requires_object_dispatch {
+            return Err("a functional interface whose method is a `kotlin.Any` member".into());
+        }
+        if !target.default_methods.is_empty() {
+            return Err("a dependency's functional interface inheriting a default".into());
+        }
+        let mut dependency_members: Vec<(Vec<u8>, FuncId)> = Vec::new();
+        let mut function_invokes = Vec::new();
+        for (ordinal, frame) in target.dispatch_methods.iter().enumerate() {
+            match frame.method {
+                Some(krusty::ir::IrSamMethod::External(declaration)) => {
+                    let identity = self
+                        .callables
+                        .sam_declaration(declaration)
+                        .and_then(|fact| fact.member_slot_identity())
+                        .ok_or("a dependency's functional interface member with no identity")?;
+                    if dependency_members
+                        .iter()
+                        .any(|(known, _)| *known == identity)
+                    {
+                        continue;
+                    }
+                    let name = format!("{base}_member{ordinal}");
+                    let mut signature = vec![any()];
+                    signature.extend(frame.parameters.iter().copied());
+                    let thunk = self.declare_local_function(
+                        &format!("{name}_invoke"),
+                        &signature,
+                        frame.result,
+                    )?;
+                    self.define_sam_thunk(
+                        thunk,
+                        &name,
+                        impl_fn,
+                        captures,
+                        &frame.parameters,
+                        frame.result,
+                    )?;
+                    dependency_members.push((identity, thunk));
+                }
+                // The interface is also a function type, called through the one invoke slot every
+                // function value declares, whose entry takes and returns references.
+                Some(krusty::ir::IrSamMethod::FunctionTypeInvoke) => {
+                    let arity = frame.parameters.len();
+                    let boxed = self.declare_local_function(
+                        &format!("{base}_function_invoke{ordinal}"),
+                        &vec![any(); arity + 1],
+                        any(),
+                    )?;
+                    self.define_sam_thunk(
+                        boxed,
+                        &format!("{base}_function{ordinal}"),
+                        impl_fn,
+                        captures,
+                        &vec![any(); arity],
+                        any(),
+                    )?;
+                    function_invokes.push((arity, boxed));
+                }
+                _ => {
+                    return Err(
+                        "a functional interface family declaration of this module beside a \
+                         dependency's converted member"
+                            .into(),
+                    )
+                }
+            }
+        }
+        let any_slots = model::KOTLIN_ANY_SLOTS.map(model::Slot::Runtime);
+        let vtable = self.table_functions(&any_slots, None)?;
+        let mut interfaces: Vec<DataId> = Vec::new();
+        let hierarchy = self
+            .ir
+            .classifier_hierarchies
+            .get(&target.classifier)
+            .into_iter()
+            .flatten()
+            .map(|applied| applied.classifier);
+        for name in std::iter::once(target.classifier).chain(hierarchy) {
+            let descriptor = self
+                .type_descriptor(Ty::obj_name(name))?
+                .ok_or("an interface of a dependency with no descriptor")?;
+            if !interfaces.contains(&descriptor) {
+                interfaces.push(descriptor);
+            }
+        }
+        Ok(SamTables {
+            vtable,
+            itable: Vec::new(),
+            function_invokes,
+            interfaces,
+            kotlin_name: target.classifier.render().replace(['/', '$'], "."),
+            dependency_members,
         })
     }
 
@@ -1269,4 +1387,7 @@ struct SamTables {
     function_invokes: Vec<(usize, FuncId)>,
     interfaces: Vec<DataId>,
     kotlin_name: String,
+    /// The function that answers each member of a dependency's interface the object implements,
+    /// by the member's KLIB identity.
+    dependency_members: Vec<(Vec<u8>, FuncId)>,
 }

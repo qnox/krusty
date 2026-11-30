@@ -250,6 +250,17 @@ impl FileLowering<'_> {
             })?;
             implemented.push((identity, function));
         }
+        self.define_dependency_records(descriptor, base, &implemented)
+    }
+
+    /// Record, for the link, the function that stands at each member of a DEPENDENCY's interface
+    /// for the type `descriptor` describes, by the member's KLIB identity.
+    pub(super) fn define_dependency_records(
+        &mut self,
+        descriptor: DataId,
+        base: &str,
+        implemented: &[(Vec<u8>, FuncId)],
+    ) -> Result<(), Unsupported> {
         if implemented.is_empty() {
             return Ok(());
         }
@@ -257,7 +268,7 @@ impl FileLowering<'_> {
         let mut description = DataDescription::new();
         let mut contents = Vec::new();
         let mut fields = Vec::with_capacity(implemented.len());
-        for (identity, function) in &implemented {
+        for (identity, function) in implemented {
             let at = contents.len() as u32;
             contents.extend_from_slice(&(identity.len() as u64).to_le_bytes());
             contents.extend_from_slice(&[0; 16]);
