@@ -26,7 +26,9 @@ fn a_lambda_for_a_dependency_fun_interface_sees_the_method_receiver() {
         \x20   if (viaExtension != \"khi\") return \"extension: $viaExtension\"\n\
         \x20   return \"OK\"\n\
         }\n";
-    let Some(result) = common::expect_box_run_against("fun_interface_member_extension", LIBRARY, main) else {
+    let Some(result) =
+        common::expect_box_run_against("fun_interface_member_extension", LIBRARY, main)
+    else {
         return;
     };
     assert_eq!(result, "OK");
