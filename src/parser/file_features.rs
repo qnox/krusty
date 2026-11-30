@@ -41,6 +41,10 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.eager_lambda_analysis = features.has("EagerLambdaAnalysis");
     file.language.allow_eager_supertype_accessibility_checks =
         features.has("AllowEagerSupertypeAccessibilityChecks");
+    file.language.sam_constructor_missing_dependency = features
+        .table()
+        .get("ForbidSamConstructorCallsWithMissingDependencySupertype")
+        .map(|_| features.has("ForbidSamConstructorCallsWithMissingDependencySupertype"));
     file.language.lambda_implementation_uses_inferred_result =
         features.language_version() < crate::language_version::LanguageVersion::V2_4;
     file.language.unsupported_full_value_classes =
@@ -222,5 +226,26 @@ mod tests {
             property_access_warning
         );
         assert_eq!(dynamic_warning(&current), expected_dynamic_warning);
+    }
+
+    #[test]
+    fn sam_constructor_missing_dependency_follows_the_release_that_introduced_it() {
+        let policy = |release, language| {
+            let mut file = File::default();
+            apply_file_features(
+                &mut file,
+                &LangFeatures::for_release(release, language, language),
+            );
+            file.language.sam_constructor_missing_dependency
+        };
+        assert_eq!(policy(KotlinVersion::V2_4_21, LanguageVersion::V2_4), None);
+        assert_eq!(
+            policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_5),
+            Some(false)
+        );
+        assert_eq!(
+            policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_6),
+            Some(true)
+        );
     }
 }

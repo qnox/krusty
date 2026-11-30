@@ -33,6 +33,8 @@ open class B3 : a.A() {
     fun memberFun() = 1
 }
 fun mk(): B3 = B3()
+fun interface S : a.I { fun run(): Int }
+fun applyS(s: S) = s.run()
 ";
 
 fn text(path: &Path) -> String {
@@ -266,4 +268,137 @@ fun nested() = 1 + run { var k = 0; k += 1; k } + (fun(): Int { val z = 2; retur
         stdlib.as_os_str(),
         &["-no-jdk", "-no-stdlib", "-no-reflect"],
     );
+}
+
+/// From 2.5.0-RC a SAM constructor call and a SAM conversion report the interface's missing
+/// dependency supertype: the warning, or the error under
+/// `ForbidSamConstructorCallsWithMissingDependencySupertype`. A release before it reports nothing.
+const SAM_SOURCE: &str = "\
+package q
+import b.*
+fun constructor() = S { 1 }
+fun conversion() = applyS { 2 }
+fun reference(s: S) = s
+";
+
+/// The reference release that introduced the check. The command line does not list it yet, so
+/// krusty compiles in process under that release's features while kotlinc is run for it.
+const RC: krusty::kotlin_version::KotlinVersion = krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+
+/// Compile `SAM_SOURCE` against the library `b` (and `a` too when `complete`) with kotlinc
+/// `-XXLanguage` `arguments` and with krusty under `RC`'s features plus `features`; both must report
+/// the same errors and warnings at the same positions in the same order, and `expected` of them.
+fn assert_sam_like_kotlinc_rc(
+    complete: bool,
+    arguments: &[&str],
+    features: &[krusty::features::FeatureSetting],
+    expected: usize,
+) {
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let a = krusty_library(&work, "a", A, None);
+    let b = krusty_library(&work, "b", B, Some(&a));
+    let classpath = if complete {
+        std::env::join_paths([&b, &a]).expect("join the classpath")
+    } else {
+        b.clone().into_os_string()
+    };
+    let consumer = work.join("Use.kt");
+    std::fs::write(&consumer, SAM_SOURCE).expect("write the consumer");
+    let mut command_line = vec![
+        text(&consumer),
+        "-cp".into(),
+        classpath.to_string_lossy().into_owned(),
+        "-d".into(),
+        text(&work.join("kotlinc")),
+    ];
+    command_line.extend(arguments.iter().map(|argument| argument.to_string()));
+    let (kotlinc_code, kotlinc_stderr) =
+        common::kotlinc_server::kotlinc_compile_for_release("2.5.0-RC2", &command_line)
+            .expect("the 2.5.0-RC2 kotlinc is available");
+
+    let settings = krusty::language_settings::LanguageSettings::for_release(
+        RC,
+        krusty::language_version::LanguageVersion::V2_5,
+        None,
+        features,
+    )
+    .expect("2.5.0-RC2 language settings");
+    let mut classpath_entries: Vec<PathBuf> = std::env::split_paths(&classpath).collect();
+    classpath_entries.push(common::stdlib_jar());
+    let jdk = common::jdk_modules();
+    let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
+    let platform = Box::new(
+        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+    );
+    let inputs = [krusty::source::SourceInput::kotlin(SAM_SOURCE).with_file_stem("Use")];
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        common::with_native_plugins(krusty::compilation_target::CompilationTarget::Jvm, platform),
+        &krusty::features::Session::from(settings.features.clone()),
+        |_, _| {},
+        &mut diags,
+    );
+    let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    let rendered: String = diags
+        .diags
+        .iter()
+        .map(|diagnostic| {
+            let (line, column) = krusty::diag::line_col(SAM_SOURCE, diagnostic.span.lo);
+            let severity = match diagnostic.severity {
+                krusty::diag::Severity::Error => "error",
+                krusty::diag::Severity::Warning => "warning",
+            };
+            format!(
+                "Use.kt:{line}:{column}: {severity}: {}\n",
+                diagnostic.message(krusty::diag::DiagnosticNames::Hidden)
+            )
+        })
+        .collect();
+    let reported = |stderr: &str| {
+        (
+            common::compiler_errors(stderr),
+            common::compiler_warnings(stderr),
+        )
+    };
+    let krusty_reported = reported(&rendered);
+    assert_eq!(
+        (diags.has_errors(), krusty_reported),
+        (kotlinc_code != 0, reported(&kotlinc_stderr)),
+        "krusty: {rendered}\nkotlinc: {kotlinc_stderr}"
+    );
+    assert_eq!(
+        diags.diags.len(),
+        expected,
+        "krusty: {rendered}\nkotlinc: {kotlinc_stderr}"
+    );
+    let _ = std::fs::remove_dir_all(work);
+}
+
+#[test]
+fn a_sam_constructor_or_conversion_with_a_missing_supertype_warns_from_the_rc() {
+    assert_sam_like_kotlinc_rc(false, &[], &[], 2);
+}
+
+#[test]
+fn the_forbidding_feature_makes_that_missing_supertype_an_error() {
+    assert_sam_like_kotlinc_rc(
+        false,
+        &["-XXLanguage:+ForbidSamConstructorCallsWithMissingDependencySupertype"],
+        &[krusty::features::FeatureSetting {
+            feature: "ForbidSamConstructorCallsWithMissingDependencySupertype".to_string(),
+            enabled: true,
+        }],
+        2,
+    );
+}
+
+#[test]
+fn a_complete_classpath_reports_no_sam_missing_supertype() {
+    assert_sam_like_kotlinc_rc(true, &[], &[], 0);
+}
+
+#[test]
+fn a_release_before_the_rc_reports_no_sam_missing_supertype() {
+    assert_like_kotlinc(SAM_SOURCE, false, &[]);
 }
