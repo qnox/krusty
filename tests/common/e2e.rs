@@ -513,11 +513,10 @@ fn krusty_cli_diagnostics_in_process(
             .with_file_stem(stem)
         })
         .collect::<Vec<_>>();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         PlatformProvider::jvm(libraries),
-        &settings.features,
-        "main",
+        &krusty::features::Session::new(settings.features.clone(), "main"),
         &mut diags,
     );
     let backend = krusty_jvm::JvmBackend::new(cp)

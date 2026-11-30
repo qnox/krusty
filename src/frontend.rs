@@ -6,6 +6,7 @@ use crate::ast::File;
 use crate::compilation_target::CompilationTarget;
 use crate::diag::{DiagSink, Severity, Span};
 use crate::features::LangFeatures;
+use crate::features::Session;
 pub use crate::fir::DeclarationId as FrontendDeclarationId;
 pub use crate::lexer::{NameToken as FrontendNameToken, NameTokenKind as FrontendNameTokenKind};
 use crate::libraries::{EmptySymbolSource, SemanticPlatform};
@@ -211,24 +212,24 @@ pub(crate) struct ReparseSource {
     released_before_collection: bool,
 }
 
-/// The sources Pass 2 reparses, with the module's features they compile under. A source's own
-/// directives are applied when it is reparsed, so no source holds a copy of the module's features.
+/// The sources Pass 2 reparses, with the session they compile in. A source's own directives are
+/// applied when it is reparsed, so no source holds a copy of the module's features.
 pub(crate) struct ReparseSources {
-    features: LangFeatures,
+    session: Session,
     sources: Vec<ReparseSource>,
 }
 
 impl ReparseSources {
-    pub(crate) fn new(features: LangFeatures) -> Self {
+    pub(crate) fn new(session: Session) -> Self {
         ReparseSources {
-            features,
+            session,
             sources: Vec::new(),
         }
     }
 
     /// The module's features, before any source's directives.
     pub(crate) fn features(&self) -> &LangFeatures {
-        &self.features
+        self.session.features()
     }
 }
 
@@ -976,8 +977,7 @@ pub fn analyze_source_set_with_features(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
         |_, _| {},
         diags,
     )
@@ -1078,8 +1078,7 @@ pub fn analyze_source_set_prefix_with_features(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
         |_, _| {},
         diags,
     )
@@ -1103,8 +1102,7 @@ pub fn analyze_source_set_prefix_with_features_trimmed(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
         |_, _| {},
         diags,
     )
@@ -1156,8 +1154,7 @@ where
             retain_inspection_analysis: true,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
         prepare_symbols,
         diags,
     )
@@ -1171,13 +1168,11 @@ where
 /// states none.
 pub const DEFAULT_MODULE_NAME: &str = "main";
 
-/// [`analyze_source_set_streaming_with_features`] for a caller that knows its `-module-name`. The
-/// name reaches only diagnostics that spell it, never resolution.
-pub fn analyze_source_set_streaming_with_module(
+/// Analyze a source set for streaming emission in `session`, the compilation's settings.
+pub fn analyze_source_set_streaming(
     sources: &[SourceInput<'_>],
     platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
-    module_name: &str,
+    session: &Session,
     diags: &mut DiagSink,
 ) -> StreamingSourceSetAnalysis {
     analyze_source_set_impl(
@@ -1189,8 +1184,7 @@ pub fn analyze_source_set_streaming_with_module(
             retain_inspection_analysis: false,
         },
         platform.into(),
-        project_features,
-        module_name,
+        session,
         |_, _| {},
         diags,
     )
@@ -1212,8 +1206,7 @@ pub fn analyze_source_set_streaming_with_features(
             retain_inspection_analysis: false,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
         |_, _| {},
         diags,
     )
@@ -1241,8 +1234,7 @@ where
             retain_inspection_analysis: false,
         },
         platform,
-        project_features,
-        DEFAULT_MODULE_NAME,
+        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
         prepare_symbols,
         diags,
     )
@@ -1265,14 +1257,15 @@ fn analyze_source_set_impl<F>(
     sources: &[SourceInput<'_>],
     scope: AnalysisScope,
     platform: PlatformProvider,
-    project_features: &LangFeatures,
-    module_name: &str,
+    session: &Session,
     prepare_symbols: F,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis
 where
     F: FnOnce(&[File], &mut FrontendSymbols),
 {
+    let project_features = session.features();
+    let module_name = session.module_name();
     let AnalysisScope {
         checked_count,
         inferred_count,
@@ -1289,7 +1282,7 @@ where
     // compiler stops before actualization once one exists, so the unmatched-expect report below is
     // skipped for the WHOLE compilation rather than per file.
     let mut expect_bodies_rejected = false;
-    let mut reparse_sources = ReparseSources::new(project_features.clone());
+    let mut reparse_sources = ReparseSources::new(session.clone());
     reparse_sources.sources.reserve_exact(sources.len());
     let mut pass1_builder = crate::fir::HeaderInventoryBuilder::default();
     let mut signature_constraints = crate::fir::SignatureConstraintExtractor::default();
