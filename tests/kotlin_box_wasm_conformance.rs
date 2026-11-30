@@ -880,6 +880,14 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
     );
 }
 
+#[test]
+fn wasm_a_hash_set_copies_the_collection_it_is_given() {
+    expect_wasm_box(
+        include_str!("box_regressions/hashSetCopyConstructor.kt"),
+        "hashSetCopyConstructor",
+    );
+}
+
 /// A discarded value-class result is popped as the generic slot holds it. The program builds
 /// that slot with `arrayListOf`, whose private collection overrides `Collection.size`.
 #[test]
@@ -1000,7 +1008,7 @@ fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
         super::dependency_template_rejections::assert_required_inline_rejection(
             &stem,
             &outcome,
-            &super::dependency_template_rejections::declined_compare_by("kotlin"),
+            &super::dependency_template_rejections::declined_start_coroutine("kotlin"),
         );
     }
 }

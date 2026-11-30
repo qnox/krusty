@@ -2580,13 +2580,11 @@ compiler/testData/diagnostics/tests/inference/constraints/constraintOnFunctionLi
 compiler/testData/diagnostics/tests/inference/constraints/definitelyNotNullTypeInArguments.kt
 compiler/testData/diagnostics/tests/inference/constraints/definitelyNotNullTypeInArgumentsDisabled.kt
 compiler/testData/diagnostics/tests/inference/constraints/definitelyNotNullTypeInReturnPosition.kt
-compiler/testData/diagnostics/tests/inference/constraints/definitelyNotNullTypeInvariantPosition.kt
 compiler/testData/diagnostics/tests/inference/constraints/errorUpperBoundConstraint.kt
 compiler/testData/diagnostics/tests/inference/constraints/kt6320.kt
 compiler/testData/diagnostics/tests/inference/constraints/kt8879.kt
 compiler/testData/diagnostics/tests/inference/constraints/notNullConstraintOnNullableType.kt
 compiler/testData/diagnostics/tests/inference/constraints/supertypeConstraintOnNullableType.kt
-compiler/testData/diagnostics/tests/inference/constraints/wrongApproximationWithDefNotNullTypesAndDelegates.kt
 compiler/testData/diagnostics/tests/inference/constraints/wrongExpectedTypeForWhen.kt
 compiler/testData/diagnostics/tests/inference/crashWithNestedLambdasRedCode.kt
 compiler/testData/diagnostics/tests/inference/dependantOnVariance.kt
@@ -2828,7 +2826,6 @@ compiler/testData/diagnostics/tests/inference/pcla/forceLambdaCompletionFromRetu
 compiler/testData/diagnostics/tests/inference/pcla/forceLambdaCompletionFromReturnStatement/noPostponedAtomForNestedLambda.kt
 compiler/testData/diagnostics/tests/inference/pcla/forceLambdaCompletionFromReturnStatement/noPostponedAtomForNestedLambda20.kt
 compiler/testData/diagnostics/tests/inference/pcla/innerTvFixationFromLowerConstraints.kt
-compiler/testData/diagnostics/tests/inference/pcla/invalidateKeys.kt
 compiler/testData/diagnostics/tests/inference/pcla/invokeExtensionReceiverWithNotFixedVariables.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt43710b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt47986Default.kt
@@ -2928,7 +2925,6 @@ compiler/testData/diagnostics/tests/inference/regressions/kt1145.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt1410.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt1718.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt2179.kt
-compiler/testData/diagnostics/tests/inference/regressions/kt2200.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt2286.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt2407.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt2445.kt
@@ -4755,7 +4751,6 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt37692.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsInDifferentPositions.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsMixed.kt
-compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsWithRecursiveGenerics.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/withVariance.kt
 compiler/testData/diagnostics/tests/resolve/parameterAsDefaultValueInLocalFunction.kt
 compiler/testData/diagnostics/tests/resolve/priority/invokeExtensionVsOther.kt
@@ -6103,7 +6098,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionSusp
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionWithNonValuableConstraints.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt15516.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt33542.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt35684.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt41308.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/plusAssignWithLambda.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/plusAssignWithLambda2.kt

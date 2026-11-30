@@ -45,6 +45,15 @@ pub(super) fn collection_add_all_symbol(
     }
 }
 
+/// The runtime's `addAll(index, elements)`, read as [`add_all_grows_first`] says.
+fn list_add_all_at_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
+    if add_all_grows_first(profile) {
+        "kt_mutable_list_add_all_at"
+    } else {
+        "kt_mutable_list_add_all_at_reading_first"
+    }
+}
+
 /// The runtime's `list += elements`, read as [`add_all_grows_first`] says.
 fn list_add_all_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
     if add_all_grows_first(profile) {
@@ -267,6 +276,11 @@ fn list_symbol(
             "kt_mutable_list_add_at",
             vec![any(), Ty::Int, any()],
             Ty::Unit,
+        ),
+        ("addAll", [Ty::Int, elements], Ty::Boolean) if mutates && elements.is_reference() => (
+            list_add_all_at_symbol(profile),
+            vec![any(), Ty::Int, any()],
+            Ty::Boolean,
         ),
         ("set", [Ty::Int, element], ret)
             if mutates && element.is_reference() && ret.is_reference() =>

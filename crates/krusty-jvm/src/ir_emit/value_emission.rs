@@ -1604,6 +1604,18 @@ impl super::Emitter<'_> {
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
             }
+            // kotlinc completes a body that produces no result with `Unit.INSTANCE` when the
+            // method returns `Object` and with `null` for any other reference return.
+            IrExpr::NoResult => {
+                let physical = super::ir_ty_to_jvm(&self.ret);
+                if krusty::jvm::names::type_descriptor(physical.non_null()) == "Ljava/lang/Object;"
+                {
+                    let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                    code.getstatic(f, 1);
+                } else {
+                    code.aconst_null();
+                }
+            }
             IrExpr::CurrentContinuation if self.emit_fake_continuation(e, code) => {}
             IrExpr::CurrentContinuation => {
                 // The CPS pass rewrites this to a `GetValue` of the continuation slot for every

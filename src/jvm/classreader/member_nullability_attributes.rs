@@ -14,6 +14,46 @@ const FIELD: u8 = 0x13;
 const METHOD_RETURN: u8 = 0x14;
 const METHOD_FORMAL_PARAMETER: u8 = 0x16;
 
+/// One step of a `type_path` (JVMS 4.7.20.2) below a member type's outermost classifier. Only the
+/// steps that descend into a written type argument are modelled; an array element or a nested-class
+/// step addresses a type this provider does not qualify.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypePathStep {
+    /// The bound of a wildcard type argument (`? extends @Nullable T`).
+    WildcardBound,
+    /// The type argument at this index of the classifier reached so far.
+    Argument(u8),
+}
+
+/// A nullability qualifier a `TYPE_USE` annotation places on a type written inside a member type:
+/// `Pair<@Nullable T, @NotNull String>` qualifies arguments `[Argument(0)]` and `[Argument(1)]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeArgumentQualifier {
+    pub path: Vec<TypePathStep>,
+    pub nullability: JavaNullability,
+}
+
+/// The qualifiers on the types written inside a method's result and parameter types, each below the
+/// member type's own classifier, which `return_nullability` and `parameter_nullability` qualify.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypeArgumentQualifiers {
+    /// The method's return type, or a field's type.
+    pub result: Vec<TypeArgumentQualifier>,
+    /// Formal parameters by `formal_parameter_index`.
+    pub parameters: Vec<Vec<TypeArgumentQualifier>>,
+}
+
+impl TypeArgumentQualifiers {
+    /// The qualifiers without the first `count` parameters (a constructor's synthetic enclosing
+    /// instance and captured parameters).
+    pub fn skipping_parameters(&self, count: usize) -> Self {
+        Self {
+            result: self.result.clone(),
+            parameters: self.parameters.get(count..).unwrap_or_default().to_vec(),
+        }
+    }
+}
+
 /// The member types a `Runtime*TypeAnnotations` attribute qualifies at their outermost level.
 #[derive(Default)]
 pub(super) struct TypeUseNullability {
@@ -21,6 +61,8 @@ pub(super) struct TypeUseNullability {
     pub(super) member: Option<JavaNullability>,
     /// Formal parameters by `formal_parameter_index`.
     pub(super) parameters: Vec<Option<JavaNullability>>,
+    /// Qualifiers on the types written inside the member and parameter types.
+    pub(super) arguments: TypeArgumentQualifiers,
 }
 
 pub(super) fn read_type_use_nullability(
@@ -35,6 +77,9 @@ pub(super) fn read_type_use_nullability(
         let parameter = skip_target_info(&mut r, target_type)?;
         let path_length = r.u1()?;
         let mut is_classifier_path = true;
+        // The path as steps into written type arguments; `None` once it passes an array element
+        // or a nested-class segment.
+        let mut argument_path = Some(Vec::new());
         for _ in 0..path_length {
             let kind = r.u1()?;
             let argument = r.u1()?;
@@ -44,6 +89,15 @@ pub(super) fn read_type_use_nullability(
                 // establish outer-member nullability.
                 is_classifier_path = false;
             }
+            match (kind, argument) {
+                (2, 0) => argument_path
+                    .as_mut()
+                    .map(|path| path.push(TypePathStep::WildcardBound)),
+                (3, index) => argument_path
+                    .as_mut()
+                    .map(|path| path.push(TypePathStep::Argument(index))),
+                _ => argument_path.take().map(drop),
+            };
         }
         let descriptor = match cp.get(usize::from(r.u2()?)) {
             Some(C::Utf8(value)) => value.as_str(),
@@ -54,12 +108,29 @@ pub(super) fn read_type_use_nullability(
             r.u2()?;
             read_element_value(&mut r, cp, ElementValueExtract::Skip)?;
         }
-        let Some(nullability) = descriptor_nullability_qualifier(descriptor)
-            .filter(|_| is_classifier_path)
-            .map(|qualifier| qualifier.nullability)
+        let Some(nullability) =
+            descriptor_nullability_qualifier(descriptor).map(|qualifier| qualifier.nullability)
         else {
             continue;
         };
+        if !is_classifier_path {
+            let Some(path) = argument_path.filter(|path| !path.is_empty()) else {
+                continue;
+            };
+            let qualifier = TypeArgumentQualifier { path, nullability };
+            match (target_type, parameter) {
+                (FIELD | METHOD_RETURN, _) => out.arguments.result.push(qualifier),
+                (METHOD_FORMAL_PARAMETER, Some(index)) => {
+                    let index = usize::from(index);
+                    if out.arguments.parameters.len() <= index {
+                        out.arguments.parameters.resize(index + 1, Vec::new());
+                    }
+                    out.arguments.parameters[index].push(qualifier);
+                }
+                _ => {}
+            }
+            continue;
+        }
         match (target_type, parameter) {
             (FIELD | METHOD_RETURN, _) => out.member = Some(nullability),
             (METHOD_FORMAL_PARAMETER, Some(index)) => {
