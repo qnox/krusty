@@ -291,6 +291,8 @@ pub struct DeclaredPropertySig {
     /// different value than an earlier proof, so flow narrowing (smart casts) must skip it
     /// (kotlinc: "smart cast is impossible, because the property has a custom getter").
     pub has_custom_getter: bool,
+    /// The declaration stores a backing field of its own, decided once from declaration flags.
+    pub stores_backing_field: bool,
     /// The property declares no accessor implementation. Providers carry this semantic modality
     /// beside the accessor handles so consumers never infer a body from source/classpath origin.
     pub is_abstract: bool,
@@ -975,3 +977,13 @@ impl ClassSig {
 /// Per-name overload lists (declaration order within a name). One `Vec` per name keeps the common
 /// single-overload case cheap while letting member overloading resolve by argument types.
 pub type MethodMap = HashMap<String, Vec<Signature>>;
+
+/// Whether a member property declared with `flags` in a classifier that is (or is not) an
+/// `interface` stores a backing field of its own.
+pub(super) fn stored_in(interface: bool, flags: crate::fir::DeclarationFlags) -> bool {
+    use crate::fir::DeclarationFlags;
+    crate::fir::property_stores_field(
+        DeclarationFlags::default().with(DeclarationFlags::INTERFACE, interface),
+        flags,
+    )
+}

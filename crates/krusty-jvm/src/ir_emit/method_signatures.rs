@@ -14,18 +14,34 @@ pub(super) fn keeps_signature_when_synthetic(ir: &IrFile, fid: u32) -> bool {
     ir.inline_fns.contains(&fid) || ir.jvm_suspend_impl_bodies.contains_key(&fid)
 }
 
-/// The generic `Signature` kotlinc writes for a method. It writes none on a synthetic method
-/// unless `keeps_when_synthetic` says otherwise, and none that spells the erased descriptor back:
-/// such an attribute says nothing the descriptor does not.
+/// Whether a method keeps its generic `Signature` even when it spells the erased descriptor back.
+/// kotlinc regenerates a call-site copy of an inline function's lambda from the template class and
+/// remaps its attributes rather than signing it anew, so a copy of a template whose result is a
+/// type parameter keeps the remapped attribute (`()TT;` as `()Ljava/lang/Object;` for `T = Any`).
+pub(super) fn keeps_signature_spelling_descriptor(ir: &IrFile, fid: u32) -> bool {
+    crate::lambda_classes::template_result(ir, fid).is_some()
+}
+
+/// The generic `Signature` kotlinc writes for a method. Unless `keeps` says otherwise, it writes
+/// none on a synthetic method, and none that spells the erased descriptor back: such an attribute
+/// says nothing the descriptor does not.
 pub(super) fn written_signature(
     access: u16,
-    keeps_when_synthetic: bool,
+    keeps: SignatureKeeping,
     descriptor: &str,
     signature: Option<String>,
 ) -> Option<String> {
     signature.filter(|signature| {
-        (keeps_when_synthetic || access & ACC_SYNTHETIC == 0) && signature != descriptor
+        (keeps.when_synthetic || access & ACC_SYNTHETIC == 0)
+            && (keeps.descriptor_spelling || signature != descriptor)
     })
+}
+
+/// When [`written_signature`] keeps an attribute it would otherwise drop.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SignatureKeeping {
+    pub(super) when_synthetic: bool,
+    pub(super) descriptor_spelling: bool,
 }
 
 /// A method's generic `Signature`, from whichever source applies: its own declared type parameters, the
@@ -47,7 +63,10 @@ pub(super) fn method_signature(
     // `fun a(x: Array<String>)` signs `([Ljava/lang/String;)V`, which is already its descriptor, so
     // the attribute is absent. (Only equality is tested, so a shape whose descriptor is computed
     // differently — suspend, value-class mangling — simply keeps its attribute.)
-    (signature != ir_method_desc(&f.params, &f.ret)).then_some(signature)
+    // A call-site copy of a signed template keeps it regardless
+    // ([`keeps_signature_spelling_descriptor`]).
+    (keeps_signature_spelling_descriptor(ir, fid) || signature != ir_method_desc(&f.params, &f.ret))
+        .then_some(signature)
 }
 
 /// [`method_signature`] in its grammar's parts, before the descriptor comparison: the shape of the
