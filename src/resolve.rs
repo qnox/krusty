@@ -30814,17 +30814,20 @@ impl<'a> Checker<'a> {
                         _ => (&candidates, rejected),
                     }
                 };
-                if !self.report_single_constructor_argument_mismatches(
+                let keyword = if keyword == Span::new(0, 0) {
+                    span
+                } else {
+                    keyword
+                };
+                if !self.report_delegation_type_mismatches(
                     scope,
+                    keyword,
+                    class_name,
                     arguments,
                     reported_candidates,
                     &reported_rejections,
                 ) && !self.report_delegation_mapping_error(
-                    if keyword == Span::new(0, 0) {
-                        span
-                    } else {
-                        keyword
-                    },
+                    keyword,
                     class_name,
                     arguments,
                     argument_names,

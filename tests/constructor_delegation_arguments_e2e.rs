@@ -89,3 +89,28 @@ class Child : Base {
 ",
     );
 }
+
+#[test]
+fn an_arity_failure_beside_one_type_mismatch_reports_the_mismatch() {
+    matches_kotlinc(
+        "ArityBesideMismatch.kt",
+        "\
+class Box(val x: String) {
+    constructor(a: Int, b: Int) : this(1)
+}
+",
+    );
+}
+
+#[test]
+fn type_mismatches_omit_the_constructor_that_never_mapped() {
+    matches_kotlinc(
+        "Mismatches.kt",
+        "\
+class Box(val x: String) {
+    constructor(flag: Boolean) : this(flag.toString())
+    constructor(a: Int, b: Int) : this(1)
+}
+",
+    );
+}

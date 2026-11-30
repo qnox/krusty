@@ -38,4 +38,60 @@ impl Checker<'_> {
             arguments.trailing_lambda,
         )
     }
+
+    /// Report the type mismatches of the delegation candidates whose arguments all mapped, as a
+    /// call's are: one such candidate reports each mismatch at its argument, several are listed
+    /// under "none of the following candidates is applicable:". A candidate whose arguments did
+    /// not map is not among them. Returns whether anything was reported.
+    pub(super) fn report_delegation_type_mismatches(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        keyword: Span,
+        class_name: &str,
+        arguments: &CtorDelegationCall,
+        candidates: &[CtorDelegationCandidate],
+        rejected: &[ConstructorCandidateRejection],
+    ) -> bool {
+        let mapped = rejected
+            .iter()
+            .filter(|rejection| {
+                rejection
+                    .mapped_mismatches
+                    .iter()
+                    .any(|mismatch| self.rejected_argument_reason(mismatch).is_some())
+            })
+            .collect::<Vec<_>>();
+        let [first, rest @ ..] = mapped.as_slice() else {
+            return false;
+        };
+        if rest.is_empty() {
+            let Some(candidate) = candidates.get(first.candidate_index) else {
+                return false;
+            };
+            return self.report_single_constructor_argument_mismatches(
+                scope,
+                arguments,
+                std::slice::from_ref(candidate),
+                std::slice::from_ref(*first),
+            );
+        }
+        let mut message = String::from(INAPPLICABLE_OVERLOAD_PREFIX);
+        for rejection in mapped {
+            let Some(candidate) = candidates.get(rejection.candidate_index) else {
+                continue;
+            };
+            message.push_str(&format!(
+                "\n\n{}:",
+                Self::constructor_candidate_display(class_name, candidate)
+            ));
+            for mismatch in &rejection.mapped_mismatches {
+                if let Some(reason) = self.rejected_argument_reason(mismatch) {
+                    message.push_str("\n  ");
+                    message.push_str(&reason.message);
+                }
+            }
+        }
+        self.diags.error(keyword, message);
+        true
+    }
 }

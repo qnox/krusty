@@ -506,7 +506,7 @@ impl Checker<'_> {
         format!("constructor({rendered}): {class_name}")
     }
 
-    fn rejected_argument_reason(
+    pub(super) fn rejected_argument_reason(
         &self,
         mismatch: &constructor_arguments::ConstructorArgumentMismatch,
     ) -> Option<crate::diag::NamedMessage> {
