@@ -3,10 +3,10 @@
 use super::{
     infer_generic_call_bindings_from_symbols, merge_call_argument_bindings,
     merge_specialized_return, seed_undeclared_return_bindings, seeded_gsig_binds, ty_subst,
-    ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind, GSigBinds,
+    ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind, CallSig, GSigBinds,
 };
 use crate::libraries::{
-    GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,
+    FunctionInfo, GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,
     InlineIterationTraversal, LibraryCallable, LibraryMember, PropertyInfo,
 };
 use crate::symbol_source::SymbolSource;
@@ -1067,6 +1067,79 @@ pub(super) fn specialize_call_sig(
         *receiver =
             receiver.map(|ty| specialize_member_type(source, ty, bindings, TypePosition::Out));
     }
+}
+
+/// Specialize the selected member's lambda-parameter slots from concrete argument evidence.
+///
+/// This is shared by Java SAM and Kotlin function-type expectations; naming it after either
+/// origin would encourage the checker to grow parallel specialization paths for semantically
+/// identical lambda arguments.
+pub(crate) fn specialized_member_params(
+    member: &LibraryMember,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    specialized_params(
+        &member.params,
+        member.generic_sig.as_ref(),
+        Some(&member.call_sig),
+        args,
+        type_args,
+    )
+}
+
+/// Specialize a function candidate while leaving unresolved lambda-owned variables unbound. A
+/// materialized lambda's concrete type is ordinary evidence, matching overload selection; graph
+/// evaluation invokes this only after selection, without publishing its temporary `Error` probe.
+pub(crate) fn specialized_function_params(
+    function: &FunctionInfo,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    let parameters = function.applied_params();
+    specialized_params(
+        parameters.as_ref(),
+        function.generic_sig.as_ref(),
+        Some(&function.call_sig),
+        args,
+        type_args,
+    )
+}
+
+fn specialized_params(
+    params: &[Ty],
+    generic_sig: Option<&GenericSig>,
+    call_sig: Option<&CallSig>,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    let Some(gsig) = generic_sig.filter(|sig| sig.params.len() == params.len()) else {
+        return params.to_vec();
+    };
+    // Explicit call type arguments bind the formals before argument inference. `CallArgKind`
+    // deliberately owns the syntactic lambda/literal provenance, so this generic specialization
+    // never has to keep parallel boolean slices aligned with the argument types.
+    let mut binds = seeded_gsig_binds(gsig, type_args);
+    for (index, (&param, arg)) in gsig.params.iter().zip(args).enumerate() {
+        if call_sig.is_some_and(|call_sig| !call_sig.parameter_contributes_to_inference(index)) {
+            continue;
+        }
+        if !arg.is_omitted_default()
+            && (!arg.is_lambda_literal() || arg.contributes_type_to_inference())
+        {
+            super::unify_inferred_ty(param, arg.type_for(param), &mut binds);
+        }
+    }
+    let mut specialized = params.to_vec();
+    for (index, parameter) in specialized.iter_mut().enumerate() {
+        if args
+            .get(index)
+            .is_some_and(|argument| argument.is_lambda_literal())
+        {
+            *parameter = ty_subst_keep_unbound(gsig.params[index], &binds);
+        }
+    }
+    specialized
 }
 
 #[cfg(test)]
