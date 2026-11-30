@@ -22,6 +22,14 @@ public final class ProjectRepositoryNormalizationTest {
     private ProjectRepositoryNormalizationTest() {}
 
     public static void main(String[] args) throws Exception {
+        expect(
+            "21.0.13.0".equals(MavenResolverClient.parseableJavaVersion("21.0.13.0.3")),
+            "a five-component java.version keeps four components Maven can parse"
+        );
+        expect(
+            "21.0.13".equals(MavenResolverClient.parseableJavaVersion("21.0.13")),
+            "a version Maven already accepts is unchanged"
+        );
         Path directory = Files.createTempDirectory("krusty-maven-settings");
         Path local = directory.resolve("repository");
         Files.createDirectories(local);

@@ -48,6 +48,14 @@ public final class MavenResolverClient {
     private static MavenRuntime runtime;
 
     static {
+        // Ubuntu's OpenJDK reports java.version as 21.0.13.0.3. Maven's JDK profile
+        // activator parses four numeric components and then marks the POM invalid,
+        // which drops the transitive jars a repository library records.
+        String version = System.getProperty("java.version");
+        String parseable = parseableJavaVersion(version);
+        if (parseable != null && !parseable.equals(version)) {
+            System.setProperty("java.version", parseable);
+        }
         if (System.getProperty("maven.conf") == null) {
             File home = mavenHome();
             if (home != null) {
@@ -60,6 +68,21 @@ public final class MavenResolverClient {
     }
 
     private MavenResolverClient() {}
+
+    /**
+     * At most four numeric components, which is what Maven's JDK profile activator accepts.
+     * A longer runtime version is left unchanged when it already fits.
+     */
+    static String parseableJavaVersion(String version) {
+        if (version == null) {
+            return null;
+        }
+        String[] parts = version.split("\\.", -1);
+        if (parts.length <= 4) {
+            return version;
+        }
+        return parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3];
+    }
 
     public static void main(String[] args) throws Exception {
         Protocol.capture();
