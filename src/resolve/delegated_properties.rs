@@ -170,6 +170,9 @@ pub(crate) fn diagnostic_type_syntax(
 
 impl DelegateConventionSite {
     /// A DECLARED property's site: the receivers it was resolved with, dispatch first.
+    ///
+    /// A companion-associated property (a `companion { }` block member or a `companion` extension)
+    /// is reached through its classifier rather than a value, so its reference takes no receiver.
     pub(crate) fn of(
         property: &crate::ast::PropDecl,
         dispatch_receiver: Option<Ty>,
@@ -179,8 +182,8 @@ impl DelegateConventionSite {
             by_span: property
                 .delegate_by_span
                 .expect("a delegated property was parsed from its `by` keyword"),
-            dispatch_receiver,
-            extension_receiver,
+            dispatch_receiver: dispatch_receiver.filter(|_| !property.is_companion_block_member),
+            extension_receiver: extension_receiver.filter(|_| !property.is_companion_extension),
             dispatch_diagnostic_name: None,
             is_var: property.is_var,
             written_property_type: property.ty.clone(),
@@ -453,6 +456,40 @@ pub(super) fn select_delegate_operator_return(
     match select_delegate_operator(resolver, receiver, name, args) {
         DelegateConventionSelection::Selected(_, ret) => Some(ret),
         DelegateConventionSelection::None(_) | DelegateConventionSelection::Ambiguous(_) => None,
+    }
+}
+
+/// The `KProperty` values a file's delegated properties hand their conventions.
+#[derive(Clone, Debug, Default)]
+pub struct DelegatedPropertyReferences {
+    /// The `KProperty` classifier the conventions were selected against.
+    pub classifier: Option<Ty>,
+    /// Per delegate expression, what the property's metadata is a value of.
+    metadata: HashMap<ExprId, DelegatedPropertyMetadata>,
+}
+
+/// What a delegated property's metadata is: kotlinc hands the delegate the reference a source
+/// `::p` makes, unbound, so it takes the property's receivers in `KPropertyN` order (the class
+/// instance before the extension receiver) and is the exact `KPropertyN`/`KMutablePropertyN`
+/// they make. The conventions accept it as the `KProperty<*>` they were selected against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DelegatedPropertyMetadata {
+    /// `(receivers) -> V`.
+    pub function_type: Ty,
+    /// The exact `KPropertyN`.
+    pub ty: Ty,
+}
+
+impl super::TypeInfo {
+    /// What the metadata of the delegated property whose delegate is `delegate` is.
+    pub fn delegated_property_metadata(
+        &self,
+        delegate: ExprId,
+    ) -> Option<DelegatedPropertyMetadata> {
+        self.delegated_property_references
+            .metadata
+            .get(&delegate)
+            .copied()
     }
 }
 
@@ -1299,6 +1336,11 @@ impl Checker<'_> {
                         site.failed_property_display =
                             selection.missing_getvalue_display.borrow().clone();
                     }
+                    self.record_delegated_property_metadata(
+                        delegate,
+                        site,
+                        expected_property.or(result),
+                    );
                     return (delegate_ty, result);
                 }
                 DelegateGetValueAttempt::RetryWithReceiver(expected) => {
@@ -1306,6 +1348,30 @@ impl Checker<'_> {
                 }
             }
         }
+    }
+
+    /// Record the exact reference the property's metadata is, once its value type is known.
+    fn record_delegated_property_metadata(
+        &mut self,
+        delegate: ExprId,
+        site: &DelegateConventionSite,
+        value: Option<Ty>,
+    ) {
+        let Some(value) = value.filter(|value| !value.mentions_error()) else {
+            return;
+        };
+        let receivers = site.receivers();
+        let arguments: Vec<Ty> = receivers.iter().copied().chain([value]).collect();
+        let Some(ty) = self.property_ref_ty(receivers.len(), site.is_var, &arguments) else {
+            return;
+        };
+        self.delegated_property_references.metadata.insert(
+            delegate,
+            DelegatedPropertyMetadata {
+                function_type: Ty::fun(receivers, value),
+                ty,
+            },
+        );
     }
 
     fn select_delegate_getvalue_attempt(
@@ -1342,7 +1408,7 @@ impl Checker<'_> {
             );
             return DelegateGetValueAttempt::Complete(None);
         };
-        self.delegate_property_reference_type = Some(kproperty);
+        self.delegated_property_references.classifier = Some(kproperty);
         let provide_target = match self.select_delegate_operator(
             scope,
             delegate,

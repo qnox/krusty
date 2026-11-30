@@ -3,7 +3,7 @@
 
 use super::{
     ExprId, IrCheckedArgument, IrCheckedConstructorTarget, IrCheckedSubstitution, IrLoopIndex,
-    IrProgressionSource, IrPropertyDispatch, IrRuntimeFunction, PropertyId,
+    IrProgressionSource, IrPropertyDispatch, IrRuntimeFunction,
 };
 use crate::types::Ty;
 
@@ -190,35 +190,9 @@ pub enum IrCheckedOperation {
         mutable: bool,
         substitutions: Vec<IrCheckedSubstitution>,
         adaptation: Option<Box<crate::fir::FirReferenceAdaptation>>,
-        /// The function type a source reference is a value of (`(T) -> V` for a `KProperty1<T, V>`
-        /// one), as the checker selected it. `None` for a delegated property's metadata argument,
-        /// which is no function value.
+        /// The function type the reference is a value of (`(T) -> V` for a `KProperty1<T, V>`
+        /// one), as the checker selected it. A delegated property's metadata carries the one the
+        /// checker recorded for the unbound reference its delegate is handed.
         function_type: Option<Ty>,
     },
-}
-
-/// A checked reference to a property of this module. `delegated` distinguishes the metadata
-/// value passed to a delegate from a source-written reflective reference.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IrModulePropertyReference {
-    pub property: PropertyId,
-    pub delegated: bool,
-}
-
-impl IrCheckedOperation {
-    /// Project the selected module property and its reference role at the common IR boundary.
-    /// Other reference targets retain their own realization contracts.
-    pub fn module_property_reference(&self) -> Option<IrModulePropertyReference> {
-        match self {
-            Self::PropertyReference {
-                target: crate::fir::FirPropertyReferenceTarget::Module(property),
-                delegated,
-                ..
-            } => Some(IrModulePropertyReference {
-                property: *property,
-                delegated: *delegated,
-            }),
-            _ => None,
-        }
-    }
 }
