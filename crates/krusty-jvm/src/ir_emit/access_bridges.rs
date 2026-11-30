@@ -245,6 +245,18 @@ pub(super) struct MemberAccessBridges {
     pub protected: krusty::fx_hash::HashMap<krusty::ir::ExprId, ProtectedMemberAccessBridge>,
 }
 
+impl MemberAccessBridges {
+    /// Hand the planned bridges to the emit run, which every emission of this file reads.
+    pub(super) fn publish(&self, run: &super::EmitRun) {
+        run.private_member_access_bridges
+            .borrow_mut()
+            .clone_from(&self.private);
+        run.protected_member_access_bridges
+            .borrow_mut()
+            .clone_from(&self.protected);
+    }
+}
+
 fn protected_bridge_owner(
     ir: &IrFile,
     expression: krusty::ir::ExprId,
@@ -286,35 +298,37 @@ fn exported_protected_bridge_owner(
 }
 
 /// The bridge a protected property of this module's class goes through when a non-private inline
-/// function of `caller` reads or writes it. The accessor body of a default accessor in the bridge
-/// owner's own class is the backing field access; any other accessor is called on `$this`.
+/// function of `caller` reads or writes it. The property is the declaration the frontend selected
+/// for the operation. The accessor body of a default, final accessor in the bridge owner's own
+/// class is the backing field access; any other accessor, including an open or `lateinit`
+/// property's, is called on `$this`, so a subclass override still runs.
 fn exported_source_property_bridge(
     ir: &IrFile,
+    realizations: &crate::property_realizations::PropertyRealizations,
     expression: krusty::ir::ExprId,
     caller: Option<krusty::ir::ClassId>,
 ) -> Option<ProtectedMemberAccessBridge> {
     let caller = caller?;
-    let (owner, name, write) = match ir.expr(expression) {
-        IrExpr::PropertyRead { owner, name, .. } => (*owner, name.as_str(), false),
-        IrExpr::PropertyWrite { owner, name, .. } => (*owner, name.as_str(), true),
+    let (operation, write) = match ir.expr(expression) {
+        IrExpr::PropertyRead { operation, .. } => (operation.unwrap_or(expression), false),
+        IrExpr::PropertyWrite { operation, .. } => (operation.unwrap_or(expression), true),
         _ => return None,
     };
-    let mut current = ir.class_id_by_name(owner)?;
-    let mut seen = krusty::fx_hash::HashSet::default();
-    let (declaring, property) = loop {
-        if !seen.insert(current) {
-            return None;
-        }
-        let class = ir.classes.get(current as usize)?;
-        if let Some(property) = class
-            .properties
-            .iter()
-            .find(|property| property.name == name && property.context_params.is_empty())
-        {
-            break (current, property);
-        }
-        current = ir.class_id_by_name(class.superclass)?;
+    let crate::property_realizations::PropertyRealization::Local(target) =
+        realizations.get(operation)?
+    else {
+        return None;
     };
+    let krusty::ir::IrLocalPropertyLayout::Member {
+        class: declaring,
+        property: index,
+        ..
+    } = ir.property_layout_at(operation, *target).ok()??
+    else {
+        return None;
+    };
+    let class = ir.classes.get(declaring as usize)?;
+    let property = class.properties.get(index as usize)?;
     let visibility = if write {
         property.setter_visibility
     } else {
@@ -334,9 +348,16 @@ fn exported_source_property_bridge(
     } else {
         property.getter
     };
+    let lateinit = property
+        .backing_field
+        .and_then(|field| class.fields.get(field as usize))
+        .is_some_and(|field| field.is_lateinit());
     let backing_field = (declaring == caller
         && declared_accessor.is_none()
-        && property.delegate_field.is_none())
+        && property.delegate_field.is_none()
+        && !property.is_open
+        && !lateinit
+        && (write || property.storage_ty.is_none()))
     .then_some(property.backing_field)
     .flatten()
     .map(|field| super::instance_field_names::backing_field_name(ir, declaring, field as usize));
@@ -486,6 +507,7 @@ pub(super) fn cross_owner_member_calls(
     facade: &str,
     contexts: &[static_accessors::EmissionContext],
     private_interface_bodies_are_members: bool,
+    realizations: &crate::property_realizations::PropertyRealizations,
 ) -> MemberAccessBridges {
     let exporting = static_accessors::inline_functions_exporting_private_access(ir, contexts);
     let mut private = krusty::fx_hash::HashSet::default();
@@ -816,7 +838,9 @@ pub(super) fn cross_owner_member_calls(
                 }
             }
             if export_private && !protected.contains_key(&expression) {
-                if let Some(bridge) = exported_source_property_bridge(ir, expression, caller) {
+                if let Some(bridge) =
+                    exported_source_property_bridge(ir, realizations, expression, caller)
+                {
                     protected.insert(expression, bridge);
                 }
             }

@@ -1159,15 +1159,9 @@ fn emit_pass(
         facade,
         &contexts,
         opts.jvm_default != JvmDefaultMode::Disable,
+        env.property_realizations,
     );
-    env.run
-        .private_member_access_bridges
-        .borrow_mut()
-        .clone_from(&member_access_bridges.private);
-    env.run
-        .protected_member_access_bridges
-        .borrow_mut()
-        .clone_from(&member_access_bridges.protected);
+    member_access_bridges.publish(env.run);
     *env.run.static_accessor_plan.borrow_mut() = static_accessors::plan(
         ir,
         env,
