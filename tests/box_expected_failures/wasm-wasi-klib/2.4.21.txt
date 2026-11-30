@@ -281,7 +281,6 @@ coroutines/longRangeInSuspendCall.kt
 coroutines/multiModule/inheritFromAnotherModule.kt
 coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/nestedTryCatch.kt
-coroutines/redundantLocalsElimination/ktor_receivedMessage.kt
 coroutines/returnsNothing1.kt
 coroutines/returnsUnit1.kt
 coroutines/simpleException.kt
@@ -628,7 +627,6 @@ specialBuiltins/throwableImpl.kt
 stringTrim/stringTrim.kt
 strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt
-strings/kt13213.kt
 strings/kt13213a.kt
 strings/kt86478_stringBuilderSetLength.kt
 super/basicproperty.kt
@@ -694,4 +692,3 @@ wasm-old-exception-handling/tryCatchFinallyWithHandleResult.kt
 wasm-old-exception-handling/tryCatchWithHandleResult.kt
 wasm-old-exception-handling/tryFinallyInsideInlineLambda.kt
 wasm-old-exception-handling/tryFinallyWithHandleResult.kt
-when/kt45081.kt
