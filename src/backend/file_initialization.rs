@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use crate::ir::{FunId, IrFile};
+use crate::ir::{FunId, IrFile, IrLambdaForm};
 
 /// How one file's top-level initializers are scheduled.
 #[derive(Debug)]
@@ -28,6 +28,22 @@ impl FileInitializationPlan {
             .map(|declared| declared.function)
             .collect();
         Self { entered_functions }
+    }
+
+    /// The plan Kotlin/Wasm follows: a release with
+    /// [`crate::kotlin_version::Quirk::WasmLambdaRunInitializesItsFile`] also initializes a file when one of its lambda
+    /// literals runs.
+    pub fn for_wasm(ir: &IrFile) -> Self {
+        let mut plan = Self::new(ir);
+        if ir.reproduces_wasm_lambda_run_file_initialization() {
+            plan.entered_functions.extend(
+                ir.lambda_origins
+                    .iter()
+                    .filter(|(_, origin)| origin.form == IrLambdaForm::Literal)
+                    .map(|(function, _)| *function as FunId),
+            );
+        }
+        plan
     }
 
     /// Whether entering `function` initializes the file: it is a top-level function of it,

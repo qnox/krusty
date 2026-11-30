@@ -179,7 +179,8 @@ pub(super) fn lower_file(
         tables: module_tables,
     } = state;
     let globals = property_registry.prepare_file(ir, module, carrier)?;
-    let file_initialization = krusty::backend::file_initialization::FileInitializationPlan::new(ir);
+    let file_initialization =
+        krusty::backend::file_initialization::FileInitializationPlan::for_wasm(ir);
     let class_initializers =
         class_statics::ClassInitializers::declare(ir, initialization, module, property_registry)?;
     let member_property_definitions = property_registry.prepare_member_properties(ir, module)?;

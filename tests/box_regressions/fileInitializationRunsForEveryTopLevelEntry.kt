@@ -1,6 +1,7 @@
-// KOTLINC_VERSION: [2.5.0,)
-// ^kotlinc-wasm before 2.5 initializes a file on the first use of any declaration of it (KT-91167), so
-// its answer differs here; the JVM and kotlinc-native already initialize on first top-level access.
+// FIX_KOTLINC_DEFECTS: WasmLambdaRunInitializesItsFile
+// kotlinc-wasm before 2.5 also initializes a file when a lambda declared in it runs (KT-91167); the
+// quirk is the `WasmLambdaRunInitializesItsFile` entry of tests/kotlinc_defects_e2e.rs. The JVM and
+// kotlinc-native initialize a file only on top-level access.
 // FILE: log.kt
 var l = ""
 
