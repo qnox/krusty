@@ -193,6 +193,11 @@ pub(super) enum BodyKind {
     },
     /// The value of the singleton class (`kotlin.Unit`).
     GetObject(crate::types::TypeName),
+    /// The constant `name` of the enum class `classifier`, `IrGetEnumValue`.
+    GetEnumValue {
+        classifier: crate::types::TypeName,
+        name: Box<str>,
+    },
     Block {
         statements: Vec<BodyStatement>,
         origin: Option<&'static str>,
@@ -758,6 +763,21 @@ impl Translation<'_, '_> {
                     return None;
                 }
                 self.push(logical, BodyKind::GetObject(*classifier))
+            }
+            // An enum constant read: Kotlin IR's `IrGetEnumValue` of the entry's own symbol.
+            IrExpr::EnumEntry { classifier, name } => {
+                let logical = ir.logical_type(expression)?;
+                if !matches!(logical.kind(), TyKind::Obj(owner, arguments) if owner == *classifier && arguments.is_empty())
+                {
+                    return None;
+                }
+                self.push(
+                    logical,
+                    BodyKind::GetEnumValue {
+                        classifier: *classifier,
+                        name: name.clone(),
+                    },
+                )
             }
             IrExpr::While {
                 cond,

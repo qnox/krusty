@@ -21,6 +21,7 @@ const CLASS_FORMS_PROGRAM: &str = include_str!("box_regressions/multimodule/libr
 const TYPE_ALIASES: &str = include_str!("box_regressions/multimodule/libraryTypeAliases.kt");
 const TOP_LEVEL_PROPERTIES: &str =
     include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt");
+const ENUM_ENTRY_READS: &str = include_str!("klib_writer_programs/libraryEnumEntryReads.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
 const LAMBDAS: &str = include_str!("box_regressions/multimodule/libraryLambdaBodies.kt");
@@ -180,6 +181,11 @@ fn kotlinc_native_runs_a_program_against_krusty_written_lambdas() {
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_varargs() {
     kotlinc_native_runs(VARARGS, "vararg-bodies");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_enum_constant_reads() {
+    kotlinc_native_runs(ENUM_ENTRY_READS, "enum-entry-reads");
 }
 
 /// kotlinc's own dump of a library's IR, with the source path it records left out. A signature is
