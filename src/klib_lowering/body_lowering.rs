@@ -16,6 +16,7 @@ use crate::fx_hash::{HashMap, HashSet};
 mod arrays;
 mod atomic_array_elements;
 mod blocks;
+mod call_result_types;
 mod callable_references;
 mod calls;
 mod class_initializers;
@@ -784,7 +785,10 @@ impl<'a> BodyLowering<'a> {
                 access,
                 super_qualifier,
             } => {
-                let ty = self.ty(expression, "call")?;
+                let ty = expression
+                    .ty
+                    .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
+                let ty = self.semantic(call_result_types::call_result_type(arena, ty, access))?;
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
