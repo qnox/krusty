@@ -74,6 +74,7 @@ mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
 mod enum_entries_factory;
+mod equality_argument_admission;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
