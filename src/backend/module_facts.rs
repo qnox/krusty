@@ -1014,6 +1014,7 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
         Some(crate::types::ClassifierDeclarationFacts {
             kind: fact.kind.into(),
             is_abstract: fact.is_abstract || is_sealed,
+            is_sealed,
             own_type_parameter_count: fact.own_type_parameter_count,
             companion,
             qualified_name,
