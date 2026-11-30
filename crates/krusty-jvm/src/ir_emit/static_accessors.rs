@@ -222,6 +222,9 @@ pub(super) fn emission_contexts(
                     .iter()
                     .filter_map(|property| property.initializer),
             )
+            // Without a primary constructor the initializers run in each secondary constructor,
+            // which keeps its declaration position among the members.
+            .filter(|_| class.has_primary_ctor)
             .collect::<Vec<_>>();
         for constructor in &class.secondary_ctors {
             roots.extend(constructor.body);

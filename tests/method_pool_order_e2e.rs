@@ -792,3 +792,34 @@ fun box(): String {
         &["InitializerAccessorOrderKt"],
     );
 }
+
+/// A class with only secondary constructors has no primary constructor to visit first: its
+/// initializers run in each constructor, which keeps its declaration position, so their accessors
+/// stay in source order.
+#[test]
+fn a_secondary_constructor_only_class_keeps_its_accessors_in_source_order() {
+    assert_identical(
+        "SecondaryOnlyAccessorOrder",
+        r#"private fun first() {}
+private fun second() {}
+
+class Holder {
+    fun run() {
+        first()
+    }
+
+    init {
+        second()
+    }
+
+    constructor()
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["SecondaryOnlyAccessorOrderKt"],
+    );
+}
