@@ -28,6 +28,8 @@ pub(super) struct PropertyReadMemberSelection {
     pub(super) source_member: Option<crate::libraries::SourceMember>,
     pub(super) stable_declaration: Option<crate::fir::DeclarationId>,
     pub(super) access: Option<(Visibility, TypeName)>,
+    /// The invisible Kotlin property a selected Java field hides (KT-56386).
+    pub(super) shadowing_kotlin_property: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
     /// Whether a second read through the same receiver returns the same value.
     pub(super) read_stability: PropertyPathStability,
 }
@@ -152,6 +154,7 @@ impl Checker<'_> {
                         source_member: Some(local.source_member),
                         stable_declaration: local.stable_declaration,
                         access: Some((local.visibility, local.owner)),
+                        shadowing_kotlin_property: None,
                         read_stability: PropertyPathStability::Unstable,
                     },
                 ))));
@@ -180,6 +183,7 @@ impl Checker<'_> {
                 }
                 let owner = selected.owner;
                 let visibility = selected.visibility;
+                let shadowing_kotlin_property = selected.shadowing_kotlin_property;
                 let publication = selected.read(receiver);
                 let mut selected_property = selected.property;
                 let checked_ty = selected_property.as_mut().and_then(|property| {
@@ -275,6 +279,7 @@ impl Checker<'_> {
                         .as_ref()
                         .and_then(|property| property.stable_declaration),
                     access: (visibility != Visibility::Public).then_some((visibility, owner)),
+                    shadowing_kotlin_property,
                     read_stability: selected_property.as_ref().map_or(
                         PropertyPathStability::Unstable,
                         |property| {

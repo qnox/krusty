@@ -87,6 +87,8 @@ mod implicit_source_member_lambda;
 mod null_check_narrowing;
 use constructor_references::ReferenceReceiver;
 mod access_control;
+mod construction_argument_order;
+use construction_argument_order::construction_argument_typing_order;
 mod accessor_annotations;
 mod accessor_bodies;
 mod actualization_names;
@@ -4445,6 +4447,7 @@ impl<'a> Checker<'a> {
             self.silent_error_exprs.insert(expression);
         }
         if let PropertyReadSelection::Member(member) = &selection {
+            self.report_shadowed_member(member.shadowing_kotlin_property, &member.name, expression);
             if let Some((visibility, owner)) = member.access {
                 let span = self.member_name_span(expression, &member.name);
                 self.report_companion_protected_subclass_use(
@@ -14075,6 +14078,11 @@ impl<'a> Checker<'a> {
                     match property {
                         PropertyWriteSelection::Implicit(resolution) => {
                             self.mark_extension_receiver_stmt_used(s, resolution.receiver);
+                            self.report_shadowed_assignment(
+                                resolution.shadowing_kotlin_property,
+                                &name,
+                                s,
+                            );
                             self.report_companion_protected_property_write(
                                 &resolution,
                                 target_span,
@@ -14212,6 +14220,7 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 };
+                self.report_shadowed_assignment(target.shadowing_kotlin_property, &name, s);
                 let expected = target.params.last().copied().unwrap_or(Ty::Error);
                 let actual = self.expr_expected(scope, value, expected);
                 self.expect_assignable(
@@ -14365,6 +14374,10 @@ impl<'a> Checker<'a> {
             self.report_accessor_ambiguity(self.assignment_target_span(s), candidates);
             return;
         }
+        let shadowing = selected_member_property
+            .as_ref()
+            .and_then(|selected| selected.shadowing_kotlin_property);
+        self.report_shadowed_assignment(shadowing, &name, s);
         let accessor_member_property = selected_member_property.as_ref().and_then(|selected| {
             let property = selected.property.as_ref()?;
             Some((selected.owner, selected.interface, property.clone()))
@@ -17876,6 +17889,7 @@ fun box(): String {
                         getter.external_property_identity =
                             Some(crate::fir::ExternalPropertyId::from_raw(1));
                         let property = crate::libraries::PropertyInfo {
+                            stores_backing_field: false,
                             return_value_status: None,
                             name: "prop".to_string(),
                             kind: crate::libraries::PropKind::MemberExtension,
@@ -23745,6 +23759,7 @@ fn install_anonymous_object_captures(
                 class.declared_props.insert(
                     capture.name.clone(),
                     DeclaredPropertySig {
+                        stores_backing_field: false,
                         ty: capture.ty,
                         storage_ty: None,
                         visibility: Visibility::Private,
@@ -25871,48 +25886,6 @@ struct ExtensionRungSelection {
 struct MemberMappingFailure {
     failure: CallArgMappingFailure,
     candidate: crate::libraries::FunctionInfo,
-}
-
-/// The order a construction's arguments are typed in: every CONTEXTUAL (lambda) argument after the
-/// arguments that can bind the type parameters ITS OWN parameters mention.
-///
-/// `Store(toRoot = { list -> … }, toDomain = { dto -> … }, …)` writes the two lambdas in the order
-/// that does not work: `toRoot: (DOMAIN) -> ROOT` can only be checked once `DOMAIN` is known, and
-/// `DOMAIN` appears nowhere but the RESULT of `toDomain`. Source order would type `list` as the
-/// erased bound and lose the body. Lambdas whose inputs never become known keep source order, so
-/// this only ever moves an argument that had something to gain.
-fn construction_argument_typing_order(is_lambda: &[bool], symbolic: &[Option<Ty>]) -> Vec<usize> {
-    let names_of = |slot: usize, inputs_only: bool| {
-        let mut names = Vec::new();
-        if let Some(shape) = symbolic.get(slot).copied().flatten() {
-            match shape.kind() {
-                TyKind::Fun(signature) if inputs_only => {
-                    for &parameter in &signature.params {
-                        ty_param_names_into(parameter, &mut names);
-                    }
-                }
-                _ => ty_param_names_into(shape, &mut names),
-            }
-        }
-        names
-    };
-    let mut ordered: Vec<usize> = (0..is_lambda.len()).filter(|&i| !is_lambda[i]).collect();
-    let mut covered: crate::fx_hash::HashSet<&'static str> = ordered
-        .iter()
-        .flat_map(|&slot| names_of(slot, false))
-        .collect();
-    let mut remaining: Vec<usize> = (0..is_lambda.len()).filter(|&i| is_lambda[i]).collect();
-    while let Some(position) = remaining.iter().position(|&slot| {
-        names_of(slot, true)
-            .iter()
-            .all(|name| covered.contains(name))
-    }) {
-        let slot = remaining.remove(position);
-        covered.extend(names_of(slot, false));
-        ordered.push(slot);
-    }
-    ordered.extend(remaining);
-    ordered
 }
 
 struct SourceConstructorBindings<'a> {
@@ -42764,6 +42737,7 @@ impl<'a> Checker<'a> {
                         &name,
                         false,
                     ) {
+                        self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);
