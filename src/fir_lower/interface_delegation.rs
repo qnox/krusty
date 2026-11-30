@@ -550,9 +550,10 @@ fn materialize_delegation(
                         });
                     continue;
                 }
-                // The forwarder implements an interface member, so it dispatches unless its owner
-                // is a value class, whose members are final.
-                let dispatched = !ir.classes[class as usize].is_value;
+                let dispatched = delegation_property_modifiers(&property.overridden).dispatches(
+                    ir.classes[class as usize].is_value,
+                    crate::types::Visibility::Public,
+                );
                 ir.classes[class as usize].properties.push(IrProperty {
                     origin: crate::ir::IrPropertyOrigin::Declaration,
                     name,

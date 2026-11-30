@@ -705,7 +705,8 @@ fn materialize_member_extension_property(
             receiver,
             ty: property.ty,
             context_parameters,
-            dispatched: member_property_dispatches(&ir.classes[class_id as usize], property.flags),
+            dispatched: member_property_modifiers(property.flags, interface)
+                .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
     Ok(())
@@ -1508,7 +1509,9 @@ fn materialize_member_property(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
-    let dispatched = member_property_dispatches(&ir.classes[class_id as usize], property.flags);
+    let dispatched =
+        member_property_modifiers(property.flags, class_flags.has(DeclarationFlags::INTERFACE))
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: if property.flags.has(DeclarationFlags::CAPTURE_STORAGE) {
             crate::ir::IrPropertyOrigin::CaptureStorage
@@ -1775,20 +1778,6 @@ fn add_abstract_accessor_function(
 }
 
 /// What Kotlin metadata records about how a member property is declared.
-/// Whether an access to a member property of `class` dispatches on its receiver's class: the
-/// declaration is open or abstract, or an interface declares it. `OPEN` already holds for an
-/// `override` not marked `final`, so a `final override` is called directly, as Kotlin's modality
-/// says. A value class's properties are final, whatever it implements.
-pub(super) fn member_property_dispatches(
-    owner: &crate::ir::IrClass,
-    flags: crate::fir::DeclarationFlags,
-) -> bool {
-    !owner.is_value
-        && (owner.is_interface
-            || flags.has(DeclarationFlags::OPEN)
-            || flags.has(DeclarationFlags::ABSTRACT))
-}
-
 pub(super) fn member_property_modifiers(
     flags: crate::fir::DeclarationFlags,
     in_interface: bool,

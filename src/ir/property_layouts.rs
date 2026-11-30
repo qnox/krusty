@@ -48,10 +48,8 @@ pub enum IrLocalPropertyLayout {
         receiver: Ty,
         ty: Ty,
         context_parameters: Vec<Ty>,
-        /// Whether an access dispatches on its receiver's class: the property is open (an
-        /// `override` not marked `final` included), abstract or an interface member, and its
-        /// owner is not a value class, whose properties are final. The checker decides it from
-        /// the declaration; a backend only maps it onto its own dispatch slots.
+        /// Whether an access dispatches on its receiver's class, as
+        /// [`super::IrPropertyModifiers::dispatches`] decides it for the declaration.
         dispatched: bool,
     },
 }

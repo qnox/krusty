@@ -72,6 +72,8 @@ mod module_declarations;
 mod node_positions;
 mod package_declarations;
 mod properties;
+#[cfg(test)]
+mod property_dispatch_tests;
 mod property_references;
 mod ranges;
 mod safe_call_equality;

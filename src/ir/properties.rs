@@ -293,6 +293,21 @@ pub struct IrPropertyModifiers {
     pub setter_inline: bool,
 }
 
+impl IrPropertyModifiers {
+    /// Whether an access to a member property declared with these modifiers dispatches on its
+    /// receiver's class: its modality is open or abstract (an interface member, and an `override`
+    /// not marked `final`, included). A private property and a value class's property are final,
+    /// whatever modality they would otherwise have. This is the one place the rule is written;
+    /// [`IrProperty::dispatched`] records its answer.
+    pub fn dispatches(
+        &self,
+        value_class_owner: bool,
+        visibility: crate::types::Visibility,
+    ) -> bool {
+        !value_class_owner && !visibility.is_private() && self.modality != IrPropertyModality::Final
+    }
+}
+
 /// How a class member came to be, as Kotlin metadata's `MEMBER_KIND` records it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum IrMemberKind {
@@ -370,10 +385,9 @@ pub struct IrProperty {
     pub is_var: bool,
     /// Non-final: the accessor a backend emits for it must be overridable.
     pub is_open: bool,
-    /// Whether an access dispatches on its receiver's class: the declaration is open (an
-    /// `override` not marked `final` included), abstract or an interface member, and its owner
-    /// is not a value class, whose properties are final. The checker decides it; a backend only
-    /// maps it onto its own dispatch slots.
+    /// Whether an access dispatches on its receiver's class, as
+    /// [`IrPropertyModifiers::dispatches`] decides it. The checker records it; a backend only maps
+    /// it onto its own dispatch slots.
     pub dispatched: bool,
     pub modifiers: IrPropertyModifiers,
     /// Index into [`IrClass::fields`] of a delegated property's `x$delegate` field, which Kotlin
