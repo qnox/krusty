@@ -1149,6 +1149,11 @@ fn property_declaration(
         KotlinModality::Open => crate::ir::IrPropertyModality::Open,
         KotlinModality::Abstract => crate::ir::IrPropertyModality::Abstract,
     };
+    let modifiers = crate::ir::IrPropertyModifiers {
+        modality,
+        declared_getter: true,
+        ..crate::ir::IrPropertyModifiers::default()
+    };
     Ok(IrProperty {
         name: name.to_owned(),
         origin: crate::ir::IrPropertyOrigin::Declaration,
@@ -1169,11 +1174,9 @@ fn property_declaration(
         backing_field: None,
         is_var: setter.is_some(),
         is_open: modality != crate::ir::IrPropertyModality::Final,
-        modifiers: crate::ir::IrPropertyModifiers {
-            modality,
-            declared_getter: true,
-            ..crate::ir::IrPropertyModifiers::default()
-        },
+        // An object literal's class is never a value class.
+        dispatched: modifiers.dispatches(false, crate::types::Visibility::Public),
+        modifiers,
         delegate_field: None,
         has_constant_initializer: false,
         is_private: false,

@@ -31,6 +31,7 @@ use super::write::{KlibPlatform, KlibStamp, KlibWriter};
 pub const DECLINE_PREFIX: &str = "krusty: the KLIB writer does not support ";
 
 /// Writes a module as a KLIB.
+#[derive(Clone)]
 pub struct KlibBackend {
     platform: KlibPlatform,
     stamp: KlibStamp,
@@ -368,6 +369,12 @@ impl KlibBackend {
             &package_exports.declarations,
             &facts,
         );
+        let properties = super::property_ir::package_properties(
+            ir,
+            &file_name,
+            &package_exports.declarations,
+            &facts,
+        );
         let top_level = inline_functions
             .iter()
             .filter(|function| function.dispatch_receiver.is_none())
@@ -378,16 +385,15 @@ impl KlibBackend {
         // independently valid prepared component without claiming that it is the module's
         // complete body graph. A type alias is not among them: kotlinc records it in metadata
         // only, and a body's types are already expanded.
-        let complete = state.fragments.is_empty()
-            && ir.package_properties.is_empty()
-            && ir.package_functions.len() == top_level;
-        state.main = match (state.main.take(), complete, prepared_classes) {
-            (None, true, Some(classes)) => Some(super::inline_ir::MainFile {
+        let complete = state.fragments.is_empty() && ir.package_functions.len() == top_level;
+        state.main = match (state.main.take(), complete, prepared_classes, properties) {
+            (None, true, Some(classes), Some(properties)) => Some(super::inline_ir::MainFile {
                 package: segments
                     .iter()
                     .map(|segment| (*segment).to_owned())
                     .collect(),
                 classes,
+                properties,
             }),
             _ => None,
         };
@@ -455,6 +461,12 @@ impl Backend for KlibBackend {
 
     fn compilation_target(&self) -> CompilationTarget {
         self.target()
+    }
+
+    // kotlinc serializes a call to a dependency's public inline function as a call: the program
+    // linking the library inlines that function's prepared copy, the one its link keeps.
+    fn expands_dependency_inline_calls(&self) -> bool {
+        false
     }
 
     fn lower_ir_file(

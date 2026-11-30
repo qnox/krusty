@@ -20,6 +20,8 @@ const PROGRAM: &str = include_str!("box_regressions/multimodule/libraryTopLevelF
 const CLASS_PROGRAM: &str = include_str!("box_regressions/multimodule/libraryClassBodies.kt");
 const CLASS_FORMS_PROGRAM: &str = include_str!("box_regressions/multimodule/libraryClassForms.kt");
 const TYPE_ALIASES: &str = include_str!("box_regressions/multimodule/libraryTypeAliases.kt");
+const TOP_LEVEL_PROPERTIES: &str =
+    include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
 const LAMBDAS: &str = include_str!("box_regressions/multimodule/libraryLambdaBodies.kt");
@@ -400,6 +402,16 @@ fn kotlinc_reads_krusty_written_type_alias_uses_as_it_writes_them() {
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_type_alias_uses() {
     kotlinc_native_runs(TYPE_ALIASES, "type-aliases");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_top_level_properties_as_it_writes_them() {
+    assert_kotlinc_dump(TOP_LEVEL_PROPERTIES, "krusty-top-level-properties-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_top_level_properties() {
+    kotlinc_native_runs(TOP_LEVEL_PROPERTIES, "top-level-properties");
 }
 
 /// `klib dump-ir` prints the same tree for the library module of `program` whether krusty or

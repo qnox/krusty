@@ -28,6 +28,11 @@ pub trait ClassRoles {
     fn class_file(&self, _internal: &str) -> Option<Vec<u8>> {
         None
     }
+
+    /// Whether `internal` is left alone only because its spelling is a SAM wrapper's.
+    fn is_spelled_as_sam_wrapper(&self, _internal: &str) -> bool {
+        false
+    }
 }
 
 /// The compiled classes the call site reads bodies from declare the classes those bodies name.
@@ -38,5 +43,9 @@ impl ClassRoles for &(dyn MethodBodies + '_) {
 
     fn class_file(&self, internal: &str) -> Option<Vec<u8>> {
         MethodBodies::class_file(*self, internal)
+    }
+
+    fn is_spelled_as_sam_wrapper(&self, internal: &str) -> bool {
+        MethodBodies::is_spelled_as_sam_wrapper(*self, internal)
     }
 }

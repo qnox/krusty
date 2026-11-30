@@ -118,7 +118,6 @@ classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
-closures/kt11634_4.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
@@ -468,8 +467,6 @@ localClasses/closureWithSelfInstantiation.kt
 localClasses/kt4174.kt
 localClasses/kt45383.kt
 lower/forLoopsLowering/withIndex.kt
-mangling/internalOverrideSuperCall.kt
-mangling/publicOverrideSuperCall.kt
 multiplatform/k2/anonymousObjectAndSpecificImplementationInDeserializedIr.kt
 multiplatform/k2/basic/delegatedByExpectExtensionProperty.kt
 multiplatform/k2/basic/expectActualFakeOverrides2.kt
@@ -522,7 +519,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
 properties/complexPropertyInitializer.kt
 properties/eagerInitializationGlobal2.kt
-properties/generalAccess.kt
 properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
@@ -611,9 +607,6 @@ strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt
 strings/kt13213a.kt
 strings/kt86478_stringBuilderSetLength.kt
-super/basicproperty.kt
-super/enclosedVar.kt
-super/innerClassLabeledSuperProperty.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt
@@ -621,8 +614,6 @@ super/interfaceHashCode.kt
 super/kt14243_prop.kt
 super/kt3492ClassProperty.kt
 super/kt3492TraitProperty.kt
-super/traitproperty.kt
-super/unqualifiedSuper.kt
 super/unqualifiedSuperWithDeeperHierarchies.kt
 suspendConversion/chainedFunSuspendConversionForSimpleExpression.kt
 suspendConversion/suspendAndFunConversionInDisabledMode.kt

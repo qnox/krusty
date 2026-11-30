@@ -2174,6 +2174,14 @@ fn wasm_links_a_library_using_its_type_aliases_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_s_top_level_properties_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
+        "wasmLibraryTopLevelProperties",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_loops_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryLoopBodies.kt"),
@@ -2229,4 +2237,12 @@ fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
     for target in [TestTarget::WasmJs, TestTarget::WasmWasi] {
         super::box_klib_bytes::assert_reference_program_answers(target);
     }
+}
+
+#[test]
+fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
+        "wasmLibraryObjectRead",
+    );
 }

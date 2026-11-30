@@ -80,6 +80,14 @@ pub trait MethodBodies {
         None
     }
 
+    /// Whether `internal` is a class the call site does not regenerate only because its spelling
+    /// is that of a SAM wrapper, although its class file declares a lambda or an object. kotlinc
+    /// decides by spelling, so a `needClassReification` marker that leads to such a class stays
+    /// unanswered and its reified operations unspecialized.
+    fn is_spelled_as_sam_wrapper(&self, _internal: &str) -> bool {
+        false
+    }
+
     /// Whether the already-resolved `owner` is represented by a JVM interface, which determines
     /// the constant-pool reference kind.
     fn owner_is_interface_name(&self, _owner: TypeName) -> bool {
