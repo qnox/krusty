@@ -1038,3 +1038,70 @@ fn an_omitted_superclass_delegation_matches_kotlinc() {
         );
     }
 }
+
+const HEADER_CALL_WITH_OMITTED_DELEGATION: &str = "\
+open class Base(x: Int)
+class Child : Base(1) {
+    constructor()
+}
+";
+
+/// The header call is illegal without a primary constructor, and the secondary constructor still
+/// has to name `this` or `super`. kotlinc 2.4.21 reports both.
+#[test]
+fn a_header_constructor_call_also_requires_an_explicit_delegation() {
+    let stdlib = common::stdlib_jar();
+    let result = common::compiler_diagnostics(
+        &[("HeaderCall.kt", HEADER_CALL_WITH_OMITTED_DELEGATION)],
+        std::slice::from_ref(&stdlib),
+    );
+    assert_ne!(result.reference_code, 0, "kotlinc accepted the header call");
+    assert_ne!(result.krusty_code, 0, "krusty accepted the header call");
+    let observed = complete_errors(&result.krusty_stderr, true);
+    let expected = complete_errors(&result.reference_stderr, true);
+    let pinned = [
+        (
+            2usize,
+            15usize,
+            "supertype initialization is impossible without a primary constructor.",
+        ),
+        (
+            3,
+            5,
+            "explicit 'this' or 'super' call is required. There is no constructor in the superclass that can be called without arguments.",
+        ),
+    ];
+    let observed_pins = observed
+        .iter()
+        .map(|error| (error.line, error.column, error.message.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observed_pins, pinned,
+        "krusty diagnostics differ.\nkrusty:\n{}",
+        result.krusty_stderr
+    );
+    assert!(
+        observed.iter().all(|error| error.file == "HeaderCall.kt"),
+        "krusty diagnostics differ.\nkrusty:\n{}",
+        result.krusty_stderr
+    );
+    let mut pins = pinned.iter();
+    let mut next = pins.next();
+    for error in &expected {
+        let Some((line, column, message)) = next else {
+            break;
+        };
+        if error.file == "HeaderCall.kt"
+            && error.line == *line
+            && error.column == *column
+            && error.message == *message
+        {
+            next = pins.next();
+        }
+    }
+    assert!(
+        next.is_none(),
+        "kotlinc did not report both header and delegation errors.\nkotlinc:\n{}",
+        result.reference_stderr
+    );
+}
