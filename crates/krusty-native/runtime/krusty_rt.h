@@ -1184,6 +1184,10 @@ KRef kt_throwable_message(KRef self);
 /* `Throwable.cause`, or NULL where the constructor was given none. */
 KRef kt_throwable_cause(KRef self);
 
+/* `Throwable.suppressedExceptionsList`: the list `addSuppressed` fills, or NULL while it is empty. */
+KRef kt_throwable_suppressed_list(KRef self);
+void kt_throwable_set_suppressed_list(KRef self, KRef list);
+
 /* `Throwable.toString()`: the qualified name, and `: message` after it when there is one. A class
    the SOURCE declares as a subclass of one of these inherits it through its own vtable, which is
    why it is published rather than private to this file. */

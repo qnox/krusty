@@ -47,7 +47,8 @@ pub(in super::super) fn realize_throwable_property(
     compiler_builtin_owner: bool,
     property: &mut PropertyInfo,
 ) {
-    // `message: String?` and `cause: Throwable?`, the two fields the platform's storage holds.
+    // `message: String?` and `cause: Throwable?`, the two fields the platform's storage holds, and
+    // the stdlib's `suppressedExceptionsList: MutableList<Throwable>?`, the one it assigns.
     let (intrinsic, ty) = match property.name.as_str() {
         "message" => (
             CompilerIntrinsic::ThrowableMessage,
@@ -57,8 +58,17 @@ pub(in super::super) fn realize_throwable_property(
             CompilerIntrinsic::ThrowableCause,
             Ty::nullable(Ty::obj_name(owner)),
         ),
+        "suppressedExceptionsList" => (
+            CompilerIntrinsic::ThrowableSuppressedExceptionsList,
+            Ty::nullable(Ty::obj_args(
+                "kotlin/collections/MutableList",
+                &[Ty::obj_name(owner)],
+            )),
+        ),
         _ => return,
     };
+    // Only the suppressed list is a `var`; the other two are read-only.
+    let assigned = intrinsic == CompilerIntrinsic::ThrowableSuppressedExceptionsList;
     if compiler_builtin_owner
         && owner == type_name("kotlin/Throwable")
         && property.owner == owner
@@ -67,7 +77,7 @@ pub(in super::super) fn realize_throwable_property(
         && property.formals.is_empty()
         && property.associated_classifier.is_none()
         && property.context_count == 0
-        && property.setter.is_none()
+        && property.setter.is_some() == assigned
         && !property.is_const
         && property.ty == ty
         && property.getter.params.is_empty()
@@ -78,8 +88,22 @@ pub(in super::super) fn realize_throwable_property(
         && !property.getter.is_abstract
         && property.getter.ret == property.ty
         && !property.getter.suspend
+        && property.setter.as_deref().is_none_or(|setter| {
+            setter.params.as_slice() == [property.ty]
+                && setter.context_count == 0
+                && setter.generic_sig.is_none()
+                && setter.source_receiver.is_none()
+                && !setter.owner_is_interface
+                && !setter.is_abstract
+                && setter.ret == Ty::Unit
+                && !setter.suspend
+        })
     {
         property.getter.compiler_intrinsic = Some(intrinsic);
+        if let Some(setter) = property.setter.as_deref_mut() {
+            setter.compiler_intrinsic =
+                Some(CompilerIntrinsic::ThrowableSetSuppressedExceptionsList);
+        }
     }
 }
 
@@ -310,6 +334,52 @@ mod tests {
             realize_throwable_property(owner, true, &mut property);
             assert_eq!(property.getter.compiler_intrinsic, None);
         }
+    }
+
+    #[test]
+    fn throwable_suppressed_list_realizes_its_getter_and_setter_together() {
+        let owner = type_name("kotlin/Throwable");
+        let list = Ty::nullable(Ty::obj_args(
+            "kotlin/collections/MutableList",
+            &[Ty::obj_name(owner)],
+        ));
+        let mut suppressed = message_property();
+        suppressed.name = "suppressedExceptionsList".into();
+        suppressed.ty = list;
+        suppressed.getter.ret = list;
+        let mut setter = suppressed.getter.clone();
+        setter.params = vec![list];
+        setter.ret = Ty::Unit;
+        suppressed.setter = Some(Box::new(setter));
+
+        let mut trusted = suppressed.clone();
+        realize_throwable_property(owner, true, &mut trusted);
+        assert_eq!(
+            trusted.getter.compiler_intrinsic,
+            Some(CompilerIntrinsic::ThrowableSuppressedExceptionsList)
+        );
+        assert_eq!(
+            trusted
+                .setter
+                .as_deref()
+                .and_then(|setter| setter.compiler_intrinsic),
+            Some(CompilerIntrinsic::ThrowableSetSuppressedExceptionsList)
+        );
+
+        let mut untrusted = suppressed.clone();
+        realize_throwable_property(owner, false, &mut untrusted);
+        assert_eq!(untrusted.getter.compiler_intrinsic, None);
+
+        let mut read_only = suppressed.clone();
+        read_only.setter = None;
+        realize_throwable_property(owner, true, &mut read_only);
+        assert_eq!(read_only.getter.compiler_intrinsic, None);
+
+        let mut wrong_type = suppressed;
+        wrong_type.ty = Ty::nullable(Ty::String);
+        wrong_type.getter.ret = wrong_type.ty;
+        realize_throwable_property(owner, true, &mut wrong_type);
+        assert_eq!(wrong_type.getter.compiler_intrinsic, None);
     }
 
     #[test]

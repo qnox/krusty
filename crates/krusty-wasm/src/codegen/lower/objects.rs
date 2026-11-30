@@ -307,9 +307,11 @@ impl Body<'_> {
                 self.enum_base_fields(class)?;
                 if exception_rooted {
                     // A runtime exception's message and cause, which its constructor's delegation
-                    // to the runtime class writes.
+                    // to the runtime class writes, and its suppressed list, empty until the stdlib's
+                    // `addSuppressed` assigns one.
                     self.code
                         .ref_null(HeapType::Concrete(self.runtime.string))
+                        .ref_null(HeapType::Eq)
                         .ref_null(HeapType::Eq);
                 }
             }

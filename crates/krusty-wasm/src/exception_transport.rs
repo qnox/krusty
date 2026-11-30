@@ -51,7 +51,8 @@ impl ExceptionTransport {
         }
     }
 
-    /// The fields of every runtime exception struct: `$Identified`'s, then the message and cause.
+    /// The fields of every runtime exception struct: `$Identified`'s, then the message, the cause and
+    /// the suppressed list.
     fn fields(table: u32, string: ValType) -> Vec<FieldType> {
         [
             immutable(ValType::reference(table)),
@@ -62,11 +63,11 @@ impl ExceptionTransport {
         .collect()
     }
 
-    /// The message and cause every exception struct carries after its identity prefix. A
-    /// constructor of a class extending a runtime exception writes them once its object exists,
-    /// so they are mutable.
-    pub(super) fn base_fields(string: ValType) -> [FieldType; 2] {
-        [string, REFERENCE].map(|value| FieldType {
+    /// The message, cause and suppressed list every exception struct carries after its identity
+    /// prefix. A constructor of a class extending a runtime exception writes the first two once its
+    /// object exists, and the stdlib's `addSuppressed` assigns the list, so they are mutable.
+    pub(super) fn base_fields(string: ValType) -> [FieldType; 3] {
+        [string, REFERENCE, REFERENCE].map(|value| FieldType {
             storage: StorageType::Val(value),
             mutable: true,
         })
@@ -122,13 +123,32 @@ impl ExceptionTransport {
             Some(message) => code.local_get(message),
             None => code.ref_null(HeapType::Concrete(string)),
         };
-        code.ref_null(HeapType::Eq).struct_new(structure);
+        // No cause and no suppressed list yet.
+        code.ref_null(HeapType::Eq)
+            .ref_null(HeapType::Eq)
+            .struct_new(structure);
         Ok(())
     }
 
     pub(super) fn message(&self, code: &mut Code) {
         code.ref_cast(false, HeapType::Concrete(self.structure))
             .struct_get(self.structure, MESSAGE_FIELD);
+    }
+
+    /// Replace the throwable on the stack with its suppressed list, `null` while none was recorded.
+    pub(super) fn suppressed_list(&self, code: &mut Code) {
+        code.ref_cast(false, HeapType::Concrete(self.structure))
+            .struct_get(self.structure, SUPPRESSED_FIELD);
+    }
+
+    /// Narrow the throwable on the stack to the runtime exception struct.
+    pub(super) fn narrow(&self, code: &mut Code) {
+        code.ref_cast(false, HeapType::Concrete(self.structure));
+    }
+
+    /// Store the list on the stack into the throwable beneath it, narrowed by [`Self::narrow`].
+    pub(super) fn set_suppressed_list(&self, code: &mut Code) {
+        code.struct_set(self.structure, SUPPRESSED_FIELD);
     }
 
     /// Replace the throwable on the stack with its `cause`.
@@ -138,6 +158,7 @@ impl ExceptionTransport {
     }
 }
 
-/// The exception struct fields holding the message and the cause.
+/// The exception struct fields holding the message, the cause and the suppressed list.
 const MESSAGE_FIELD: u32 = PREFIX_FIELDS;
 const CAUSE_FIELD: u32 = PREFIX_FIELDS + 1;
+const SUPPRESSED_FIELD: u32 = PREFIX_FIELDS + 2;

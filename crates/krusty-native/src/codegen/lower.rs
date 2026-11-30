@@ -2236,6 +2236,30 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 }
                 self.throwable_field_read(symbol, *receiver)
             }
+            // `e.suppressedExceptionsList`: the list the stdlib's `addSuppressed` fills, held by
+            // the runtime's throwable beside its message and cause.
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    ..
+                } = &**checked_op
+                    && self.is_throwable_suppressed_list(*target, false) =>
+            {
+                self.throwable_suppressed_read(*receiver)
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    ..
+                } = &**checked_op
+                    && let [list] = arguments.as_slice()
+                    && self.is_throwable_suppressed_list(*target, true) =>
+            {
+                self.throwable_suppressed_write(*receiver, *list)
+            }
             // A getter the provider realizes as an exact operation reads as its call does.
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {

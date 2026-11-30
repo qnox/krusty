@@ -1194,6 +1194,62 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         super::super::super::intrinsics::throwable_field(getter.physical_owner, &property.name)
     }
 
+    /// Whether `target` is the authenticated `Throwable.suppressedExceptionsList` property, whose
+    /// storage the runtime's throwable carries.
+    pub(super) fn is_throwable_suppressed_list(
+        &self,
+        target: krusty::fir::ExternalPropertyId,
+        setter: bool,
+    ) -> bool {
+        use krusty::libraries::CompilerIntrinsic;
+        let Some(property) = self.file.callables.property(target) else {
+            return false;
+        };
+        let (accessor, operation) = if setter {
+            (
+                property.setter,
+                CompilerIntrinsic::ThrowableSetSuppressedExceptionsList,
+            )
+        } else {
+            (
+                Some(property.getter),
+                CompilerIntrinsic::ThrowableSuppressedExceptionsList,
+            )
+        };
+        accessor
+            .and_then(|accessor| self.file.callables.callable(accessor))
+            .and_then(|callable| callable.compiler_operation())
+            == Some(operation)
+    }
+
+    /// `throwable.suppressedExceptionsList`, read from the runtime's own field.
+    pub(super) fn throwable_suppressed_read(
+        &mut self,
+        receiver: u32,
+    ) -> Result<Option<Value>, Unsupported> {
+        self.throwable_field_read("kt_throwable_suppressed_list", receiver)
+    }
+
+    /// `throwable.suppressedExceptionsList = list`.
+    pub(super) fn throwable_suppressed_write(
+        &mut self,
+        receiver: u32,
+        list: u32,
+    ) -> Result<Option<Value>, Unsupported> {
+        let receiver = self.reference(receiver)?;
+        let list = self.reference(list)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.runtime_call(
+            "kt_throwable_set_suppressed_list",
+            &[any(), any()],
+            Ty::Unit,
+            &[receiver, list],
+        )?;
+        Ok(None)
+    }
+
     /// `e.message` and `e.cause` — the two fields a `Throwable` carries, read by the runtime
     /// rather than by an offset here, because the class is the runtime's and so is its layout.
     pub(super) fn throwable_field_read(

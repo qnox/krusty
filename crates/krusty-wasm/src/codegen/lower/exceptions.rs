@@ -51,6 +51,7 @@ fn constructor_frame(
 pub(super) enum ThrowableField {
     Message,
     Cause,
+    SuppressedList,
 }
 
 /// A jump out of protected code: the function's `return`, or a `br` to the structured instruction
@@ -377,6 +378,9 @@ impl Body<'_> {
         match self.callables.callable(target)?.compiler_operation()? {
             CompilerIntrinsic::ThrowableMessage => Some(ThrowableField::Message),
             CompilerIntrinsic::ThrowableCause => Some(ThrowableField::Cause),
+            CompilerIntrinsic::ThrowableSuppressedExceptionsList => {
+                Some(ThrowableField::SuppressedList)
+            }
             _ => None,
         }
     }
@@ -405,6 +409,9 @@ impl Body<'_> {
         let declared = match field {
             ThrowableField::Message => Ty::nullable(Ty::String),
             ThrowableField::Cause => Ty::nullable(throwable),
+            ThrowableField::SuppressedList => {
+                Ty::nullable(Ty::obj_args("kotlin/collections/MutableList", &[throwable]))
+            }
         };
         if result != declared {
             return Err("an authenticated Throwable field read of another result type".into());
@@ -413,7 +420,38 @@ impl Body<'_> {
         match field {
             ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
             ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
+            ThrowableField::SuppressedList => {
+                self.runtime.exceptions.suppressed_list(&mut self.code)
+            }
         }
+        Ok(())
+    }
+
+    /// Whether the authenticated setter `target` assigns the suppressed list.
+    pub(super) fn is_throwable_suppressed_list_setter(
+        &self,
+        target: krusty::fir::ExternalPropertyId,
+    ) -> bool {
+        self.callables
+            .property(target)
+            .and_then(|property| property.setter)
+            .and_then(|setter| self.callables.callable(setter))
+            .and_then(|fact| fact.compiler_operation())
+            == Some(CompilerIntrinsic::ThrowableSetSuppressedExceptionsList)
+    }
+
+    /// `throwable.suppressedExceptionsList = list`.
+    pub(super) fn throwable_suppressed_list_write(
+        &mut self,
+        receiver: u32,
+        list: u32,
+    ) -> Result<(), Unsupported> {
+        let throwable = Ty::obj("kotlin/Throwable");
+        let list_ty = Ty::nullable(Ty::obj_args("kotlin/collections/MutableList", &[throwable]));
+        self.value(receiver, throwable)?;
+        self.runtime.exceptions.narrow(&mut self.code);
+        self.value(list, list_ty)?;
+        self.runtime.exceptions.set_suppressed_list(&mut self.code);
         Ok(())
     }
 

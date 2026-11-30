@@ -68,6 +68,9 @@ pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerInt
         || IrBinOp::of_primitive_operator(operation).is_some()
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableMessage
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableCause
+        || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableSuppressedExceptionsList
+        || operation
+            == krusty::backend::BackendCompilerIntrinsic::ThrowableSetSuppressedExceptionsList
         || operation == krusty::backend::BackendCompilerIntrinsic::ArrayGet
         || operation == krusty::backend::BackendCompilerIntrinsic::ArraySet
         || operation == krusty::backend::BackendCompilerIntrinsic::ArraySize
@@ -2013,6 +2016,19 @@ impl<'a> Body<'a> {
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
                 self.throwable_field_read(field, *receiver, arguments, *result)?;
+            }
+            IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    dispatch: krusty::ir::IrPropertyDispatch::Ordinary,
+                    receiver: Some(receiver),
+                    arguments,
+                    ..
+                } = &**checked_op
+                    && let [list] = arguments.as_slice()
+                    && self.is_throwable_suppressed_list_setter(*target) =>
+            {
+                self.throwable_suppressed_list_write(*receiver, *list)?;
             }
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {

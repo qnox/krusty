@@ -556,9 +556,9 @@ impl FileClasses {
 /// `kotlin.Enum`'s `name` and `ordinal`: the fields of `$Enum` after the identity prefix.
 pub(super) const ENUM_BASE_FIELDS: u32 = 2;
 
-/// A runtime exception's message and cause: the fields of its runtime struct after the identity
-/// prefix.
-const EXCEPTION_BASE_FIELDS: u32 = 2;
+/// A runtime exception's message, cause and suppressed list: the fields of its runtime struct after
+/// the identity prefix.
+const EXCEPTION_BASE_FIELDS: u32 = 3;
 
 /// The type a method of `owner` receives its receiver at: a builtin value's own type, which it is
 /// carried as, and otherwise the class's.
