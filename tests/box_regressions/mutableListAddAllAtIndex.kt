@@ -17,6 +17,14 @@ class Evens(private val limit: Int) : Collection<Int> {
     }
 }
 
+class Broken : Collection<Int> {
+    override val size: Int get() = 2
+    override fun isEmpty() = false
+    override fun iterator(): Iterator<Int> = throw IllegalStateException("no iterator")
+    override fun contains(element: Int) = false
+    override fun containsAll(elements: Collection<Int>) = false
+}
+
 fun text(list: List<Int>): String {
     var text = ""
     for (element in list) text += "$element,"
@@ -54,5 +62,20 @@ fun box(): String {
     } catch (e: IndexOutOfBoundsException) {
     }
     if (text(other) != "5,0,8,9,2,4,") return "untouched: ${text(other)}"
+
+    try {
+        other.addAll(1, Broken())
+        return "broken iterator"
+    } catch (e: IllegalStateException) {
+        if (e.message != "no iterator") return "iterator failure: ${e.message}"
+    }
+
+    val big: MutableList<Int> = mutableListOf(-1, -2)
+    val many = mutableListOf<Int>()
+    for (value in 0 until 1000) many.add(value)
+    if (!big.addAll(1, many)) return "bulk answer"
+    if (big.size != 1002 || big[0] != -1 || big[1] != 0 || big[1000] != 999 || big[1001] != -2) {
+        return "bulk: ${big.size}"
+    }
     return "OK"
 }
