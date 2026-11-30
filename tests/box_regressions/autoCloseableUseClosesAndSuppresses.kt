@@ -7,8 +7,9 @@ class Handle(val failure: Throwable? = null) : AutoCloseable {
 }
 
 fun box(): String {
+    var counter = 4
     val plain = Handle()
-    val value = plain.use { 5 }
+    val value = plain.use { ++counter }
     if (value != 5 || !plain.closed) return "fail plain"
 
     val closeFailure = IllegalStateException("close")
