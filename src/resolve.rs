@@ -78,6 +78,7 @@ mod char_sequence_protocol;
 mod coroutine_runtime;
 mod enum_entries_factory;
 mod equality_argument_admission;
+mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
@@ -341,7 +342,7 @@ mod primitive_reference;
 mod synthetic_property_references;
 use operator_calls::{
     builtin_inc_dec_result, builtin_unary_result, is_builtin_operator_method, range_operator,
-    OperatorOperand, ResolvedInRangeComparison, SelectedBuiltinOperatorAccess,
+    OperatorOperand, SelectedBuiltinOperatorAccess,
 };
 mod declaration_publication;
 mod declaring_receivers;
@@ -1428,10 +1429,6 @@ pub struct TypeInfo {
     /// `a.rangeTo(b)` and `<range>.contains(x)` from one `Expr::InRange`; lowering reads these selections
     /// instead of re-running operator/member resolution.
     pub resolved_operator_calls: HashMap<(ExprId, SyntheticOperatorCall), ResolvedCall>,
-    /// Frontend-selected primitive comparison plan for a direct `x in a..b` check. Provider-normalized
-    /// provenance stays attached because the selected declaration's realization, not the operand
-    /// spelling, authorizes bypassing the ordinary `range*` + `contains` calls.
-    pub(crate) resolved_in_range_comparisons: HashMap<ExprId, ResolvedInRangeComparison>,
     /// Statement-level synthetic operator calls selected while checking, e.g. `a[i] = v` resolving to
     /// `a.set(i, v)` or `a.put(i, v)`. Lowering reads this table instead of selecting the setter again.
     pub resolved_stmt_operator_calls: HashMap<(StmtId, SyntheticOperatorCall), ResolvedCall>,
@@ -23431,7 +23428,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
             &selected_external_members,
         ),
         resolved_builtin_operator_accesses: HashMap::default(),
-        resolved_in_range_comparisons: HashMap::default(),
         resolved_stmt_operator_calls: selected_external_members::SelectionTable::new(
             &selected_external_members,
         ),
@@ -24443,7 +24439,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         extension_receiver_expr_uses,
         extension_receiver_stmt_uses,
         resolved_operator_calls,
-        resolved_in_range_comparisons,
         resolved_stmt_operator_calls,
         resolved_stmt_operator_arg_slots,
         resolved_inc_dec,
@@ -24766,7 +24761,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         inspection_source_declarations: std::sync::Arc::default(),
         used_extension_receivers,
         resolved_operator_calls,
-        resolved_in_range_comparisons,
         resolved_stmt_operator_calls,
         resolved_stmt_operator_arg_slots,
         resolved_inc_dec,
@@ -25612,7 +25606,6 @@ struct Checker<'a> {
     /// their exact semantic dispatch classifier for qualified-access diagnostics.
     resolved_builtin_operator_accesses:
         HashMap<(ExprId, SyntheticOperatorCall), SelectedBuiltinOperatorAccess>,
-    resolved_in_range_comparisons: HashMap<ExprId, ResolvedInRangeComparison>,
     resolved_stmt_operator_calls:
         selected_external_members::SelectionTable<(StmtId, SyntheticOperatorCall), ResolvedCall>,
     /// Statement counterpart of [`Self::resolved_builtin_operator_accesses`].

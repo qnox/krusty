@@ -795,24 +795,6 @@ impl<'a> KlibCalleeFacts<'a> {
         }
     }
 
-    /// The range construction `identity` performs, whatever the target lays out. A membership in
-    /// a range literal compares against its bounds, as kotlinc folds it, so it builds no range.
-    pub(crate) fn range_literal_bounds(
-        &self,
-        identity: &KlibDependencyCallable,
-        bodies: &crate::klib_libraries::KlibDeclarationBodies,
-    ) -> Result<
-        Option<super::primitive_calls::CommonPrimitiveCall>,
-        super::decline::KlibBodyDeclineReason,
-    > {
-        Ok(self.primitive(identity, bodies)?.filter(|primitive| {
-            matches!(
-                primitive.operation,
-                super::primitive_calls::CommonPrimitive::RangeConstruction(_)
-            )
-        }))
-    }
-
     fn primitive(
         &self,
         identity: &KlibDependencyCallable,

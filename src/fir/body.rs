@@ -38,8 +38,8 @@ mod call_storage;
 mod expression_storage;
 mod ranges;
 pub use ranges::{
-    FirIndices, FirProgressionClass, FirProgressionSource, FirRangeComparisonProvenance,
-    FirRangeCounterKind, FirRangeOperation, FirRuntimeConstruction, FirRuntimeFunction,
+    FirIndices, FirProgressionClass, FirProgressionSource, FirRangeCounterKind, FirRangeOperation,
+    FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
 pub use indexed_iteration::{FirBuiltinIterableKind, FirCharSequenceIndexing};
@@ -1360,22 +1360,6 @@ pub enum FirExprKind {
         end_type: ResolvedTy,
         ends_inlined_call: bool,
         declaration: Option<crate::fir::ExternalCallableId>,
-    },
-    InRange {
-        operation: FirRangeOperation,
-        /// Exact provider role which authorized bypassing the selected range declaration and
-        /// `contains`. Source syntax alone is never sufficient evidence for this path.
-        provenance: FirRangeComparisonProvenance,
-        /// Exact primitive comparison representation selected by the frontend. This is independent
-        /// of counted-loop support: `Double`/`Float` ranges are valid membership comparisons.
-        comparison: ResolvedTy,
-        /// Provider-selected unsigned ordering consumed by common range lowering. `None` for a
-        /// signed, character or floating-point comparison.
-        unsigned_compare: Option<FirRuntimeFunction>,
-        value: FirExprId,
-        start: FirExprId,
-        end: FirExprId,
-        negated: bool,
     },
     /// Null-guarded member/extension selection. The nested selector owns the receiver exactly once;
     /// lowering guards that selected receiver and never repeats lookup or overload selection.

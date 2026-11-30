@@ -576,21 +576,7 @@ impl BodyLowering<'_> {
             }
             Some("NOT_IN") => {
                 let expression = self.arena.expr(operand);
-                let membership = match super::super::range_membership::range_literal_membership(
-                    self.arena, expression,
-                ) {
-                    Some(membership)
-                        if membership.membership.origin.as_deref() == Some("NOT_IN") =>
-                    {
-                        let inner = self.ty(expression, "call")?;
-                        self.range_literal_membership(membership, inner, true)?
-                    }
-                    _ => None,
-                };
-                if let Some(membership) = membership {
-                    return Ok(membership);
-                }
-                // Any other `!in` negates the `contains` call the membership is.
+                // A `!in` negates the `contains` call the membership is.
                 let negates_membership = matches!(
                     &expression.kind,
                     KlibIrExprKind::Call { access, .. }

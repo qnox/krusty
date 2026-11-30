@@ -729,7 +729,6 @@ impl BodyFirChecker<'_> {
             | FirExprKind::TypeOperation { .. }
             | FirExprKind::NullablePrimitiveComparison { .. }
             | FirExprKind::NullableNumericComparison { .. }
-            | FirExprKind::InRange { .. }
             | FirExprKind::IndicesContainment { .. }
             | FirExprKind::SafeCall { .. }
             | FirExprKind::Elvis { .. }
@@ -1747,24 +1746,11 @@ impl BodyFirChecker<'_> {
                             )?,
                             negated: *negated,
                         }
-                    } else if selected_range || selected_contains {
+                    } else {
                         return Err(self.failure(
                             self.file.expr_span(expression),
                             BodyCheckFailureKind::UnsupportedExpression(ExpressionForm::InRange),
                         ));
-                    } else {
-                        let (provenance, comparison, unsigned_compare) =
-                            self.in_range_comparison(expression)?;
-                        FirExprKind::InRange {
-                            operation: Self::range_operation(*kind),
-                            provenance,
-                            comparison,
-                            unsigned_compare,
-                            value: self.direct_range_operand(*value, comparison)?,
-                            start: self.direct_range_operand(*start, comparison)?,
-                            end: self.direct_range_operand(*end, comparison)?,
-                            negated: *negated,
-                        }
                     }
                 }
                 Expr::SafeIndex {
@@ -1876,7 +1862,10 @@ impl BodyFirChecker<'_> {
                     Expr::Member { receiver, .. } => {
                         match self.indices_membership(expression, *receiver, args)? {
                             Some(membership) => membership,
-                            None => self.qualified_call(expression, *receiver, args)?,
+                            None => {
+                                let call = self.qualified_call(expression, *receiver, args)?;
+                                self.operator_containment(expression, call)
+                            }
                         }
                     }
                     Expr::IntLit(_)

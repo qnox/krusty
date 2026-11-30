@@ -26,9 +26,8 @@ pub struct ProgressionPlan {
     pub first: LoopMemberProperty,
     pub last: LoopMemberProperty,
     pub step: LoopMemberProperty,
-    /// The comparison a counted loop over unsigned elements orders them with: the declaration
-    /// carrying the provider's `UnsignedCompare` role for the element's carrier. `None` for a
-    /// signed or `Char` element.
+    /// The comparison a counted loop over unsigned elements orders them with, the declaration
+    /// [`super::range_runtime::unsigned_compare`] selects. `None` for a signed or `Char` element.
     pub compare: Option<RuntimeFunction>,
 }
 
@@ -829,33 +828,14 @@ impl Checker<'_> {
         })
     }
 
-    /// The comparison a counted loop orders two `element` values with. kotlinc passes it the value
-    /// class's declared underlying carrier, and the provider publishes the declaration that plays
-    /// that role (`CompilerIntrinsic::UnsignedCompare`) after checking its full signature. Exactly
-    /// one declaration may carry it: a second one on the classpath leaves the plan unselected
-    /// rather than letting candidate order decide which one a compiler-generated loop calls.
+    /// The comparison a counted loop orders two `element` values with: the selection range
+    /// membership uses too ([`super::range_runtime::unsigned_compare`]).
     pub(super) fn unsigned_loop_compare(&self, element: Ty) -> Option<RuntimeFunction> {
-        let carrier = self
-            .fed_source()
-            .classifier(element.kotlin_class_internal()?)?
-            .value_underlying?;
-        let role = crate::libraries::CompilerIntrinsic::UnsignedCompare { carrier };
-        let (package, name) =
-            crate::libraries::builtin_top_level_realization::runtime_function_declaration(role)?;
-        let scope = [package];
-        let mut candidates = self
-            .resolver_in_scope(&scope)
-            .top_level_candidates(name)
-            .into_iter()
-            .filter(|candidate| candidate.callable.compiler_intrinsic == Some(role));
-        let (Some(selected), None) = (candidates.next(), candidates.next()) else {
-            return None;
-        };
-        let callable = selected.callable;
+        let selected = super::range_runtime::unsigned_compare(&self.fed_source(), element)?;
         Some(RuntimeFunction {
-            function: callable.external_identity?,
-            parameters: callable.params.into_boxed_slice(),
-            result: callable.ret,
+            function: selected.function,
+            parameters: selected.parameters.into_boxed_slice(),
+            result: selected.result,
         })
     }
 

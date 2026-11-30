@@ -1436,7 +1436,12 @@ impl Backend for JvmBackend {
             crate::module_calls::facade_for(source, &facades)
                 .expect("a local classifier's declaring source has a file stem")
         });
-        if let Err(error) = crate::ranges::realize(&mut file.ir, self.cp.clone()) {
+        if let Err(error) = crate::ranges::realize(
+            &mut file.ir,
+            &file.callables,
+            &file.classifiers,
+            self.cp.clone(),
+        ) {
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: cannot realize checked range operation: {error:?}"),

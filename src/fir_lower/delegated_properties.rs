@@ -21,7 +21,7 @@ use crate::fir::{
 };
 use crate::ir::{
     Callee, ExprId, IrCheckedOperation, IrCheckedProperty, IrExpr, IrField, IrFile,
-    IrLocalPropertyLayout, IrNodeOrigin, IrProperty, IrStatic,
+    IrLocalPropertyLayout, IrProperty, IrStatic,
 };
 use crate::types::{Ty, TypeName};
 
@@ -80,10 +80,10 @@ pub(super) fn materialize_top_level_delegate(
             .ok_or(FirFileLoweringFailure::UnsupportedPropertyShape(
                 property.declaration,
             ))?;
-    let cause = ir.fir_origins.get(&initializer).map(|origin| match origin {
-        IrNodeOrigin::Fir(origin) => *origin,
-        IrNodeOrigin::Synthetic { cause, .. } => *cause,
-    });
+    let cause = ir
+        .fir_origins
+        .get(&initializer)
+        .map(|origin| origin.fir_origin());
     let first_generated = ir.exprs.len();
     // Every operand is its own reference to the one declaration; the JVM backend decides where the
     // reflected value lives (kotlinc's per-class `$$delegatedProperties`).
@@ -291,10 +291,10 @@ pub(super) fn materialize_member_delegate(
             .ok_or(FirFileLoweringFailure::UnsupportedPropertyShape(
                 property.declaration,
             ))?;
-    let cause = ir.fir_origins.get(&initializer).map(|origin| match origin {
-        IrNodeOrigin::Fir(origin) => *origin,
-        IrNodeOrigin::Synthetic { cause, .. } => *cause,
-    });
+    let cause = ir
+        .fir_origins
+        .get(&initializer)
+        .map(|origin| origin.fir_origin());
     let first_generated = ir.exprs.len();
     let owner_type = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
@@ -571,10 +571,10 @@ pub(super) fn materialize_member_extension_delegate(
             .ok_or(FirFileLoweringFailure::UnsupportedPropertyShape(
                 property.declaration,
             ))?;
-    let cause = ir.fir_origins.get(&initializer).map(|origin| match origin {
-        IrNodeOrigin::Fir(origin) => *origin,
-        IrNodeOrigin::Synthetic { cause, .. } => *cause,
-    });
+    let cause = ir
+        .fir_origins
+        .get(&initializer)
+        .map(|origin| origin.fir_origin());
     let first_generated = ir.exprs.len();
     let owner = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())

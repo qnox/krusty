@@ -35,13 +35,30 @@ pub enum IrNodeOrigin {
         cause: crate::fir::OriginId,
         kind: crate::fir::SyntheticOriginKind,
     },
+    /// The convention call a source operator desugars to, as kotlinc's `IrStatementOrigin` marks
+    /// it. Lowerings that kotlinc keys on the operator form read it; an explicit call of the same
+    /// declaration has a plain [`IrNodeOrigin::Fir`] origin.
+    Operator {
+        cause: crate::fir::OriginId,
+        operator: IrOperatorOrigin,
+    },
+}
+
+/// The source operator a convention call was written as.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IrOperatorOrigin {
+    /// `x in r` and `x !in r` (kotlinc's `IN` and `NOT_IN`): the `contains` call. The negation of
+    /// `!in` is a node of its own.
+    In,
 }
 
 impl IrNodeOrigin {
     /// The checked FIR origin this node was lowered from, or was generated for.
     pub fn fir_origin(self) -> crate::fir::OriginId {
         match self {
-            Self::Fir(origin) | Self::Synthetic { cause: origin, .. } => origin,
+            Self::Fir(origin)
+            | Self::Synthetic { cause: origin, .. }
+            | Self::Operator { cause: origin, .. } => origin,
         }
     }
 }
@@ -88,7 +105,9 @@ pub use generic_signature::{
 };
 mod coroutine_runtime;
 mod inline_copies;
+mod range_runtime;
 pub use coroutine_runtime::IrCoroutineRuntime;
+pub use range_runtime::IrRangeRuntime;
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;
@@ -2326,6 +2345,8 @@ pub struct IrFile {
     /// for a file that declares a suspend function. `None` when the file has none or the
     /// compilation's classpath does not declare them.
     pub coroutine_runtime: Option<IrCoroutineRuntime>,
+    /// The stdlib declarations range realization calls on its own, selected by the handoff.
+    pub range_runtime: IrRangeRuntime,
     /// Functions that exist only to forward an interface member to its delegate (`: I by d`).
     /// A suspend forwarder threads its own continuation into that one call. It is not a user tail
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier
