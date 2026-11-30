@@ -520,7 +520,8 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
 
 impl Options {
     /// Whether kotlinc fails this command line too: some error is not one of krusty's own
-    /// refusals.
+    /// refusals. kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any
+    /// error, so such a command line exits 1 here too; one whose every error is a refusal exits 2.
     pub fn fails_kotlinc_too(&self) -> bool {
         self.errors
             .iter()
@@ -534,6 +535,16 @@ impl Options {
             1
         } else {
             2
+        }
+    }
+
+    /// The exit status of a command line the driver refuses before compiling: a malformed
+    /// argument ends with 1, any other reported error with [`Self::error_exit_status`].
+    pub fn refusal_exit_status(&self) -> i32 {
+        if self.argument_errors.is_empty() {
+            self.error_exit_status()
+        } else {
+            1
         }
     }
 
