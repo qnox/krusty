@@ -3986,21 +3986,20 @@ pub(crate) fn finalized_streamed_signature_index(
     for declaration in suppressed_generated_callables.iter().copied() {
         index.suppress_generated_callable(declaration);
     }
-    // Capture discovery synthesized retained inline/default capture properties after extraction;
-    // publish their resolved types directly for same-Pass-1 checked-FIR construction.
+    // Publish retained inline captures; emit a diagnostic when one cannot be published.
     for stub in headers.stubs.iter().filter(|stub| {
         stub.kind == DeclarationKind::Property
             && stub
                 .flags
                 .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
     }) {
-        // A capture a builder lambda recorded before its call was solved takes that solution.
-        // An unpublishable capture is failed, so later callable headers stay published.
         let Some((parameters, result, receiver)) = stable_members.property(stub.id) else {
+            emit_publication_diagnostics!(stub.id);
             failed.push(stub.id);
             continue;
         };
         let Some(result) = semantics.complete_postponed_variables(result) else {
+            emit_publication_diagnostics!(stub.id);
             failed.push(stub.id);
             continue;
         };
@@ -4010,6 +4009,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 .publish_signature(stub.id, parameters, result)
                 .is_err()
         {
+            emit_publication_diagnostics!(stub.id);
             failed.push(stub.id);
             continue;
         }
