@@ -13815,6 +13815,10 @@ impl<'a> Checker<'a> {
                 PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                     self.report_accessor_ambiguity(target_span, candidates)
                 }
+                PropertyWriteSelection::UnpublishedLocalProperty => self.diags.error(
+                    target_span,
+                    body_local_property_selection::unpublished_local_property_message(&name),
+                ),
                 PropertyWriteSelection::None
                 | PropertyWriteSelection::Implicit(_)
                 | PropertyWriteSelection::Receiverless(_)
@@ -14125,6 +14129,12 @@ impl<'a> Checker<'a> {
                         PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                             self.report_accessor_ambiguity(target_span, candidates)
                         }
+                        PropertyWriteSelection::UnpublishedLocalProperty => self.diags.error(
+                            target_span,
+                            body_local_property_selection::unpublished_local_property_message(
+                                &name,
+                            ),
+                        ),
                         PropertyWriteSelection::None => {
                             self.diags.report_error(span, unresolved_reference(&name))
                         }
@@ -40860,6 +40870,12 @@ impl<'a> Checker<'a> {
                             PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                                 self.report_accessor_ambiguity(self.span(target), candidates)
                             }
+                            PropertyWriteSelection::UnpublishedLocalProperty => self.diags.error(
+                                self.span(target),
+                                body_local_property_selection::unpublished_local_property_message(
+                                    &name,
+                                ),
+                            ),
                             PropertyWriteSelection::None
                             | PropertyWriteSelection::Implicit(_)
                             | PropertyWriteSelection::Receiverless(_)

@@ -23,7 +23,28 @@ pub(super) enum PropertyWriteSelection {
     ClassifierProperty(Box<crate::libraries::ClassifierProperty>),
     MissingContext(MissingContextParameter, Vec<String>),
     AccessorAmbiguous(Vec<String>),
+    /// A checked body-local property whose declaration the module provider does not publish: an
+    /// overlay and provider disagreement, never a missing context value.
+    UnpublishedLocalProperty,
     Ambiguous,
+}
+
+/// Why a write through one implicit receiver stops the rung search instead of falling through to
+/// the next rung.
+enum ImplicitWriteFailure {
+    AccessorAmbiguous(Vec<String>),
+    UnpublishedLocalProperty,
+}
+
+impl From<ImplicitWriteFailure> for PropertyWriteSelection {
+    fn from(failure: ImplicitWriteFailure) -> Self {
+        match failure {
+            ImplicitWriteFailure::AccessorAmbiguous(candidates) => {
+                Self::AccessorAmbiguous(candidates)
+            }
+            ImplicitWriteFailure::UnpublishedLocalProperty => Self::UnpublishedLocalProperty,
+        }
+    }
 }
 
 impl PropertyWriteSelection {
@@ -37,6 +58,7 @@ impl PropertyWriteSelection {
             Self::None
             | Self::MissingContext(..)
             | Self::AccessorAmbiguous(_)
+            | Self::UnpublishedLocalProperty
             | Self::Ambiguous => None,
         }
     }
@@ -76,9 +98,7 @@ impl Checker<'_> {
                             return PropertyWriteSelection::Implicit(Box::new(property));
                         }
                         Ok(None) => {}
-                        Err(candidates) => {
-                            return PropertyWriteSelection::AccessorAmbiguous(candidates);
-                        }
+                        Err(failure) => return failure.into(),
                     }
                 }
                 implicit_rungs::ImplicitRung::StaticScope(classifier) => {
@@ -103,9 +123,7 @@ impl Checker<'_> {
                     return PropertyWriteSelection::Implicit(Box::new(property));
                 }
                 Ok(None) => {}
-                Err(candidates) => {
-                    return PropertyWriteSelection::AccessorAmbiguous(candidates);
-                }
+                Err(failure) => return failure.into(),
             }
         }
         match self.select_declared_top_level_property_for_write(scope, name) {
@@ -125,7 +143,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receiver: ImplicitReceiver,
         name: &str,
-    ) -> Result<Option<ImplicitPropertyWriteResolution>, Vec<String>> {
+    ) -> Result<Option<ImplicitPropertyWriteResolution>, ImplicitWriteFailure> {
         // A smart cast that adds no property of this name writes through the declared receiver.
         let receiver = self
             .unnarrowed_property_receiver(receiver.declared_ty, receiver.ty, name, true)
@@ -136,11 +154,14 @@ impl Checker<'_> {
         if let Some(property) = self.checked_body_local_property_for_write(receiver.ty, name) {
             // A scope without a value for one of its context parameters cannot write it through
             // this receiver, as for a provider property.
-            let Ok(access) =
-                self.body_local_property_context_access(scope, receiver.ty, name, property)
-            else {
-                return Ok(None);
-            };
+            let access =
+                match self.body_local_property_context_access(scope, receiver.ty, name, property) {
+                    Ok(access) => access,
+                    Err(PropertyReadAmbiguity::UnpublishedLocalProperty) => {
+                        return Err(ImplicitWriteFailure::UnpublishedLocalProperty);
+                    }
+                    Err(_) => return Ok(None),
+                };
             return Ok(Some(ImplicitPropertyWriteResolution {
                 receiver,
                 property_ty: property.ty,
@@ -172,7 +193,7 @@ impl Checker<'_> {
             });
         if let Some(selected) = selected {
             if let Some(candidates) = self.competing_accessor_candidates(name, &selected) {
-                return Err(candidates);
+                return Err(ImplicitWriteFailure::AccessorAmbiguous(candidates));
             }
             let selected_ty = selected.ty;
             let Some(property) = selected.property else {
@@ -330,6 +351,7 @@ impl Checker<'_> {
             | PropertyWriteSelection::ClassifierProperty(_)
             | PropertyWriteSelection::MissingContext(..)
             | PropertyWriteSelection::AccessorAmbiguous(_)
+            | PropertyWriteSelection::UnpublishedLocalProperty
             | PropertyWriteSelection::Ambiguous => {}
         }
     }
@@ -359,6 +381,7 @@ impl Checker<'_> {
             | PropertyWriteSelection::ClassifierProperty(_)
             | PropertyWriteSelection::MissingContext(..)
             | PropertyWriteSelection::AccessorAmbiguous(_)
+            | PropertyWriteSelection::UnpublishedLocalProperty
             | PropertyWriteSelection::Ambiguous => {}
         }
     }
