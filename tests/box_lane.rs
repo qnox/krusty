@@ -205,32 +205,25 @@ fn stdlib_platform(
     target: krusty::compilation_target::CompilationTarget,
     dependencies: &[PathBuf],
     friend_dependencies: &[PathBuf],
-    link: krusty::klib_libraries::KlibSignatureLink,
+    profile: krusty::kotlin_version::ReferenceProfile,
 ) -> PlatformLibraries {
     STDLIB_KLIBS.with(|opened| {
         if !dependencies.is_empty() {
-            let mut libraries = vec![krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
-                krusty::toolchain::kotlin_stdlib_klib(target)
-                    .expect("checked by `stdlib_klib_available`"),
-                klib_stdlib_semantics(target),
-            )];
-            libraries.extend(wasm_test_library(target));
-            let dependencies = dependencies.iter().map(|path| {
-                if friend_dependencies.contains(path) {
-                    krusty::klib_libraries::KlibLibraryInput::friend(path.clone())
-                } else {
-                    krusty::klib_libraries::KlibLibraryInput::dependency(path.clone())
-                }
-            });
-            // kotlinc-wasm's program lists the stdlib and kotlin-test before the case's own
-            // libraries, which a link to the first library declaring a signature reads.
-            if link == krusty::klib_libraries::KlibSignatureLink::FirstLibrary {
-                libraries.extend(dependencies);
-            } else {
-                libraries.splice(0..0, dependencies);
-            }
-            let (libraries, native_imports) = open_klib_inputs(target, &libraries, link)
-                .unwrap_or_else(|error| panic!("opening the {target:?} dependency KLIBs: {error}"));
+            let dependencies = dependencies
+                .iter()
+                .map(|path| {
+                    if friend_dependencies.contains(path) {
+                        krusty::klib_libraries::KlibLibraryInput::friend(path.clone())
+                    } else {
+                        krusty::klib_libraries::KlibLibraryInput::dependency(path.clone())
+                    }
+                })
+                .collect();
+            let (libraries, native_imports) =
+                open_klib_inputs(target, platform_inputs(target), dependencies, profile)
+                    .unwrap_or_else(|error| {
+                        panic!("opening the {target:?} dependency KLIBs: {error}")
+                    });
             return PlatformLibraries {
                 semantics: Box::new(libraries),
                 native_imports,
@@ -245,15 +238,9 @@ fn stdlib_platform(
                 native_imports: native_imports.clone(),
             };
         }
-        let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
-            .expect("checked by `stdlib_klib_available`");
-        let mut inputs = vec![krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
-            stdlib,
-            klib_stdlib_semantics(target),
-        )];
-        inputs.extend(wasm_test_library(target));
-        let (libraries, native_imports) = open_klib_inputs(target, &inputs, link)
-            .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
+        let (libraries, native_imports) =
+            open_klib_inputs(target, platform_inputs(target), Vec::new(), profile)
+                .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
         let compilation = PlatformLibraries {
             semantics: Box::new(libraries.for_compilation()),
             native_imports: native_imports.clone(),
@@ -359,10 +346,25 @@ fn klib_stdlib_semantics(
     }
 }
 
+/// The target's stdlib KLIB, and kotlin-test's on Wasm.
+fn platform_inputs(
+    target: krusty::compilation_target::CompilationTarget,
+) -> Vec<krusty::klib_libraries::KlibLibraryInput> {
+    let mut inputs = vec![krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+        krusty::toolchain::kotlin_stdlib_klib(target).expect("checked by `stdlib_klib_available`"),
+        klib_stdlib_semantics(target),
+    )];
+    inputs.extend(wasm_test_library(target));
+    inputs
+}
+
+/// Open `platform` and the case's `libraries` as the target's compiler opens a program's, each
+/// signature several of them serialize linked as that platform's kotlinc links it under `profile`.
 fn open_klib_inputs(
     target: krusty::compilation_target::CompilationTarget,
-    inputs: &[krusty::klib_libraries::KlibLibraryInput],
-    link: krusty::klib_libraries::KlibSignatureLink,
+    platform: Vec<krusty::klib_libraries::KlibLibraryInput>,
+    libraries: Vec<krusty::klib_libraries::KlibLibraryInput>,
+    profile: krusty::kotlin_version::ReferenceProfile,
 ) -> Result<
     (
         krusty::klib_libraries::KlibLibraries,
@@ -373,11 +375,16 @@ fn open_klib_inputs(
     if target == krusty::compilation_target::CompilationTarget::Native {
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
-        return krusty_native::NativeKlibInputs::open(inputs, native_target, link)
-            .map(krusty_native::NativeKlibInputs::into_parts)
-            .map_err(|error| error.to_string());
+        let inputs = libraries.into_iter().chain(platform).collect::<Vec<_>>();
+        return krusty_native::NativeKlibInputs::open(
+            &inputs,
+            native_target,
+            krusty_native::signature_link(profile),
+        )
+        .map(krusty_native::NativeKlibInputs::into_parts)
+        .map_err(|error| error.to_string());
     }
-    krusty::klib_libraries::KlibLibraries::open_linked(inputs, link)
+    krusty_wasm::open_program_libraries(platform, libraries, profile)
         .map(|libraries| (libraries, Vec::new()))
         .map_err(|error| error.to_string())
 }
@@ -449,12 +456,7 @@ pub fn compile_with_features<B: Backend>(
     let PlatformLibraries {
         semantics,
         native_imports,
-    } = stdlib_platform(
-        compilation_target,
-        &dependencies,
-        &[],
-        signature_link(compilation_target, features.reference()),
-    );
+    } = stdlib_platform(compilation_target, &dependencies, &[], features.reference());
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
         .with_native_plugins(atomicfu_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
@@ -576,7 +578,7 @@ pub fn analyze_module(
         backend_target,
         &dependencies,
         module_dependencies.friends,
-        signature_link(backend_target, features.reference()),
+        features.reference(),
     );
     let platform = krusty::frontend::PlatformProvider::new(backend_target, semantics)
         .with_native_plugins(atomicfu_plugins(directive_source, backend_target));
@@ -875,25 +877,6 @@ pub fn compile_modules_from_klibs<B: Backend>(
         artifacts,
         native_imports,
     })
-}
-
-/// How a program compiled under `profile` for `target` links a signature several of its libraries
-/// serialize: as that platform's kotlinc does, unless the profile fixes that defect.
-fn signature_link(
-    target: krusty::compilation_target::CompilationTarget,
-    profile: krusty::kotlin_version::ReferenceProfile,
-) -> krusty::klib_libraries::KlibSignatureLink {
-    use krusty::compilation_target::CompilationTarget;
-    use krusty::kotlin_version::Quirk;
-    match target {
-        CompilationTarget::Native => krusty_native::signature_link(profile),
-        CompilationTarget::WasmJs | CompilationTarget::WasmWasi
-            if profile.has(Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt) =>
-        {
-            krusty::klib_libraries::KlibSignatureLink::FirstLibrary
-        }
-        _ => krusty::klib_libraries::KlibSignatureLink::DeclaringModule,
-    }
 }
 
 /// Preserve accepted-but-failing programs at their owning execution boundary. The report's path

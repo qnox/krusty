@@ -3,9 +3,9 @@
 //! A public signature is unique only inside one KLIB, so two libraries may each declare
 //! `shared.answer()`: two internal functions of unrelated modules, or two public ones that
 //! different libraries of the program compile against. The checker binds every call to the
-//! declaration its module sees. kotlinc's linkers instead keep one declaration per signature for the
-//! whole program and link every reference to that signature there, from the program and from every
-//! library body. Kotlin/Native keeps the one of the last library in its library order that
+//! declaration its module sees. kotlinc's linkers instead keep one declaration per signature for
+//! the whole program and link every reference to that signature there, from the program and from
+//! every library body. Kotlin/Native keeps the one of the last library in its library order that
 //! serializes it (kotlinc's `LinkBindsASignatureToTheLastLibraryDeclaringIt` quirk), Kotlin/Wasm
 //! the one of the first library in its input order
 //! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`). Each backend decides which link its
@@ -183,6 +183,7 @@ mod tests {
             winner,
             [
                 ("third", &shared),
+                ("first", &shared),
                 ("second", &shared),
                 ("first", &alone),
                 ("first", &local),
@@ -207,7 +208,7 @@ mod tests {
         let [shared, ..] = shared_signatures();
         assert_eq!(
             links(Winner::First),
-            HashMap::from_iter([(shared, "second".to_owned())])
+            HashMap::from_iter([(shared, "first".to_owned())])
         );
     }
 }

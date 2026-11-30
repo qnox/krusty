@@ -18,8 +18,8 @@
 //! krusty compiles Kotlin/Wasm programs in process only, reproducing every quirk, so its Wasm
 //! programs are checked by the Wasm lane's own test (`tests/wasm_kotlinc_defects.rs`), which
 //! requires them to give what kotlinc-wasm gives. It also pins kotlinc-wasm's answer for a
-//! `// MODULE:` graph, whose program it links from kotlinc-wasm's own KLIBs. No krusty entry point compiles Kotlin/Wasm under
-//! a fix flag yet.
+//! `// MODULE:` graph, whose program it links from kotlinc-wasm's own KLIBs. No krusty entry
+//! point compiles Kotlin/Wasm under a fix flag yet.
 
 use std::path::Path;
 
