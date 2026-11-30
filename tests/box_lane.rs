@@ -457,7 +457,7 @@ pub fn compile_with_features<B: Backend>(
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         platform,
-        &Session::from(features.clone()),
+        &Session::new(features.clone(), module_name),
         &mut diags,
     );
     if let Some(first) = first_error(&diags, 0) {
@@ -469,7 +469,7 @@ pub fn compile_with_features<B: Backend>(
         let observer = super::box_klib_bytes::MetadataObserver(metadata);
         let mut session = krusty::compiler::EmissionSession::new(backend);
         if session
-            .emit_module(analysis, &stems, &observer, module_name, &mut diags)
+            .emit_module(analysis, &stems, &observer, &mut diags)
             .is_none()
             && !diags.has_errors()
         {
@@ -479,7 +479,7 @@ pub fn compile_with_features<B: Backend>(
         }
         session.finish(module_name, &mut diags)
     } else {
-        krusty::compiler::emit_analyzed(analysis, &stems, backend, module_name, &mut diags)
+        krusty::compiler::emit_analyzed(analysis, &stems, backend, &mut diags)
     };
     if let Some(decline) = diags
         .diags
@@ -522,6 +522,7 @@ fn module_features(
 
 pub fn analyze_module(
     unit: &krusty::conformance::ModuleUnit,
+    module_name: &str,
     module_dependencies: ModuleDependencies<'_>,
     directive_source: &str,
     target: TestTarget,
@@ -579,7 +580,7 @@ pub fn analyze_module(
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         platform,
-        &Session::new(features, &unit.name),
+        &Session::new(features, module_name),
         diags,
     );
     if let Some(first) = first_error(diags, diagnostics_start) {
@@ -728,6 +729,7 @@ pub fn compile_modules<B: Backend, M: krusty::backend::DependencyMetadata>(
         let (dependency_klibs, friend_klibs) = dependency_closure(unit, &generated)?;
         let (analysis, stems, module_imports) = analyze_module(
             unit,
+            &unit.name,
             ModuleDependencies {
                 klibs: &dependency_klibs,
                 friends: &friend_klibs,
@@ -738,9 +740,7 @@ pub fn compile_modules<B: Backend, M: krusty::backend::DependencyMetadata>(
             &mut diags,
         )?;
         native_imports.extend(module_imports);
-        let Some(dependency) =
-            session.emit_module(analysis, &stems, metadata, &unit.name, &mut diags)
-        else {
+        let Some(dependency) = session.emit_module(analysis, &stems, metadata, &mut diags) else {
             let outcome = diagnostic_outcome(&diags, decline_prefix).unwrap_or_else(|| {
                 Outcome::Harness("module emission failed without a diagnostic".to_string())
             });
@@ -813,6 +813,7 @@ pub fn compile_modules_from_klibs<B: Backend>(
         let (dependency_klibs, friend_klibs) = dependency_closure(unit, &generated)?;
         let (analysis, stems, module_imports) = analyze_module(
             unit,
+            &unit.name,
             ModuleDependencies {
                 klibs: &dependency_klibs,
                 friends: &friend_klibs,
@@ -823,8 +824,7 @@ pub fn compile_modules_from_klibs<B: Backend>(
             &mut diags,
         )?;
         native_imports.extend(module_imports);
-        let artifacts =
-            krusty::compiler::emit_analyzed(analysis, &stems, library, &unit.name, &mut diags);
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, library, &mut diags);
         if let Some(outcome) = diagnostic_outcome(&diags, decline_prefix) {
             return Err(outcome);
         }
@@ -840,6 +840,7 @@ pub fn compile_modules_from_klibs<B: Backend>(
     let (dependency_klibs, friend_klibs) = dependency_closure(program, &generated)?;
     let (analysis, stems, module_imports) = analyze_module(
         program,
+        "box",
         ModuleDependencies {
             klibs: &dependency_klibs,
             friends: &friend_klibs,
@@ -850,7 +851,7 @@ pub fn compile_modules_from_klibs<B: Backend>(
         &mut diags,
     )?;
     native_imports.extend(module_imports);
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, backend, "box", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, backend, &mut diags);
     if let Some(outcome) = diagnostic_outcome(&diags, decline_prefix) {
         return Err(outcome);
     }

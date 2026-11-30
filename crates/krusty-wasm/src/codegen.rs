@@ -605,7 +605,6 @@ mod tests {
             analysis,
             &stems,
             &WasmBackend::new(target).with_entry(entry),
-            "main",
             &mut diags,
         );
         let messages = diags.diags.iter().map(|diag| diag.msg.clone()).collect();
@@ -1307,11 +1306,10 @@ mod tests {
                     krusty::compiler::Backend::compilation_target(&backend),
                     Box::new(EmptySymbolSource),
                 ),
-                &krusty::features::Session::default(),
+                &krusty::features::Session::new(krusty::features::LangFeatures::new(), name),
                 &mut diags,
             );
-            let Some(module) = session.emit_module(analysis, &stems, &metadata, name, &mut diags)
-            else {
+            let Some(module) = session.emit_module(analysis, &stems, &metadata, &mut diags) else {
                 break;
             };
             assert!(

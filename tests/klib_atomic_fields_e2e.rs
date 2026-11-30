@@ -215,7 +215,10 @@ fn lowered(consumer: &str) -> Option<AtomicFieldProbe> {
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "consumer",
+        ),
         &mut diags,
     );
     let probe = AtomicFieldProbe {
@@ -224,13 +227,7 @@ fn lowered(consumer: &str) -> Option<AtomicFieldProbe> {
         members: std::cell::RefCell::default(),
         elements: std::cell::RefCell::default(),
     };
-    krusty::compiler::emit_analyzed(
-        analysis,
-        &["Consumer".to_owned()],
-        &probe,
-        "consumer",
-        &mut diags,
-    );
+    krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &probe, &mut diags);
     assert_eq!(
         diags
             .diags

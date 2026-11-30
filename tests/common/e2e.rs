@@ -206,9 +206,10 @@ pub fn write_native_runtime_headers(directory: &std::path::Path) -> std::io::Res
 pub fn native_analysis_with_plugins(
     sources: &[(&str, &str)],
     libraries: &[std::path::PathBuf],
+    module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    common::native_backend::analyze_natively(sources, libraries, true, diags)
+    common::native_backend::analyze_natively(sources, libraries, true, module_name, diags)
 }
 
 /// A positive front-end coverage test upgraded to true e2e: the source must be checker-clean, the
@@ -524,7 +525,7 @@ fn krusty_cli_diagnostics_in_process(
         .with_annotations_in_metadata(settings.features.has("AnnotationsInMetadata"))
         .with_pre_release_metadata(settings.features.is_pre_release())
         .with_metadata_version(Some(settings.language_version.metadata_version()));
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     let rendered_files = source_paths
         .iter()
         .zip(source_texts)

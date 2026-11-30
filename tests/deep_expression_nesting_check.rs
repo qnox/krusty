@@ -39,13 +39,8 @@ fn compile(src: &str) -> (Vec<String>, bool) {
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut d,
     );
-    let outputs = krusty::compiler::emit_analyzed(
-        analysis,
-        &stems,
-        &krusty_jvm::JvmBackend::new(cp),
-        "main",
-        &mut d,
-    );
+    let outputs =
+        krusty::compiler::emit_analyzed(analysis, &stems, &krusty_jvm::JvmBackend::new(cp), &mut d);
     let emitted = !outputs.is_empty();
     (d.diags.iter().map(|x| x.msg.clone()).collect(), emitted)
 }

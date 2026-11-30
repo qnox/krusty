@@ -388,10 +388,10 @@ fn compile_against_official_producer(
             compilation_target,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        &krusty::features::Session::new(krusty::features::LangFeatures::from_environment(), "box"),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "box", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     OfficialConsumer {
         lane,
         work,

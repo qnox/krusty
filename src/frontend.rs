@@ -130,6 +130,13 @@ pub struct StreamingSourceSetAnalysis {
     pub(crate) streamed: Option<StreamedPassState>,
 }
 
+impl StreamingSourceSetAnalysis {
+    /// The compilation this analysis belongs to.
+    pub fn session(&self) -> &Session {
+        self.reparse_sources.session()
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl StreamingSourceSetAnalysis {
     /// Select one written file-level function for an owned backend fixture. Selection happens
@@ -224,6 +231,11 @@ impl ReparseSources {
             session,
             sources: Vec::new(),
         }
+    }
+
+    /// The compilation these sources belong to.
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
     }
 
     /// The module's features, before any source's directives.

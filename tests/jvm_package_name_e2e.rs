@@ -122,7 +122,6 @@ fn compile_both(sources: &[(&str, &str)], classpath: &[PathBuf]) -> Outputs {
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(cp),
-        "main",
         &mut diags,
     );
     assert!(

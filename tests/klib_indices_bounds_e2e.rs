@@ -139,20 +139,14 @@ fn lowered(consumer: &str) -> Option<IndicesProbe> {
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::default(),
+        &krusty::features::Session::new(krusty::features::LangFeatures::new(), "consumer"),
         &mut diags,
     );
     let probe = IndicesProbe {
         native: krusty_native::CraneliftBackend::new(target).with_entry(krusty_native::Entry::Box),
         reads: std::cell::RefCell::default(),
     };
-    krusty::compiler::emit_analyzed(
-        analysis,
-        &["Consumer".to_owned()],
-        &probe,
-        "consumer",
-        &mut diags,
-    );
+    krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &probe, &mut diags);
     assert_eq!(
         diags
             .diags

@@ -128,7 +128,7 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::default(),
+        &krusty::features::Session::new(krusty::features::LangFeatures::new(), "consumer"),
         &mut diags,
     );
     let target = krusty_native::NativeTarget::host().expect("host Native target");
@@ -139,7 +139,6 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
         analysis,
         std::slice::from_ref(&consumer_stem),
         &backend,
-        "consumer",
         &mut diags,
     );
     assert_eq!(

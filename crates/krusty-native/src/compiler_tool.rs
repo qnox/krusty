@@ -269,13 +269,7 @@ pub fn compile_native(
     let artifacts = match options.produce {
         NativeProduct::Program => {
             let backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
-            krusty::compiler::emit_analyzed(
-                analysis,
-                &stems,
-                &backend,
-                session.module_name(),
-                &mut diags,
-            )
+            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
         NativeProduct::Library { .. } => {
             let backend = KlibBackend::new(
@@ -289,13 +283,7 @@ pub fn compile_native(
             .map_err(|error| failed(error.to_string()))?
             .with_dependencies(dependencies)
             .requiring_executable_ir();
-            krusty::compiler::emit_analyzed(
-                analysis,
-                &stems,
-                &backend,
-                session.module_name(),
-                &mut diags,
-            )
+            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
     };
     let rendered = paths

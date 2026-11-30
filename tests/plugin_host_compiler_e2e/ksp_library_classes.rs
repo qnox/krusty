@@ -44,7 +44,6 @@ fn dependency(paths: &[PathBuf]) -> PathBuf {
         analysis,
         &["Dependency".to_string()],
         &backend,
-        "main",
         &mut diagnostics,
     );
     assert!(!diagnostics.has_errors(), "krusty refused Dependency.kt");

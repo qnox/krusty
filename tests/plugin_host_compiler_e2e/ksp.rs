@@ -99,7 +99,7 @@ fn compile(runtime: &KspRuntime, source: &Path, out: &Path) {
         &mut diags,
     );
     let backend = krusty_jvm::JvmBackend::new(classpath(runtime, &[]));
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
     assert!(
         !diags.has_errors(),

@@ -325,7 +325,7 @@ fn compile_files_diagnostics(
         &mut diags,
     );
     let backend = krusty_jvm::JvmBackend::new(cp);
-    let _ = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let _ = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     if diags.diags.is_empty() {
         return "lowering/emit bailed without a diagnostic".to_string();
     }

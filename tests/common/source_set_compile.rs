@@ -152,7 +152,7 @@ pub(crate) fn compile_inputs(
         .with_annotations_in_metadata(language_settings.features.has("AnnotationsInMetadata"))
         .with_pre_release_metadata(language_settings.features.is_pre_release())
         .with_metadata_version(metadata_version);
-    let outputs = krusty::compiler::emit_analyzed(analysis, stems, &backend, "main", &mut diags);
+    let outputs = krusty::compiler::emit_analyzed(analysis, stems, &backend, &mut diags);
     let classes = outputs
         .into_iter()
         .map(|(path, bytes)| {

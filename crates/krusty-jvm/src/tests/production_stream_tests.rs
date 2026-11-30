@@ -56,7 +56,6 @@ fn jvm_production_stream_attributes_each_artifact_to_its_input() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
         &mut |origin, (path, _)| {
             assert_eq!(origins.insert(path, origin), None);
@@ -133,7 +132,6 @@ fn jvm_production_stream_realizes_cross_file_module_calls_after_fir() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -183,7 +181,6 @@ fn jvm_production_stream_realizes_external_calls_by_provider_identity() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -222,7 +219,6 @@ fn jvm_production_stream_materializes_source_property_storage() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -260,7 +256,6 @@ fn jvm_production_stream_realizes_cross_file_properties_and_constructors() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -300,7 +295,6 @@ fn jvm_production_stream_realizes_checked_sam_lambda() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -336,7 +330,6 @@ fn jvm_production_stream_realizes_source_object_receiver() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -372,7 +365,6 @@ fn jvm_production_stream_realizes_cross_file_object_receiver() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -438,7 +430,6 @@ fn jvm_production_stream_realizes_checked_class_literals() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -483,7 +474,6 @@ fn jvm_production_stream_realizes_source_iterator_loop() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -527,7 +517,6 @@ fn jvm_production_stream_realizes_dependency_iterator_loop() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -585,7 +574,6 @@ fn jvm_production_stream_realizes_source_callable_references() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -622,7 +610,6 @@ fn jvm_production_stream_realizes_cross_file_callable_reference() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -671,7 +658,6 @@ fn jvm_production_stream_realizes_capturing_local_function_reference() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -754,7 +740,6 @@ fn jvm_production_stream_realizes_local_defaults_and_adapted_reference() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -803,7 +788,6 @@ fn jvm_production_stream_realizes_local_delegated_property() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -848,7 +832,6 @@ fn jvm_production_stream_realizes_non_capturing_local_class() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -922,7 +905,6 @@ fn jvm_production_stream_realizes_capturing_local_class() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -980,7 +962,6 @@ fn jvm_production_stream_publishes_inherited_local_class_members() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -1047,7 +1028,6 @@ fn jvm_production_stream_resolves_self_instantiation_from_inner_local_class() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -1102,7 +1082,6 @@ fn jvm_production_stream_captures_anonymous_receiver_in_accessor_lambda() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 

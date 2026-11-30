@@ -29,7 +29,6 @@ fn compile_sources(sources: &[(&str, &str)], class_major: Option<u16>) -> Vec<(S
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(cp).with_class_major(class_major),
-        "main",
         &mut diags,
     );
     assert!(diags.diags.is_empty(), "{:?}", diags.diags);

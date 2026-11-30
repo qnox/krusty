@@ -207,7 +207,7 @@ fn common_lowering_error(
         &Session::from(features.clone()),
         &mut diagnostics,
     );
-    krusty::compiler::lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    krusty::compiler::lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
     diagnostics.has_errors().then(|| {
         let sources = blocks
             .iter()
@@ -262,12 +262,11 @@ fn emit_frontend_dependency(
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &Session::from(features.clone()),
+        &Session::new(features.clone(), module_name),
         &mut diagnostics,
     );
     let backend = krusty_jvm::JvmBackend::new(cp.clone());
-    let mut outputs =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, module_name, &mut diagnostics);
+    let mut outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     if diagnostics.has_errors() {
         let sources = blocks
             .iter()

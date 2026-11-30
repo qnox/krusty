@@ -406,7 +406,7 @@ fn analyze_many(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &Session::default(),
+        &Session::new(krusty::features::LangFeatures::new(), "lib"),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         diagnostics,
     );
@@ -426,7 +426,6 @@ fn compile_library() -> std::path::PathBuf {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "lib",
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -478,7 +477,6 @@ fn frozen_facts(program: &str) -> Frozen {
         analysis,
         &["Program".to_string()],
         &recorder,
-        "main",
         &mut diagnostics,
     );
     std::fs::remove_dir_all(library).expect("remove the library class directory");

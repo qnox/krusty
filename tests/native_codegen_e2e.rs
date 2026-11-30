@@ -119,7 +119,7 @@ fn compile_with_sink(sources: &[(&str, &str)], target: NativeTarget) -> (Vec<Art
         &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     (artifacts, diags)
 }
 

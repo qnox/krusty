@@ -429,7 +429,7 @@ pub(crate) fn emit_in_process<B: krusty::compiler::Backend>(
         &Session::from(features.clone()),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, backend, "main", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, backend, &mut diags);
     let has_errors = diags.has_errors();
     InProcessEmissionReport {
         artifacts,
@@ -559,7 +559,7 @@ pub fn compile_in_process_metadata_cp_module_target(
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::from(features.clone()),
+        &Session::new(features, module_name),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diags,
     );
@@ -567,7 +567,6 @@ pub fn compile_in_process_metadata_cp_module_target(
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(cp).with_class_major(class_major),
-        module_name,
         &mut diags,
     );
     let classes = outputs
@@ -2002,7 +2001,6 @@ fn krusty_lib_out(sources: &[(&str, &str)]) -> Result<Option<PathBuf>, String> {
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(cp),
-        "main",
         &mut diags,
     );
     if diags.has_errors() {
