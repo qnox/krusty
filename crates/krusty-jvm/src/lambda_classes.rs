@@ -270,8 +270,8 @@ fn builds_reifying_lambda(
     false
 }
 
-/// Whether `expression` constructs, or loads the instance of, a lambda class that is already
-/// realized and requires reification.
+/// Whether `expression` constructs, or loads the instance of, a lambda class, a suspend lambda
+/// class included, that is already realized and requires reification.
 fn constructs_reifying_class(ir: &IrFile, expression: ExprId) -> bool {
     let class = match &ir.exprs[expression as usize] {
         IrExpr::New { internal, .. } => ir.class_id_by_name(*internal),
@@ -280,9 +280,15 @@ fn constructs_reifying_class(ir: &IrFile, expression: ExprId) -> bool {
         IrExpr::ExternalStaticInstance { ty, .. } => ir.class_id_by_name(*ty),
         _ => None,
     };
-    class
-        .and_then(|class| ir.classes[class as usize].lambda.as_ref())
-        .is_some_and(|lambda| lambda.requires_reification)
+    // A suspend lambda class has no lambda payload: its mark is its membership in the reified
+    // declarations.
+    class.is_some_and(|class| {
+        ir.classes[class as usize]
+            .lambda
+            .as_ref()
+            .is_some_and(|lambda| lambda.requires_reification)
+            || ir.reified_anonymous_declarations.contains(&class)
+    })
 }
 
 /// Whether the class of the suspend lambda `fid`, written in an inline function, is constructed

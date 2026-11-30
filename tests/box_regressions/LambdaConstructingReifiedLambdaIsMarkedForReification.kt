@@ -27,4 +27,14 @@ inline fun <reified E : Any> Hub.listen(): Int =
         handlers.size
     }
 
+// A suspend lambda that only builds a reifying lambda is marked, and so is the suspend lambda that
+// constructs it.
+suspend inline fun <reified E : Any> Hub.awaitNested(): Int =
+    scoped {
+        scoped {
+            subscribe<E> {}
+            handlers.size
+        }
+    }
+
 fun box(): String = "OK"
