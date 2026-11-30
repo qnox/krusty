@@ -519,6 +519,35 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
 }
 
 impl Options {
+    /// Whether kotlinc fails this command line too: some error is not one of krusty's own
+    /// refusals. kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any
+    /// error, so such a command line exits 1 here too; one whose every error is a refusal exits 2.
+    pub fn fails_kotlinc_too(&self) -> bool {
+        self.errors
+            .iter()
+            .any(|error| !self.refusals.contains(error))
+    }
+
+    /// The exit status for a command line whose `errors` are reported: 1 where kotlinc fails it
+    /// too, 2 where only krusty's own refusals remain.
+    pub fn error_exit_status(&self) -> i32 {
+        if self.fails_kotlinc_too() {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// The exit status of a command line the driver refuses before compiling: a malformed
+    /// argument ends with 1, any other reported error with [`Self::error_exit_status`].
+    pub fn refusal_exit_status(&self) -> i32 {
+        if self.argument_errors.is_empty() {
+            self.error_exit_status()
+        } else {
+            1
+        }
+    }
+
     /// Report something kotlinc compiles that krusty does not implement.
     fn refuse(&mut self, refusal: String) {
         self.refusals.push(refusal.clone());

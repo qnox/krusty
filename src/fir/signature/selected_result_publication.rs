@@ -1,24 +1,26 @@
 //! Declaration-publication handoff for one callable already selected by signature semantics.
 
-use super::{DiagnosticId, OriginId, ResolvedTy, ResolvedTypeAbbreviation, SignatureScope};
+use super::{
+    DiagnosticId, OriginId, ResolvedTy, ResolvedTypeAbbreviation, ResolvedTypeAbbreviations,
+    SignatureScope,
+};
 
 /// Publication-only result projection over the exact selected call. The compact evaluator supplies
 /// ordinary and recursively published operand types; implementations must consume selection facts
 /// recorded at `origin`, never repeat lookup or overload selection.
 pub trait SelectedResultPublicationSemantics {
-    /// Typealias constructed by the call selected at `origin`, when one survives publication.
-    fn call_result_abbreviation(&self, _origin: OriginId) -> Option<ResolvedTypeAbbreviation> {
-        None
-    }
-
-    /// The abbreviation of the call's published result `published`: arguments the call
-    /// inferred for the alias are those `published` binds.
-    fn published_call_result_abbreviation(
+    /// The abbreviations the result of the call selected at `origin` carries: the typealias the
+    /// call constructs, and each alias in `written` (the call's written type arguments, in the
+    /// declaration's formal order) at every place the declaration's result mentions that
+    /// parameter. `published` is the call's published result when it is being republished: the
+    /// arguments the call inferred for its alias are those it binds.
+    fn call_result_abbreviations(
         &self,
-        origin: OriginId,
-        _published: ResolvedTy,
-    ) -> Option<ResolvedTypeAbbreviation> {
-        self.call_result_abbreviation(origin)
+        _origin: OriginId,
+        _published: Option<ResolvedTy>,
+        _written: &[Option<ResolvedTypeAbbreviation>],
+    ) -> Option<ResolvedTypeAbbreviations> {
+        None
     }
 
     /// The expectation under which the call selected at `origin` is checked again as a conditional

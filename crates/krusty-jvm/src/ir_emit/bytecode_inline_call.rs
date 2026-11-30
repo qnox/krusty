@@ -1511,7 +1511,11 @@ impl Emitter<'_> {
         let (slot, local) = self.slots[value];
         let category = Category::of_descriptor(&type_descriptor(local));
         let checkcast = (category == Category::Reference
-            && !krusty::jvm::names::same_type_descriptor(local, parameter))
+            && !krusty::jvm::names::same_type_descriptor(local, parameter)
+            && !super::operand_representation::is_array_widening_to_object_elements(
+                &type_descriptor(local),
+                &type_descriptor(parameter),
+            ))
         .then(|| checkcast_internal(parameter))
         .flatten();
         Binding::CallerLocal {
@@ -1547,7 +1551,14 @@ impl Emitter<'_> {
         index: usize,
         code: &mut CodeBuilder,
     ) {
-        let expression = args[index];
+        // A smart cast on an argument is kotlinc's implicit cast: the argument is materialized at
+        // the parameter's own slot, which writes the only `checkcast` and none for an `Object` one.
+        // The leading receivers keep theirs, as for an ordinary call.
+        let expression = if index < leading_non_argument_operands {
+            args[index]
+        } else {
+            self.slot_operand(args[index])
+        };
         self.emit_value(expression, code);
         let source = self.value_ty(expression);
         match index.checked_sub(leading_non_argument_operands) {

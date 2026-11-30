@@ -778,6 +778,18 @@ pub(super) fn property_delegate_plan(
                 .and_then(|target| selected_delegate_call(index, span, storage_type, target))
         })
         .transpose()?;
+    let metadata = info
+        .delegated_property_metadata(delegate)
+        .ok_or(BodyCheckFailure {
+            span,
+            kind: BodyCheckFailureKind::MissingStableCallTarget,
+        })?;
+    let publish = |ty| {
+        ResolvedTy::new(ty).map_err(|error| BodyCheckFailure {
+            span,
+            kind: BodyCheckFailureKind::UnpublishableType(error),
+        })
+    };
     Ok(FirPropertyDelegatePlan {
         storage_type,
         // The classifier RESOLUTION answered with when it selected these conventions, not a name
@@ -792,6 +804,8 @@ pub(super) fn property_delegate_plan(
             span,
             kind: BodyCheckFailureKind::UnpublishableType(error),
         })?,
+        metadata_function_type: publish(metadata.function_type)?,
+        metadata_type: publish(metadata.ty)?,
         provide_delegate,
         get_value,
         set_value,
@@ -1058,12 +1072,7 @@ fn selected_delegate_call(
                     inline_plan: super::inline_body_plan::publish(
                         callable.inline_body_plan.as_deref(),
                         Some(0),
-                        super::inline_body_plan::type_parameter_receiver(
-                            callable
-                                .generic_sig
-                                .as_deref()
-                                .and_then(|signature| signature.receiver),
-                        ),
+                        callable.generic_sig.as_deref(),
                     )
                     .map_err(|_| failure(BodyCheckFailureKind::UnsupportedCallShape))?,
                     extension_receiver_parameter: None,

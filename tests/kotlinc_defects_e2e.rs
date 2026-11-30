@@ -17,8 +17,9 @@
 //!
 //! krusty compiles Kotlin/Wasm programs in process only, reproducing every quirk, so its Wasm
 //! programs are checked by the Wasm lane's own test (`tests/wasm_kotlinc_defects.rs`), which
-//! requires them to give what kotlinc-wasm gives. No krusty entry point compiles Kotlin/Wasm under
-//! a fix flag yet.
+//! requires them to give what kotlinc-wasm gives. It also pins kotlinc-wasm's answer for a
+//! `// MODULE:` graph, whose program it links from kotlinc-wasm's own KLIBs. No krusty entry
+//! point compiles Kotlin/Wasm under a fix flag yet.
 
 use std::path::Path;
 
@@ -125,12 +126,17 @@ fun box(): String {
 const CLASS_INITIALIZATION_ORDER: &str =
     include_str!("kotlinc_defects/classInitializationOrder.kt");
 
-/// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends a range of itself.
+/// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends, and inserts at an index, a
+/// range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
 
 /// `NativeAtomicAddAndGetEvaluatesDeltaTwice`: `addAndGet` on an `Int` and a `Long` atomic, each
 /// delta recording its evaluation.
 const ATOMIC_ADD_AND_GET: &str = include_str!("kotlinc_defects/nativeAtomicAddAndGet.kt");
+
+/// `WasmLambdaRunInitializesItsFile`: a lambda of a class declared in a file with a top-level
+/// property runs, and the file's initializers run with it.
+const LAMBDA_RUN_IN_A_FILE: &str = include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt");
 
 /// `ArrayLiteralReadsSpreadsWhenFilled`: a later operand of an array literal writes to the array an
 /// earlier operand spreads.
@@ -214,7 +220,8 @@ const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
 /// under different parameter names, and each of two others calls its own dependency's by name.
 /// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
-/// both calls reach `second`'s.
+/// both calls reach `second`'s. `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm's
+/// program lists `first` first, so both reach `first`'s.
 const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
     include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
 
@@ -274,8 +281,12 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: LIST_ADD_ALL_OF_ITS_RANGE,
             java: &[],
-            with_defect: Outcome::Answer("raised [1, 2, 3, null, null]".to_string()),
-            fixed: Outcome::Answer("appended [1, 2, 3, 1, 2]".to_string()),
+            with_defect: Outcome::Answer(
+                "raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "inserted [1, 2, 3, 1, 2]; inserted [1, 1, 2, 2, 3]".to_string(),
+            ),
             wasm: None,
         }),
         Quirk::NullReceiverIsNotChecked => Some(Defect {
@@ -316,11 +327,27 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("ggc".to_string()),
             wasm: None,
         }),
+        Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/inlineLambdaClassNamedLikeSamWrapper.kt"),
+            java: &[],
+            with_defect: Outcome::Answer("unspecialized aString".to_string()),
+            fixed: Outcome::Answer("aString aString".to_string()),
+            wasm: None,
+        }),
         Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt => Some(Defect {
             fixed_on: &[],
             source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
             java: &[],
             with_defect: Outcome::Answer("second/second second/second".to_string()),
+            fixed: Outcome::Answer("first/first second/second".to_string()),
+            wasm: None,
+        }),
+        Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt => Some(Defect {
+            fixed_on: &[],
+            source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
+            java: &[],
+            with_defect: Outcome::Answer("first/first first/first".to_string()),
             fixed: Outcome::Answer("first/first second/second".to_string()),
             wasm: None,
         }),
@@ -330,6 +357,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
+            wasm: None,
+        }),
+        Quirk::WasmLambdaRunInitializesItsFile => Some(Defect {
+            fixed_on: &[],
+            source: LAMBDA_RUN_IN_A_FILE,
+            java: &[],
+            with_defect: Outcome::Answer("S;built;initialized;lambda;called;".to_string()),
+            fixed: Outcome::Answer("S;built;lambda;called;".to_string()),
             wasm: None,
         }),
         Quirk::ArrayLiteralReadsSpreadsWhenFilled => Some(Defect {
@@ -578,6 +613,10 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
                 }
             })
         }
+        // The Wasm lane's own test links a module graph's program from kotlinc-wasm's KLIBs.
+        KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi if source.contains("// MODULE:") => {
+            None
+        }
         KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi => {
             kotlinc_wasm_outcome(compilation_target(platform), source)
         }
@@ -595,18 +634,32 @@ fn compilation_target(platform: KotlincPlatform) -> CompilationTarget {
 
 fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outcome> {
     let work = common::scratch_dir().expect("allocate the Kotlin/Wasm fixture");
-    let path = work.join("box.kt");
-    std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
-        .expect("write the Kotlin/Wasm fixture");
+    let paths = if source.contains("// FILE:") {
+        // A program of several files: each is its own source file, and the entry joins them.
+        let (units, _) = krusty::conformance::split_files(source).expect("split the fixture");
+        let mut paths = Vec::new();
+        for (name, text) in &units {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).expect("write the Kotlin/Wasm fixture");
+            paths.push(path);
+        }
+        let entry = work.join("entry.kt");
+        std::fs::write(&entry, "fun main() { print(box()) }\n")
+            .expect("write the Kotlin/Wasm entry");
+        paths.push(entry);
+        paths
+    } else {
+        let path = work.join("box.kt");
+        std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
+            .expect("write the Kotlin/Wasm fixture");
+        vec![path]
+    };
     let arguments = language_arguments(source);
     let run = if arguments.is_empty() {
-        crate::reference_wasm_program::run_wasm_reference_program(target, &work, &[path])
+        crate::reference_wasm_program::run_wasm_reference_program(target, &work, &paths)
     } else {
         crate::reference_wasm_program::run_wasm_reference_program_with(
-            target,
-            &work,
-            &[path],
-            &arguments,
+            target, &work, &paths, &arguments,
         )
     };
     let _ = std::fs::remove_dir_all(&work);

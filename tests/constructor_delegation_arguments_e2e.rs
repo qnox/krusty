@@ -1,0 +1,74 @@
+//! A `this(...)` or `super(...)` delegation whose arguments map onto no constructor reports the
+//! argument-mapping failure at the delegation, as kotlinc does for any call.
+
+use super::common;
+use super::diagnostics_parity_support::complete_errors;
+
+fn matches_kotlinc(file: &str, source: &str) {
+    let stdlib = common::stdlib_jar();
+    let result = common::compiler_diagnostics(&[(file, source)], std::slice::from_ref(&stdlib));
+    assert_ne!(result.reference_code, 0, "kotlinc accepted the delegation");
+    assert_ne!(result.krusty_code, 0, "krusty accepted the delegation");
+    let observed = complete_errors(&result.krusty_stderr, true);
+    let expected = complete_errors(&result.reference_stderr, true);
+    assert!(
+        !expected.is_empty(),
+        "kotlinc reported no error:\n{}",
+        result.reference_stderr
+    );
+    assert_eq!(
+        observed, expected,
+        "diagnostics differ from kotlinc.\nkrusty:\n{}\nkotlinc:\n{}",
+        result.krusty_stderr, result.reference_stderr
+    );
+}
+
+#[test]
+fn a_missing_constructor_delegation_argument_matches_kotlinc() {
+    matches_kotlinc(
+        "Delegation.kt",
+        "\
+class Box {
+    constructor(x: Int) : this()
+}
+
+open class Base(val item: Int)
+class Child : Base {
+    constructor(item: Int) : super()
+}
+",
+    );
+}
+
+#[test]
+fn an_excess_constructor_delegation_argument_matches_kotlinc() {
+    matches_kotlinc(
+        "Excess.kt",
+        "\
+class Box {
+    constructor(x: Int) : this(1, 2)
+}
+
+open class Base(val x: Int)
+class Child : Base {
+    constructor() : super(1, 2)
+}
+",
+    );
+}
+
+#[test]
+fn a_repeated_or_unknown_named_super_argument_matches_kotlinc() {
+    matches_kotlinc(
+        "Named.kt",
+        "\
+open class Base(val x: Int)
+class Child : Base {
+    constructor() : super(x = 1, x = 2)
+}
+class Other : Base {
+    constructor() : super(y = 1)
+}
+",
+    );
+}

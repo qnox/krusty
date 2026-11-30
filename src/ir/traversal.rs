@@ -290,6 +290,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         | IrExpr::EnumAllocation { .. }
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::AbsentArgument { .. }
         | IrExpr::InlineFrameMarker => {}
@@ -326,6 +327,7 @@ pub fn expr_runs_no_code(ir: &IrFile, expr: ExprId) -> bool {
             | IrExpr::GetValue(_)
             | IrExpr::ForwardedSuperArgument { .. }
             | IrExpr::UnitInstance
+            | IrExpr::NoResult
     )
 }
 

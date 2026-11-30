@@ -1801,6 +1801,11 @@ impl ResolvedModuleIndex {
         );
     }
 
+    /// Every source that anchors a declaration, in source order.
+    pub(crate) fn declaring_sources(&self) -> Vec<SourceFileId> {
+        self.declarations.sources()
+    }
+
     /// Every declaration anchored in `source`, in declaration-id order, including headerless
     /// ancestry nodes the parser stream does not inventory. Per-file lowering reads this instead
     /// of scanning the module.
@@ -2392,7 +2397,7 @@ impl ResolvedModuleIndex {
     /// Every published signature whose inferred result carries a typealias abbreviation.
     pub fn result_abbreviations(
         &self,
-    ) -> impl Iterator<Item = (DeclarationId, &ResolvedTypeAbbreviation)> {
+    ) -> impl Iterator<Item = (DeclarationId, &ResolvedTypeAbbreviations)> {
         self.signatures
             .iter()
             .filter_map(|(&declaration, signature)| {

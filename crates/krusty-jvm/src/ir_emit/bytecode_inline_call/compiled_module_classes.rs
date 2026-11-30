@@ -140,11 +140,20 @@ pub(in crate::ir_emit) fn write_class(
 pub(in crate::ir_emit) struct ModuleClassBodies<'a> {
     dependencies: &'a dyn MethodBodies,
     run: &'a EmitRun,
+    reference: krusty::kotlin_version::ReferenceProfile,
 }
 
 impl<'a> ModuleClassBodies<'a> {
-    pub(in crate::ir_emit) fn new(dependencies: &'a dyn MethodBodies, run: &'a EmitRun) -> Self {
-        Self { dependencies, run }
+    pub(in crate::ir_emit) fn new(
+        dependencies: &'a dyn MethodBodies,
+        run: &'a EmitRun,
+        reference: krusty::kotlin_version::ReferenceProfile,
+    ) -> Self {
+        Self {
+            dependencies,
+            run,
+            reference,
+        }
     }
 }
 
@@ -167,10 +176,28 @@ impl MethodBodies for ModuleClassBodies<'_> {
         // A compiled class is a lambda's or an object's, never a SAM wrapper: this file's
         // wrappers are written from plans, not from declared classes.
         let class = krusty::jvm::classreader::parse_class(&bytes).ok()?;
+        if self.is_spelled_as_sam_wrapper(internal) {
+            return None;
+        }
         class
             .inner_class_self()
             .is_some_and(|entry| entry.name.is_none())
             .then_some(RegeneratedClass::AnonymousObject)
+    }
+
+    /// kotlinc takes a class whose name contains `$sam$` for a SAM wrapper, so it neither
+    /// regenerates a lambda class so named nor copies it
+    /// ([`krusty::kotlin_version::Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated`]).
+    fn is_spelled_as_sam_wrapper(&self, internal: &str) -> bool {
+        self.reference.has(
+            krusty::kotlin_version::Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated,
+        ) && internal.contains("$sam$")
+            && self
+                .run
+                .compiled_inline_callees
+                .classes
+                .file(internal)
+                .is_some()
     }
 
     fn owner_is_interface_name(&self, owner: TypeName) -> bool {

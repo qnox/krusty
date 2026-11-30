@@ -364,7 +364,9 @@ impl BodyLowering<'_> {
                 };
                 self.declaration_result(lowered, declared_result, expression.ty.get(), source_line)
             }
-            FirExprKind::ConstructorCall(call) => self.checked_constructor_call(call)?,
+            FirExprKind::ConstructorCall(call) => {
+                self.checked_constructor_call(call, expression.ty.get())?
+            }
             FirExprKind::AnonymousObject(object) => self.anonymous_object(object)?,
             FirExprKind::ComparisonCall { operation, call } => {
                 let call = self
