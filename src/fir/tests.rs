@@ -2185,13 +2185,6 @@ impl TestSignatureSemantics {
         }
     }
 
-    fn with_call_abbreviation(origin: OriginId, abbreviation: ResolvedTypeAbbreviation) -> Self {
-        Self {
-            call_abbreviation: Some((origin, abbreviation)),
-            ..Self::new()
-        }
-    }
-
     pub(super) fn with_call_publication(origin: OriginId, publication: Ty) -> Self {
         Self {
             call_publication: Some((origin, ResolvedTy::new(publication).unwrap())),
@@ -2214,11 +2207,16 @@ impl TestSignatureSemantics {
 impl PostponedArgumentTransaction for TestSignatureSemantics {}
 
 impl SelectedResultPublicationSemantics for TestSignatureSemantics {
-    fn call_result_abbreviation(&self, origin: OriginId) -> Option<ResolvedTypeAbbreviation> {
+    fn call_result_abbreviations(
+        &self,
+        origin: OriginId,
+        _published: Option<ResolvedTy>,
+        _written: &[Option<ResolvedTypeAbbreviation>],
+    ) -> Option<ResolvedTypeAbbreviations> {
         self.call_abbreviation
             .as_ref()
             .filter(|(selected, _)| *selected == origin)
-            .map(|(_, abbreviation)| abbreviation.clone())
+            .map(|(_, abbreviation)| abbreviation.clone().into())
     }
 
     fn call_result_publication(
@@ -3055,15 +3053,17 @@ fn mutable_local_publication_keeps_the_declared_value_abbreviation() {
         OriginId::from_raw(0),
     );
 
-    let semantics =
-        TestSignatureSemantics::with_call_abbreviation(declared_origin, abbreviation.clone());
+    let semantics = TestSignatureSemantics {
+        call_abbreviation: Some((declared_origin, abbreviation.clone())),
+        ..TestSignatureSemantics::new()
+    };
     let index = SignatureSolver::new(graph, [declaration])
         .finalize(&ResolverBackedSignatureEvaluator::new(&semantics))
         .unwrap();
     let signature = index.signature(declaration).unwrap();
 
     assert_eq!(signature.result.get(), declared_ty);
-    assert_eq!(signature.result_abbreviation, Some(abbreviation));
+    assert_eq!(signature.result_abbreviation, Some(abbreviation.into()));
 }
 
 #[test]

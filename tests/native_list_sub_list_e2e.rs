@@ -8,7 +8,7 @@
 
 use super::common::{
     expect_box_ok_with_stdlib, expect_box_run, expect_native_box, expect_native_exit, jdk_modules,
-    kotlinc_box_result, stdlib_jar,
+    kotlin_native_box_run, kotlinc_box_result, stdlib_jar, NativeBoxRun,
 };
 
 /// Require kotlinc's answer, krusty's JVM answer and the NATIVE answer to agree.
@@ -72,6 +72,15 @@ fn a_range_of_a_read_only_list_refuses_a_write() {
         Some(jdk_modules().as_path()),
     );
     assert_eq!(jvm, "OK", "ReadOnlyRange");
+    // kotlinc-native's own program dies of the uncaught `ClassCastException` (SIGABRT), which is
+    // what the exit code below reproduces.
+    if let Some(run) = kotlin_native_box_run(source) {
+        assert_eq!(
+            run,
+            NativeBoxRun::Signal(6),
+            "ReadOnlyRange: unexpected kotlinc-native result"
+        );
+    }
     expect_native_exit(source, "ReadOnlyRange", 134, "kotlin.ClassCastException");
 }
 

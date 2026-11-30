@@ -636,7 +636,7 @@ impl BodyFirChecker<'_> {
                     inline: member.inline,
                     inline_plan: member.inline_body_plan.as_deref(),
                     inline_receiver_parameter: None,
-                    inline_declared_receiver: None,
+                    inline_signature: member.generic_sig.as_ref(),
                     reified_type_parameter_ordinals: &member
                         .call_sig
                         .reified_type_parameter_ordinals,
@@ -936,10 +936,7 @@ impl BodyFirChecker<'_> {
                         inline: extension.callable.inline,
                         inline_plan,
                         inline_receiver_parameter: None,
-                        inline_declared_receiver:
-                            super::inline_body_plan::signature_type_parameter_receiver(
-                                extension.callable.generic_sig.as_deref(),
-                            ),
+                        inline_signature: extension.callable.generic_sig.as_deref(),
                         reified_type_parameter_ordinals: &extension
                             .callable
                             .reified_type_parameter_ordinals,
@@ -1146,13 +1143,7 @@ impl BodyFirChecker<'_> {
                         inline_plan: publish_inline_body_plan(
                             selected.member.inline_body_plan.as_deref(),
                             None,
-                            super::inline_body_plan::type_parameter_receiver(
-                                selected
-                                    .member
-                                    .generic_sig
-                                    .as_ref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            selected.member.generic_sig.as_ref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -1251,13 +1242,7 @@ impl BodyFirChecker<'_> {
                         inline_plan: publish_inline_body_plan(
                             selected.callable.inline_body_plan.as_deref(),
                             Some(context_count),
-                            super::inline_body_plan::type_parameter_receiver(
-                                selected
-                                    .callable
-                                    .generic_sig
-                                    .as_deref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            selected.callable.generic_sig.as_deref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -1515,10 +1500,7 @@ impl BodyFirChecker<'_> {
                 inline: callable.inline,
                 inline_plan,
                 inline_receiver_parameter,
-                inline_declared_receiver:
-                    super::inline_body_plan::signature_type_parameter_receiver(
-                        callable.generic_sig.as_deref(),
-                    ),
+                inline_signature: callable.generic_sig.as_deref(),
                 reified_type_parameter_ordinals: &callable.reified_type_parameter_ordinals,
             },
         )?;
@@ -1554,7 +1536,7 @@ impl BodyFirChecker<'_> {
             inline,
             inline_plan,
             inline_receiver_parameter,
-            inline_declared_receiver,
+            inline_signature,
             reified_type_parameter_ordinals,
         } = call;
         let resolved = |ty| {
@@ -1632,7 +1614,7 @@ impl BodyFirChecker<'_> {
                 inline_plan: publish_inline_body_plan(
                     inline_plan,
                     inline_receiver_parameter,
-                    inline_declared_receiver,
+                    inline_signature,
                 )
                 .map_err(|_| {
                     self.failure(
@@ -2377,7 +2359,7 @@ impl BodyFirChecker<'_> {
                 inline: selected.member.inline,
                 inline_plan: selected.member.inline_body_plan.as_deref(),
                 inline_receiver_parameter: None,
-                inline_declared_receiver: None,
+                inline_signature: selected.member.generic_sig.as_ref(),
                 reified_type_parameter_ordinals: &selected
                     .member
                     .call_sig
