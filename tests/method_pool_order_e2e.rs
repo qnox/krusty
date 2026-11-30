@@ -667,6 +667,25 @@ fun test() {
     );
 }
 
+/// The no-argument constructor of an all-default primary constructor precedes the lambdas the
+/// class lifts, which a later lowering appends.
+#[test]
+fn a_no_argument_constructor_precedes_the_lifted_lambdas() {
+    assert_identical_with_stdlib(
+        "DefaultCtorLambdas",
+        r#"class A(val a: String = "d ") {
+    fun use(): String {
+        var temp = ""
+        val set = { temp = a + a }
+        set()
+        return temp
+    }
+}
+"#,
+        &["A"],
+    );
+}
+
 /// A lifted local function's continuation re-enters through an `access$` bridge that kotlinc
 /// writes in the order it lifts the functions: the deepest local function first.
 #[test]
