@@ -1439,6 +1439,57 @@ fn an_inline_library_composable_declines_a_lambda_with_parameters() {
     );
 }
 
+/// A call of an inline library composable with a result is expanded in place only for the
+/// runtime's `remember` of a calculation; another one is refused, and the module left to kotlinc.
+#[test]
+fn an_inline_library_composable_with_a_result_is_refused_unless_it_is_remember() {
+    assert_inline_library_call_rejects(
+        "compose-inline-result",
+        "@Composable inline fun Pick(): Int = 1\n",
+        "import lib.Pick\n@Composable fun Screen() {\nval picked = Pick()\nprintln(picked)\n}\n",
+        "5:14: error: krusty's Compose compiler plugin does not support a call to a library \
+         composable function with a result yet",
+        6,
+    );
+}
+
+/// Without the plugin's `sourceInformation` option, an expanded `remember` is kotlinc's
+/// `$composer.cache(false, calculation)` alone: no source-information marker is emitted around it.
+#[test]
+fn an_expanded_remember_emits_no_markers_without_source_information() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let switches = vec![
+        format!("-Xplugin={}", compose.display()),
+        "-jvm-target".to_string(),
+        "11".to_string(),
+    ];
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let probe = Probe::new(
+        "compose-remember-without-source-information",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         import androidx.compose.runtime.remember\n\
+         @Composable fun Screen() {\nval items = remember { listOf(1, 2) }\nprintln(items.size)\n}\n",
+    );
+    let reference = probe.kotlinc_classes(&classpath, &switches);
+    let compiled = probe.krusty(&classpath, &switches);
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    assert_eq!(compiled.stderr, format!("info: {partial}\n"));
+    assert_eq!(compiled.code, Some(0));
+    assert_eq!(compiled.classes, reference);
+    for class in &reference {
+        assert_eq!(
+            std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+            std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+            "{class} differs from kotlinc's"
+        );
+    }
+}
+
 /// An inline library composable whose content lambda has a receiver (`RowScope.() -> Unit`, the
 /// shape of foundation-layout's `Row`) places the lambda in its caller too: the receiver is a value
 /// the placed body reads, and the class is the one kotlinc emits.

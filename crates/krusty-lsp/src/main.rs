@@ -403,8 +403,8 @@ fn run_parity_command(args: &[String]) -> bool {
         plans.len(),
         started.elapsed()
     );
-    // Editor refresh does not download. Only this scan resolves a named JPS
-    // library through the Maven artifacts it maps to.
+    // The editor installs these libraries before navigation. Repeat the call so a
+    // headless scan does not depend on an editor session having run first.
     let fetched = krusty_lsp::project::maven_repository::ensure_repository_libraries(
         model.kind,
         &root,
@@ -412,8 +412,14 @@ fn run_parity_command(args: &[String]) -> bool {
     );
     if fetched.installed > 0 || fetched.failed > 0 {
         eprintln!(
-            "krusty-lsp parity: resolved {} named Maven libraries, {} still missing",
-            fetched.installed, fetched.failed
+            "krusty-lsp parity: resolved {} named Maven libraries, {} still missing{}",
+            fetched.installed,
+            fetched.failed,
+            fetched
+                .error
+                .as_deref()
+                .map(|error| format!(": {error}"))
+                .unwrap_or_default()
         );
     }
     let scratch = ParityScratch::create().unwrap_or_else(|error| {
@@ -1076,6 +1082,8 @@ struct WorkerHost {
     /// analysis cannot reuse the flag.
     index_diagnostics_only: bool,
     platform_classpath: Vec<PathBuf>,
+    /// Maven resolve for JPS repository libraries. It does not run inside `configure`.
+    libraries: project_launch::RepositoryResolveSlot,
     worker_reconfigure_retry_at_ms: Option<u64>,
     worker_reconfigure_retry_backoff_ms: u64,
     retained: RetainedAnalysis,
@@ -1179,6 +1187,7 @@ impl WorkerHost {
             support_probe: false,
             index_diagnostics_only: false,
             platform_classpath,
+            libraries: project_launch::RepositoryResolveSlot::new(),
             worker_reconfigure_retry_at_ms: None,
             worker_reconfigure_retry_backoff_ms: 0,
             retained: RetainedAnalysis::default(),
@@ -1247,6 +1256,7 @@ impl WorkerHost {
                 self.scan_incomplete_inventory = false;
                 let (classpath, jdk_home) =
                     project_launch::launch_from(sync, &self.options, &self.runner);
+                self.libraries.start(project_launch::repository_job(sync));
                 let language =
                     match sync.project_language_settings(self.options.language_arguments()) {
                         Ok(language) => language,
@@ -1270,8 +1280,6 @@ impl WorkerHost {
                     &classpath,
                     jdk_home.as_deref(),
                 );
-                // Missing repository jars stay missing. `ensure_maven_repository_jars` runs only
-                // from the parity command; this refresh is on the analysis thread.
                 let missing_classpath =
                     krusty_lsp::project::classpath_presence::missing_classpath_warning(
                         &classpath,
@@ -1285,7 +1293,7 @@ impl WorkerHost {
                         .reconfigure(&classpath, jdk_home.as_deref(), self.options.no_jdk())
                 {
                     sync.rollback_snapshot(previous_snapshot);
-                    let (retry_at, backoff) = next_worker_reconfigure_retry(
+                    let (retry_at, backoff) = project_launch::next_worker_reconfigure_retry(
                         self.now_ms(),
                         self.worker_reconfigure_retry_backoff_ms,
                     );
@@ -1322,7 +1330,7 @@ impl WorkerHost {
                 if self.worker_reconfigure_retry_backoff_ms > 0
                     && self.worker_reconfigure_retry_at_ms.is_none()
                 {
-                    let (retry_at, backoff) = next_worker_reconfigure_retry(
+                    let (retry_at, backoff) = project_launch::next_worker_reconfigure_retry(
                         self.now_ms(),
                         self.worker_reconfigure_retry_backoff_ms,
                     );
@@ -1957,16 +1965,19 @@ impl krusty_lsp::Analysis for WorkerHost {
 
     fn project_refresh_due_in(&self) -> Option<Duration> {
         let now = self.now_ms();
-        let project_due = self.sync.as_ref().and_then(|sync| sync.refresh_due_in(now));
+        let project_due = self
+            .sync
+            .as_ref()
+            .and_then(|sync| sync.refresh_due_in(now))
+            .map(Duration::from_millis);
         let worker_due = self
             .worker_reconfigure_retry_at_ms
-            .map(|deadline| deadline.saturating_sub(now));
-        match (project_due, worker_due) {
-            (Some(project), Some(worker)) => Some(Duration::from_millis(project.min(worker))),
-            (Some(project), None) => Some(Duration::from_millis(project)),
-            (None, Some(worker)) => Some(Duration::from_millis(worker)),
-            (None, None) => None,
-        }
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now)));
+        let library_due = self.libraries.due_in();
+        [project_due, worker_due, library_due]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn refresh_project(&mut self) -> ProjectFeedback {
@@ -1974,16 +1985,22 @@ impl krusty_lsp::Analysis for WorkerHost {
         let worker_retry_due = self
             .worker_reconfigure_retry_at_ms
             .is_some_and(|deadline| deadline <= now);
-        let Some(sync) = self.sync.as_mut() else {
-            return ProjectFeedback::default();
-        };
-        let project_refresh_due = sync.take_due(now);
-        if !project_refresh_due && !worker_retry_due {
+        if self.sync.is_none() {
             return ProjectFeedback::default();
         }
+        let project_refresh_due = self.sync.as_mut().is_some_and(|sync| sync.take_due(now));
+        if !project_refresh_due && !worker_retry_due {
+            return self
+                .libraries
+                .take()
+                .map(|result| project_launch::republish_libraries(self, result))
+                .unwrap_or_default();
+        }
         if project_refresh_due {
-            if let Some(root) = &self.root {
-                sync.update_provider(detect(root, self.options.explicit_classpath()));
+            if let Some(root) = self.root.clone() {
+                if let Some(sync) = self.sync.as_mut() {
+                    sync.update_provider(detect(&root, self.options.explicit_classpath()));
+                }
             }
         }
         if worker_retry_due {
@@ -1991,17 +2008,6 @@ impl krusty_lsp::Analysis for WorkerHost {
         }
         self.configure()
     }
-}
-
-fn next_worker_reconfigure_retry(now_ms: u64, previous_backoff_ms: u64) -> (u64, u64) {
-    let backoff = if previous_backoff_ms == 0 {
-        WORKER_RECONFIGURE_RETRY_INITIAL_MS
-    } else {
-        previous_backoff_ms
-            .saturating_mul(2)
-            .min(WORKER_RECONFIGURE_RETRY_MAX_MS)
-    };
-    (now_ms.saturating_add(backoff), backoff)
 }
 
 fn project_module_assignments(
@@ -2717,20 +2723,6 @@ mod tests {
         );
         assert_eq!(remaps, [(1, 1), (2, u32::MAX), (3, u32::MAX - 1)]);
         assert_eq!(next_discarded, u32::MAX - 2);
-    }
-
-    #[test]
-    fn worker_reconfigure_retry_uses_capped_backoff() {
-        assert_eq!(next_worker_reconfigure_retry(500, 0), (1_500, 1_000));
-        assert_eq!(next_worker_reconfigure_retry(1_500, 1_000), (3_500, 2_000));
-        assert_eq!(
-            next_worker_reconfigure_retry(10_000, 30_000),
-            (40_000, 30_000)
-        );
-        assert_eq!(
-            next_worker_reconfigure_retry(u64::MAX - 10, 30_000),
-            (u64::MAX, 30_000)
-        );
     }
 
     #[test]
