@@ -2687,18 +2687,36 @@ pub(crate) fn is_receiver_member(
     bodies: &KlibDeclarationBodies,
     callees: &KlibCalleeFacts<'_>,
 ) -> bool {
+    let represented = matches!(
+        candidate.declaration_owner(),
+        Some(crate::types::SemanticCallableOwner::Classifier(owner))
+            if callees.target_represents(owner)
+    );
     candidate.is_member()
-        && candidate
-            .class_contract()
-            .is_some_and(crate::libraries::KlibBodyClassContract::emits_receiver_members)
+        && candidate.class_contract().is_some_and(|class| {
+            if represented {
+                emits_represented_final_member(candidate, class, bodies)
+            } else {
+                class.emits_receiver_members()
+            }
+        })
         && bodies.function_has_body(candidate.identity()) == Some(true)
-        // The body of a member of a type the target lays out itself reads a layout the target's
-        // value does not have.
-        && !matches!(
-            candidate.declaration_owner(),
-            Some(crate::types::SemanticCallableOwner::Classifier(owner))
-                if callees.target_represents(owner)
-        )
+}
+
+/// Whether the member `candidate` of a class the target lays out itself is emitted from its body
+/// as a function of its receiver value: a final member of an ordinary class. The body reads its
+/// receiver through public members, which the target realizes as it does a source read; a body
+/// that reads the layout declines.
+pub(crate) fn emits_represented_final_member(
+    candidate: KlibBodyCallable<'_>,
+    class: &crate::libraries::KlibBodyClassContract,
+    bodies: &KlibDeclarationBodies,
+) -> bool {
+    !class.is_value
+        && !class.is_expect
+        && class.kind == crate::libraries::TypeKind::Class
+        && candidate.accessor().is_none()
+        && bodies.is_final_function(candidate.identity())
 }
 
 /// Record `function` as a method of the materialized `class`, once. A member no class table
