@@ -681,11 +681,11 @@ fn native_reference_runner_calls_the_packaged_final_module_box() {
     );
 }
 
-// PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on
-// PLATFORM-SPECIFIC: `@EagerInitialization` is honored on Native and Wasm, while the JVM ignores it and initializes the file on first use, so the JVM
-// result is no oracle for this program. The same file runs on Wasm in
-// `kotlin_box_wasm_conformance`; the shared `fileInitialization*` regressions cover the lazy side
-// on every lane.
+// PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on Native
+// and Wasm, while the JVM ignores it and initializes the file on first use, so the JVM result is no
+// oracle for this program and an owned portable `box_regressions` case cannot hold it. The same file
+// runs on Wasm in `kotlin_box_wasm_conformance`; the shared `fileInitialization*` regressions cover
+// the lazy side on every lane.
 #[test]
 fn an_eager_initialization_property_initializes_its_file_at_start() {
     let stem = "nativeFileInitializationEagerProperty";
