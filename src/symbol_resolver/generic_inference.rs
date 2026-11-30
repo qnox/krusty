@@ -519,17 +519,16 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
         // where `Context<in R>` is expected binds `R` to `T`.
         TyKind::InProjection(inner) => {
             let contributed = match actual.kind() {
-                TyKind::StarProjection(_) => Ty::Nothing,
+                TyKind::StarProjection(_) | TyKind::Captured(..) => {
+                    actual.contributed_to_in_projection()
+                }
                 _ => actual.projection_inner().unwrap_or(actual),
             };
             unify_ty_impl(source, inner, contributed, binds);
         }
-        TyKind::OutProjection(inner) => unify_ty_impl(
-            source,
-            inner,
-            actual.projection_inner().unwrap_or(actual),
-            binds,
-        ),
+        TyKind::OutProjection(inner) => {
+            unify_ty_impl(source, inner, actual.contributed_to_out_projection(), binds)
+        }
         // The bound carried by a star is a read approximation, not a written generic argument
         // from which call type parameters may be inferred.
         TyKind::StarProjection(_) => {}

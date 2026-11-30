@@ -5481,11 +5481,7 @@ impl<'a> Checker<'a> {
             if self.postponed_call_mentions(expected) {
                 return Some(0);
             }
-            return matches!(
-                expected.kind(),
-                TyKind::Nullable(_) | TyKind::PlatformNullable(_)
-            )
-            .then_some(1);
+            return expected.admits_null().then_some(1);
         }
         if self.postponed_call_mentions(expected) || self.postponed_call_mentions(actual) {
             return Some(0);

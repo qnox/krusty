@@ -990,10 +990,7 @@ fn collect_call_inference_constraints(
         TyKind::InProjection(inner) => collect_call_inference_constraints(
             source,
             inner,
-            match actual.kind() {
-                TyKind::OutProjection(_) | TyKind::StarProjection(_) => Ty::Nothing,
-                _ => actual.projection_inner().unwrap_or(actual),
-            },
+            actual.contributed_to_in_projection(),
             position.through(crate::types::TypeVariance::In),
             origin,
             constraints,
@@ -1001,7 +998,7 @@ fn collect_call_inference_constraints(
         TyKind::OutProjection(inner) => collect_call_inference_constraints(
             source,
             inner,
-            actual.projection_inner().unwrap_or(actual),
+            actual.contributed_to_out_projection(),
             position,
             origin,
             constraints,

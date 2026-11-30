@@ -357,6 +357,10 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
                 return true;
             }
         }
+        // `Cap & Any` is the capture read through its bound with null excluded.
+        if let TyKind::Captured(_, bounds) = original.kind() {
+            return assignable_inner(cx, oracle, bounds.upper.non_null(), sup);
+        }
         return false;
     }
     if sub == Ty::Error || sup == Ty::Error {
@@ -477,6 +481,12 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         return false;
     }
 
+    // A capture is a subtype of whatever its upper bound is, including a type variable that bound
+    // names: `Cap(out E)` fits `E`.
+    if let TyKind::Captured(_, bounds) = sub.kind() {
+        return assignable_inner(cx, oracle, bounds.upper, sup);
+    }
+
     // A source type variable is a subtype of its declared upper bound, including another variable
     // (`<R, T : R>` means `T <: R`). Check this before rejecting an unbound target variable; otherwise
     // the target arm hides the only declared proof of that relation.
@@ -508,10 +518,6 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     }
     if let TyKind::TyParam(name, bound) | TyKind::Var(name, bound) = sub.kind() {
         return variable_bound_assignable(cx, oracle, sub, name.as_str(), bound, sup);
-    }
-
-    if let TyKind::Captured(_, bounds) = sub.kind() {
-        return assignable_inner(cx, oracle, bounds.upper, sup);
     }
 
     // Everything (a boxed primitive included) is assignable to `Any`/`Object`.
@@ -1372,6 +1378,14 @@ mod tests {
         assert!(ok(Ty::String, written), "`in String` admits a String");
         assert!(!ok(Ty::Int, written));
         assert!(ok(written, nullable_any));
+
+        let nullable_written = Ty::captured(
+            CaptureId(4),
+            Ty::in_projection(Ty::nullable(Ty::String)),
+            nullable_any,
+        );
+        assert!(ok(Ty::Null, nullable_written), "`in String?` admits null");
+        assert!(!ok(Ty::Null, written), "`in String` does not");
     }
 
     #[test]

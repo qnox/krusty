@@ -158,7 +158,12 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected) -> Ty {
             ty
         }
         TyKind::InProjection(inner) => {
-            Ty::in_projection(approximate(inner, Flow::Write, projected))
+            let flow = if projected == Projected::Declared {
+                Flow::Read
+            } else {
+                Flow::Write
+            };
+            Ty::in_projection(approximate(inner, flow, projected))
         }
         TyKind::OutProjection(inner) => {
             Ty::out_projection(approximate(inner, Flow::Read, projected))

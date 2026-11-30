@@ -578,6 +578,27 @@ impl Ty {
         }
     }
 
+    /// What this actual argument supplies to a variable the declaration places under `in`: a star or
+    /// `out` projection and a capture without a lower bound close it from above only (the bottom
+    /// type), a capture with one supplies it, and any other argument is its own type.
+    pub fn contributed_to_in_projection(self) -> Ty {
+        match self.kind() {
+            TyKind::OutProjection(_) | TyKind::StarProjection(_) => Ty::Nothing,
+            TyKind::Captured(_, bounds) => bounds.lower,
+            _ => self.projection_inner().unwrap_or(self),
+        }
+    }
+
+    /// What this actual argument supplies to a variable the declaration places under `out`: the
+    /// type it reads, so a capture supplies its upper bound and a later argument can still widen
+    /// the variable (`Array<Cap>` and `Array<Any>` are both `Array<out Any>`).
+    pub fn contributed_to_out_projection(self) -> Ty {
+        match self.kind() {
+            TyKind::Captured(_, bounds) => bounds.upper,
+            _ => self.projection_inner().unwrap_or(self),
+        }
+    }
+
     /// The type a value must have to be written through a use-site projection: a contravariant
     /// projection admits its bound, while a covariant or star projection admits only `Nothing`.
     pub fn projection_write_ty(self) -> Ty {
@@ -599,10 +620,14 @@ impl Ty {
     /// This is distinct from [`Self::is_nullable`], which identifies source `T?` syntax and must not
     /// collapse `T!` to that single bound.
     pub fn admits_null(self) -> bool {
-        matches!(
-            self.kind(),
-            TyKind::Nullable(_) | TyKind::PlatformNullable(_) | TyKind::Null
-        )
+        match self.kind() {
+            // `null` fits a capture only through the lower bound it admits.
+            TyKind::Captured(_, bounds) => bounds.lower.admits_null(),
+            kind => matches!(
+                kind,
+                TyKind::Nullable(_) | TyKind::PlatformNullable(_) | TyKind::Null
+            ),
+        }
     }
 
     /// Whether this type's upper-bound chain admits `null`. This is for substitution and generic
@@ -656,6 +681,9 @@ impl Ty {
             TyKind::DefinitelyNotNull(_) | TyKind::MutabilityFlexible(_) => self,
             TyKind::TyParam(..) | TyKind::Var(..) => {
                 self.with_symbol_bound(self.ty_param_bound().unwrap().definitely_non_null())
+            }
+            TyKind::Captured(_, bounds) if bounds.upper.upper_bound_admits_null() => {
+                Ty::intern(TyKind::DefinitelyNotNull(self))
             }
             // `T?` and a flexible `T!` are not null exactly when `T & Any` is.
             TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) if inner.is_ty_param() => {
@@ -713,6 +741,9 @@ impl Ty {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound)
                 if bound.upper_bound_admits_null() =>
             {
+                Ty::intern(TyKind::DefinitelyNotNull(actual))
+            }
+            TyKind::Captured(_, bounds) if bounds.upper.upper_bound_admits_null() => {
                 Ty::intern(TyKind::DefinitelyNotNull(actual))
             }
             _ => actual,
