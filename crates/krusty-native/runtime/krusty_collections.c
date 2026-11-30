@@ -563,10 +563,19 @@ KRef kt_mutable_list_build(KRef self) {
     return self;
 }
 
-/* Kotlin/Native's `checkIsMutable`: a write to a built list raises before it reads anything. A
-   range of a list asks its parent, through the parent's own writes. */
+/* Kotlin/Native's `checkIsMutable`: a write to a built list raises before it reads anything, its
+   index or the element it looks for included. A range of a built list is read-only through its
+   root, and raises first the same way. A view of a read-only list refuses its writes itself
+   (`kt_sub_list_may_write`). */
 static kt_boolean kt_mutable_list_refuses_write(KRef self) {
-    if (kt_is_sub_list(self) || !((const KMutableList *)self)->read_only) {
+    KRef root = self;
+    while (kt_is_sub_list(root)) {
+        if (!((const KSubList *)root)->writable) {
+            return false;
+        }
+        root = ((const KSubList *)root)->parent;
+    }
+    if (!((const KMutableList *)root)->read_only) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
@@ -2242,8 +2251,15 @@ void kt_list_sort_with(KRef list, KRef comparator) {
             if (order <= 0) {
                 break;
             }
+            /* A list that refuses the write, a built one, raised: the sort ends there. */
             (void)kt_mutable_list_set(list, hole - 1, current);
+            if (kt_raised()) {
+                return;
+            }
             (void)kt_mutable_list_set(list, hole, previous);
+            if (kt_raised()) {
+                return;
+            }
             hole--;
         }
     }
