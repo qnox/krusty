@@ -632,10 +632,7 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
         crate::reference_wasm_program::run_wasm_reference_program(target, &work, &paths)
     } else {
         crate::reference_wasm_program::run_wasm_reference_program_with(
-            target,
-            &work,
-            &paths,
-            &arguments,
+            target, &work, &paths, &arguments,
         )
     };
     let _ = std::fs::remove_dir_all(&work);
