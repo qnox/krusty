@@ -754,6 +754,42 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
 }
 
+/// Under `-Xfix-kotlinc-defects`, the two reads of the equal extension properties are ambiguous,
+/// and so is each invoke call the defect lets kotlinc bind (with and without a lambda): the complete
+/// diagnostics, in order.
+#[test]
+fn invoke_call_on_equal_extension_properties_reports_every_ambiguity_under_the_fix() {
+    let source = include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt");
+    let work = common::scratch_dir().expect("allocate the CLI fixture");
+    let path = work.join("Main.kt");
+    std::fs::write(&path, source).expect("write the CLI fixture");
+    let result = std::process::Command::new(common::krusty_binary())
+        .args(["-d", &path_text(&work.join("out")), "-no-reflect"])
+        .arg("-Xfix-kotlinc-defects")
+        .arg(&path)
+        .output()
+        .expect("run the krusty CLI");
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(!result.status.success());
+    let diagnostics = String::from_utf8(result.stderr).expect("UTF-8 diagnostics");
+    let headers = diagnostics
+        .lines()
+        .filter_map(|line| line.find("Main.kt:").map(|at| &line[at..]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        headers,
+        [
+            "Main.kt:13:16: error: cannot infer type for type parameter 'R'. Specify it explicitly.",
+            "Main.kt:13:26: error: overload resolution ambiguity for extension property 'edge'",
+            "Main.kt:13:33: error: unresolved reference 'it'.",
+            "Main.kt:14:23: error: overload resolution ambiguity for member 'edge'",
+            "Main.kt:15:17: error: cannot infer type for type parameter 'R'. Specify it explicitly.",
+            "Main.kt:15:27: error: overload resolution ambiguity for extension property 'edge'",
+        ],
+        "{diagnostics}"
+    );
+}
+
 #[test]
 fn native_signed_long_remainder_messages_follow_the_platform_and_jvm_oracles() {
     let source = include_str!("kotlinc_defects/longRemainderByZeroMessage.kt");

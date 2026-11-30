@@ -7,8 +7,11 @@ val <T : Comparable<T>> T.edge: Edge<Other> get() = Edge(Other("comparable"))
 
 operator fun <S> Edge<S>.invoke(action: (S) -> String): String = action(value)
 
+operator fun <S> Edge<S>.invoke(times: Int): String = "x" + times
+
 fun box(): String {
     val bare = with(7) { edge { it.id } }
     val qualified = 7.edge { it.id }
-    return if (bare == "number" && qualified == "number") "OK" else "bare=$bare qualified=$qualified"
+    val plain = with(7) { edge(2) }
+    return if (bare == "number" && qualified == "number" && plain == "x2") "OK" else "bare=$bare qualified=$qualified plain=$plain"
 }
