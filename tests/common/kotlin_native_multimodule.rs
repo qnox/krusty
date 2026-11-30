@@ -7,7 +7,6 @@ use std::process::Command;
 
 use krusty::compilation_target::CompilationTarget;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::kotlin_version::KotlinVersion;
 
 use super::reference_recording_support::{
     kotlin_native_program_arguments, kotlin_native_root, recorded, run_program_bounded,
