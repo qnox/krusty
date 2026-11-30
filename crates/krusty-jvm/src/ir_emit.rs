@@ -992,7 +992,7 @@ pub(crate) fn emit_all_with_checked_classifiers(
     run: &EmitRun,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let metadata = facts.metadata.facade;
-    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run);
+    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run, ir.reference);
     let env = facts.environment(ir, (facade_class, facade), &bodies, opts, run);
     emit_all_with_class_meta(ir, facade, &env, metadata, opts, &|_| None)
 }
@@ -1970,7 +1970,7 @@ fn emit_class(
         method_access::primary_constructor_access(ir, c, is_continuation, value_param_ctor);
     let ctor_signature = method_signatures::written_signature(
         ctor_access,
-        false,
+        method_signatures::SignatureKeeping::default(),
         &primary_ctor_descriptor(ir, c),
         ctor_signature,
     );
@@ -3820,7 +3820,10 @@ fn emit_placed_method(
     ));
     let reserved_sig = method_signatures::written_signature(
         access,
-        method_signatures::keeps_signature_when_synthetic(ir, fid),
+        method_signatures::SignatureKeeping {
+            when_synthetic: method_signatures::keeps_signature_when_synthetic(ir, fid),
+            descriptor_spelling: method_signatures::keeps_signature_spelling_descriptor(ir, fid),
+        },
         &reserved_desc,
         reserved_sig,
     );

@@ -182,6 +182,10 @@ impl ClassRoles for WithOwnCopy<'_> {
     fn class_file(&self, internal: &str) -> Option<Vec<u8>> {
         self.classes.class_file(internal)
     }
+
+    fn is_spelled_as_sam_wrapper(&self, internal: &str) -> bool {
+        self.classes.is_spelled_as_sam_wrapper(internal)
+    }
 }
 
 /// The method's own parameters (`this` first), then one slot for each of `lambdas` lambdas.
