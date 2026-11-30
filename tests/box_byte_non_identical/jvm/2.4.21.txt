@@ -50,7 +50,6 @@ arrays/arraysAreCloneable.kt
 arrays/arraysOfInlineClass/accessArrayOfInlineClass.kt
 arrays/arraysOfInlineClass/accessArrayOfUnsigned.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
-arrays/cloneArray.kt
 arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
 arrays/forInUnsignedArray/forInUnsignedArray.kt

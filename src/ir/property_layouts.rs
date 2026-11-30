@@ -48,6 +48,9 @@ pub enum IrLocalPropertyLayout {
         receiver: Ty,
         ty: Ty,
         context_parameters: Vec<Ty>,
+        /// Whether an access dispatches on its receiver's class, as
+        /// [`super::IrPropertyModifiers::dispatches`] decides it for the declaration.
+        dispatched: bool,
     },
 }
 

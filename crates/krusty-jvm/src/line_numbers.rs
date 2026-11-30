@@ -88,6 +88,7 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         | IrExpr::ReifiedTypeOp { .. }
         | IrExpr::While { .. }
         | IrExpr::BottomValue { .. }
+        | IrExpr::UnitInstance
         | IrExpr::InlineFrameMarker
         // `visitClassReference` marks no line: a class literal leaves its line to the next operand
         // that marks one.

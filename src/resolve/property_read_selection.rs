@@ -38,6 +38,9 @@ pub(super) enum PropertyReadAmbiguity {
     MemberExtension,
     Extension,
     MissingContext,
+    /// A checked body-local property whose declaration the module provider does not publish: an
+    /// overlay and provider disagreement, never a missing context value.
+    UnpublishedLocalProperty,
     /// Synthetic properties of one classifier declared by different accessor methods.
     Accessors(Vec<String>),
 }
@@ -137,6 +140,8 @@ impl Checker<'_> {
         if !crate::assignable::can_be_null(self, receiver) {
             let local = self.checked_body_local_property(receiver, name).cloned();
             if let Some(local) = local {
+                let context_access =
+                    self.body_local_property_context_access(scope, receiver, name, &local)?;
                 return Ok(Some(PropertyReadSelection::Member(Box::new(
                     PropertyReadMemberSelection {
                         name: name.to_string(),
@@ -148,7 +153,7 @@ impl Checker<'_> {
                         accessor: None,
                         producer: crate::libraries::PropertyProducer::KotlinAccessor,
                         metadata_constant_read: false,
-                        context_access: None,
+                        context_access,
                         compiler_intrinsic: None,
                         compile_time_constant: None,
                         source_member: Some(local.source_member),
@@ -500,6 +505,10 @@ impl Checker<'_> {
             PropertyReadAmbiguity::MissingContext => self
                 .diags
                 .error(span, format!("No context argument for '{name}' found.")),
+            PropertyReadAmbiguity::UnpublishedLocalProperty => self.diags.error(
+                span,
+                super::body_local_property_selection::unpublished_local_property_message(name),
+            ),
             PropertyReadAmbiguity::Accessors(candidates) => {
                 self.report_accessor_ambiguity(span, candidates)
             }

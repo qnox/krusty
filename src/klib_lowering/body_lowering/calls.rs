@@ -18,6 +18,7 @@ use crate::ir::{
     Callee, ExprId, IrBinOp, IrCheckedOperation, IrCheckedSubstitution, IrConst, IrExpr,
     IrIntrinsic, IrPropertyDispatch,
 };
+use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
@@ -694,24 +695,47 @@ impl BodyLowering<'_> {
         else {
             return Err(mismatch("a `super` qualifier is not a public class"));
         };
-        let (KlibIrSymbolKind::Function, KlibIrSignature::Public(callee)) =
-            (access.symbol.kind, &access.symbol.signature)
-        else {
+        if access.symbol.kind != KlibIrSymbolKind::Function {
             return unsupported("a `super` call of a member without a public signature");
-        };
-        if member_owner(callee)? != classifier_name(qualifier)? {
-            return Err(mismatch(
-                "a `super` call names a member its qualifier does not declare",
-            ));
         }
-        let linked = self.linker.link_super(self.ir, callee)?;
+        let qualifier_declares = |owner: crate::types::TypeName| -> Lowered<()> {
+            if owner == classifier_name(qualifier)? {
+                Ok(())
+            } else {
+                Err(mismatch(
+                    "a `super` call names a member its qualifier does not declare",
+                ))
+            }
+        };
+        // A property's accessor is named through its property, which its qualifier declares.
+        let (member, linked) = match &access.symbol.signature {
+            KlibIrSignature::Public(callee) => {
+                qualifier_declares(member_owner(callee)?)?;
+                let linked = self.linker.link_super(self.ir, callee)?;
+                (KlibDeclarationSignature::Public(callee.clone()), linked)
+            }
+            KlibIrSignature::Accessor(accessor) => {
+                qualifier_declares(member_owner(accessor.property())?)?;
+                let LinkedAccessorCall::Function(linked) =
+                    self.linker.link_accessor(self.ir, accessor)?
+                else {
+                    return unsupported(
+                        "a `super` call of an accessor this unit does not implement",
+                    );
+                };
+                (KlibDeclarationSignature::Accessor(accessor.clone()), linked)
+            }
+            KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
+                return unsupported("a `super` call of a member without a public signature")
+            }
+        };
         if !matches!(linked.callee, Callee::Local(_)) {
             return unsupported("a `super` call of a member this unit does not implement");
         }
         if linked.receiver.is_none() {
             return Err(mismatch("a `super` call names a member without a receiver"));
         }
-        if !self.linker.declares_implementation(callee)? {
+        if !self.linker.declares_implementation(&member)? {
             return Err(mismatch("a `super` call names an abstract member"));
         }
         let qualifier = classifier_name(qualifier)?;
