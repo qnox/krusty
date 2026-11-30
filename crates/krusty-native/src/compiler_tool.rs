@@ -21,6 +21,7 @@ use krusty::klib::write::{
     write_entries_archive, write_entries_directory, KlibPlatform, KlibStamp,
 };
 use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
+use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
 use krusty::source::{SourceFragment, SourceInput};
 
@@ -39,6 +40,8 @@ pub struct NativeCompileOptions {
     pub module_name: Option<String>,
     /// The language features the language settings select.
     pub features: LangFeatures,
+    /// `-api-version`. It withholds `@SinceKotlin` declarations newer than this level.
+    pub api_version: LanguageVersion,
     /// What the compilation writes: a program, or a library.
     pub produce: NativeProduct,
     /// `-Xplugin`, `-P`: the compiler plugins, which krusty runs as its own implementations.
@@ -85,6 +88,7 @@ impl NativeCompileOptions {
             target,
             module_name: None,
             features: LangFeatures::new(),
+            api_version: LanguageVersion::default(),
             produce: NativeProduct::Program,
             plugins: PluginConfig::default(),
         }
@@ -203,6 +207,7 @@ pub fn compile_native(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let (libraries, imports) = opened.into_parts();
+    let libraries = libraries.with_api_version(options.api_version);
 
     let mut texts = Vec::new();
     let mut stems = Vec::new();

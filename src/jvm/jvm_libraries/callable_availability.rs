@@ -22,8 +22,8 @@ impl JvmLibraries {
         hidden_since: Option<LanguageVersion>,
         since_kotlin: Option<LanguageVersion>,
     ) -> bool {
-        self.deprecated_hidden_at_api(deprecated_hidden, hidden_since)
-            || self.since_kotlin_withheld(since_kotlin)
+        self.api_version
+            .withholds_declaration(deprecated_hidden, hidden_since, since_kotlin)
     }
 
     pub(super) fn hides_function(&self, function: &crate::jvm::metadata::MetaFn) -> bool {
