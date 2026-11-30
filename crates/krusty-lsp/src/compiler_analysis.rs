@@ -4,7 +4,6 @@ mod completion;
 mod document_symbols;
 mod folding_ranges;
 pub mod java;
-mod java_stub_overlay;
 mod kotlin_classifiers;
 mod navigation;
 mod rendering;
@@ -33,9 +32,6 @@ pub(crate) use folding_ranges::{
     FOLDING_KIND_REGION, TEXT_BLOCK_COMMENT, TEXT_BRACES, TEXT_IMPORTS, TEXT_KDOC,
     TEXT_PARENTHESES, TEXT_RAW_STRING, TEXT_REGION_LABEL,
 };
-#[cfg(test)]
-pub(crate) use java_stub_overlay::{java_stub_generations, reset_java_stub_generations};
-pub(crate) use java_stub_overlay::{stub_java_beside_kotlin, JavaStubMemo};
 pub(crate) use kotlin_classifiers::published_classifiers;
 pub use krusty::frontend::{FrontendSymbols, FrontendTypeInfo};
 pub use navigation::{DefinitionOccurrence, DefinitionSymbols, DefinitionTarget, LibraryRef};
@@ -45,6 +41,24 @@ pub use semantic::{HighlightOccurrence, HighlightSymbols, HoverOccurrence};
 pub(crate) use signature_help::{SignatureCandidate, SignatureHelpCall, SignatureHelpSymbols};
 
 const BOOLEAN_EXPRESSION_SIMPLIFICATION: &str = "Boolean expression can be simplified";
+
+/// Classifiers the module's Kotlin sources declare, for a Java stub resolved beside them.
+///
+/// The names come from `published_classifiers`. A parse error drops the whole file: a language
+/// feature can decide whether a file that declares one of these classifiers parses at all.
+pub(crate) fn kotlin_classifiers_for_java_stubs(
+    kotlin_sources: &[&str],
+    features: &LangFeatures,
+) -> krusty::fx_hash::HashMap<krusty::types::TypeName, krusty::types::Visibility> {
+    let inputs = kotlin_sources
+        .iter()
+        .copied()
+        .map(SourceInput::kotlin)
+        .collect::<Vec<_>>();
+    published_classifiers(&inputs, features)
+        .into_iter()
+        .collect()
+}
 const UNUSED_EXTENSION_RECEIVER: &str = "Receiver parameter is never used";
 
 pub struct FileAnalysis {

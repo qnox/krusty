@@ -4,7 +4,7 @@
 use std::io::Cursor;
 
 use super::*;
-use crate::compiler_analysis::{java_stub_generations, reset_java_stub_generations};
+use crate::jvm_analysis::{java_stub_generations, reset_java_stub_generations};
 
 #[test]
 fn worker_resolves_kotlin_reference_to_stubbed_java() {
