@@ -547,7 +547,7 @@ fn set_java_stub_overlay(
     if java_sources.is_empty() {
         return false;
     }
-    let Some(stubs) = crate::compiler_analysis::stub_java_beside_kotlin(
+    let Some(stubs) = crate::jvm_analysis::stub_java_beside_kotlin(
         java_sources,
         kotlin_sources,
         features,

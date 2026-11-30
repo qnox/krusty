@@ -23,9 +23,9 @@ use krusty::source::{SourceInput, SourceKind};
 use serde::{Deserialize, Serialize};
 
 use crate::compiler_analysis::{
-    self, CompletionSymbols, DefinitionSymbols, HighlightSymbols, JavaStubMemo, LibraryRef,
-    SignatureHelpSymbols,
+    self, CompletionSymbols, DefinitionSymbols, HighlightSymbols, LibraryRef, SignatureHelpSymbols,
 };
+use crate::jvm_analysis::JavaStubMemo;
 use crate::worker_resident::{WorkerResidentPolicy, DEFAULT_WORKER_RSS_BYTES};
 use crate::{
     finalize_navigation, read_framed, write_framed, AnalysisBudgets, CompletionIndex,
