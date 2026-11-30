@@ -1549,7 +1549,7 @@ fn kotlin_codegen_box_conformance() {
                                         eprintln!(
                                             "{}: command line refused: {}",
                                             file.display(),
-                                            refusals.join("; ")
+                                            refusals.messages.join("; ")
                                         )
                                     }
                                     Err(CompileFailure::Harness(reason)) => {

@@ -31,6 +31,7 @@ use super::write::{KlibPlatform, KlibStamp, KlibWriter};
 pub const DECLINE_PREFIX: &str = "krusty: the KLIB writer does not support ";
 
 /// Writes a module as a KLIB.
+#[derive(Clone)]
 pub struct KlibBackend {
     platform: KlibPlatform,
     stamp: KlibStamp,
@@ -455,6 +456,12 @@ impl Backend for KlibBackend {
 
     fn compilation_target(&self) -> CompilationTarget {
         self.target()
+    }
+
+    // kotlinc serializes a call to a dependency's public inline function as a call: the program
+    // linking the library inlines that function's prepared copy, the one its link keeps.
+    fn expands_dependency_inline_calls(&self) -> bool {
+        false
     }
 
     fn lower_ir_file(
@@ -905,6 +912,11 @@ fn record_class_function_exports(
                 }
             }
             if !crate::backend::has_standalone_dependency_code(ir, function) {
+                // A bodyless member exports no code, but a target may publish its default-argument
+                // entry, which takes the receiver the declaration names.
+                if let Some(receiver) = receiver {
+                    exports.record_member_receiver(function, receiver);
+                }
                 continue;
             }
             exports.record_callable(

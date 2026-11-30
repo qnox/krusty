@@ -193,6 +193,17 @@ impl KlibLibraries {
     pub fn open(libraries: &[KlibLibraryInput]) -> Result<Self, KlibLibrariesOpenError> {
         OpenedKlibLibraries::open(libraries)?.into_libraries()
     }
+
+    /// [`Self::open`] for a program that links each signature several of its libraries serialize
+    /// by `link`, its libraries in the order the program lists them.
+    pub fn open_linked(
+        libraries: &[KlibLibraryInput],
+        link: super::KlibSignatureLink,
+    ) -> Result<Self, KlibLibrariesOpenError> {
+        OpenedKlibLibraries::open(libraries)?
+            .linking_signatures(link)
+            .into_libraries()
+    }
 }
 
 impl<'a> OpenedKlibLibraries<'a> {
