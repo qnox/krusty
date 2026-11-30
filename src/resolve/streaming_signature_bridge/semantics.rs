@@ -585,25 +585,20 @@ impl ProductionSignatureSemantics<'_> {
                         .overloads
                         .retain(|candidate| candidate.flags.operator);
                     let callables = crate::libraries::Callables::from_parts(functions, properties);
-                    let trailing = arguments
-                        .last()
-                        .is_some_and(|argument| argument.trailing_lambda());
-                    // Overloads that map a trailing lambda to different parameters have no shared
-                    // mapping; final overload selection decides among them, as for a typed call.
-                    let (kinds, slots) =
-                        Self::probe_call_arguments(callables.functions(), arguments, trailing)
-                            .or_else(|| {
-                                Self::probe_call_arguments(callables.functions(), arguments, false)
-                            })?;
-                    resolver
-                        .select_receiver_function_with_params(
-                            callee.get(),
-                            "invoke",
-                            &kinds,
-                            &[],
-                            &callables,
-                        )
-                        .map(|(_, parameters)| (parameters, slots))
+                    self.receiver_family_postponed_parameters(
+                        resolver,
+                        callables,
+                        super::postponed_calls::PostponedReceiverCall {
+                            scope,
+                            receiver: callee.get(),
+                            spelling: "invoke",
+                            arguments,
+                            type_arguments: &[],
+                            trailing_lambda: arguments
+                                .last()
+                                .is_some_and(|argument| argument.trailing_lambda()),
+                        },
+                    )
                 })?;
                 return Ok(Self::postponed_expectations(
                     arguments,

@@ -34,6 +34,7 @@ fun viaCompanionNamed() = Builder("n") { add("K") }
 fun viaValue() = value { "!" }
 fun viaValueDefaults() = value()
 fun viaOverloaded() = overloaded { "x" }
+fun viaParenthesizedOverloaded() = (Overloaded()) { "OK" }
 
 fun box(): String {
     if (viaCompanion() != "default:O") return "FAIL companion: " + viaCompanion()
@@ -41,5 +42,6 @@ fun box(): String {
     if (viaValue() != "p!") return "FAIL value: " + viaValue()
     if (viaValueDefaults() != "pd") return "FAIL defaults: " + viaValueDefaults()
     if (viaOverloaded() != "ax") return "FAIL overloaded: " + viaOverloaded()
+    if (viaParenthesizedOverloaded() != "aOK") return "FAIL parenthesized: " + viaParenthesizedOverloaded()
     return "OK"
 }

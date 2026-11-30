@@ -55,8 +55,8 @@ impl ProductionSignatureSemantics<'_> {
                 .retain(|candidate| candidate.flags.operator);
             functions.overloads = self.implicit_context_candidates(scope, functions.overloads);
             let callables = crate::libraries::Callables::from_parts(functions, properties);
-            let (argument_kinds, argument_types) = Self::mapped_call_arguments(
-                callables.functions(),
+            let mapped = Self::family_arguments(
+                &callables,
                 arguments,
                 arguments
                     .last()
@@ -69,7 +69,7 @@ impl ProductionSignatureSemantics<'_> {
             )) = resolver.select_receiver_function_with_params_tracking(
                 callee.get(),
                 "invoke",
-                crate::symbol_resolver::FamilyArguments::Shared(&argument_kinds),
+                mapped.family(&mapped.kinds),
                 &[],
                 &callables,
                 None,
@@ -77,6 +77,7 @@ impl ProductionSignatureSemantics<'_> {
             else {
                 return None;
             };
+            let argument_types = mapped.selected_types(&selected);
             Some((selected, parameters, result, argument_types))
         });
         if let Ok((selected, parameters, result, argument_types)) = selected {
