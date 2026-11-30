@@ -95,3 +95,66 @@ fn a_context_argument_filled_from_a_hidden_receiver_is_rejected() {
         }\n",
     );
 }
+
+const TYPE_USE_SCOPES: &str = "@DslMarker\n\
+    @Target(AnnotationTarget.TYPE)\n\
+    annotation class TypeDsl\n\
+    class A { fun a() {} }\n\
+    class B { fun b() {} }\n";
+
+fn assert_type_use_matches_kotlinc(body: &str) {
+    let source = format!("{TYPE_USE_SCOPES}{body}");
+    common::assert_error_blocks_match_kotlinc(&[("test.kt", source.as_str())], &[]);
+}
+
+#[test]
+fn a_receiver_annotated_in_its_function_type_hides_the_outer_receiver() {
+    assert_type_use_matches_kotlinc(
+        "fun withA(block: (@TypeDsl A).() -> Unit) {}\n\
+        fun withB(block: (@TypeDsl B).() -> Unit) {}\n\
+        fun test() {\n\
+        \x20   withA {\n\
+        \x20       a()\n\
+        \x20       withB {\n\
+        \x20           a()\n\
+        \x20           this@withA.a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n",
+    );
+}
+
+#[test]
+fn an_annotated_function_type_hides_the_outer_receiver() {
+    assert_type_use_matches_kotlinc(
+        "fun withA(block: @TypeDsl A.() -> Unit) {}\n\
+        fun withB(block: @TypeDsl B.() -> Unit) {}\n\
+        fun test() {\n\
+        \x20   withA {\n\
+        \x20       withB {\n\
+        \x20           a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n",
+    );
+}
+
+#[test]
+fn a_substituted_annotated_receiver_hides_the_outer_receiver() {
+    assert_type_use_matches_kotlinc(
+        "fun <T> with(block: (@TypeDsl T).() -> Unit) {}\n\
+        fun <E> withOther(block: (@TypeDsl E).() -> Unit) {}\n\
+        fun test() {\n\
+        \x20   with<A> {\n\
+        \x20       a()\n\
+        \x20       withOther<B> {\n\
+        \x20           a()\n\
+        \x20           this@with.a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n",
+    );
+}

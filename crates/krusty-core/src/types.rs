@@ -173,6 +173,28 @@ pub struct FnSig {
     pub has_receiver: bool,
     /// A `suspend` function type (`suspend (A) -> R`).
     pub suspend: bool,
+    /// Type-use annotations written on the function type or on one of its components, as resolved
+    /// classifier identities in source order. Empty for the common unannotated type.
+    pub annotations: Vec<FnAnnotation>,
+}
+
+/// One type-use annotation of a function type: where it was written and the annotation classifier.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct FnAnnotation {
+    pub site: FnAnnotationSite,
+    pub annotation: TypeName,
+}
+
+/// The part of a function type a type-use annotation applies to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum FnAnnotationSite {
+    /// The whole function type: `@Ann A.() -> Unit`.
+    Type,
+    /// The parameter at this index in [`FnSig::params`] (context receivers and the extension
+    /// receiver included): `(@Ann A).() -> Unit` annotates parameter 0.
+    Parameter(u32),
+    /// The result type: `() -> @Ann A`.
+    Result,
 }
 
 /// Intern a `FnSig` to a canonical `&'static FnSig` (leaked; the compiler is short-lived).
@@ -235,22 +257,55 @@ pub fn ty_replace_pending(ty: Ty, replacement: Ty) -> Ty {
         // `C::foo` is `(C) -> <not determined>` while `foo`'s own return is being determined. Without
         // this arm such a type passed through untouched and the declaration declined even though the
         // answer had already been obtained.
-        TyKind::Fun(signature) if signature.mentions_pending() => Ty::fun_with_shape(
+        TyKind::Fun(signature) if signature.mentions_pending() => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| ty_replace_pending(*parameter, replacement))
                 .collect::<Vec<_>>(),
             ty_replace_pending(signature.ret, replacement),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         _ => ty,
     }
 }
 
 impl FnSig {
+    /// The function type with these components and this signature's shape and annotations.
+    ///
+    /// Annotations are positional, so they are kept only while the parameter count is unchanged;
+    /// a reshaped signature has no defined position for them.
+    pub fn with_components(&self, params: Vec<Ty>, ret: Ty) -> Ty {
+        let annotations = if params.len() == self.params.len() {
+            self.annotations.clone()
+        } else {
+            Vec::new()
+        };
+        Ty::intern(TyKind::Fun(intern_fnsig(FnSig {
+            context_count: self.context_count.min(params.len()),
+            params,
+            ret,
+            has_receiver: self.has_receiver,
+            suspend: self.suspend,
+            annotations,
+        })))
+    }
+
+    /// The annotations applying to the parameter at `index`.
+    pub fn parameter_annotations(&self, index: usize) -> impl Iterator<Item = TypeName> + '_ {
+        self.annotations
+            .iter()
+            .filter(move |written| written.site == FnAnnotationSite::Parameter(index as u32))
+            .map(|written| written.annotation)
+    }
+
+    /// The annotations written on the whole function type.
+    pub fn type_annotations(&self) -> impl Iterator<Item = TypeName> + '_ {
+        self.annotations
+            .iter()
+            .filter(|written| written.site == FnAnnotationSite::Type)
+            .map(|written| written.annotation)
+    }
+
     /// Whether this signature carries the NOT-DETERMINED marker in its return or parameters.
     pub fn mentions_pending(&self) -> bool {
         self.ret.mentions_pending()
@@ -345,16 +400,13 @@ impl Ty {
                     }
                 })
                 .unwrap_or_else(|| bound.non_null()),
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| parameter.substitute_erased(bindings))
                     .collect(),
                 signature.ret.substitute_erased(bindings),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(inner.substitute_erased(bindings)),
             TyKind::PlatformNullable(inner) => {
@@ -1037,6 +1089,25 @@ impl Ty {
         Self::fun_with_shape(params, ret, 0, false, false)
     }
 
+    /// A function type carrying type-use annotations.
+    pub fn fun_annotated(
+        params: Vec<Ty>,
+        ret: Ty,
+        context_count: usize,
+        has_receiver: bool,
+        suspend: bool,
+        annotations: Vec<FnAnnotation>,
+    ) -> Ty {
+        Ty::intern(TyKind::Fun(intern_fnsig(FnSig {
+            context_count: context_count.min(params.len()),
+            params,
+            ret,
+            has_receiver,
+            suspend,
+            annotations,
+        })))
+    }
+
     pub fn fun_with_shape(
         params: Vec<Ty>,
         ret: Ty,
@@ -1050,6 +1121,7 @@ impl Ty {
             ret,
             has_receiver,
             suspend,
+            annotations: Vec::new(),
         })))
     }
 
@@ -1135,7 +1207,7 @@ impl Ty {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
                 self.with_symbol_bound(bound.canonical_semantic())
             }
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
@@ -1143,9 +1215,6 @@ impl Ty {
                     .map(Ty::canonical_semantic)
                     .collect(),
                 signature.ret.canonical_semantic(),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             _ => self,
         }

@@ -1530,13 +1530,8 @@ pub(crate) fn merge_inferred_ty_from_symbols(
         {
             let result =
                 merge_inferred_ty_from_symbols(source, current_function.ret, actual_function.ret);
-            let function = Ty::fun_with_shape(
-                current_function.params.clone(),
-                result,
-                current_function.context_count,
-                current_function.has_receiver,
-                current_function.suspend,
-            );
+            let function =
+                current_function.with_components(current_function.params.clone(), result);
             return if current.is_nullable() || actual.is_nullable() {
                 Ty::nullable(function)
             } else if current.is_platform_nullable() || actual.is_platform_nullable() {

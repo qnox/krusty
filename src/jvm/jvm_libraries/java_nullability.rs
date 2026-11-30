@@ -59,16 +59,13 @@ pub(super) fn java_qualified_type(
             // semantics derives `Array<out T>` as the upper bound of the surrounding platform type.
             Ty::obj_args_name(name, &arguments)
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| java_type_argument_nullability(*parameter))
                 .collect(),
             java_type_argument_nullability(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         // A Java type variable's bound is a Java type, so it admits null (`E`'s implicit bound is
         // `Any!`). As a whole member type (`E get(int)`) the variable is flexible through the

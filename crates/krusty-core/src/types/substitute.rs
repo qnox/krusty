@@ -77,7 +77,7 @@ where
                     bound.non_null()
                 }
             }),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
@@ -86,9 +86,6 @@ where
                 })
                 .collect(),
             substitute_type_parameters(signature.ret, lookup, preserve_unbound, narrowing),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         // An unbound-preserving walk is identity-only and keeps the provenance wrapper. A real
         // binding consumes the occurrence: concrete nullable types become non-null, while a
@@ -207,16 +204,13 @@ pub fn ty_subst<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {
 pub fn ty_subst_alias_expansion<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {
     fn normalize(ty: Ty) -> Ty {
         match ty.kind() {
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| function_component(normalize(*parameter)))
                     .collect(),
                 function_component(normalize(signature.ret)),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(normalize(inner)),
             TyKind::PlatformNullable(inner) => Ty::platform_nullable(normalize(inner)),
@@ -295,16 +289,13 @@ pub fn ty_with_param_bounds<K: TyParamKey>(ty: Ty, bounds: &HashMap<K, Ty>) -> T
         TyKind::TyParam(name, current) | TyKind::Var(name, current) => {
             ty.with_symbol_bound(bounds.get(name.as_str()).copied().unwrap_or(current))
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| ty_with_param_bounds(*parameter, bounds))
                 .collect(),
             ty_with_param_bounds(signature.ret, bounds),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(
             ty_with_param_bounds(inner, bounds),
@@ -361,16 +352,13 @@ pub fn ty_with_transitive_param_bounds<K: TyParamKey>(ty: Ty, bounds: &HashMap<K
                 visiting.pop();
                 ty.with_symbol_bound(hydrated)
             }
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| hydrate(*parameter, bounds, visiting))
                     .collect(),
                 hydrate(signature.ret, bounds, visiting),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::DefinitelyNotNull(inner) => {
                 Ty::from(TyKind::DefinitelyNotNull(hydrate(inner, bounds, visiting)))
@@ -434,16 +422,13 @@ pub fn ty_map_symbols(ty: Ty, rebuild: &dyn Fn(Ty, Ty) -> Ty) -> Ty {
     let map = |ty: Ty| ty_map_symbols(ty, rebuild);
     match ty.kind() {
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => rebuild(ty, map(bound)),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| map(*parameter))
                 .collect(),
             map(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(map(inner))),
         TyKind::Nullable(inner) => Ty::nullable(map(inner)),
@@ -519,7 +504,7 @@ pub fn ty_replace_formals_along(
         (TyKind::Fun(declared), TyKind::Fun(signature))
             if declared.params.len() == signature.params.len() =>
         {
-            Ty::fun_with_shape(
+            signature.with_components(
                 declared
                     .params
                     .iter()
@@ -527,9 +512,6 @@ pub fn ty_replace_formals_along(
                     .map(|(declared, specialized)| along(*declared, *specialized))
                     .collect(),
                 along(declared.ret, signature.ret),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             )
         }
         _ => specialized,

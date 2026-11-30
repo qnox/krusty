@@ -54,7 +54,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         source_package_ids,
         source_imports,
         class_names,
-        file_class_names,
+        mut file_class_names,
         user_defined,
         user_base_classes,
     } = universe;
@@ -200,6 +200,43 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         );
             common || !optional
         });
+    // Function types written in signatures carry their type-use annotations, which the name
+    // universe of the file they are written in resolves by the occurrence's start offset.
+    for (file_index, names) in file_class_names.iter_mut().enumerate() {
+        let bound = |span: crate::diag::Span| {
+            table
+                .resolved_annotations
+                .get(&(file_index as u32, span.lo, span.hi))
+                .map(|binding| binding.classifier)
+        };
+        let occurrences: Vec<(u32, Vec<TypeName>)> = if let Some(headers) = compact_headers {
+            let source = crate::fir::SourceFileId::from_raw(file_index as u32);
+            headers
+                .type_use_annotations(source)
+                .map(|(occurrence, spans)| {
+                    (
+                        occurrence,
+                        spans.iter().filter_map(|&span| bound(span)).collect(),
+                    )
+                })
+                .collect()
+        } else {
+            files[file_index]
+                .type_annotations
+                .iter()
+                .map(|(&occurrence, annotations)| {
+                    (
+                        occurrence,
+                        annotations
+                            .iter()
+                            .filter_map(|annotation| bound(annotation.span))
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        names.record_type_use_annotations(occurrences);
+    }
     // Register every source annotation class with the default retention. A declared `@Retention`
     // replaces it once the classifier-annotation pass has checked the application and selected its
     // enum entry; the header never reads the argument's spelling.

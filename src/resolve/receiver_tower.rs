@@ -337,7 +337,7 @@ pub(super) fn declared_receivers(
             });
         }
     }
-    checker.mark_dsl_shadowed_receivers(&mut receivers);
+    checker.mark_dsl_shadowed_receivers(scope, &mut receivers);
     receivers
 }
 
