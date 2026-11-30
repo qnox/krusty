@@ -55,15 +55,71 @@ fn copy_patched(from: &Path, to: &Path) {
     }
 }
 
+/// The classes `kotlinc` writes for `MAIN` against `lib`, by internal name.
+fn reference_classes(lib: &Path, stdlib: &Path) -> Vec<(String, Vec<u8>)> {
+    let work = common::scratch_dir().expect("scratch directory");
+    let source = work.join("Main.kt");
+    let output = work.join("out");
+    std::fs::create_dir_all(&output).expect("create output");
+    std::fs::write(&source, MAIN).expect("write caller");
+    let classpath = format!("{}:{}", lib.display(), stdlib.display());
+    let args = vec![
+        "-d".to_string(),
+        output.to_string_lossy().into_owned(),
+        "-nowarn".to_string(),
+        "-no-reflect".to_string(),
+        "-classpath".to_string(),
+        classpath,
+        source.to_string_lossy().into_owned(),
+    ];
+    let (code, stderr) = common::kotlinc_compile(&args).expect("reference compiler unavailable");
+    assert_eq!(code, 0, "kotlinc rejected the caller: {stderr}");
+    let mut classes = Vec::new();
+    collect_classes(&output, &output, &mut classes);
+    classes
+}
+
+fn collect_classes(root: &Path, dir: &Path, classes: &mut Vec<(String, Vec<u8>)>) {
+    for entry in std::fs::read_dir(dir).expect("read output") {
+        let path = entry.expect("output entry").path();
+        if path.is_dir() {
+            collect_classes(root, &path, classes);
+        } else if path.extension().and_then(|extension| extension.to_str()) == Some("class") {
+            let name = path
+                .strip_prefix(root)
+                .expect("class below output root")
+                .with_extension("")
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            classes.push((name, std::fs::read(&path).expect("read class")));
+        }
+    }
+}
+
 #[test]
 fn a_legacy_metadata_object_regenerates_without_extra_flags() {
     let Some(lib) = common::compile_lib_ref("legacy_xi_object", LIB) else {
         return;
     };
     let lib = with_legacy_extra_flags(&lib);
-    let classpath = [lib, common::stdlib_jar()];
+    let stdlib = common::stdlib_jar();
     let jdk = common::jdk_modules();
-    let output = common::compile_and_run_box(MAIN, "Main", &classpath, Some(jdk.as_path()))
-        .expect("the call compiles and runs");
-    assert_eq!(output, "OK");
+    let classpath = [lib.clone(), stdlib.clone()];
+    let mut ours = common::compile_in_process(MAIN, "Main", &classpath, Some(jdk.as_path()))
+        .expect("the call compiles");
+    let mut theirs = reference_classes(&lib, &stdlib);
+    ours.sort_by(|a, b| a.0.cmp(&b.0));
+    theirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let names = |classes: &[(String, Vec<u8>)]| {
+        classes
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&ours), names(&theirs), "the emitted class set");
+    // The regenerated object's `@Metadata` has no `xi` once the call site clears the public-ABI
+    // flag, byte for byte as kotlinc writes it.
+    for ((name, ours), (_, theirs)) in ours.iter().zip(&theirs) {
+        assert_eq!(ours, theirs, "{name} differs from kotlinc's");
+    }
 }
