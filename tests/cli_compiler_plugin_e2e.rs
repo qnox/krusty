@@ -1181,17 +1181,12 @@ fn a_library_composable_lambda_parameter_aligns_with_its_method() {
         compiled.stderr,
         format!(
             "info: {partial}\n\
-             {file}:4:13: error: krusty's Compose compiler plugin does not support a lambda in a \
-             composable function yet; compile this module with kotlinc\n\
-             @Composable fun Greeting() {{\n\
-             {}{}\n\
-             {file}:5:1: error: krusty's Compose compiler plugin does not support a composable call \
-             outside the statements of a composable body yet; compile this module with kotlinc\n\
+             {file}:5:20: error: krusty's Compose compiler plugin does not support an empty \
+             composable lambda yet; compile this module with kotlinc\n\
              ReusableContent(1) {{ }}\n\
-             {}\n",
-            " ".repeat(12),
-            "^".repeat(14),
-            "^".repeat(22)
+             {}{}\n",
+            " ".repeat(19),
+            "^".repeat(3)
         )
     );
     assert_eq!(compiled.code, Some(3));
