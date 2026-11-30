@@ -7,8 +7,8 @@
 //! path, or a feature that changes which classifiers those sources publish, resolves different
 //! types.
 //!
-//! The inventory is a compiler pass. It lives here, with the rest of the analysis the worker asks
-//! the compiler to run, rather than in the worker.
+//! The classifiers those stubs may name come from `published_classifiers`, the one header
+//! inventory.
 
 use krusty::features::LangFeatures;
 use krusty::jvm::classpath::Classpath;
@@ -40,11 +40,7 @@ pub(crate) fn stub_java_beside_kotlin(
         .copied()
         .map(krusty::frontend::SourceInput::kotlin)
         .collect::<Vec<_>>();
-    let mut diagnostics = krusty::diag::DiagSink::new();
-    let module =
-        krusty::fir::stream_file_stub_inventory(&inputs, features, &mut diagnostics, |_, _, _| {});
-    let classifiers = module
-        .source_classifiers()
+    let classifiers = super::published_classifiers(&inputs, features)
         .into_iter()
         .collect::<krusty::fx_hash::HashMap<_, _>>();
     let world = krusty::jvm::java_stub::SourceModuleHeaderWorld {
