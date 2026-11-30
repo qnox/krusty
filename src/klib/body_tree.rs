@@ -262,14 +262,23 @@ pub(super) enum BodyStatement {
 #[derive(Clone, Debug)]
 pub(super) struct BodyVariable {
     pub(super) local: u32,
-    /// The source name; `None` for a compiler temporary.
-    pub(super) name: Option<String>,
+    pub(super) name: VariableName,
     pub(super) ty: Ty,
     pub(super) mutable: bool,
     pub(super) initializer: Option<BodyExprId>,
     /// Kotlin's declaration origin: `DEFINED` for a source variable, `IR_TEMPORARY_VARIABLE` for a
     /// compiler temporary, `CATCH_PARAMETER` for a caught exception.
     pub(super) origin: &'static str,
+}
+
+/// How a local variable is named.
+#[derive(Clone, Debug)]
+pub(super) enum VariableName {
+    /// The source name.
+    Source(String),
+    /// A compiler temporary, numbered within its body; kotlinc suffixes the number with the role
+    /// the temporary plays, as in `tmp0_elvis_lhs`.
+    Temporary(Option<&'static str>),
 }
 
 /// The block body of a function, or `None` when a node is not translated yet.
@@ -434,9 +443,11 @@ impl Translation<'_, '_> {
                 _ => *ty,
             };
             let name = if *named {
-                Some(self.scope.ir.value_names.get(&statement)?.clone())
+                VariableName::Source(self.scope.ir.value_names.get(&statement)?.clone())
+            } else if self.scope.ir.elvis_temporaries.contains_key(&statement) {
+                VariableName::Temporary(Some("elvis_lhs"))
             } else {
-                None
+                VariableName::Temporary(None)
             };
             let mutable = self.frame.assigned.contains(index);
             let local = self.declare(*index, ty)?;
@@ -527,11 +538,14 @@ impl Translation<'_, '_> {
                         _ => Ty::Unit,
                     },
                 };
+                // kotlinc's elvis is a block of the temporary holding its left side and the
+                // `when` testing it.
+                let elvis = value.is_some_and(|value| ir.whens.elvises.contains_key(&value));
                 self.push(
                     ty,
                     BodyKind::Block {
                         statements,
-                        origin: None,
+                        origin: elvis.then_some("ELVIS"),
                     },
                 )
             }
@@ -727,7 +741,7 @@ impl Translation<'_, '_> {
             let local = self.declare(catch.var, catch.ty)?;
             let parameter = BodyVariable {
                 local,
-                name: Some(catch.binding_name()?.to_owned()),
+                name: VariableName::Source(catch.binding_name()?.to_owned()),
                 ty: catch.ty,
                 mutable: false,
                 initializer: None,
@@ -781,6 +795,7 @@ impl Translation<'_, '_> {
     ) -> Option<BodyExprId> {
         let mut translated = Vec::with_capacity(branches.len());
         for (condition, result) in branches {
+            let condition_is_else = condition.is_none();
             let condition = match condition {
                 Some(condition) => self.expr(*condition)?,
                 None => self
@@ -790,7 +805,22 @@ impl Translation<'_, '_> {
             if self.ty(condition) != Ty::Boolean {
                 return None;
             }
-            let result = self.expr(*result)?;
+            // An elvis's left value is its non-null result as kotlinc reads it: the temporary,
+            // with no cast to the elvis's type.
+            let result = match self.scope.ir.expr(*result) {
+                IrExpr::TypeOp {
+                    op: IrTypeOp::Cast | IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if condition_is_else
+                    && self.scope.ir.whens.elvises.contains_key(&expression)
+                    && matches!(self.scope.ir.expr(*arg), IrExpr::GetValue(_)) =>
+                {
+                    *arg
+                }
+                _ => *result,
+            };
+            let result = self.expr(result)?;
             translated.push((condition, result));
         }
         let ty = match self.scope.ir.logical_type(expression) {
