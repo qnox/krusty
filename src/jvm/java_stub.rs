@@ -20,8 +20,9 @@
 //! signatures, fields, constructors, and methods.
 
 use super::classfile::{
-    ClassWriter, CodeBuilder, InnerClassSpec, ACC_ABSTRACT, ACC_ANNOTATION, ACC_ENUM, ACC_FINAL,
-    ACC_INTERFACE, ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ACC_SUPER,
+    ClassWriter, CodeBuilder, InnerClassSpec, TypeAnnotation, TypeAnnotationStep,
+    TypeAnnotationTarget, ACC_ABSTRACT, ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE,
+    ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ACC_SUPER,
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::java_source::{
@@ -376,6 +377,93 @@ impl Resolver<'_> {
                 self.resolved_nullability_annotation(spelling)
                     .map(|(_, descriptor)| descriptor)
             })
+    }
+
+    /// The nullability qualifiers on the types written inside `ty`'s type arguments, as the type
+    /// annotations a classfile states them with: `Holder<@Nullable String, ? extends @NonNull T>`
+    /// qualifies `[Argument(0)]` and `[Argument(1), WildcardBound]`. A classifier a qualifying type
+    /// encloses (`Outer<A>.Inner<B>`) and an array element are addressed by path steps the stub does
+    /// not write, so their arguments stay unqualified.
+    fn argument_type_annotations(
+        &self,
+        ty: &SrcType,
+        target: TypeAnnotationTarget,
+    ) -> Vec<TypeAnnotation> {
+        let mut annotations = Vec::new();
+        self.collect_argument_type_annotations(ty, target, &mut Vec::new(), &mut annotations);
+        annotations
+    }
+
+    fn collect_argument_type_annotations(
+        &self,
+        ty: &SrcType,
+        target: TypeAnnotationTarget,
+        path: &mut Vec<TypeAnnotationStep>,
+        out: &mut Vec<TypeAnnotation>,
+    ) {
+        // The arguments belong to the last written segment; a package-qualified spelling
+        // (`java.util.List<...>`) has segments before it. A nested classifier or an enclosing
+        // type with arguments of its own is addressed by path steps the stub does not write.
+        let (Some((segment, enclosing)), 0, true) = (
+            ty.segments.split_last(),
+            ty.array,
+            self.written_through_static_members(&ty.name),
+        ) else {
+            return;
+        };
+        if enclosing.iter().any(|segment| !segment.args.is_empty()) {
+            return;
+        }
+        for (index, argument) in segment.args.iter().enumerate() {
+            let Ok(index) = u8::try_from(index) else {
+                return;
+            };
+            let depth = path.len();
+            path.push(TypeAnnotationStep::Argument(index));
+            if argument.wildcard.is_some() {
+                path.push(TypeAnnotationStep::WildcardBound);
+            }
+            let nested_depth = self
+                .internal_of_with_depth(&argument.name)
+                .map_or(0, |resolved| resolved.nested_depth);
+            if let Some((_, descriptor)) = argument
+                .outer_type_annotations(nested_depth)
+                .find_map(|spelling| self.resolved_nullability_annotation(spelling))
+            {
+                out.push(TypeAnnotation {
+                    target,
+                    path: path.clone(),
+                    annotation: descriptor,
+                });
+            }
+            self.collect_argument_type_annotations(argument, target, path, out);
+            path.truncate(depth);
+        }
+    }
+
+    /// Whether `name` reaches its classifier through static member classes only (`Api.Holder`,
+    /// not `Outer<A>.Inner`). A static member contributes no `type_path` step, so the arguments of
+    /// `Api.Holder<@Nullable String>` are addressed exactly like those of a top-level class; an
+    /// inner class would need an inner-type step the stub does not write. A classifier outside this
+    /// source set is not known to be static.
+    fn written_through_static_members(&self, name: &str) -> bool {
+        let Some(resolved) = self.internal_of_with_depth(name) else {
+            return true;
+        };
+        let mut internal = resolved.internal.as_str();
+        for _ in 0..resolved.nested_depth {
+            let Some(declaration) = self.declarations_by_internal.get(internal) else {
+                return false;
+            };
+            if semantic_declaration_access(declaration) & ACC_STATIC == 0 {
+                return false;
+            }
+            let Some(outer) = declaration.outer_internal.as_deref() else {
+                return false;
+            };
+            internal = outer;
+        }
+        true
     }
 
     fn resolved_nullability_annotation(
@@ -874,6 +962,11 @@ impl Resolver<'_> {
                 constant,
                 nullability.as_deref(),
             );
+            w.set_member_type_annotations(
+                name,
+                &desc,
+                &self.argument_type_annotations(ty, TypeAnnotationTarget::Field),
+            );
         }
 
         if is_record {
@@ -1082,6 +1175,20 @@ impl Resolver<'_> {
         if result.is_some() || parameters.iter().any(Option::is_some) {
             let parameters = parameters.iter().map(Option::as_deref).collect::<Vec<_>>();
             w.set_method_nullability(&m.name, &desc, result.as_deref(), &parameters);
+        }
+        if !enum_constructor {
+            let annotations = m
+                .ret
+                .iter()
+                .flat_map(|ty| self.argument_type_annotations(ty, TypeAnnotationTarget::Return))
+                .chain(m.params.iter().enumerate().flat_map(|(index, ty)| {
+                    let target = u8::try_from(index).map(TypeAnnotationTarget::Parameter);
+                    target
+                        .into_iter()
+                        .flat_map(|target| self.argument_type_annotations(ty, target))
+                }))
+                .collect::<Vec<_>>();
+            w.set_member_type_annotations(&m.name, &desc, &annotations);
         }
         Some(())
     }

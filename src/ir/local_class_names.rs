@@ -472,8 +472,7 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             }
             return;
         }
-        IrCheckedOperation::IllegalProgressionStep { .. }
-        | IrCheckedOperation::AtomicField { .. }
+        IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
         | IrCheckedOperation::AtomicArrayElement { .. }
@@ -538,7 +537,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                     operand: classifier,
                 } => *classifier = ty(*classifier, names),
                 super::IrIntrinsic::Assert { .. }
-                | super::IrIntrinsic::ArrayGet
+                | super::IrIntrinsic::ArrayGet { .. }
                 | super::IrIntrinsic::ArraySet
                 | super::IrIntrinsic::ArraySize
                 | super::IrIntrinsic::StringGet
@@ -827,7 +826,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }
         | IrExpr::SetField { .. }
@@ -836,6 +835,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::MethodCall { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }
@@ -2192,6 +2192,12 @@ mod tests {
                 }),
                 step: 2,
                 last_element: runtime(),
+                failure: crate::ir::IrRuntimeConstruction {
+                    classifier: crate::libraries::RuntimeExceptionKind::IllegalArgument
+                        .classifier(),
+                    constructor: crate::fir::ExternalCallableId::from_raw(2),
+                    parameters: vec![Ty::String],
+                },
             },
             unsigned_compare: Some(runtime()),
             body: 3,

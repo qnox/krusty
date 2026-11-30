@@ -21,7 +21,10 @@ fn conditional_function(result: Option<Ty>) -> IrFile {
     let branches = vec![(Some(condition), text), (None, boxed)];
     let when = match result {
         Some(result) => ir.add_when(branches, result),
-        None => ir.add_expr(IrExpr::When { branches }),
+        None => ir.add_expr(IrExpr::When {
+            branches,
+            origin: krusty::ir::IrWhenOrigin::Synthesized,
+        }),
     };
     let returned = ir.add_expr(IrExpr::Return(Some(when)));
     ir.add_fun(IrFunction {

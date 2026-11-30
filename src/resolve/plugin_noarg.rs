@@ -50,7 +50,7 @@ impl NoArgConstructors {
     ) -> NoArgConstructors {
         let annotations = table
             .native_plugins
-            .host("main")
+            .host(table.session.module_name())
             .no_arg_constructor_annotations();
         if annotations.is_empty() {
             return NoArgConstructors::default();

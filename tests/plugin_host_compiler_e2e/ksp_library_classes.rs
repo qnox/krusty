@@ -6,10 +6,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use krusty::diag::DiagSink;
-use krusty::features::LangFeatures;
-use krusty::frontend::{
-    analyze_source_set_prefix_with_features, PlatformProvider, SourceSetAnalysis,
-};
+use krusty::features::{LangFeatures, Session};
+use krusty::frontend::{analyze_source_set_prefix_in, PlatformProvider, SourceSetAnalysis};
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
 use krusty::ksp_round::KspLibraries;
@@ -35,10 +33,10 @@ fn dependency(paths: &[PathBuf]) -> PathBuf {
     let text = std::fs::read_to_string(fixtures().join("dependency/Dependency.kt")).unwrap();
     let inputs = [SourceInput::kotlin(&text).with_file_stem("Dependency")];
     let mut diagnostics = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         platform(paths.to_vec()),
-        &LangFeatures::from_source_in_environment(&text),
+        &Session::from(LangFeatures::from_source_in_environment(&text)),
         &mut diagnostics,
     );
     let backend = krusty_jvm::JvmBackend::new(Rc::new(Classpath::new(paths.to_vec())));
@@ -46,7 +44,6 @@ fn dependency(paths: &[PathBuf]) -> PathBuf {
         analysis,
         &["Dependency".to_string()],
         &backend,
-        "main",
         &mut diagnostics,
     );
     assert!(!diagnostics.has_errors(), "krusty refused Dependency.kt");
@@ -72,12 +69,12 @@ fn analysis_with_dependency(paths: &[PathBuf], dependency: PathBuf) -> SourceSet
     classpath.push(dependency);
     let inputs = [SourceInput::kotlin("package library\n")];
     let mut diagnostics = DiagSink::new();
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         0,
         inputs.len(),
         platform(classpath),
-        &LangFeatures::from_environment(),
+        &Session::from(LangFeatures::from_environment()),
         &mut diagnostics,
     )
 }

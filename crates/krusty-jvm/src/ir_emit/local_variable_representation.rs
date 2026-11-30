@@ -203,6 +203,7 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        let declared_in_guard = self.guard_receiver_declaration.take() == Some(declaration);
         // A mutable captured local is represented explicitly by a `RefNew` initializer. Its source
         // type remains semantic, while the local slot stores the backend's holder.
         let slot_ty = initializer
@@ -274,14 +275,33 @@ impl Emitter<'_> {
         }
 
         let slot = if let Some(initializer) = initializer {
-            self.materialize_initializer(
-                declaration,
-                initializer,
-                named,
-                semantic_ty,
-                slot_ty,
-                code,
+            // The fold declares an elvis's or a safe call's temporary inside its first branch's
+            // null-test condition, so kotlinc evaluates the left value with `isInsideCondition`
+            // set: an inline call in it restores the line at once, rather than leaving the next
+            // mark to do it.
+            // An elvis over a safe call shares that call's null test and declares no temporary of
+            // its own.
+            let over_safe_call = matches!(
+                self.ir.expr(initializer),
+                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
             );
+            let inside_condition = declared_in_guard
+                || self.ir.elvis_temporaries.contains_key(&declaration) && !over_safe_call;
+            let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
+                emitter.materialize_initializer(
+                    declaration,
+                    initializer,
+                    named,
+                    semantic_ty,
+                    slot_ty,
+                    code,
+                );
+            };
+            if inside_condition {
+                self.in_condition(|emitter| materialize(emitter, code));
+            } else {
+                materialize(self, code);
+            }
             if chained_receiver && entered.is_none() {
                 // The previous links occupy their slots again, until this block leaves them.
                 let mut links = Vec::new();

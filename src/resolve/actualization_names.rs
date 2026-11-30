@@ -481,15 +481,28 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
     let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target) else {
         return members;
     };
-    let record = |parameters: &[crate::types::Ty]| crate::fir::InheritedDependencyMember {
-        kind: crate::fir::DeclarationKind::Constructor,
-        name: String::new(),
-        parameters: parameters.into(),
-        result: crate::types::Ty::Unit,
-        mutable: false,
-        operator: false,
-        infix: false,
-        inline: false,
+    let annotation = class.kind == crate::libraries::TypeKind::Annotation;
+    let record = |parameters: &[crate::types::Ty],
+                  names: &[String],
+                  defaults: crate::libraries::ParamFlags| {
+        crate::fir::InheritedDependencyMember {
+            kind: crate::fir::DeclarationKind::Constructor,
+            name: String::new(),
+            parameters: parameters.into(),
+            parameter_names: names.into(),
+            // kotlinc states a constructor's result as the class it constructs.
+            result: crate::types::Ty::obj_name(target),
+            mutable: false,
+            operator: false,
+            infix: false,
+            inline: false,
+            java_field: false,
+            annotation_constructor: annotation.then(|| crate::fir::AnnotationConstructorDefaults {
+                defaulted: (0..parameters.len())
+                    .map(|index| defaults.get(index).copied().unwrap_or(false))
+                    .collect(),
+            }),
+        }
     };
     let unprojected = (crate::fir::DeclarationKind::Constructor, String::new());
     for constructor in class
@@ -506,10 +519,14 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
         {
             members.unprojected.push(unprojected.clone());
         } else {
-            members.records.push(record(&constructor.params));
+            members.records.push(record(
+                &constructor.params,
+                &source_parameter_names(&constructor.call_sig),
+                constructor.call_sig.param_defaults,
+            ));
         }
     }
-    if !class.is_kotlin && class.kind == crate::libraries::TypeKind::Annotation {
+    if !class.is_kotlin && annotation {
         for list in class
             .named_parameter_lists
             .iter()
@@ -518,7 +535,9 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
             if list.vararg.is_some() || list.types.len() != list.names.len() {
                 members.unprojected.push(unprojected.clone());
             } else {
-                members.records.push(record(&list.types));
+                members
+                    .records
+                    .push(record(&list.types, &list.names, list.defaults));
             }
         }
     }
@@ -543,7 +562,7 @@ fn has_type_arguments(
 /// The members of one name the shared member hierarchy selects for `receiver`, normalized to the
 /// evidence an `expect` member states. The hierarchy has already decided inheritance, overriding
 /// and specialization, so a member a nearer declaration overrides is absent. Private members are
-/// never inherited, and a Java field is not matched against a property. A member the record
+/// never inherited, and a Java field is kept as a record that never matches a property. A member the record
 /// cannot state is not projected into one it would then equal: one with context parameters, type
 /// parameters, a modifier the record cannot carry (`suspend`) or `vararg`, an accessor with its own
 /// availability or visibility, or a property synthesized from Java accessors. Its kind and name are
@@ -612,11 +631,14 @@ fn inherited_members(
                 kind: crate::fir::DeclarationKind::Property,
                 name: name.to_owned(),
                 parameters: Box::default(),
+                parameter_names: Box::default(),
                 result: function.callable.ret,
                 mutable: false,
                 operator: false,
                 infix: false,
                 inline: false,
+                java_field: false,
+                annotation_constructor: None,
             });
             continue;
         }
@@ -624,22 +646,40 @@ fn inherited_members(
             kind: crate::fir::DeclarationKind::Function,
             name: name.to_owned(),
             parameters: function.callable.params.clone().into_boxed_slice(),
+            parameter_names: source_parameter_names(&function.call_sig).into_boxed_slice(),
             result: function.callable.ret,
             mutable: false,
             operator: function.flags.operator,
             infix: function.flags.infix,
             inline: function.flags.inline != crate::libraries::InlineKind::None,
+            java_field: false,
+            annotation_constructor: None,
         });
     }
     for property in callables.properties() {
-        // kotlinc's matcher does not match a Java field against a property (KT-63667), so a field
-        // is not in the scope it reads.
         if overridden.iter().any(|over| {
             over.owner == property.owner && *over.name == *name && over.params.is_empty()
         }) || property.kind != crate::libraries::PropKind::Member
-            || property.producer == crate::libraries::PropertyProducer::Field
             || !crate::symbol_resolver::member_is_inheritable(property.visibility)
         {
+            continue;
+        }
+        // kotlinc's matcher does not match a Java field against a property (KT-63667). The field
+        // is still a member of its name, which it lists beneath the owed property.
+        if property.producer == crate::libraries::PropertyProducer::Field {
+            members.records.push(crate::fir::InheritedDependencyMember {
+                kind: crate::fir::DeclarationKind::Property,
+                name: name.to_owned(),
+                parameters: Box::default(),
+                parameter_names: Box::default(),
+                result: property.ty,
+                mutable: property.setter.is_some(),
+                operator: false,
+                infix: false,
+                inline: false,
+                java_field: true,
+                annotation_constructor: None,
+            });
             continue;
         }
         if property.producer != crate::libraries::PropertyProducer::KotlinAccessor
@@ -660,11 +700,14 @@ fn inherited_members(
             kind: crate::fir::DeclarationKind::Property,
             name: name.to_owned(),
             parameters: Box::default(),
+            parameter_names: Box::default(),
             result: property.ty,
             mutable: property.setter.is_some(),
             operator: false,
             infix: false,
             inline: false,
+            java_field: false,
+            annotation_constructor: None,
         });
     }
     members
@@ -735,6 +778,24 @@ pub(crate) fn resolve_actualization_classifier_for_test(
         .collect::<crate::fx_hash::HashSet<_>>();
     let platform = crate::libraries::EmptySymbolSource;
     resolver_inputs(headers, &platform, &declarations).resolve(source, spelling)
+}
+
+/// The parameter names a dependency declaration states: its ordinary parameter names, or else the
+/// ones a Java declaration wrote, which its provider publishes as parameter identities because a
+/// Java declaration takes no named argument.
+fn source_parameter_names(call_sig: &crate::libraries::CallSig) -> Vec<String> {
+    if !call_sig.param_names.is_empty() {
+        return call_sig.param_names.clone();
+    }
+    call_sig
+        .parameter_identities
+        .iter()
+        .map(|identity| match identity {
+            crate::fir::ResolvedParameterIdentity::Source(name) => Some(name.to_string()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

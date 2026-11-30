@@ -9,7 +9,46 @@ use super::*;
 
 mod dependency_members;
 
-pub use dependency_members::InheritedDependencyMember;
+pub use dependency_members::{
+    AnnotationConstructorDefaults, IncompatibilityReason, IncompatibleCandidate,
+    InheritedDependencyMember,
+};
+
+/// The value-parameter facts of an actual callable that decide whether its parameter count can
+/// answer an `expect` one's.
+#[derive(Clone, Copy, Debug)]
+struct ActualParameterCount {
+    count: usize,
+    /// The callable is a constructor of an annotation class.
+    annotation_constructor: bool,
+    /// Every value parameter has a default value.
+    every_parameter_defaulted: bool,
+}
+
+/// kotlinc's `valueParametersCountCompatible`: counts differ only between two annotation
+/// constructors, when the `expect` one declares nothing and the actual defaults everything. One
+/// rule for an actual declared in source and for a dependency's (a Java annotation's elements).
+fn value_parameter_counts_compatible(
+    expect_count: usize,
+    expect_annotation_constructor: bool,
+    actual: ActualParameterCount,
+) -> bool {
+    expect_count == actual.count
+        || (expect_count == 0
+            && expect_annotation_constructor
+            && actual.annotation_constructor
+            && actual.every_parameter_defaulted)
+}
+
+/// Whether `constructor` belongs to an annotation class.
+fn annotation_constructor(headers: &StreamedHeaderModule, constructor: DeclarationId) -> bool {
+    headers
+        .declarations
+        .anchor(constructor)
+        .and_then(|anchor| anchor.owner)
+        .and_then(|owner| headers.stub(owner))
+        .is_some_and(|owner| owner.flags.has(DeclarationFlags::ANNOTATION_CLASS))
+}
 
 /// Match top-level multiplatform headers using compact Pass-1 facts and resolver-published
 /// classifier identities. The returned stable ids identify expect declarations shadowed by a
@@ -75,14 +114,60 @@ pub struct Actualization {
     /// The reference compiler requires an `expect`/`actual` pair to name its type parameters
     /// identically and reports a rename as an incompatibility BETWEEN two declarations it
     /// considers counterparts — not as an implementation that answered for nothing.
-    pub incompatible_members: crate::fx_hash::HashSet<DeclarationId>,
+    pub incompatible_members: crate::fx_hash::HashMap<DeclarationId, DeclarationId>,
+    /// For each top-level implementation that paired with nothing, the same-keyed `expect`
+    /// declarations it was compared with and why each was rejected. The reference compiler lists
+    /// them beneath the implementation's own error.
+    pub incompatible_actuals: Vec<IncompatibleActual>,
+}
+
+/// One rejected comparison of a top-level implementation with an `expect` declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IncompatibleActual {
+    pub actual: DeclarationId,
+    pub expect: DeclarationId,
+    pub mismatch: ShapeMismatch,
+}
+
+/// Why two same-keyed declarations are not an `expect`/`actual` pair, as far as the reference
+/// compiler's listing names it. Only the disagreements measured against it are named; a
+/// declaration that differs in several measured ways, or in any other, is `Unmeasured` and the
+/// report refuses to render rather than guess which sentence kotlinc picks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShapeMismatch {
+    /// A receiver, context or value parameter type differs.
+    ParameterTypes,
+    /// A type parameter's upper bounds differ.
+    UpperBounds,
+    /// Two constructors declare a different number of value parameters.
+    ValueParameterCount,
+    Unmeasured,
+}
+
+impl ShapeMismatch {
+    fn of(bounds_match: bool, inputs_match: bool) -> Result<(), ShapeMismatch> {
+        match (bounds_match, inputs_match) {
+            (true, true) => Ok(()),
+            (true, false) => Err(ShapeMismatch::ParameterTypes),
+            (false, true) => Err(ShapeMismatch::UpperBounds),
+            (false, false) => Err(ShapeMismatch::Unmeasured),
+        }
+    }
 }
 
 /// One `actual` classifier and the `expect` members it never implemented.
 #[derive(Clone, Debug)]
 pub struct UnactualizedMembers {
     pub classifier: DeclarationId,
-    pub expected: Vec<DeclarationId>,
+    pub expected: Vec<OwedMember>,
+}
+
+/// One `expect` member an `actual` classifier owes, and the same-named members of its scope that
+/// the reference compiler lists beneath it as incompatible.
+#[derive(Clone, Debug)]
+pub struct OwedMember {
+    pub declaration: DeclarationId,
+    pub candidates: Vec<IncompatibleCandidate>,
 }
 
 /// Classifier identities already bound by the ordinary resolver for compact actualization syntax.
@@ -524,14 +609,14 @@ pub fn actualization(
         false
     }
 
-    fn callable_parameter_shapes_match(
+    fn callable_shape_mismatch(
         headers: &StreamedHeaderModule,
         expect: DeclarationId,
         candidate: DeclarationId,
         actualized_aliases: &[ActualizedAlias],
         bindings: &ActualizationTypeBindings,
         type_parameters: TypeParameterScope,
-    ) -> bool {
+    ) -> Result<(), ShapeMismatch> {
         let (Some(expect_source), Some(candidate_source)) = (
             headers
                 .declarations
@@ -542,7 +627,7 @@ pub fn actualization(
                 .anchor(candidate)
                 .map(|anchor| anchor.source),
         ) else {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         };
         let scope = MatchScope {
             bindings,
@@ -594,14 +679,19 @@ pub fn actualization(
                         .flags
                         .has(crate::fir::DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
             };
-            return generated_structural_member(expect) && generated_structural_member(candidate);
+            return if generated_structural_member(expect) && generated_structural_member(candidate)
+            {
+                Ok(())
+            } else {
+                Err(ShapeMismatch::Unmeasured)
+            };
         };
         let expect_type_parameters = headers.syntax.type_parameters(expect_type_parameters);
         let candidate_type_parameters = headers.syntax.type_parameters(candidate_type_parameters);
         if expect_type_parameters.len() != candidate_type_parameters.len()
             || expect_context_count != candidate_context_count
         {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         }
         let own = expect_type_parameters
             .iter()
@@ -610,9 +700,9 @@ pub fn actualization(
             .collect::<Vec<_>>();
         let Some(type_parameters) = positional_type_parameters(headers, expect, candidate, &own)
         else {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         };
-        if !type_parameter_bounds_match(
+        let bounds_match = type_parameter_bounds_match(
             headers,
             expect_bounds,
             candidate_bounds,
@@ -620,9 +710,7 @@ pub fn actualization(
             &type_parameters,
             actualized_aliases,
             scope,
-        ) {
-            return false;
-        }
+        );
         let receiver_matches = match (expect_receiver, candidate_receiver) {
             (Some(expect), Some(candidate)) => type_shape_matches(
                 headers,
@@ -637,7 +725,7 @@ pub fn actualization(
         };
         let expect_parameters = headers.syntax.parameters(expect_parameters);
         let candidate_parameters = headers.syntax.parameters(candidate_parameters);
-        receiver_matches
+        let inputs_match = receiver_matches
             && expect_parameters.len() == candidate_parameters.len()
             && expect_parameters
                 .iter()
@@ -652,10 +740,11 @@ pub fn actualization(
                             actualized_aliases,
                             scope,
                         )
-                })
+                });
+        ShapeMismatch::of(bounds_match, inputs_match)
     }
 
-    fn property_input_shapes_match(
+    fn callable_parameter_shapes_match(
         headers: &StreamedHeaderModule,
         expect: DeclarationId,
         candidate: DeclarationId,
@@ -663,6 +752,25 @@ pub fn actualization(
         bindings: &ActualizationTypeBindings,
         type_parameters: TypeParameterScope,
     ) -> bool {
+        callable_shape_mismatch(
+            headers,
+            expect,
+            candidate,
+            actualized_aliases,
+            bindings,
+            type_parameters,
+        )
+        .is_ok()
+    }
+
+    fn property_shape_mismatch(
+        headers: &StreamedHeaderModule,
+        expect: DeclarationId,
+        candidate: DeclarationId,
+        actualized_aliases: &[ActualizedAlias],
+        bindings: &ActualizationTypeBindings,
+        type_parameters: TypeParameterScope,
+    ) -> Result<(), ShapeMismatch> {
         let (Some(expect_source), Some(candidate_source)) = (
             headers
                 .declarations
@@ -673,7 +781,7 @@ pub fn actualization(
                 .anchor(candidate)
                 .map(|anchor| anchor.source),
         ) else {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         };
         let scope = MatchScope {
             bindings,
@@ -711,15 +819,15 @@ pub fn actualization(
             headers.syntax.declaration(candidate),
         )
         else {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         };
         if expect_mutable && !candidate_mutable {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         }
         let expect_type_parameters = headers.syntax.type_parameters(expect_type_parameters);
         let candidate_type_parameters = headers.syntax.type_parameters(candidate_type_parameters);
         if expect_type_parameters.len() != candidate_type_parameters.len() {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         }
         let own = expect_type_parameters
             .iter()
@@ -728,9 +836,9 @@ pub fn actualization(
             .collect::<Vec<_>>();
         let Some(type_parameters) = positional_type_parameters(headers, expect, candidate, &own)
         else {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         };
-        if !type_parameter_bounds_match(
+        let bounds_match = type_parameter_bounds_match(
             headers,
             expect_bounds,
             candidate_bounds,
@@ -738,9 +846,7 @@ pub fn actualization(
             &type_parameters,
             actualized_aliases,
             scope,
-        ) {
-            return false;
-        }
+        );
         let receiver_matches = match (expect_receiver, candidate_receiver) {
             (Some(expect), Some(candidate)) => type_shape_matches(
                 headers,
@@ -755,7 +861,7 @@ pub fn actualization(
         };
         let expect_context = headers.syntax.parameters(expect_context);
         let candidate_context = headers.syntax.parameters(candidate_context);
-        receiver_matches
+        let inputs_match = receiver_matches
             && expect_context.len() == candidate_context.len()
             && expect_context
                 .iter()
@@ -769,7 +875,27 @@ pub fn actualization(
                         actualized_aliases,
                         scope,
                     )
-                })
+                });
+        ShapeMismatch::of(bounds_match, inputs_match)
+    }
+
+    fn property_input_shapes_match(
+        headers: &StreamedHeaderModule,
+        expect: DeclarationId,
+        candidate: DeclarationId,
+        actualized_aliases: &[ActualizedAlias],
+        bindings: &ActualizationTypeBindings,
+        type_parameters: TypeParameterScope,
+    ) -> bool {
+        property_shape_mismatch(
+            headers,
+            expect,
+            candidate,
+            actualized_aliases,
+            bindings,
+            type_parameters,
+        )
+        .is_ok()
     }
 
     /// The type parameters in scope from a declaration's OWNERS, outermost first.
@@ -913,13 +1039,13 @@ pub fn actualization(
     ///
     /// A constructor is its own header kind: it carries no receiver and no type parameters of its
     /// own — the classifier's are in scope — so its parameters are the whole of its input shape.
-    fn constructor_parameter_shapes_match(
+    fn constructor_shape_mismatch(
         headers: &StreamedHeaderModule,
         expect: DeclarationId,
         candidate: DeclarationId,
         actualized_aliases: &[ActualizedAlias],
         bindings: &ActualizationTypeBindings,
-    ) -> bool {
+    ) -> Result<(), ShapeMismatch> {
         let (
             Some(HeaderDeclaration {
                 kind:
@@ -942,7 +1068,7 @@ pub fn actualization(
             headers.syntax.declaration(candidate),
         )
         else {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         };
         let (Some(expect_source), Some(candidate_source)) = (
             headers
@@ -954,7 +1080,7 @@ pub fn actualization(
                 .anchor(candidate)
                 .map(|anchor| anchor.source),
         ) else {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         };
         let scope = MatchScope {
             bindings,
@@ -966,21 +1092,26 @@ pub fn actualization(
         };
         let Some(type_parameters) = positional_type_parameters(headers, expect, candidate, &[])
         else {
-            return false;
+            return Err(ShapeMismatch::Unmeasured);
         };
         let expect_parameters = headers.syntax.parameters(expect_parameters);
         let candidate_parameters = headers.syntax.parameters(candidate_parameters);
-        // kotlinc's `valueParametersCountCompatible`: counts differ only between two annotation
-        // constructors, when the `expect` one declares nothing and the actual defaults everything.
-        let counts_compatible = expect_parameters.len() == candidate_parameters.len()
-            || (expect_parameters.is_empty()
-                && annotation_constructor(headers, expect)
-                && annotation_constructor(headers, candidate)
-                && candidate_parameters
+        let counts_compatible = value_parameter_counts_compatible(
+            expect_parameters.len(),
+            annotation_constructor(headers, expect),
+            ActualParameterCount {
+                count: candidate_parameters.len(),
+                annotation_constructor: annotation_constructor(headers, candidate),
+                every_parameter_defaulted: candidate_parameters
                     .iter()
-                    .all(|parameter| parameter.flags.has_default()));
-        counts_compatible
-            && expect_parameters
+                    .all(|parameter| parameter.flags.has_default()),
+            },
+        );
+        if !counts_compatible {
+            return Err(ShapeMismatch::ValueParameterCount);
+        }
+        let types_match =
+            expect_parameters
                 .iter()
                 .zip(candidate_parameters)
                 .all(|(expect, candidate)| {
@@ -993,17 +1124,22 @@ pub fn actualization(
                             actualized_aliases,
                             scope,
                         )
-                })
+                });
+        if types_match {
+            Ok(())
+        } else {
+            Err(ShapeMismatch::ParameterTypes)
+        }
     }
 
-    /// Whether `constructor` belongs to an annotation class.
-    fn annotation_constructor(headers: &StreamedHeaderModule, constructor: DeclarationId) -> bool {
-        headers
-            .declarations
-            .anchor(constructor)
-            .and_then(|anchor| anchor.owner)
-            .and_then(|owner| headers.stub(owner))
-            .is_some_and(|owner| owner.flags.has(DeclarationFlags::ANNOTATION_CLASS))
+    fn constructor_parameter_shapes_match(
+        headers: &StreamedHeaderModule,
+        expect: DeclarationId,
+        candidate: DeclarationId,
+        actualized_aliases: &[ActualizedAlias],
+        bindings: &ActualizationTypeBindings,
+    ) -> bool {
+        constructor_shape_mismatch(headers, expect, candidate, actualized_aliases, bindings).is_ok()
     }
 
     /// The one candidate that answers for `expect`, or none.
@@ -1163,7 +1299,8 @@ pub fn actualization(
     }
     let mut incompatible = crate::fx_hash::HashSet::default();
     let mut unactualized_members: Vec<UnactualizedMembers> = Vec::new();
-    let mut incompatible_members = crate::fx_hash::HashSet::default();
+    let mut incompatible_members = crate::fx_hash::HashMap::default();
+    let mut incompatible_actuals = Vec::new();
     let mut select_top_level = |stub: &DeclarationStub, aliases: &[ActualizedAlias]| {
         let candidates = actuals.get(&key(headers, stub)?)?;
         let actual = select_actual(
@@ -1176,6 +1313,34 @@ pub fn actualization(
         );
         if actual.is_none() {
             incompatible.insert(stub.id);
+            for candidate in candidates {
+                let mismatch = match stub.kind {
+                    DeclarationKind::Function => callable_shape_mismatch(
+                        headers,
+                        stub.id,
+                        *candidate,
+                        aliases,
+                        bindings,
+                        TypeParameterScope::Declared,
+                    ),
+                    DeclarationKind::Property => property_shape_mismatch(
+                        headers,
+                        stub.id,
+                        *candidate,
+                        aliases,
+                        bindings,
+                        TypeParameterScope::Declared,
+                    ),
+                    _ => Err(ShapeMismatch::Unmeasured),
+                };
+                if let Err(mismatch) = mismatch {
+                    incompatible_actuals.push(IncompatibleActual {
+                        actual: *candidate,
+                        expect: stub.id,
+                        mismatch,
+                    });
+                }
+            }
         }
         actual.map(|actual| ActualizedDeclarationPair {
             expect: stub.id,
@@ -1418,32 +1583,46 @@ pub fn actualization(
             // An alias's dependency target proves a member missing only from evidence the record
             // states in full: a candidate it cannot compare, or one the resolver could not
             // project, leaves the member unproven rather than owed.
-            let discharged_by_dependency = || {
-                let owners = actual_member_owners(headers, bindings, pair.actual);
-                match dependency_members::implementations(
+            let dependency_scope = || {
+                actual_member_owners(headers, bindings, pair.actual)
+                    .into_iter()
+                    .filter_map(|owner| bindings.inherited_dependency_members.get(&owner))
+                    .flatten()
+            };
+            let discharged_by_dependency = || match dependency_members::implementations(
+                headers,
+                bindings,
+                &actualized_aliases,
+                child,
+                &key.1,
+                dependency_scope(),
+            ) {
+                dependency_members::Discharge::Implemented => true,
+                dependency_members::Discharge::Unprovable => dependency_alias_target,
+                dependency_members::Discharge::Owed => {
+                    dependency_alias_target
+                        && alias_owners
+                            .iter()
+                            .any(|alias| bindings.unprojected_member(*alias, child.kind, &key.1))
+                }
+            };
+            let owed_member = || OwedMember {
+                declaration: child.id,
+                candidates: dependency_members::incompatible_candidates(
                     headers,
                     bindings,
                     &actualized_aliases,
                     child,
                     &key.1,
-                    owners
+                    dependency_scope(),
+                    alias_owners
                         .iter()
-                        .filter_map(|owner| bindings.inherited_dependency_members.get(owner))
-                        .flatten(),
-                ) {
-                    dependency_members::Discharge::Implemented => true,
-                    dependency_members::Discharge::Unprovable => dependency_alias_target,
-                    dependency_members::Discharge::Owed => {
-                        dependency_alias_target
-                            && alias_owners.iter().any(|alias| {
-                                bindings.unprojected_member(*alias, child.kind, &key.1)
-                            })
-                    }
-                }
+                        .any(|alias| bindings.unprojected_member(*alias, child.kind, &key.1)),
+                ),
             };
             let Some(candidates) = actual_children.get(&key) else {
                 if !discharged_by_dependency() && owes(child) {
-                    owed.push(child.id);
+                    owed.push(owed_member());
                 }
                 continue;
             };
@@ -1475,9 +1654,44 @@ pub fn actualization(
                     bindings,
                     TypeParameterScope::Positional,
                 ) {
-                    incompatible_members.insert(renamed);
+                    incompatible_members.insert(renamed, child.id);
                 } else if !discharged_by_dependency() && owes(child) {
-                    owed.push(child.id);
+                    for candidate in candidates {
+                        let mismatch = match child.kind {
+                            DeclarationKind::Function => callable_shape_mismatch(
+                                headers,
+                                child.id,
+                                *candidate,
+                                &actualized_aliases,
+                                bindings,
+                                TypeParameterScope::Declared,
+                            ),
+                            DeclarationKind::Property => property_shape_mismatch(
+                                headers,
+                                child.id,
+                                *candidate,
+                                &actualized_aliases,
+                                bindings,
+                                TypeParameterScope::Declared,
+                            ),
+                            DeclarationKind::Constructor => constructor_shape_mismatch(
+                                headers,
+                                child.id,
+                                *candidate,
+                                &actualized_aliases,
+                                bindings,
+                            ),
+                            _ => Err(ShapeMismatch::Unmeasured),
+                        };
+                        if let Err(mismatch) = mismatch {
+                            incompatible_actuals.push(IncompatibleActual {
+                                actual: *candidate,
+                                expect: child.id,
+                                mismatch,
+                            });
+                        }
+                    }
+                    owed.push(owed_member());
                 }
                 continue;
             };
@@ -1519,6 +1733,7 @@ pub fn actualization(
         unmarked,
         unactualized_members,
         incompatible_members,
+        incompatible_actuals,
         incompatible,
     }
 }
@@ -1932,11 +2147,14 @@ mod tests {
             kind: DeclarationKind::Function,
             name: name.to_owned(),
             parameters: parameters.into(),
+            parameter_names: Box::default(),
             result,
             mutable: false,
             operator: false,
             infix: false,
             inline: false,
+            java_field: false,
+            annotation_constructor: None,
         }
     }
 
@@ -1949,11 +2167,14 @@ mod tests {
             kind: DeclarationKind::Property,
             name: name.to_owned(),
             parameters: Box::default(),
+            parameter_names: Box::default(),
             result,
             mutable,
             operator: false,
             infix: false,
             inline: false,
+            java_field: false,
+            annotation_constructor: None,
         }
     }
 
@@ -2051,6 +2272,7 @@ mod tests {
             operator: true,
             infix: true,
             inline: true,
+            annotation_constructor: None,
             ..inherited_function("plus", &[token], token)
         };
         let plain = |token: crate::types::Ty| inherited_function("plus", &[token], token);

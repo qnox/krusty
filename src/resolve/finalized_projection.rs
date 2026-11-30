@@ -494,6 +494,12 @@ pub(crate) fn publish_stable_declaration_metadata(
             suppressions.optional_declaration_usage,
         );
     }
+    publish_compile_time_constants(index, table);
+    plugin_declared_classes::publish_plugin_class_records(index, table);
+}
+
+/// Publish every source `const val` payload the table has folded to its stable declaration.
+pub(crate) fn publish_compile_time_constants(index: &mut ResolvedModuleIndex, table: &SymbolTable) {
     for property in table.source_props.values() {
         let (Some(declaration), Some(constant)) = (
             property.stable_declaration,
@@ -515,13 +521,40 @@ pub(crate) fn publish_stable_declaration_metadata(
             index.publish_compile_time_constant(declaration, constant.clone());
         }
     }
-    plugin_declared_classes::publish_plugin_class_records(index, table);
 }
 
 /// The spelling of a type reached through a typealias application, as if the alias had been
 /// written: the alias with its arguments, and the expansion's argument spellings its right-hand
 /// side supplies.
 fn abbreviation_spelling(
+    table: &SymbolTable,
+    result: crate::types::Ty,
+    abbreviations: &crate::fir::ResolvedTypeAbbreviations,
+) -> Spelled {
+    abbreviations
+        .iter()
+        .map(|abbreviation| single_abbreviation_spelling(table, result, abbreviation))
+        .reduce(merge_spellings)
+        .expect("a result's abbreviations are never empty")
+}
+
+/// Two spellings of one result, each carrying alias applications at its own nodes, as one: a node
+/// takes the alias application either has, and the arguments below merge the same way.
+fn merge_spellings(first: Spelled, second: Spelled) -> Spelled {
+    let (mut base, other) = if first.alias.is_none() && second.alias.is_some() {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    let length = base.args.len().max(other.args.len());
+    base.args.resize(length, Spelled::default());
+    for (slot, other) in base.args.iter_mut().zip(other.args) {
+        *slot = merge_spellings(std::mem::take(slot), other);
+    }
+    base
+}
+
+fn single_abbreviation_spelling(
     table: &SymbolTable,
     result: crate::types::Ty,
     abbreviation: &crate::fir::ResolvedTypeAbbreviation,
@@ -561,7 +594,7 @@ fn abbreviation_spelling(
             (result, Vec::<(usize, crate::types::Ty)>::new()),
             |(current, mut parents), &index| {
                 let index = usize::try_from(index).ok()?;
-                let child = *current.type_args().get(index)?;
+                let child = *current.non_null().type_args().get(index)?;
                 parents.push((index, current));
                 Some((child, parents))
             },
@@ -571,7 +604,7 @@ fn abbreviation_spelling(
                 .into_iter()
                 .rev()
                 .fold(alias, |child, (index, parent)| {
-                    let mut args = vec![Spelled::default(); parent.type_args().len()];
+                    let mut args = vec![Spelled::default(); parent.non_null().type_args().len()];
                     args[index] = child;
                     Spelled {
                         args,

@@ -107,6 +107,7 @@ fn settled_conversions_take_sequence_positions_and_number_per_callable() {
     let resolved = super::ResolvedNamingFacts {
         converted: values.iter().copied().collect(),
         contract_descriptions: Default::default(),
+        name_reads: Default::default(),
     };
     let settled = settle_generated_class_names(&file, resolved);
 

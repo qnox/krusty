@@ -90,6 +90,19 @@ impl QuirkKind {
     }
 }
 
+/// A platform kotlinc compiles for, where a [`Quirk`] can change a program's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KotlincPlatform {
+    /// kotlinc on the JVM.
+    Jvm,
+    /// kotlinc-native.
+    Native,
+    /// kotlinc for Kotlin/Wasm with the JavaScript host.
+    WasmJs,
+    /// kotlinc for Kotlin/Wasm with the WASI host.
+    WasmWasi,
+}
+
 /// The argument that fixes kotlinc's defects ([`QuirkKind::Defect`]).
 pub const FIX_KOTLINC_DEFECTS: &str = "-Xfix-kotlinc-defects";
 
@@ -102,7 +115,12 @@ pub const JVM_PLATFORM_BEHAVIOR: &str = "-Xjvm-platform-behavior";
 macro_rules! quirks {
     ($(
         $(#[$doc:meta])*
-        $name:ident { since: $since:expr, fixed_in: $fixed_in:expr, kind: $kind:ident $(,)? }
+        $name:ident {
+            since: $since:expr,
+            fixed_in: $fixed_in:expr,
+            kind: $kind:ident,
+            platforms: [$($platform:ident),* $(,)?] $(,)?
+        }
     )*) => {
         /// One release-specific kotlinc behavior. See the module documentation.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,6 +146,14 @@ macro_rules! quirks {
                 }
             }
 
+            /// The platforms whose kotlinc gives a program another answer because of this quirk;
+            /// none for an output detail, which changes no answer.
+            pub const fn platforms(self) -> &'static [KotlincPlatform] {
+                match self {
+                    $(Quirk::$name => &[$(KotlincPlatform::$platform),*],)*
+                }
+            }
+
             /// The quirk's name, as a fix argument names it.
             pub const fn name(self) -> &'static str {
                 match self {
@@ -144,12 +170,14 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [Native],
     }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
     WasmIntegerDivisionByZeroHasPlatformMessage {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
     }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
@@ -157,6 +185,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
+        platforms: [],
     }
     /// A `null` function value suspend-converted to a nullable suspend function type converts to an
     /// adapter whose `invoke` yields `null`, instead of staying `null` (KT-89451).
@@ -164,6 +193,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
+        platforms: [Jvm],
     }
     /// A `null` function value held by a type parameter with a nullable function bound, passed
     /// where a suspend function type is expected, converts to an adapter that invokes it without a
@@ -172,6 +202,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
+        platforms: [Jvm],
     }
     /// A callable reference to a `vararg` function takes an expected input that the enclosing call
     /// declares as one of its own type variables (`f: (T) -> Int`) as one collected element, even
@@ -181,6 +212,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
+        platforms: [Jvm],
     }
     /// An explicit context argument of a contextual extension call is evaluated before the
     /// extension receiver, in the order the parameters are passed, although it is written after it.
@@ -189,6 +221,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
+        platforms: [Jvm],
     }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
@@ -198,6 +231,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
+        platforms: [],
     }
     /// A `tailrec` function's recursive infix call or operator expression is reported at the infix
     /// name or the operator token. From 2.5 the position is the start of the whole expression,
@@ -206,6 +240,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
+        platforms: [],
     }
     /// In a `tailrec` function a recursive call followed by `return Unit` is not a tail call:
     /// reading the `Unit` object is an instruction after it. From 2.5 it is not.
@@ -213,6 +248,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
+        platforms: [],
     }
     /// In a `tailrec` function with a non-null result, a recursive call that is the left operand of
     /// `?:` in tail position is itself a tail call. From 2.5 an elvis operand never is.
@@ -220,6 +256,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
+        platforms: [],
     }
     /// A fragment's session silently ignores a `-Xfragment-dependency` it cannot load as a KLIB,
     /// such as a JVM class directory or a missing path. From 2.5 that path is the fragment's JVM
@@ -228,6 +265,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
+        platforms: [],
     }
     /// With one session per fragment, a common fragment's session has a standard library only when
     /// a fragment dependency is the standard library's common KLIB, so `Int` is an unresolved
@@ -236,26 +274,32 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
+        platforms: [],
     }
     /// The Kotlin/Native and Kotlin/Wasm standard library's `ArrayList.addAll` makes room for the
     /// new elements before it reads the argument, so a range of the list being appended to is
     /// invalidated first: `list.addAll(list.subList(0, 2))` raises
-    /// `ConcurrentModificationException` and leaves the list grown by two nulls. The JVM's reads
-    /// the argument first and appends the range. A library behavior, which only those platforms'
-    /// backends test.
+    /// `ConcurrentModificationException` and leaves the list grown by two nulls, and
+    /// `list.addAll(index, list.subList(0, 2))` raises the same way after opening its gap. The
+    /// JVM's reads the argument first and inserts the range. A library behavior, which only those
+    /// platforms' backends test.
     ArrayListAddAllGrowsBeforeReadingItsArgument {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
     }
-    /// Kotlin/Native checks no receiver for `null`: a member call, property access or array access
-    /// on a `null` that an unchecked cast let through as a non-null type reads through address
-    /// zero, so the program dies of a segmentation fault where the JVM throws a catchable
-    /// `NullPointerException`. A platform quirk, which only the Native backend tests.
+    /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
+    /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
+    /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm
+    /// one traps, where the JVM throws a catchable `NullPointerException`. On Kotlin/Wasm every
+    /// source cast rejects the `null` first, so only kotlinc's own code reaches such a receiver. A
+    /// platform quirk, which krusty-native and krusty-wasm reproduce.
     NullReceiverIsNotChecked {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
     }
     /// Kotlin/Native initializes each class alone, on entry to its own constructor, after the
     /// constructor's arguments (KT-86521). A superclass's `companion { }` statics and companion
@@ -269,6 +313,7 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [Native],
     }
     /// Kotlin/Wasm initializes a class on entry to its constructor, after the constructor's
     /// arguments, and a superclass's companion object that has no `companion { }` statics beside
@@ -281,6 +326,7 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
     }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
@@ -292,6 +338,7 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: Defect,
+        platforms: [Jvm],
     }
     /// A Kotlin/Native program keeps one declaration of each signature that several of its
     /// libraries serialize, the one of the last library in its library order (each `-library` in
@@ -304,6 +351,80 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: Defect,
+        platforms: [Native],
+    }
+    /// kotlinc-native's atomicfu plugin lowers `addAndGet(delta)` as `getAndAdd(delta) + delta`
+    /// with a copy of the argument, so the delta expression is evaluated a second time after the
+    /// atomic update. The JVM and Wasm plugins evaluate it once.
+    NativeAtomicAddAndGetEvaluatesDeltaTwice {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// Kotlin/Native and Kotlin/Wasm fill an array literal with its spreads after its last operand,
+    /// so a later operand that writes to an earlier spread array changes the literal:
+    /// `arrayOf(*a, change(a))` holds what `change` wrote. The JVM takes a spread's elements when
+    /// it is reached. Only those platforms' backends test it.
+    ArrayLiteralReadsSpreadsWhenFilled {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// The Kotlin/Native and Kotlin/Wasm-js `String.compareTo` answers only the sign of the order,
+    /// `-1`, `0` or `1`, where the JVM and Kotlin/Wasm-wasi answer the difference of the first
+    /// differing units or of the lengths. A library quirk, which only those platforms' backends
+    /// test.
+    StringCompareToAnswersOnlyTheSign {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native, WasmJs],
+    }
+    /// The Kotlin/Native and Kotlin/Wasm `StringBuilder` checks a `subSequence` or `substring`
+    /// range through `AbstractList.checkBoundsIndexes`: a start past the end is an
+    /// `IllegalArgumentException`, where the JVM's builder raises `IndexOutOfBoundsException`. A
+    /// library quirk, which only those platforms' backends test.
+    StringBuilderReversedRangeIsIllegalArgument {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// On Kotlin/Native and Kotlin/Wasm an explicit `as` to a suspend function type asks for the
+    /// `SuspendFunctionN` interface, so an ordinary function value fails it with
+    /// `ClassCastException`. The JVM erases `suspend () -> R` to `Function1` and lets a
+    /// one-argument function value through. kotlinc-native also counts a function whose last
+    /// parameter is a `Continuation`, such as a `(Continuation<R>) -> Any?` lambda, as that
+    /// `SuspendFunctionN`. Only those platforms' backends test it.
+    SuspendFunctionCastChecksSuspendInterface {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm rejects a `null` cast to a non-null type (`null as String`) with
+    /// `ClassCastException`, as a value of the wrong type, where the JVM and Kotlin/Native throw
+    /// `NullPointerException`. It casts a generic result to its non-null substitution too, the
+    /// element an `Array<T>` read returns and a `fun get(): T` call's alike, so a `null` an
+    /// unchecked cast let through is rejected where it is read, where the JVM and Kotlin/Native
+    /// read it. Only the Wasm backend tests it.
+    NullCastToNonNullTypeIsClassCast {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
+    /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers
+    /// `false` makes `r == r` false. The JVM's answers identity first. A library quirk, which only
+    /// the Native backend tests.
+    FunctionReferenceEqualityAsksItsReceiver {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
     }
 }
 

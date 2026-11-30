@@ -1540,6 +1540,7 @@ mod tests {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
+                    relational_operator: false,
                 }),
                 dispatch_receiver: None,
                 args: Vec::new(),

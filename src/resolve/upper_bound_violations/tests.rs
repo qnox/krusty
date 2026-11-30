@@ -14,13 +14,13 @@ public typealias InvalidBound = Bound<String>
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::from_source(source),
+        &crate::features::Session::from(LangFeatures::from_source(source)),
         &mut diagnostics,
     );
     let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);

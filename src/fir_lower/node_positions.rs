@@ -36,7 +36,45 @@ impl BodyLowering<'_> {
                 debug.source = first.source;
             }
         }
+        // fir2ir builds a block whose one statement converts to a block of its own as that inner
+        // block (`singleStatement as? IrBlock` in `convertToIrBlock`), offsets included: a
+        // `finally { x?.f() }` ends on the call's line, not on its closing brace.
+        // A body (a function's, an initializer's) is a block body, which never collapses.
+        if let Some(inner) = (self.root_block != Some(expression))
+            .then(|| self.block_collapsing_to_inner_block(kind))
+            .flatten()
+            .and_then(|inner| Some((inner, &self.body.expr(inner)?.kind)))
+        {
+            debug = self.expression_position(inner.0, inner.1);
+        }
         debug
+    }
+
+    /// The single expression of a block that fir2ir builds as an `IrBlock` itself: a safe call,
+    /// an elvis, a desugared update such as an increment, or a `when` that declares its subject.
+    fn block_collapsing_to_inner_block(&self, kind: &FirExprKind) -> Option<FirExprId> {
+        let FirExprKind::Block { statements, result } = kind else {
+            return None;
+        };
+        let single = match (&statements[..], result) {
+            ([], Some(result)) => *result,
+            ([statement], None) => match &self.body.statement(*statement)?.kind {
+                crate::fir::FirStatementKind::Expression(expression) => *expression,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let builds_block = match &self.body.expr(single)?.kind {
+            FirExprKind::SafeCall { .. } | FirExprKind::Elvis { .. } => true,
+            FirExprKind::Block { .. } => {
+                self.body.source_form(single) != Some(crate::fir::FirSourceForm::IndexedUpdate)
+            }
+            FirExprKind::When {
+                subject_variable, ..
+            } => subject_variable.is_some(),
+            _ => false,
+        };
+        builds_block.then_some(single)
     }
 
     /// Give the nodes built from `first_generated` on for one FIR expression its position.

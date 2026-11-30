@@ -735,6 +735,7 @@ mod tests {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
+                relational_operator: false,
             }),
             dispatch_receiver: Some(read),
             args: Vec::new(),

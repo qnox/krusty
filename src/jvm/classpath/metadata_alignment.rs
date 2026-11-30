@@ -211,13 +211,29 @@ pub(super) fn aligned_meta_index(
                 f.generic_sig.as_ref().map(|signature| &signature.params),
             );
             let (end, exact) = alignment?;
-            let ret_match = f.ret_class.is_some_and(|rc| {
-                meta_param_compat(Some(rc), f.ret_nullable(), desc_ret, value_underlying)
+            // A return that is a type parameter has no class of its own: it erases to the bound it is
+            // declared with, as a parameter does. Without that, two overloads that differ only in
+            // such a return (`fun <T : Any> f(s: S<T>, init: () -> T): T` beside
+            // `fun <T> f(s: S<T>, init: () -> M<T>): M<T>`) tie on the shared descriptor parameters,
+            // and the later one claims the `Object`-returning method, taking its names and defaults.
+            let ret_class = f.ret_class.or_else(|| {
+                metadata_parameter_class(
+                    f.generic_sig.as_ref().map(|signature| signature.ret),
+                    f,
+                    &meta.enclosing_formals,
+                    is_interface,
+                )
             });
-            Some((end, exact, ret_match, i))
+            let ret_match = ret_class.is_some_and(|class| {
+                meta_param_compat(Some(class), f.ret_nullable(), desc_ret, value_underlying)
+            });
+            // Compatibility is loose (a declared `MutableBox` is compatible with an `Object`
+            // descriptor), so the overload whose erased return IS the descriptor's wins a tie.
+            let ret_exact = meta_param_exact(ret_class, f.ret_nullable(), desc_ret, value_underlying);
+            Some((end, exact, ret_exact, ret_match, i))
         })
-        .max_by_key(|(end, exact, ret_match, _)| (*end, *exact, *ret_match))
-        .map(|(end, _, _, i)| (end, i as usize))
+        .max_by_key(|(end, exact, ret_exact, ret_match, _)| (*end, *exact, *ret_exact, *ret_match))
+        .map(|(end, _, _, _, i)| (end, i as usize))
 }
 
 pub(super) fn aligned_meta_callable<'a>(

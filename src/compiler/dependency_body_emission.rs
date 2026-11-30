@@ -14,7 +14,7 @@ use crate::diag::{DiagSink, Span};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{Callee, IrExpr};
 use crate::klib_lowering::{DependencyBodyUnit, EmittedDependencyCallable, KlibCalleeFacts};
-use crate::libraries::KlibDependencyCallable;
+use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::resolve::PassTwoSymbols;
 use crate::types::{Ty, TyKind, TypeName};
 use std::collections::VecDeque;
@@ -1394,9 +1394,16 @@ fn prepare_bodyless_externals(
                 .callees
                 .target_member(&callee, capabilities.target_represents_classifier)
             {
-                // A member the closure froze no call edge for is one this target does not
-                // realize outside its emitted bodies; lowering declines its call.
-                Ok(true) if capabilities.callees.member_edge(&callee).is_none() => continue,
+                // A member function the closure froze no call edge for is one this target does
+                // not realize outside its emitted bodies; lowering declines its call. The closure
+                // freezes no edge for an accessor: a body reads the property through the accessor's
+                // exported contract, as a source read of it does (`String.length`).
+                Ok(true)
+                    if capabilities.callees.member_edge(&callee).is_none()
+                        && !matches!(callee.declaration, KlibDeclarationSignature::Accessor(_)) =>
+                {
+                    continue
+                }
                 Ok(true) => {
                     let Some(external) = provider_external(platform, &callee, diags) else {
                         return false;

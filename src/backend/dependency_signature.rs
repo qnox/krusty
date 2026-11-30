@@ -130,6 +130,7 @@ pub fn authenticate_dependency_coroutine_call(
         substitutions: source_substitutions,
         defaults: source_defaults,
         extension_receiver_parameter: source_extension_receiver,
+        ..
     } = source
     else {
         return Err("a dependency coroutine call without its checked source declaration");
@@ -142,6 +143,7 @@ pub fn authenticate_dependency_coroutine_call(
         substitutions,
         defaults,
         extension_receiver_parameter,
+        ..
     } = physical
     else {
         return Err("a dependency coroutine call without its physical external identity");
