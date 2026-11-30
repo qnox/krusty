@@ -2348,16 +2348,25 @@ fn result_abbreviation<S: SignatureSemantics>(
     graph: &SignatureGraph,
     expression: SigExprId,
     memo: &HashMap<SigExprId, ResolvedTy>,
-) -> Option<ResolvedTypeAbbreviation> {
+) -> Option<ResolvedTypeAbbreviations> {
     match graph.expr(expression)? {
         SigExpr::Call { target, .. } => {
-            semantics.call_result_abbreviation(graph.callable_selection(target)?.origin)
+            let selection = graph.callable_selection(target)?;
+            call_abbreviations(
+                semantics,
+                graph,
+                selection.origin,
+                selection.type_arguments,
+                None,
+            )
         }
         SigExpr::Value(selection) => {
-            semantics.call_result_abbreviation(graph.value_selection(selection)?.origin)
+            semantics.call_result_abbreviations(graph.value_selection(selection)?.origin, None, &[])
         }
-        SigExpr::Member { origin, .. } | SigExpr::MemberCall { origin, .. } => {
-            semantics.call_result_abbreviation(origin)
+        SigExpr::Member { origin, .. } => semantics.call_result_abbreviations(origin, None, &[]),
+        SigExpr::MemberCall { origin, target, .. } => {
+            let selection = graph.member_selection(target)?;
+            call_abbreviations(semantics, graph, origin, selection.type_arguments, None)
         }
         SigExpr::ClassLiteral {
             classifier: Some(classifier),
@@ -2379,13 +2388,8 @@ fn result_abbreviation<S: SignatureSemantics>(
                 }
             }
 
-            selected_type_abbreviation(semantics, graph, classifier).map(|mut abbreviation| {
-                let mut path = Vec::with_capacity(abbreviation.argument_path.len() + 1);
-                path.push(0);
-                path.extend_from_slice(&abbreviation.argument_path);
-                abbreviation.argument_path = path.into_boxed_slice();
-                abbreviation
-            })
+            selected_type_abbreviation(semantics, graph, classifier)
+                .map(|abbreviation| ResolvedTypeAbbreviations::from(abbreviation).below(0))
         }
         SigExpr::Sequence { result, .. } => result_abbreviation(semantics, graph, result, memo),
         SigExpr::MutableLocalFlow { declared, .. } => {
@@ -2403,6 +2407,39 @@ fn result_abbreviation<S: SignatureSemantics>(
                 .find(|operand| memo.get(operand) == Some(joined))
                 .and_then(|operand| result_abbreviation(semantics, graph, operand, memo))
         }
+        _ => None,
+    }
+}
+
+/// The abbreviations a call's result carries (see
+/// [`SelectedResultPublicationSemantics::call_result_abbreviations`]): the alias the call itself
+/// constructs, and each written type argument that was spelled through an alias, where the
+/// declaration's result mentions that type parameter. kotlinc's substituted result keeps the
+/// abbreviation of the argument where it lands (`mutableListOf<Names>()` is a `MutableList` of
+/// abbreviated `Names`).
+fn call_abbreviations<S: SignatureSemantics>(
+    semantics: &S,
+    graph: &SignatureGraph,
+    origin: OriginId,
+    type_arguments: OperandRange,
+    published: Option<ResolvedTy>,
+) -> Option<ResolvedTypeAbbreviations> {
+    let written: Vec<_> = graph
+        .operands(type_arguments)
+        .iter()
+        .map(|&argument| type_argument_abbreviation(semantics, graph, argument))
+        .collect();
+    semantics.call_result_abbreviations(origin, published, &written)
+}
+
+/// The alias a written type argument was spelled through.
+fn type_argument_abbreviation<S: SignatureSemantics>(
+    semantics: &S,
+    graph: &SignatureGraph,
+    argument: SigExprId,
+) -> Option<ResolvedTypeAbbreviation> {
+    match graph.expr(argument)? {
+        SigExpr::Type { origin, .. } => semantics.type_result_abbreviation(origin),
         _ => None,
     }
 }

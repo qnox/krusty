@@ -7,7 +7,9 @@
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
 //! `NullCastToNonNullTypeIsClassCast`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
-//! and the messages of an integer division or remainder by zero.
+//! the messages of an integer division or remainder by zero, and
+//! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
+//! libraries serialize to the first of them).
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
 //! test runs the same programs under each target's exact kotlinc-wasm and requires the product
@@ -43,7 +45,7 @@ const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
         stem: "wasmListAddAllOfItsRange",
         source: include_str!("kotlinc_defects/listAddAllOfItsRange.kt"),
-        observed: Observed::Answer("raised [1, 2, 3, null, null]"),
+        observed: Observed::Answer("raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]"),
         targets: BOTH,
         arguments: &[],
     },
@@ -90,6 +92,13 @@ const DEFECTS: &[WasmDefect] = &[
         arguments: &[],
     },
     WasmDefect {
+        stem: "wasmLambdaRunInitializesItsFile",
+        source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
+        observed: Observed::Answer("S;built;initialized;lambda;called;"),
+        targets: BOTH,
+        arguments: &[],
+    },
+    WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),
@@ -125,12 +134,29 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let work = std::env::temp_dir().join(format!("{stem}-{}", target.name()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
-    let reference_source = work.join(format!("{stem}.kt"));
-    std::fs::write(
-        &reference_source,
-        format!("{}\nfun main() {{\n    println(box())\n}}\n", defect.source),
-    )
-    .unwrap();
+    // A program of several files (`// FILE:`) gives kotlinc-wasm one source file each.
+    let reference_sources = if defect.source.contains("// FILE:") {
+        let (units, _) = krusty::conformance::split_files(defect.source)
+            .expect("the defect program names its files");
+        let mut paths = Vec::new();
+        for (name, text) in &units {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).unwrap();
+            paths.push(path);
+        }
+        let entry = work.join("entry.kt");
+        std::fs::write(&entry, "fun main() {\n    println(box())\n}\n").unwrap();
+        paths.push(entry);
+        paths
+    } else {
+        let path = work.join(format!("{stem}.kt"));
+        std::fs::write(
+            &path,
+            format!("{}\nfun main() {{\n    println(box())\n}}\n", defect.source),
+        )
+        .unwrap();
+        vec![path]
+    };
     let arguments = defect
         .arguments
         .iter()
@@ -139,7 +165,7 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let reference = crate::reference_wasm_program::run_wasm_reference_program_with(
         compilation_target(target),
         &work,
-        &[reference_source],
+        &reference_sources,
         &arguments,
     )
     .expect("the exact Kotlin/Wasm reference compiler is provisioned");
@@ -168,12 +194,17 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
         ),
     };
     let program = defect.source.replacen("fun box()", "fun observed()", 1);
-    let source = format!(
-        "// FILE: {stem}.kt\n{program}\nfun box(): String {{\n    val seen = observed()\n    \
+    let wrapper = format!(
+        "fun box(): String {{\n    val seen = observed()\n    \
          return if (seen == \"{expected}\") \"OK\" else \"FAIL \" + seen\n}}\n"
     );
-    let (units, _) =
-        krusty::conformance::split_files(&source).expect("the defect program names its one file");
+    // A program of several files takes its wrapper in its last file.
+    let source = if program.contains("// FILE:") {
+        format!("{program}\n{wrapper}")
+    } else {
+        format!("// FILE: {stem}.kt\n{program}\n{wrapper}")
+    };
+    let (units, _) = krusty::conformance::split_files(&source).expect("the defect program splits");
     let outcome = lane.compile_and_run(&work, stem, &units, &source);
     match defect.observed {
         Observed::Answer(_) => assert_eq!(
@@ -312,4 +343,66 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
         );
     }
     std::fs::remove_dir_all(work).unwrap();
+}
+
+/// `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm links both libraries' calls of
+/// `shared.answer` and `shared.inlined` to `first`'s, the first library of the program declaring
+/// them. krusty's program, linked from the KLIBs its own route builds, reaches the same ones by
+/// default, and each library's own under `// FIX_KOTLINC_DEFECTS:`.
+#[test]
+fn equal_signatures_of_two_libraries_link_to_the_first_library() {
+    use krusty::kotlin_version::Quirk;
+
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
+    let source = include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
+    let stem = "wasmEqualSignaturesOfTwoLibraries";
+    let fix = format!(
+        "// FIX_KOTLINC_DEFECTS: {}\n",
+        Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt.name()
+    );
+    for target in BOTH.iter().copied() {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        assert_eq!(
+            crate::box_klib_bytes::reference_answer(lane.test_target(), &file, source),
+            Ok(crate::box_klib_bytes::ReferenceAnswer::Returned(
+                "first/first first/first".to_string()
+            )),
+            "kotlinc-wasm {} no longer links the signatures to the first library",
+            target.name()
+        );
+        for (directives, expected) in [
+            ("", "first/first first/first"),
+            (fix.as_str(), "first/first second/second"),
+        ] {
+            let work = std::env::temp_dir().join(format!(
+                "{stem}-{}-{}-{}",
+                target.name(),
+                directives.len(),
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&work).unwrap();
+            let program = format!(
+                "{directives}{}\nfun box(): String {{\n    val seen = observed()\n    \
+                 return if (seen == \"{expected}\") \"OK\" else \"FAIL \" + seen\n}}\n",
+                source.replacen("fun box()", "fun observed()", 1)
+            );
+            let prepared = krusty::conformance::prepare_test_source(&program, lane.test_target());
+            let modules =
+                krusty::conformance::split_modules(&prepared).expect("the program names modules");
+            let units = krusty::conformance::module_units(&modules);
+            assert_eq!(
+                lane.compile_klib_modules_and_run(&work, stem, &units, &program),
+                Outcome::Pass,
+                "{stem} on {} expecting `{expected}`",
+                target.name()
+            );
+            std::fs::remove_dir_all(work).unwrap();
+        }
+    }
 }

@@ -78,7 +78,7 @@ pub fn collect_signatures_with_cp(
         files,
         libraries,
         NativePlugins::none(),
-        crate::kotlin_version::ReferenceProfile::default(),
+        &crate::features::Session::default(),
         CompilationTarget::Jvm,
         diags,
     )
@@ -91,7 +91,7 @@ pub(crate) fn collect_signatures_with_cp_and_plugins(
     files: &[File],
     libraries: Box<dyn SemanticPlatform>,
     native_plugins: NativePlugins,
-    reference: crate::kotlin_version::ReferenceProfile,
+    session: &crate::features::Session,
     target: CompilationTarget,
     diags: &mut DiagSink,
 ) -> SymbolTable {
@@ -99,11 +99,11 @@ pub(crate) fn collect_signatures_with_cp_and_plugins(
     // per-operand recursion over the body), so a deep expression recurses here BEFORE any wrapped
     // check runs — it needs the same grown stack segment (see [`crate::wide_stack`]).
     crate::wide_stack::on_wide_stack(move || {
-        let host = native_plugins.host("main");
+        let host = native_plugins.host(session.module_name());
         let mut table =
             collect_signatures_with_cp_impl(files, libraries, &host, diags, None, None, target);
         table.native_plugins = native_plugins;
-        table.reference = reference;
+        table.session = session.clone();
         table
     })
 }
@@ -187,12 +187,12 @@ pub(crate) fn collect_signatures_with_cp_headers_and_local_contexts(
     pass_one: PassOneHeaders<'_>,
     libraries: Box<dyn SemanticPlatform>,
     native_plugins: NativePlugins,
-    reference: crate::kotlin_version::ReferenceProfile,
+    session: &crate::features::Session,
     target: CompilationTarget,
     diags: &mut DiagSink,
 ) -> SymbolTable {
     crate::wide_stack::on_wide_stack(move || {
-        let host = native_plugins.host("main");
+        let host = native_plugins.host(session.module_name());
         let mut table = collect_signatures_with_cp_impl(
             files,
             libraries,
@@ -203,7 +203,7 @@ pub(crate) fn collect_signatures_with_cp_headers_and_local_contexts(
             target,
         );
         table.native_plugins = native_plugins;
-        table.reference = reference;
+        table.session = session.clone();
         table
     })
 }

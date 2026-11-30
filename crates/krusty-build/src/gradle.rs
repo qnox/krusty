@@ -1301,20 +1301,12 @@ tasks.register<JavaExec>("runJvm") {
             .collect::<Vec<_>>();
         assert_eq!(
             reasons,
-            [
-                format!(
-                    "{}/src/main/kotlin/Greeting.kt:5:1: error: krusty's Compose compiler plugin \
-                     does not support a lambda in a composable function yet; compile this module \
-                     with kotlinc",
-                    root.display()
-                ),
-                format!(
-                    "{}/src/main/kotlin/Greeting.kt:6:5: error: krusty's Compose compiler plugin \
-                     does not support a composable call outside the statements of a composable \
-                     body yet; compile this module with kotlinc",
-                    root.display()
-                ),
-            ],
+            [format!(
+                "{}/src/main/kotlin/Greeting.kt:6:24: error: krusty's Compose compiler plugin \
+                     does not support an empty composable lambda yet; compile this module with \
+                     kotlinc",
+                root.display()
+            ),],
             "{output}"
         );
         // krusty ran once, and the classes are the Kotlin task's.
