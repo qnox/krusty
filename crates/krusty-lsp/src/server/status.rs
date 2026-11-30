@@ -38,8 +38,9 @@ impl StatusReporter {
     }
 
     /// The client's answer to `window/workDoneProgress/create`. Empty when `id` is not the
-    /// outstanding create request.
-    pub(crate) fn acknowledge(&mut self, id: Option<&str>) -> Vec<Value> {
+    /// outstanding create request. An error response rejects the token: begin is not sent, and
+    /// later progress uses a new token.
+    pub(crate) fn acknowledge(&mut self, id: Option<&str>, accepted: bool) -> Vec<Value> {
         let Some(id) = id else {
             return Vec::new();
         };
@@ -51,6 +52,9 @@ impl StatusReporter {
             return Vec::new();
         }
         let pending = self.pending.take().expect("checked above");
+        if !accepted {
+            return Vec::new();
+        }
         self.token = Some(pending.token.clone());
         let mut messages = vec![progress_notification(
             &pending.token,
@@ -156,7 +160,7 @@ mod tests {
             .report(ServerStatus::Working("still loading".into()))
             .is_empty());
 
-        let begin = reporter.acknowledge(create[0]["id"].as_str());
+        let begin = reporter.acknowledge(create[0]["id"].as_str(), true);
         assert_eq!(begin.len(), 1);
         assert_eq!(begin[0]["params"]["value"]["kind"], "begin");
         assert_eq!(begin[0]["params"]["value"]["message"], "still loading");
@@ -178,7 +182,7 @@ mod tests {
         reporter.set_supported(true);
         let create = reporter.report(ServerStatus::Working("Loading project".into()));
         assert!(reporter.report(ServerStatus::Ready).is_empty());
-        let messages = reporter.acknowledge(create[0]["id"].as_str());
+        let messages = reporter.acknowledge(create[0]["id"].as_str(), true);
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0]["params"]["value"]["kind"], "begin");
         assert_eq!(messages[1]["params"]["value"]["kind"], "end");
@@ -192,7 +196,24 @@ mod tests {
             .is_empty());
         assert!(reporter.report(ServerStatus::Ready).is_empty());
         assert!(reporter
-            .acknowledge(Some("krusty/status/0/create"))
+            .acknowledge(Some("krusty/status/0/create"), true)
             .is_empty());
+    }
+
+    #[test]
+    fn rejected_create_does_not_start_progress() {
+        let mut reporter = StatusReporter::default();
+        reporter.set_supported(true);
+        let create = reporter.report(ServerStatus::Working("Loading project".into()));
+        let token = create[0]["params"]["token"].clone();
+        assert!(reporter
+            .acknowledge(create[0]["id"].as_str(), false)
+            .is_empty());
+        assert!(reporter.report(ServerStatus::Ready).is_empty());
+
+        let next = reporter.report(ServerStatus::Working("Analyzing 3 files".into()));
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0]["method"], "window/workDoneProgress/create");
+        assert_ne!(next[0]["params"]["token"], token);
     }
 }

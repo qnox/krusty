@@ -933,9 +933,7 @@ impl PendingAnalysisRequest {
     fn exact_response_bytes(&self) -> usize {
         match &self.kind {
             PendingAnalysisRequestKind::Diagnostic { .. } => 0,
-            PendingAnalysisRequestKind::Exact { method, .. } => {
-                exact_analysis_response_bytes(method)
-            }
+            PendingAnalysisRequestKind::Exact { .. } => exact_analysis_response_bytes(),
         }
     }
 }
@@ -1449,7 +1447,10 @@ where
                 {
                     self.diagnostic_refresh_pending = false;
                 }
-                let mut messages = self.status.acknowledge(id.as_ref().and_then(Value::as_str));
+                let accepted = object.get("error").is_none();
+                let mut messages = self
+                    .status
+                    .acknowledge(id.as_ref().and_then(Value::as_str), accepted);
                 if std::mem::take(&mut self.diagnostic_refresh_queued) {
                     messages.extend(self.diagnostic_refresh());
                 }
@@ -2427,7 +2428,7 @@ where
         method: String,
         params: Value,
     ) -> Dispatch {
-        let response_bytes = exact_analysis_response_bytes(&method);
+        let response_bytes = exact_analysis_response_bytes();
         let pending_response_bytes = self
             .pending_analysis_requests
             .iter()
@@ -2464,40 +2465,6 @@ where
                 retained_bytes,
             });
         Dispatch::none()
-    }
-
-    fn complete_pending_analysis_requests(&mut self) -> Vec<Value> {
-        let pending = self.take_pending_analysis_requests_matching(|_| true);
-        let mut messages = Vec::with_capacity(pending.len());
-        for request in pending {
-            match request.kind {
-                PendingAnalysisRequestKind::Diagnostic {
-                    uri,
-                    previous_result_id,
-                } => {
-                    messages.push(diagnostic_report(
-                        request.id,
-                        self.documents.get(&uri).map(|open| &open.diagnostics),
-                        previous_result_id.as_deref(),
-                    ));
-                }
-                PendingAnalysisRequestKind::Exact { method, params } => {
-                    messages.extend(
-                        self.handle_inner(
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": request.id,
-                                "method": method,
-                                "params": params,
-                            }),
-                            false,
-                        )
-                        .messages,
-                    );
-                }
-            }
-        }
-        messages
     }
 
     fn cancel_pending_analysis_requests(
@@ -3620,10 +3587,10 @@ fn exact_analysis_request_uri<'a>(method: &str, params: &'a Value) -> Option<&'a
     params.pointer("/textDocument/uri").and_then(Value::as_str)
 }
 
-fn exact_analysis_response_bytes(_method: &str) -> usize {
-    // Every exact request is paged to at most `MAX_RESPONSE_PAGES` frames. Reserving the whole
-    // retention budget admitted one request and rejected the next, so a semantic-tokens pull
-    // on open made definition and references fail for the rest of that analysis.
+fn exact_analysis_response_bytes() -> usize {
+    // Paged to at most `MAX_RESPONSE_PAGES` frames. Sharing that cap keeps definition, references,
+    // and semantic tokens queued together. Expanded token pages are written one at a time, so the
+    // reservation is not the size of every admitted response retained together.
     BOUNDED_EXACT_RESPONSE_BYTES
 }
 
@@ -3891,10 +3858,7 @@ where
         }
         EngineEvent::ReanalyzeRequested => service.mark_analysis_dirty(),
         EngineEvent::AnalysisComplete(batch) => {
-            for message in service.apply_analysis_batch(batch) {
-                let encoded = serde_json::to_vec(&message).map_err(json_io)?;
-                write_framed(writer, &encoded)?;
-            }
+            service.write_analysis_batch(writer, batch)?;
         }
         EngineEvent::Status(status) => {
             for message in service.status.report(status) {
@@ -4141,6 +4105,7 @@ mod tests {
     use crate::server::engine::{EngineCommand, EngineEvent, ServerStatus};
 
     mod open_document_lifetime_tests;
+    mod retained_semantic_tokens;
     mod status_progress;
 
     /// A file of any size is parsed into the project symbol index; a large generated source keeps
