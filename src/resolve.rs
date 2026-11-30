@@ -77,6 +77,7 @@ mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
 mod enum_entries_factory;
+mod equality_argument_admission;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
@@ -89,6 +90,8 @@ mod implicit_source_member_lambda;
 mod null_check_narrowing;
 use constructor_references::ReferenceReceiver;
 mod access_control;
+mod construction_argument_order;
+use construction_argument_order::construction_argument_typing_order;
 mod accessor_annotations;
 mod accessor_bodies;
 mod actualization_names;
@@ -3835,19 +3838,6 @@ struct ScopedProperty {
     stable_declaration: Option<crate::fir::DeclarationId>,
 }
 
-#[derive(Clone)]
-struct CheckedLocalProperty {
-    ty: Ty,
-    owner: TypeName,
-    mutable: bool,
-    visibility: Visibility,
-    interface: bool,
-    source_member: crate::libraries::SourceMember,
-    stable_declaration: Option<crate::fir::DeclarationId>,
-    deprecated_hidden: bool,
-    accessor_availability: crate::libraries::PropertyAccessorAvailability,
-}
-
 struct DispatchPropertyBinding {
     read_ty: Ty,
     declared_ty: Ty,
@@ -4448,6 +4438,7 @@ impl<'a> Checker<'a> {
             self.silent_error_exprs.insert(expression);
         }
         if let PropertyReadSelection::Member(member) = &selection {
+            self.report_shadowed_member(member.shadowing_kotlin_property, &member.name, expression);
             if let Some((visibility, owner)) = member.access {
                 let span = self.member_name_span(expression, &member.name);
                 self.report_companion_protected_subclass_use(
@@ -4657,7 +4648,9 @@ impl<'a> Checker<'a> {
                 return self.record_property_read(scope, mexpr, selection);
             }
             Err(ambiguity) => {
-                if report_diagnostics {
+                if report_diagnostics
+                    || matches!(ambiguity, PropertyReadAmbiguity::UnpublishedLocalProperty)
+                {
                     self.report_property_read_ambiguity(diagnostic_span, name, ambiguity);
                 }
                 return Ty::Error;
@@ -14081,6 +14074,11 @@ impl<'a> Checker<'a> {
                     match property {
                         PropertyWriteSelection::Implicit(resolution) => {
                             self.mark_extension_receiver_stmt_used(s, resolution.receiver);
+                            self.report_shadowed_assignment(
+                                resolution.shadowing_kotlin_property,
+                                &name,
+                                s,
+                            );
                             self.report_companion_protected_property_write(
                                 &resolution,
                                 target_span,
@@ -14218,6 +14216,7 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 };
+                self.report_shadowed_assignment(target.shadowing_kotlin_property, &name, s);
                 let expected = target.params.last().copied().unwrap_or(Ty::Error);
                 let actual = self.expr_expected(scope, value, expected);
                 self.expect_assignable(
@@ -14371,6 +14370,10 @@ impl<'a> Checker<'a> {
             self.report_accessor_ambiguity(self.assignment_target_span(s), candidates);
             return;
         }
+        let shadowing = selected_member_property
+            .as_ref()
+            .and_then(|selected| selected.shadowing_kotlin_property);
+        self.report_shadowed_assignment(shadowing, &name, s);
         let accessor_member_property = selected_member_property.as_ref().and_then(|selected| {
             let property = selected.property.as_ref()?;
             Some((selected.owner, selected.interface, property.clone()))
@@ -17882,6 +17885,7 @@ fun box(): String {
                         getter.external_property_identity =
                             Some(crate::fir::ExternalPropertyId::from_raw(1));
                         let property = crate::libraries::PropertyInfo {
+                            stores_backing_field: false,
                             return_value_status: None,
                             name: "prop".to_string(),
                             kind: crate::libraries::PropKind::MemberExtension,
@@ -23751,6 +23755,7 @@ fn install_anonymous_object_captures(
                 class.declared_props.insert(
                     capture.name.clone(),
                     DeclaredPropertySig {
+                        stores_backing_field: false,
                         ty: capture.ty,
                         storage_ty: None,
                         visibility: Visibility::Private,
@@ -25445,7 +25450,8 @@ struct Checker<'a> {
     /// finalized module provider is immutable during that check, so later expressions in the same
     /// unit consult this semantic overlay. It is dropped with the checker and never becomes a third
     /// pass, retained AST coordinate, or lowering fallback.
-    checked_local_properties: HashMap<(TypeName, String), CheckedLocalProperty>,
+    checked_local_properties:
+        HashMap<(TypeName, String), body_local_property_selection::CheckedLocalProperty>,
     /// Member-extension property headers declared by classifiers in the active bounded body. They
     /// join provider declarations before ordinary applicability/specificity and disappear with the
     /// checker; the immutable index is completed only after the body check succeeds.
@@ -25883,48 +25889,6 @@ struct ExtensionRungSelection {
 struct MemberMappingFailure {
     failure: CallArgMappingFailure,
     candidate: crate::libraries::FunctionInfo,
-}
-
-/// The order a construction's arguments are typed in: every CONTEXTUAL (lambda) argument after the
-/// arguments that can bind the type parameters ITS OWN parameters mention.
-///
-/// `Store(toRoot = { list -> … }, toDomain = { dto -> … }, …)` writes the two lambdas in the order
-/// that does not work: `toRoot: (DOMAIN) -> ROOT` can only be checked once `DOMAIN` is known, and
-/// `DOMAIN` appears nowhere but the RESULT of `toDomain`. Source order would type `list` as the
-/// erased bound and lose the body. Lambdas whose inputs never become known keep source order, so
-/// this only ever moves an argument that had something to gain.
-fn construction_argument_typing_order(is_lambda: &[bool], symbolic: &[Option<Ty>]) -> Vec<usize> {
-    let names_of = |slot: usize, inputs_only: bool| {
-        let mut names = Vec::new();
-        if let Some(shape) = symbolic.get(slot).copied().flatten() {
-            match shape.kind() {
-                TyKind::Fun(signature) if inputs_only => {
-                    for &parameter in &signature.params {
-                        ty_param_names_into(parameter, &mut names);
-                    }
-                }
-                _ => ty_param_names_into(shape, &mut names),
-            }
-        }
-        names
-    };
-    let mut ordered: Vec<usize> = (0..is_lambda.len()).filter(|&i| !is_lambda[i]).collect();
-    let mut covered: crate::fx_hash::HashSet<&'static str> = ordered
-        .iter()
-        .flat_map(|&slot| names_of(slot, false))
-        .collect();
-    let mut remaining: Vec<usize> = (0..is_lambda.len()).filter(|&i| is_lambda[i]).collect();
-    while let Some(position) = remaining.iter().position(|&slot| {
-        names_of(slot, true)
-            .iter()
-            .all(|name| covered.contains(name))
-    }) {
-        let slot = remaining.remove(position);
-        covered.extend(names_of(slot, false));
-        ordered.push(slot);
-    }
-    ordered.extend(remaining);
-    ordered
 }
 
 struct SourceConstructorBindings<'a> {
@@ -42686,6 +42650,7 @@ impl<'a> Checker<'a> {
                         &name,
                         false,
                     ) {
+                        self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);

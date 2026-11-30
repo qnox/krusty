@@ -1164,7 +1164,7 @@ impl BodyLowering<'_> {
     ///
     /// A lambda `inline_body` is skipped for the same reason [`Self::for_each_value_read`] skips
     /// it: its stores name the lambda's own locals, not the caller's.
-    fn writes_value(&self, expression: ExprId, slot: u32) -> bool {
+    pub(super) fn writes_value(&self, expression: ExprId, slot: u32) -> bool {
         if let IrExpr::Lambda { captures, .. } = self.ir.expr(expression) {
             return captures
                 .clone()
