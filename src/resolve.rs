@@ -139,6 +139,7 @@ use call_applicability::{ArgSlots, CallCandidateScore};
 mod array_type_validity;
 mod call_constraints;
 mod call_diagnostics;
+mod call_mapping_failure;
 mod call_result_constraint;
 mod call_result_templates;
 mod callable_candidate_selection;
@@ -8381,20 +8382,15 @@ impl<'a> Checker<'a> {
                         self.set(receiver, classifier_receiver);
                         return Ty::Error;
                     }
-                    // Arguments that map onto no static report that mapping failure, as for a member
-                    // call, rather than an unresolved static.
-                    if let Some(mut failures) = self.callable_mapping_failures(
+                    if self.report_static_call_mapping_failure(
                         scope,
                         call,
                         args,
-                        &explicit_type_args,
-                        &rejected_candidates,
+                        (&explicit_type_args, &rejected_candidates),
+                        call_diagnostics,
                     ) {
-                        if let Some((failure, _)) = take_unanimous_mapping_error(&mut failures) {
-                            self.report_call_arg_mapping_error(call, args, failure);
-                            self.set(receiver, classifier_receiver);
-                            return Ty::Error;
-                        }
+                        self.set(receiver, classifier_receiver);
+                        return Ty::Error;
                     }
                     if self.resolved_type_name(classifier).is_some() {
                         if self.libraries.inherits_classifier_callables(classifier) {
@@ -28945,22 +28941,6 @@ impl<'a> Checker<'a> {
             .get(argument)
             .copied()
             .flatten()
-    }
-
-    fn report_call_arg_mapping_error(
-        &mut self,
-        call: ExprId,
-        args: &[ExprId],
-        failure: CallArgMappingFailure,
-    ) {
-        crate::trace_compiler!(
-            "resolve",
-            "argument mapping failure call={call:?} expression={:?} errors={:?}",
-            self.file.expr(call),
-            failure.errors,
-        );
-        let site = self.call_mapping_site(call, args);
-        self.report_argument_mapping_errors(&site, args, failure);
     }
 
     fn report_callable_arg_mapping_error(
