@@ -20,6 +20,7 @@ use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, Kl
 use crate::types::type_name;
 
 use super::local_values::IS_VAR;
+use super::plugin_callee::callee_signature;
 
 /// A function and the arena that holds its types, values and expressions.
 pub struct KlibFunction {
@@ -265,7 +266,7 @@ impl Builder<'_> {
                 })?;
                 KlibIrSignature::FileLocal { file: *file, slot }
             }
-            Callee::External(_) => return Err("a call to a classpath function".to_string()),
+            Callee::External(callee) => KlibIrSignature::Public(callee_signature(callee)?),
         };
         let ty = self.ty(&call.ty)?;
         let mut type_arguments = Vec::new();
@@ -532,23 +533,50 @@ mod tests {
         assert_eq!(error, "the module function 9 of file 0, which has no slot");
     }
 
+    fn classpath(type_parameters: u32) -> Callee {
+        Callee::External(Box::new(CallableIdentity {
+            kind: CallableKind::Function {
+                name: "assert".to_string(),
+            },
+            package: "kotlin".to_string(),
+            classes: Vec::new(),
+            type_parameters,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            value_parameters: vec![kotlin("Boolean")],
+        }))
+    }
+
     #[test]
-    fn a_call_to_a_classpath_function_is_refused_by_what_it_is() {
+    fn a_call_to_a_classpath_function_links_its_public_signature() {
         let call = caller(
-            Callee::External(Box::new(CallableIdentity {
-                kind: CallableKind::Function {
-                    name: "h".to_string(),
-                },
-                package: "p".to_string(),
-                classes: Vec::new(),
-                type_parameters: 0,
-                context_parameters: Vec::new(),
-                extension_receiver: None,
-                value_parameters: Vec::new(),
-            })),
-            Vec::new(),
+            classpath(0),
+            vec![Some(at(ExpressionKind::Constant(Constant::Boolean(true))))],
         );
+        let KlibFunction { arena, function } = klib_function(&call, 0, 20, &|_, _| None).unwrap();
+        let Some(KlibIrBody::Block(statements)) = &function.body else {
+            panic!("a block body: {:?}", function.body);
+        };
+        let KlibIrStatement::Expression(returned) = &statements[0] else {
+            panic!("the return: {:?}", statements[0]);
+        };
+        let KlibIrExprKind::Return { value, .. } = &arena.expr(*returned).kind else {
+            panic!("a return: {:?}", arena.expr(*returned));
+        };
+        let KlibIrExprKind::Call { access, .. } = &arena.expr(*value).kind else {
+            panic!("a call: {:?}", arena.expr(*value));
+        };
+        let KlibIrSignature::Public(signature) = &access.symbol.signature else {
+            panic!("a public signature: {:?}", access.symbol.signature);
+        };
+        assert_eq!(signature.declaration().segments(), ["assert"]);
+        assert_eq!(signature.package().segments(), ["kotlin"]);
+    }
+
+    #[test]
+    fn a_call_to_a_classpath_function_the_identity_cannot_sign_is_refused() {
+        let call = caller(classpath(1), Vec::new());
         let error = klib_function(&call, 0, 20, &|_, _| None).err().unwrap();
-        assert_eq!(error, "a call to a classpath function");
+        assert_eq!(error, "a call to a generic classpath function");
     }
 }
