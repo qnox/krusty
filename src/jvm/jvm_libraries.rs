@@ -3926,7 +3926,7 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         // here loses members such as inherited `CharSequence.length` and creates a second class model.
         // Only a group Java source maps to Kotlin has that identity: `java.lang.Void` is the realization
         // `Nothing` erases to, yet a Java or Kotlin reference to it names the ordinary Java class.
-        super::jvm_class_map::to_kotlin_type_name(internal)
+        super::jvm_class_map::to_kotlin_source_type_name(internal)
     }
 
     fn is_default_library_owner(&self, internal: TypeName) -> bool {
