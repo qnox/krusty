@@ -2217,7 +2217,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         return Ok(expectations);
                     }
                 }
-                return Err(Self::failure());
+                return crate::fir::SigCallArgumentProbe::unshaped(arguments)
+                    .ok_or_else(Self::failure);
             }
         };
         if call_sig.param_names.is_empty()
@@ -3874,7 +3875,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             result_constraint: signature_call_result_constraint(signature_result_constraint),
         };
         self.qualified_receiver_call_expectations(receiver.get(), call)?
-            .ok_or_else(Self::failure)
+            .map_or_else(
+                || crate::fir::SigCallArgumentProbe::unshaped(arguments).ok_or_else(Self::failure),
+                Ok,
+            )
     }
 
     fn fold_selected_integer_binary(
