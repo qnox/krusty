@@ -243,6 +243,13 @@ impl Checker<'_> {
         if self.discover_anonymous_captures {
             return;
         }
+        if let Expr::Call { args, .. } = self.file.expr(expression) {
+            // A conversion is recorded on its argument when the call it belongs to is checked,
+            // so the call, not the argument, is where the selected conversion is final.
+            for argument in args.clone() {
+                self.check_sam_conversion_missing_supertypes(argument);
+            }
+        }
         let Some(access) = self.selected_access(expression) else {
             return;
         };
@@ -604,26 +611,10 @@ impl Checker<'_> {
             .binary_reference_span(node, self.span(first), operator)
     }
 
-    /// Record a SAM conversion and report a missing dependency supertype of its interface.
-    /// A second record of the same expression keeps the first report: resolution can revisit a
-    /// conversion after the diagnostic is already emitted.
-    pub(super) fn note_sam_conversion(
-        &mut self,
-        expression: ExprId,
-        conversion: ResolvedSamConversion,
-    ) {
-        if self
-            .resolved_sam_conversions
-            .insert(expression, conversion)
-            .is_some()
-        {
-            return;
-        }
-        self.check_sam_conversion_missing_supertypes(expression);
-    }
-
     /// A SAM conversion whose interface is missing a dependency supertype, at the converted
     /// expression. The operand of a SAM constructor is reported on the constructor name instead.
+    /// This runs when the expression is finalized, so a conversion a speculative body check
+    /// recorded is reported once, by the pass whose diagnostics are kept.
     fn check_sam_conversion_missing_supertypes(&mut self, expression: ExprId) {
         let Some(policy) = self.file.language.sam_constructor_missing_dependency else {
             return;

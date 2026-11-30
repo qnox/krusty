@@ -279,6 +279,9 @@ import b.*
 fun constructor() = S { 1 }
 fun conversion() = applyS { 2 }
 fun reference(s: S) = s
+fun over(f: (Int) -> Int): Int = f(0)
+@JvmName(\"overString\") fun over(f: (String) -> Int): Int = f(\"\")
+fun nested(): Int = over { x: Int -> applyS { 3 } }
 ";
 
 /// The reference release that introduced the check. The command line does not list it yet, so
@@ -377,7 +380,7 @@ fn assert_sam_like_kotlinc_rc(
 
 #[test]
 fn a_sam_constructor_or_conversion_with_a_missing_supertype_warns_from_the_rc() {
-    assert_sam_like_kotlinc_rc(false, &[], &[], 2);
+    assert_sam_like_kotlinc_rc(false, &[], &[], 3);
 }
 
 #[test]
@@ -389,7 +392,7 @@ fn the_forbidding_feature_makes_that_missing_supertype_an_error() {
             feature: "ForbidSamConstructorCallsWithMissingDependencySupertype".to_string(),
             enabled: true,
         }],
-        2,
+        3,
     );
 }
 
