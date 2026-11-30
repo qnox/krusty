@@ -198,7 +198,7 @@ impl BodyLowering<'_> {
             let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
             let element = self.ir.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::Intrinsic {
-                    operation: IrIntrinsic::ArrayGet,
+                    operation: IrIntrinsic::array_get(),
                     ret: element_ty,
                 }),
                 dispatch_receiver: Some(array_read),

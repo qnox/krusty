@@ -631,7 +631,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
         }
         let operation = match intrinsic {
             Some(krusty::backend::BackendCompilerIntrinsic::ArrayGet) => {
-                Some(IrIntrinsic::ArrayGet)
+                Some(IrIntrinsic::array_get())
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArraySet) => {
                 Some(IrIntrinsic::ArraySet)

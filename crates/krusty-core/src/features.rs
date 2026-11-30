@@ -46,11 +46,13 @@ const SOURCE_DIRECTIVES: [&str; 5] = [
 ];
 mod deprecation_migrations;
 mod language_versions;
+mod session;
 mod table;
 
 pub use deprecation_migrations::DeprecationMigration;
 pub use deprecation_migrations::DeprecationMigrations;
 pub use language_versions::{vendored_language_versions, LanguageVersionPolicy, VersionStatus};
+pub use session::Session;
 pub use table::{
     vendored_table, BehaviorAfterSinceVersion, CompilationTarget, FeatureTable, LanguageFeature,
 };

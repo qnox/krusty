@@ -36,7 +36,7 @@ impl EnumSwitchWhen {
 
     fn compares_an_entry(&self, ir: &IrFile, expression: ExprId) -> bool {
         match ir.expr(expression) {
-            IrExpr::When { branches } => branches.iter().any(|(condition, result)| {
+            IrExpr::When { branches, .. } => branches.iter().any(|(condition, result)| {
                 condition.is_some_and(|condition| self.compares_an_entry(ir, condition))
                     || matches!(ir.expr(*result), IrExpr::When { .. })
                         && self.compares_an_entry(ir, *result)
@@ -59,7 +59,7 @@ impl EnumSwitchWhen {
     /// kotlinc's `possibleToGenerateJumpTable`: no branch tests the subject with another
     /// operation, or against a value that a call computes.
     fn possible_to_generate_jump_table(&self, ir: &IrFile) -> bool {
-        let IrExpr::When { branches } = ir.expr(self.when) else {
+        let IrExpr::When { branches, .. } = ir.expr(self.when) else {
             return false;
         };
         branches.iter().all(|(condition, _)| {

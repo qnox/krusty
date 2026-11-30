@@ -1313,7 +1313,6 @@ compiler/testData/diagnostics/tests/controlStructures/ForLoopWithExtensionIterat
 compiler/testData/diagnostics/tests/controlStructures/ForbidStatementAsDirectFunctionBody.kt
 compiler/testData/diagnostics/tests/controlStructures/breakContinueInCrossInlineLambda.kt
 compiler/testData/diagnostics/tests/controlStructures/breakContinueInNoInlineLambda.kt
-compiler/testData/diagnostics/tests/controlStructures/breakToLabel.kt
 compiler/testData/diagnostics/tests/controlStructures/catchGenerics.kt
 compiler/testData/diagnostics/tests/controlStructures/catchInnerClassesOfGenerics.kt
 compiler/testData/diagnostics/tests/controlStructures/catchOfTypeNothing.kt
@@ -2291,10 +2290,6 @@ compiler/testData/diagnostics/tests/generics/TypeParametersInTypeParameterBounds
 compiler/testData/diagnostics/tests/generics/argumentsForT.kt
 compiler/testData/diagnostics/tests/generics/bareTypesWithStarProjections.kt
 compiler/testData/diagnostics/tests/generics/capturedParameters/captured.kt
-compiler/testData/diagnostics/tests/generics/capturedParameters/innerLocalClass.kt
-compiler/testData/diagnostics/tests/generics/capturedParameters/localClass.kt
-compiler/testData/diagnostics/tests/generics/capturedParameters/localWithTypeParameter.kt
-compiler/testData/diagnostics/tests/generics/capturedParameters/objectLiteral.kt
 compiler/testData/diagnostics/tests/generics/capturedParameters/uncheckedCast.kt
 compiler/testData/diagnostics/tests/generics/conflictingStarAndTypeParameterBounds.kt
 compiler/testData/diagnostics/tests/generics/constructorOnGenericQualifier.kt
@@ -2519,8 +2514,6 @@ compiler/testData/diagnostics/tests/inference/capturedTypes/captureForPlatformTy
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureFromNullableTypeVariable.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureTypeOnlyOnTopLevel.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedAssignment.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/capturedFlexibleIntersectionTypesWithDifferentBounds.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/capturedFlexibleIntersectionTypesWithDifferentConstructors.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedFunctionalType.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypeAndApproximation.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypeSubstitutedIntoOppositeProjection.kt
@@ -2533,7 +2526,6 @@ compiler/testData/diagnostics/tests/inference/capturedTypes/hugeMixedCapturedTyp
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt2872.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt46727.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt49101.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/kt72177.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/memberScopeOfCaptured.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/noCaptureTypeErrorForNonTopLevel.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/nullableCaptruredTypeAgainstNullableVariable.kt
@@ -5012,7 +5004,6 @@ compiler/testData/diagnostics/tests/smartCasts/bangbang.kt
 compiler/testData/diagnostics/tests/smartCasts/binaryOperatorsWithJumps.kt
 compiler/testData/diagnostics/tests/smartCasts/booleans/booleanElvisBoundSmartcast.kt
 compiler/testData/diagnostics/tests/smartCasts/booleans/booleanOperators.kt
-compiler/testData/diagnostics/tests/smartCasts/booleans/equalsToBoolean.kt
 compiler/testData/diagnostics/tests/smartCasts/booleans/jumpFromRhsOfOperator.kt
 compiler/testData/diagnostics/tests/smartCasts/boundSmartcasts/assignToBoundSmartcastedVariable.kt
 compiler/testData/diagnostics/tests/smartCasts/boundSmartcasts/boundSmartcastWithProjection.kt
@@ -5044,7 +5035,6 @@ compiler/testData/diagnostics/tests/smartCasts/elvisExprNotNull.kt
 compiler/testData/diagnostics/tests/smartCasts/enumEntryMembers.kt
 compiler/testData/diagnostics/tests/smartCasts/equalitySmartcast.kt
 compiler/testData/diagnostics/tests/smartCasts/equals.kt
-compiler/testData/diagnostics/tests/smartCasts/equalsAndIdentity.kt
 compiler/testData/diagnostics/tests/smartCasts/exclUnderAnd.kt
 compiler/testData/diagnostics/tests/smartCasts/explicitTypeArguments.kt
 compiler/testData/diagnostics/tests/smartCasts/extensionSafeCall.kt

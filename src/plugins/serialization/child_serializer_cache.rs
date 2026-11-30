@@ -126,7 +126,7 @@ fn read_cached_slot(ir: &mut IrFile, cache_local: u32, k: usize) -> ExprId {
     let index = ir.add_expr(IrExpr::Const(IrConst::Int(k as i32)));
     let slot = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Intrinsic {
-            operation: crate::ir::IrIntrinsic::ArrayGet,
+            operation: crate::ir::IrIntrinsic::array_get(),
             ret: lazy_cache_element_ty(),
         }),
         dispatch_receiver: Some(cache),
@@ -372,6 +372,7 @@ pub(super) fn add_child_serializer_cache(
             array_type: lazy_arr_ty,
             spreads: vec![false; elems.len()],
             elements: elems,
+            spreads_read_when_filled: Default::default(),
         });
         let static_index = u32::try_from(ir.statics.len()).expect("too many statics");
         ir.statics.push(crate::ir::IrStatic {
@@ -571,6 +572,7 @@ impl ChildSerializersBody<'_> {
             array_type: Ty::obj_args("kotlin/Array", &[class_ty(super::KSERIALIZER_FQ)]),
             spreads: vec![false; elements.len()],
             elements,
+            spreads_read_when_filled: Default::default(),
         });
         let ret = ir.add_expr(IrExpr::Return(Some(arr)));
         let mut stmts = Vec::with_capacity(2);

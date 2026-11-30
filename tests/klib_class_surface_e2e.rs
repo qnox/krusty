@@ -15,6 +15,7 @@ use krusty::klib::KlibArchive;
 use krusty::metadata::semantic::{parse_package_fragment_checked, KotlinPackage, KotlinType};
 
 use crate::common;
+use krusty::features::Session;
 
 #[test]
 fn literal_dollar_headers_preserve_the_complete_klib_class_inventory() {
@@ -91,7 +92,7 @@ object Registry {
 /// fragment decoded in the archive's order. `None` when this build has no stdlib to analyze against.
 fn written_packages(sources: &[(&str, &str)]) -> Option<(Vec<String>, Vec<KotlinPackage>)> {
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(sources, &mut diags)?;
+    let (analysis, stems) = common::native_analysis(sources, "lib", &mut diags)?;
     let (messages, fragments) = written_fragments(analysis, &stems, diags);
     let packages = fragments
         .iter()
@@ -124,13 +125,13 @@ fn written_packages_with_native_stdlib(
         .map(|(stem, source)| krusty::source::SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        features,
+        &Session::new(features.clone(), "lib"),
         &mut diags,
     );
     let (messages, fragments) = written_fragments(analysis, &stems, diags);
@@ -152,7 +153,7 @@ fn written_fragments(
         KlibPlatform::Native,
         common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
     );
-    let entries = krusty::compiler::emit_analyzed(analysis, stems, &backend, "lib", &mut diags);
+    let entries = krusty::compiler::emit_analyzed(analysis, stems, &backend, &mut diags);
     let messages = diags
         .diags
         .iter()
@@ -201,13 +202,16 @@ fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
     .expect("open the Native stdlib KLIB");
     let inputs = [krusty::source::SourceInput::kotlin(library_source).with_file_stem("Probe")];
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_source_in_environment(library_source),
+        &Session::new(
+            krusty::features::LangFeatures::from_source_in_environment(library_source),
+            "probe",
+        ),
         &mut diags,
     );
     let stems = ["Probe".to_owned()];
@@ -220,7 +224,7 @@ fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
         krusty_native::Os::Linux,
     ))
     .expect("the official consumer fixture targets Kotlin/Native linux_x64");
-    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "probe", &mut diags);
+    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags
             .diags
@@ -380,13 +384,13 @@ fn official_inline_expansions(
     .expect("open the official producer and Native stdlib");
     let source = krusty::source::SourceInput::kotlin(consumer).with_file_stem("Consumer");
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &[source],
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
 
@@ -428,7 +432,6 @@ fn official_inline_expansions(
         analysis,
         &stems,
         &ExpansionProbe(expanded.clone()),
-        "consumer",
         &mut diags,
     );
     assert!(artifacts.is_empty());
@@ -773,6 +776,7 @@ fn klib_serialization_plugin_declarations_match_kotlinc_native() {
     let (analysis, stems) = common::native_analysis_with_plugins(
         &[("Foo", &source)],
         &crate::serialization_runtime_support::runtime_libraries(),
+        "lib",
         &mut diags,
     )
     .expect("the directed KLIB regression has its required analysis toolchain");
@@ -952,12 +956,12 @@ fn written_ordinary_ir_constants() -> Option<Vec<String>> {
 
     let source = "package bodies\nfun answer(): Int { return 42 }\nfun keep(value: String): String { return value }\n";
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(&[("Bodies", source)], &mut diags)?;
+    let (analysis, stems) = common::native_analysis(&[("Bodies", source)], "lib", &mut diags)?;
     let backend = KlibBackend::new(
         KlibPlatform::Native,
         common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
     );
-    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "lib", &mut diags);
+    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags
             .diags

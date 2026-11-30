@@ -200,7 +200,7 @@ pub fn kotlin_native_box_run_with(source: &str, args: &[String]) -> Option<Nativ
                 "kotlinc-native rejected a box program:\n{}",
                 built.stderr
             );
-            let run = run_program_bounded(&work.join("program.kexe"));
+            let run = run_program_bounded(std::process::Command::new(work.join("program.kexe")));
             if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
                 return Some(BTreeMap::from([(
                     "signal".to_string(),

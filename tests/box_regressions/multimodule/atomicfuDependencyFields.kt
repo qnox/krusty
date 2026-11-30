@@ -1,7 +1,8 @@
 // WITH_STDLIB
 // WITH_ATOMICFU
-// A dependency's Int and reference atomics, updated through its inline atomic extensions and a
-// property whose accessors read and write an atomic of an interface type, from another module.
+// A dependency's Int and reference atomics, updated through its inline atomic extensions, a
+// property whose accessors read and write an atomic of an interface type, and the Boolean and
+// reference atomics of a private nested class, from another module.
 // MODULE: lib
 // FILE: Library.kt
 package lib
@@ -49,11 +50,34 @@ internal inline fun <T> AtomicRef<T>.exchange(next: T): T {
     }
 }
 
+class Registry {
+    private val tail = Entry()
+
+    fun complete(cause: String): Boolean = tail.complete(cause)
+
+    fun cause(): String? = tail.cause
+
+    private class Entry {
+        private val _done = atomic(false)
+        private val _cause = atomic<String?>(null)
+
+        val cause: String?
+            get() = _cause.value
+
+        fun complete(cause: String): Boolean {
+            if (!_done.compareAndSet(false, true)) return false
+            _cause.value = cause
+            return true
+        }
+    }
+}
+
 // MODULE: main(lib)
 // FILE: main.kt
 import lib.Counter
 import lib.Handle
 import lib.Holder
+import lib.Registry
 
 fun box(): String {
     val counter = Counter()
@@ -68,5 +92,9 @@ fun box(): String {
         override fun id(): Int = 7
     }
     if (holder.handle?.id() != 7) return "fail: handle ${holder.handle?.id()}"
+    val registry = Registry()
+    if (!registry.complete("first")) return "fail: complete first"
+    if (registry.complete("second")) return "fail: complete second"
+    if (registry.cause() != "first") return "fail: cause ${registry.cause()}"
     return "OK"
 }

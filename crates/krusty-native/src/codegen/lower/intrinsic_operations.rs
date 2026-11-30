@@ -107,7 +107,7 @@ impl BodyLowering<'_, '_, '_> {
                 }
                 self.ieee_equality(IrBinOp::Eq, *left, *right)
             }
-            IrIntrinsic::ArrayGet => {
+            IrIntrinsic::ArrayGet { .. } => {
                 let (Some(receiver), [index]) = (receiver, args) else {
                     return Err("a malformed array read".into());
                 };

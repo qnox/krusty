@@ -9,6 +9,7 @@ use super::*;
 const ENUM_VALUE_OF: u8 = 0;
 const SAM_CONSTRUCTOR: u8 = 1;
 const ENUM_ENTRIES: u8 = 2;
+const ARRAY_CONSTRUCTOR: u8 = 3;
 
 impl Body<'_> {
     pub(super) fn callable_reference_kind(
@@ -92,6 +93,7 @@ impl Body<'_> {
                 operation: match operation {
                     krusty::ir::IrClassifierCallable::EnumValueOf => ENUM_VALUE_OF,
                     krusty::ir::IrClassifierCallable::SamConstructor => SAM_CONSTRUCTOR,
+                    krusty::ir::IrClassifierCallable::ArrayConstructor => ARRAY_CONSTRUCTOR,
                 },
             },
         };

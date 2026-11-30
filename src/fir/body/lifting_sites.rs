@@ -10,6 +10,9 @@ pub struct FirLiftingSite {
     pub container: Box<str>,
     pub path: Box<[FirLiftingStep]>,
     pub lifted: bool,
+    /// Whether a function's parameter default writes the callable (see
+    /// [`crate::ast::LiftingSite::in_parameter_default`]).
+    pub in_parameter_default: bool,
 }
 
 /// One enclosing local callable of a [`FirLiftingSite`]: its semantic role, optional source name,
@@ -36,6 +39,7 @@ impl FirLiftingSite {
                 })
                 .collect(),
             lifted,
+            in_parameter_default: site.in_parameter_default,
         }
     }
 }

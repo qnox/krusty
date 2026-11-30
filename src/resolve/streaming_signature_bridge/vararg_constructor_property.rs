@@ -62,7 +62,7 @@ pub(super) fn primary_constructor_owns_vararg_property(
 #[cfg(test)]
 mod tests {
     use crate::diag::DiagSink;
-    use crate::features::LangFeatures;
+    use crate::features::Session;
     use crate::fir::DeclarationFlags;
     use crate::libraries::EmptySymbolSource;
     use crate::source::SourceInput;
@@ -73,10 +73,10 @@ mod tests {
         let source =
             "class Version(private vararg val numbers: Int) {\n    val major: Int = 1\n}\n";
         let mut diagnostics = DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[SourceInput::kotlin(source).with_file_stem("VarargPropertyFlag")],
             crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
