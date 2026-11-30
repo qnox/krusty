@@ -1008,7 +1008,7 @@ fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
         super::dependency_template_rejections::assert_required_inline_rejection(
             &stem,
             &outcome,
-            &super::dependency_template_rejections::declined_compare_by("kotlin"),
+            &super::dependency_template_rejections::declined_start_coroutine("kotlin"),
         );
     }
 }

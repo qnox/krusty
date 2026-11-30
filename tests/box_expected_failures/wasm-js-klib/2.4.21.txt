@@ -38,8 +38,6 @@ associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
 associatedObjects/findAssociatedObjectAndDCE.kt
 associatedObjects/findAssociatedObjectLazyness.kt
-basics/k42000_1.kt
-basics/k42000_crossmodule.kt
 basics/kt7972.kt
 basics/statements0.kt
 basics/superGetterCall.kt
@@ -98,7 +96,6 @@ callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/enumValueOfMethod.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/function/sortListOfStrings.kt
 callableReference/generticReferences.kt
 callableReference/kt52270.kt
 callableReference/property/accessorForPropertyWithPrivateSetter.kt
@@ -147,7 +144,6 @@ controlStructures/forInCharSequenceWithIndex/forInStringWithIndexNameBasedDestru
 controlStructures/forInIterableWithIndex/forInListWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/forInSequenceWithIndex/forInSequenceWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/kt416.kt
-controlStructures/kt628.kt
 controlflow/for_loops.kt
 controlflow/for_loops_array_break_continue.kt
 controlflow/for_loops_array_indices.kt
@@ -311,13 +307,6 @@ coroutines/tryFinallyWithHandleResult.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt75926.kt
-dataClasses/hashCode/byte.kt
-dataClasses/hashCode/char.kt
-dataClasses/hashCode/double.kt
-dataClasses/hashCode/float.kt
-dataClasses/hashCode/int.kt
-dataClasses/hashCode/long.kt
-dataClasses/hashCode/short.kt
 dataClasses/toString/primitiveArrays.kt
 dataClasses/unitComponent.kt
 defaultArguments/useThisInLambda.kt
@@ -328,7 +317,6 @@ delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
-delegatedProperty/map.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
 delegatedProperty/packageLevel.kt
@@ -371,7 +359,6 @@ fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 funInterface/equality/localFunctionReferences.kt
 funInterface/funInterfaceWithSuspendMethod.kt
-funInterface/kt49384.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt
 funInterface/nullableSam.kt
@@ -389,7 +376,6 @@ functions/kt1199.kt
 ieee754/equalsNaN_properIeeeComparisons.kt
 ieee754/inline.kt
 inference/builderInferenceLeakingVariable.kt
-inference/integerLiteralTypeInLamdaReturnType.kt
 inference/overrideDefaultProperty.kt
 inference/pcla/callableReferencesProperCompletion.kt
 inference/pcla/issues/kt42139.kt
@@ -524,8 +510,6 @@ package/packageLocalClassNotImportedWithDefaultImport.kt
 platformTypes/primitives/rangeTo.kt
 primitiveTypes/kt2269.kt
 primitiveTypes/kt2269NotOptimizable.kt
-primitiveTypes/kt2275.kt
-primitiveTypes/kt248.kt
 primitiveTypes/kt36952_identityEqualsWithBooleanInLocalFunction.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
@@ -605,8 +589,6 @@ safeCall/primitiveNotEqSafeCall.kt
 safeCall/safeCallEqPrimitive.kt
 safeCall/safeCallNotEqPrimitive.kt
 safeCall/safeCallOnLong.kt
-sam/constructors/comparator.kt
-sam/constructors/nonLiteralComparator.kt
 sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/funInterfaceExtendsSuspendFunction.kt
