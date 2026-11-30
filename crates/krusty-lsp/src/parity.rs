@@ -739,8 +739,14 @@ mod tests {
         let built_output = crate::project::TempTree::new("jps-built-output");
         let classes = built_output.directory("out");
         let mut built = module("built", vec![SourceRoot::source("/repo/built/src")], &[]);
-        built.outputs = vec![crate::project::model::ModuleOutput::classes(classes.clone())];
-        let mut unbuilt = module("unbuilt", vec![SourceRoot::source("/repo/unbuilt/src")], &[]);
+        built.outputs = vec![crate::project::model::ModuleOutput::classes(
+            classes.clone(),
+        )];
+        let mut unbuilt = module(
+            "unbuilt",
+            vec![SourceRoot::source("/repo/unbuilt/src")],
+            &[],
+        );
         unbuilt.outputs = vec![crate::project::model::ModuleOutput::classes(
             "/repo/unbuilt/out",
         )];
