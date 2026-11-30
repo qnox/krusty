@@ -384,7 +384,10 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("equal".to_string()),
             wasm: None,
         }),
-        Quirk::NotNullOperatorDropsIntersectionApproximation
+        Quirk::ClassStaticsInitializeBeforeCompanionBody
+        | Quirk::NotNullOperatorDropsIntersectionApproximation
+        | Quirk::JvmTargetsEndAt26
+        | Quirk::FunctionReferenceNumbersBoundReceiver
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::TailrecElvisLeftOperandIsTail

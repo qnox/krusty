@@ -118,6 +118,7 @@ fn platform_compiler_configuration_for_release(
 /// | `// JVM_TARGET: X` | `-jvm-target X` |
 /// | `// JDK_RELEASE: X` | `-Xjdk-release=X` |
 /// | `// ENABLE_JVM_PREVIEW` | `-Xjvm-enable-preview` |
+/// | `// JVM_EXPOSE_BOXED` | `-Xjvm-expose-boxed` |
 /// | `// STRING_CONCAT: X` | `-Xstring-concat=X` |
 /// | `// ASSERTIONS_MODE: X` | `-Xassertions=X` |
 /// | `// WHEN_EXPRESSIONS: X` | `-Xwhen-expressions=x` |
@@ -178,7 +179,7 @@ fn case_cli_arguments(
     let mut arguments: Vec<String> = values(src, "LANGUAGE")
         .flat_map(|payload| payload.split([' ', ',', '\t']))
         .filter(|token| !token.is_empty())
-        .map(|token| features.language_argument(token))
+        .flat_map(|token| features.language_arguments(token))
         .collect();
     arguments.dedup();
     if let Some(version) = exact_version(src, "API_VERSION", compiler)?.filter(|v| v.major >= 2) {
@@ -222,6 +223,9 @@ fn case_cli_arguments(
         }
         if directive(src, "ENABLE_JVM_PREVIEW") {
             arguments.push("-Xjvm-enable-preview".to_string());
+        }
+        if directive(src, "JVM_EXPOSE_BOXED") {
+            arguments.push("-Xjvm-expose-boxed".to_string());
         }
         if let Some(mode) = last_value(src, "STRING_CONCAT") {
             arguments.push(format!("-Xstring-concat={mode}"));
@@ -575,6 +579,20 @@ mod tests {
         );
         assert_eq!(
             arguments("package kotlinx.foo\nfun box() = \"OK\"\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_expose_boxed_directive_passes_the_compiler_flag() {
+        assert_eq!(
+            arguments(
+                "// WITH_STDLIB\n// JVM_EXPOSE_BOXED\n\n@JvmInline value class P(val n: Int)\n"
+            ),
+            ["-Xjvm-expose-boxed"]
+        );
+        assert_eq!(
+            arguments("@JvmExposeBoxed\n@JvmInline value class P(val n: Int)\n"),
             Vec::<String>::new()
         );
     }

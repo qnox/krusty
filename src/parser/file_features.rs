@@ -41,10 +41,15 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.eager_lambda_analysis = features.has("EagerLambdaAnalysis");
     file.language.allow_eager_supertype_accessibility_checks =
         features.has("AllowEagerSupertypeAccessibilityChecks");
+    file.language.sam_constructor_missing_dependency = features
+        .table()
+        .get("ForbidSamConstructorCallsWithMissingDependencySupertype")
+        .map(|_| features.has("ForbidSamConstructorCallsWithMissingDependencySupertype"));
     file.language.lambda_implementation_uses_inferred_result =
         features.language_version() < crate::language_version::LanguageVersion::V2_4;
     file.language.unsupported_full_value_classes =
         crate::diag::unsupported_feature(features, "FullValueClasses");
+    file.language.explicit_inline_value_classes = features.has("ExplicitInlineValueClassesSyntax");
     file.language.smart_cast_value_class_components =
         features.has("AllowSmartCastsOnValueClassUnderlyingProperties");
     file.language
@@ -67,15 +72,35 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     );
     file.language.custom_equals_in_value_classes = features.has("CustomEqualsInValueClasses");
     file.language.normalize_nan_in_const_context = features.has("NormalizeNaNValuesInConstContext");
+    file.language.no_when_branch_matched_with_subject =
+        features.has("NoWhenBranchMatchedExceptionWithMessage");
     file.language.intrinsic_const_evaluation = features.has("IntrinsicConstEvaluation");
     file.language.return_value_checker = features.return_value_checker_mode();
     file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
+    // kotlinc binds the generated structural `equals` under `StrictEquals` from the release that
+    // introduced strict equality for structural classes; 2.4 leaves it unbound.
+    file.language.structural_equality_bound = features.has("StrictEquals")
+        && features
+            .table()
+            .get("StrictEqualsForStructuralClasses")
+            .is_some();
+    file.language.interface_companion_block_members_are_static =
+        features.table().get("CompanionBlocks").is_some();
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");
-    file.language.forbid_useless_type_arguments = features.has("ForbidUselessTypeArgumentsIn25");
+    // 2.5.0-RC renamed the feature and moved its since-version from 2.5 to 2.6. A release
+    // declares one spelling; the bit is that spelling.
+    let useless_type_arguments = [
+        "ForbidUselessTypeArgumentsIn26",
+        "ForbidUselessTypeArgumentsIn25",
+    ]
+    .into_iter()
+    .find(|name| features.table().get(name).is_some())
+    .unwrap_or("ForbidUselessTypeArgumentsIn25");
+    file.language.forbid_useless_type_arguments = features.has(useless_type_arguments);
     file.language.useless_type_arguments_warning_format =
-        features.deprecation_warning_format("ForbidUselessTypeArgumentsIn25");
+        features.deprecation_warning_format(useless_type_arguments);
     file.language.forbid_package_qualifier_forms =
         features.has("ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier");
     file.language.parenthesized_package_qualifier_warning = features.deprecation_warning_message(
@@ -87,12 +112,12 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         crate::features::deprecation_cycle_messages::PACKAGE_QUALIFIER_TYPE_ARGUMENTS,
     );
     file.language.type_arguments_not_allowed_warning = features.deprecation_warning_message(
-        "ForbidUselessTypeArgumentsIn25",
+        useless_type_arguments,
         "Type arguments are not allowed when static member is accessed.",
     );
     file.language
         .explicit_type_arguments_in_property_access_warning = features.deprecation_warning_message(
-        "ForbidUselessTypeArgumentsIn25",
+        useless_type_arguments,
         "Object access cannot have explicit type arguments.",
     );
     file.language.error_about_data_class_copy_visibility_change =
@@ -222,5 +247,80 @@ mod tests {
             property_access_warning
         );
         assert_eq!(dynamic_warning(&current), expected_dynamic_warning);
+    }
+
+    #[test]
+    fn rc_postpones_useless_type_arguments_under_the_renamed_feature() {
+        let mut before = File::default();
+        apply_file_features(
+            &mut before,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(!before.language.forbid_useless_type_arguments);
+        assert_eq!(
+            before
+                .language
+                .type_arguments_not_allowed_warning
+                .as_deref(),
+            Some(
+                "Type arguments are not allowed when static member is accessed. This will become \
+                 an error in language version 2.6. See \
+                 https://youtrack.jetbrains.com/issue/KTLC-390."
+            )
+        );
+
+        let mut at_since = File::default();
+        apply_file_features(
+            &mut at_since,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_6,
+                LanguageVersion::V2_6,
+            ),
+        );
+        assert!(at_since.language.forbid_useless_type_arguments);
+    }
+
+    #[test]
+    fn sam_constructor_missing_dependency_follows_the_release_that_introduced_it() {
+        let mut before = File::default();
+        apply_file_features(
+            &mut before,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert_eq!(before.language.sam_constructor_missing_dependency, None);
+
+        let mut rc = File::default();
+        apply_file_features(
+            &mut rc,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_5,
+                LanguageVersion::V2_5,
+            ),
+        );
+        assert_eq!(rc.language.sam_constructor_missing_dependency, Some(false));
+
+        let mut at_since = File::default();
+        apply_file_features(
+            &mut at_since,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_6,
+                LanguageVersion::V2_6,
+            ),
+        );
+        assert_eq!(
+            at_since.language.sam_constructor_missing_dependency,
+            Some(true)
+        );
     }
 }

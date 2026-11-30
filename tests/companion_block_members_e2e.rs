@@ -425,6 +425,47 @@ fn nested_class_block_members_belong_to_the_nested_class() {
     assert_eq!(run(SRC).expect("nested block"), "OK");
 }
 
+/// A class's static state initializes in kotlinc's order relative to its `companion object`: the
+/// stores of the block properties written before it, the companion's construction, properties and
+/// `init` blocks, then the block properties written after it. kotlinc 2.4 instead stored every
+/// block property before the companion's initialization; the directive names both releases'
+/// features so the same program pins whichever reference compiler the harness runs.
+#[test]
+fn block_and_companion_object_initialization_follow_kotlinc() {
+    const SRC: &str =
+        "// LANGUAGE: +CompanionBlocksAndExtensions +CompanionBlocks +CompanionExtensions\n\
+        var log = \"\"\n\
+        fun l(s: String): String { log += s; return s }\n\
+        class A {\n\
+        \x20   companion { val b1 = l(\"b1\") }\n\
+        \x20   companion object {\n\
+        \x20       val o1 = l(\"o1\")\n\
+        \x20       init { l(\"oi\") }\n\
+        \x20       val o2 = l(\"o2\")\n\
+        \x20   }\n\
+        \x20   companion { val b2 = l(\"b2\") }\n\
+        }\n\
+        class B {\n\
+        \x20   companion object { val o = l(\"o\") }\n\
+        \x20   companion { val b = l(\"b\") }\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   A.b1\n\
+        \x20   log += \"|\"\n\
+        \x20   B.b\n\
+        \x20   return log\n\
+        }\n";
+    let expected = common::kotlinc_box_result(SRC);
+    assert!(
+        expected.contains('|'),
+        "kotlinc ran the program: {expected}"
+    );
+    assert_eq!(
+        common::compile_and_run_with_stdlib(SRC, "Main").expect("initialization order"),
+        expected
+    );
+}
+
 /// A block member's source position is among its class's members, where it was written: the
 /// accessors and functions of a block between two methods sit between those methods.
 #[test]
@@ -1195,7 +1236,9 @@ fn value_class_block_members_take_the_value_class_member_names() {
     let [(_, src)] = files.as_slice() else {
         panic!("the whole same-file companion program")
     };
-    let src = src.strip_prefix(LANGUAGE).expect("the companion feature");
+    let src = src
+        .strip_prefix("// LANGUAGE: +CompanionBlocks\n")
+        .expect("the companion feature");
     assert_members_and_metadata_match_kotlinc("ValueClassBlock", src, &["W"]);
     assert_eq!(run(src).expect("value class block members"), "OK");
 }
@@ -1251,6 +1294,47 @@ fn ordinary_class_block_function_returning_a_value_class_runs_from_another_file(
             .collect::<Vec<_>>(),
         "SeparateFileOrdinaryBlockValueResult",
     );
+}
+
+/// A public block property of an interface is a static method of that interface. The read in
+/// `box()` names it with an `InterfaceMethodref`; a `Methodref` fails to link.
+#[test]
+fn interface_block_property_is_read_through_an_interface_method() {
+    const SRC: &str = "interface I {\n\
+        \x20   companion {\n\
+        \x20       val blockA: String = \"O\"\n\
+        \x20   }\n\
+        }\n\
+        fun box() = I.blockA + \"K\"\n";
+    assert_eq!(run(SRC).expect("interface block property"), "OK");
+}
+
+/// Delegated block properties stay on the classifiers that declare them. Two `var a by …`
+/// members, one on a class and one on an interface, would otherwise both publish `getA` on the
+/// file facade.
+#[test]
+fn delegated_block_properties_stay_on_their_declaring_classifiers() {
+    const SRC: &str = "import kotlin.properties.ReadWriteProperty\n\
+        import kotlin.reflect.KProperty\n\
+        class Store(var value: String) : ReadWriteProperty<Any?, String> {\n\
+        \x20   override fun getValue(thisRef: Any?, property: KProperty<*>) = value\n\
+        \x20   override fun setValue(thisRef: Any?, property: KProperty<*>, v: String) { value = v }\n\
+        }\n\
+        class C {\n\
+        \x20   companion {\n\
+        \x20       var a: String by Store(\"O\")\n\
+        \x20   }\n\
+        }\n\
+        interface I {\n\
+        \x20   companion {\n\
+        \x20       var a: String by Store(\"K\")\n\
+        \x20   }\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   val r = C.a + I.a\n\
+        \x20   return if (r == \"OK\") \"OK\" else r\n\
+        }\n";
+    assert_eq!(run(SRC).expect("delegated block properties"), "OK");
 }
 
 /// A reference to a `companion { … }` member names its classifier, not a type, so kotlinc rejects

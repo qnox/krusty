@@ -11,7 +11,8 @@
 //! compilation reproduces with its selected fixes, and travels with the compilation's language
 //! features. Several compilations with different profiles can therefore run in one process,
 //! concurrently. A driver chooses the release (a flag, [`REFERENCE_VERSION_VARIABLE`], or the newest
-//! manifest entry) and builds the profile once.
+//! stable manifest entry) and builds the profile once. A pre-release stays supported, but it is not
+//! the default.
 //!
 //! A compilation reproduces its release's defects and platform behaviors too, unless it asks
 //! krusty to fix them ([`QuirkFixes`]: `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior`).
@@ -51,10 +52,21 @@ pub struct KotlinVersion {
     pre: PreRelease,
 }
 
+/// Releases whose recorded data and gated behaviour are in the tree before the `kotlin-versions`
+/// manifest claims them. Adding the manifest line is the last step of supporting a release; it
+/// leaves this list.
+pub const MODELED_AHEAD_OF_SUPPORT: [KotlinVersion; 1] = [KotlinVersion::V2_5_0_RC2];
+
 impl KotlinVersion {
     /// The numeric boundary of the 2.5 release family, which a quirk fixed in 2.5 is bounded by.
     pub const V2_5_0: Self = Self::new(2, 5, 0);
     pub const V2_4_21: Self = Self::new(2, 4, 21);
+    pub const V2_5_0_RC2: Self = Self {
+        major: 2,
+        minor: 5,
+        patch: 0,
+        pre: PreRelease::Rc(2),
+    };
 
     /// Whether this is a pre-release (`-BetaN`, `-RC`, `-RCN`) rather than a stable release.
     pub const fn is_pre_release(self) -> bool {
@@ -100,6 +112,18 @@ impl KotlinVersion {
     pub fn supported() -> Vec<Self> {
         let mut versions: Vec<Self> = manifest_versions(include_str!("../../../kotlin-versions"));
         versions.sort();
+        versions
+    }
+
+    /// Every release krusty holds recorded data for: the supported ones, and the releases it models
+    /// ahead of claiming them ([`MODELED_AHEAD_OF_SUPPORT`]). A modeled release is reachable
+    /// through `LangFeatures::for_release` and the like, never through a flag, the environment or
+    /// the manifest, so no compilation selects it by accident.
+    pub fn modeled() -> Vec<Self> {
+        let mut versions = Self::supported();
+        versions.extend(MODELED_AHEAD_OF_SUPPORT);
+        versions.sort();
+        versions.dedup();
         versions
     }
 
@@ -183,7 +207,7 @@ impl<T> ReleaseRecords<T> {
     /// The record a supported release reads; `None` for a release the manifest does not list.
     pub fn get(&self, version: KotlinVersion) -> Option<&'static T> {
         let records = self.records;
-        if !KotlinVersion::supported().contains(&version) {
+        if !KotlinVersion::modeled().contains(&version) {
             return None;
         }
         records
@@ -211,7 +235,7 @@ impl<T> ReleaseRecords<T> {
     /// Every supported release reads a record, and every record belongs to a supported release, in
     /// ascending order.
     pub fn check(&self) -> Result<(), String> {
-        let supported = KotlinVersion::supported();
+        let supported = KotlinVersion::modeled();
         if self.records.first().map(|&(release, _)| release) != supported.first().copied() {
             return Err(format!(
                 "the first record must be the oldest supported release {}",
@@ -366,6 +390,13 @@ pub fn configured_target() -> Result<KotlinVersion, String> {
     }
 }
 
+/// Whether a class's static state initializes in program order around its `companion object`, as
+/// kotlinc does from 2.5, rather than with every block property before the companion's body
+/// ([`Quirk::ClassStaticsInitializeBeforeCompanionBody`]).
+pub fn class_statics_in_program_order(profile: ReferenceProfile) -> bool {
+    !profile.has(Quirk::ClassStaticsInitializeBeforeCompanionBody)
+}
+
 /// [`configured_target`], failing loudly on an invalid environment. Reference-toolchain locators and
 /// conformance harnesses, which select a provisioned kotlinc by the environment's release, use this;
 /// a compilation never does: it carries its own [`ReferenceProfile`].
@@ -416,6 +447,7 @@ mod tests {
         assert!(version("2.5.0-Beta2") < version("2.5.0-RC"));
         assert!(version("2.5.0-RC") < version("2.5.0-RC2"));
         assert!(version("2.5.0-RC2") < version("2.5.0"));
+        assert_eq!(version("2.5.0-RC2"), KotlinVersion::V2_5_0_RC2);
         assert!(version("2.5.0-RC").is_pre_release());
         assert!(!version("2.5.0").is_pre_release());
         assert_eq!(version("2.5.0-RC").to_string(), "2.5.0-RC");
@@ -450,8 +482,12 @@ mod tests {
     fn the_manifest_is_the_supported_set() {
         let supported = KotlinVersion::supported();
         assert!(supported.contains(&KotlinVersion::V2_4_21));
+        // RC2 is modeled (its tables and gated behaviour are in the tree) but not yet claimed.
+        assert!(!supported.contains(&KotlinVersion::V2_5_0_RC2));
+        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0_RC2));
         assert!(!supported.contains(&KotlinVersion::parse("2.5.0-Beta2").unwrap()));
-        assert_eq!(KotlinVersion::newest(), *supported.last().unwrap());
+        assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_4_21));
+        assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
         assert_eq!(
             manifest_versions("# c\n2.4.0 a\n\n2.4.10 b # note\n"),
             [KotlinVersion::new(2, 4, 0), KotlinVersion::new(2, 4, 10)]
@@ -488,12 +524,14 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_selects_the_target_and_defaults_to_the_newest() {
+    fn the_environment_selects_the_target_and_defaults_to_the_newest_stable() {
         assert_eq!(
             target_from(Some("2.4.21".into())),
             Ok(KotlinVersion::V2_4_21)
         );
+        assert_eq!(target_from(None), Ok(KotlinVersion::V2_4_21));
         assert_eq!(target_from(None), Ok(KotlinVersion::newest()));
+        assert!(target_from(Some("2.5.0-RC2".into())).is_err());
         assert!(target_from(Some(String::new())).is_err());
         assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());

@@ -1,21 +1,29 @@
 //! Runtime behavior of `CallableReferencesToContextual` property references: the bound context
 //! values travel in the carrier's `boundContextArguments`, a field of the 2.5 JVM runtime library,
-//! so the program runs against kotlinc 2.5.0-RC's stdlib and must give the result kotlinc's own
-//! build of it gives.
+//! so the program runs against the stdlib of the newest modeled 2.5 release and must give the result that kotlinc release's own build of it gives.
 
 use crate::common;
 
 // PLATFORM-SPECIFIC: this pins the JVM `boundContextArguments` carrier of compiled references,
 // which exists only in the 2.5 JVM runtime library; a portable program cannot observe it.
-const RELEASE: &str = "2.5.0-RC";
+fn release() -> String {
+    krusty::kotlin_version::KotlinVersion::modeled()
+        .into_iter()
+        .rev()
+        .find(|version| (version.major, version.minor) >= (2, 5))
+        .expect("no modeled 2.5 release")
+        .to_string()
+}
 
 fn release_stdlib() -> std::path::PathBuf {
-    common::kotlinc_server::kotlinc_lib_for_release(RELEASE)
-        .expect("kotlinc 2.5.0-RC")
+    let release = release();
+    common::kotlinc_server::kotlinc_lib_for_release(&release)
+        .unwrap_or_else(|| panic!("kotlinc {release}"))
         .join("kotlin-stdlib.jar")
 }
 
-/// Compile `source` with kotlinc 2.5.0-RC and run its `box()` against that release's stdlib.
+/// Compile `source` with the manifest's 2.5 kotlinc and run its `box()` against that release's
+/// stdlib.
 fn kotlinc_release_box_result(source: &str) -> String {
     let work = common::scratch_dir().expect("cannot allocate reference-runtime fixture");
     let main = work.join("Main.kt");
@@ -26,11 +34,12 @@ fn kotlinc_release_box_result(source: &str) -> String {
     args.extend(["-d".to_string(), output.to_string_lossy().into_owned()]);
     args.extend(common::language_directives::kotlinc_args(source));
     args.extend(["-cp".to_string(), stdlib.to_string_lossy().into_owned()]);
-    let (code, diagnostics) = common::kotlinc_server::kotlinc_compile_for_release(RELEASE, &args)
-        .expect("kotlinc 2.5.0-RC compiler unavailable");
+    let release = release();
+    let (code, diagnostics) = common::kotlinc_server::kotlinc_compile_for_release(&release, &args)
+        .unwrap_or_else(|| panic!("kotlinc {release} compiler unavailable"));
     assert_eq!(
         code, 0,
-        "kotlinc {RELEASE} rejected the fixture: {diagnostics}"
+        "kotlinc {release} rejected the fixture: {diagnostics}"
     );
     let result = common::run_box(&[], "MainKt", &[output, stdlib, common::jdk_modules()])
         .expect("run kotlinc-built box fixture");
@@ -41,8 +50,10 @@ fn kotlinc_release_box_result(source: &str) -> String {
 fn expect_same_as_kotlinc_release(source: &str, stem: &str) {
     let reference = kotlinc_release_box_result(source);
     assert_eq!(
-        reference, "OK",
-        "{stem}: kotlinc {RELEASE} fixture must succeed"
+        reference,
+        "OK",
+        "{stem}: kotlinc {} fixture must succeed",
+        release()
     );
     let jdk = common::jdk_modules();
     let krusty = common::expect_box_run(source, stem, &[release_stdlib()], Some(jdk.as_path()));
@@ -53,7 +64,7 @@ fn expect_same_as_kotlinc_release(source: &str, stem: &str) {
 }
 
 /// Top-level, member and extension properties, read-only and mutable, bound and unbound: krusty's
-/// whole result equals kotlinc 2.5.0-RC's, and both are `OK`.
+/// whole result equals the manifest's 2.5 kotlinc's, and both are `OK`.
 #[test]
 fn property_references_bind_their_context_arguments() {
     let source = include_str!("box_regressions/contextParameters/contextualPropertyReferences.kt");
@@ -77,7 +88,12 @@ fn value_class_context_arguments_reach_their_accessors_as_carriers() {
     let source =
         include_str!("box_regressions/contextParameters/valueClassContextPropertyReferences.kt");
     let reference = kotlinc_release_box_result(source);
-    assert_eq!(reference, "OK", "kotlinc {RELEASE} fixture must succeed");
+    assert_eq!(
+        reference,
+        "OK",
+        "kotlinc {} fixture must succeed",
+        release()
+    );
     let jdk = common::jdk_modules();
     let krusty = common::expect_box_run(
         source,
@@ -97,7 +113,12 @@ fn value_class_context_property_results_and_receivers_follow_their_declarations(
         "box_regressions/contextParameters/valueClassContextPropertyReferenceResults.kt"
     );
     let reference = kotlinc_release_box_result(source);
-    assert_eq!(reference, "OK", "kotlinc {RELEASE} fixture must succeed");
+    assert_eq!(
+        reference,
+        "OK",
+        "kotlinc {} fixture must succeed",
+        release()
+    );
     let jdk = common::jdk_modules();
     let krusty = common::expect_box_run(
         source,
