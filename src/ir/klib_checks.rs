@@ -57,6 +57,8 @@ impl IrFile {
         let null_cast = IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeIsClassCast);
         let suspend_cast =
             IrKlibChecks::reproducing(profile, Quirk::SuspendFunctionCastChecksSuspendInterface);
+        self.null_receiver_is_unchecked =
+            IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
         for position in 0..self.exprs.len() {
             let id = position as ExprId;
             match &self.exprs[position] {
@@ -372,6 +374,26 @@ mod tests {
                 } => *spreads_read_when_filled,
                 _ => panic!("an array literal stays an array literal"),
             }
+        };
+        assert_eq!(
+            record(ReferenceProfile::default()),
+            IrKlibChecks {
+                native: true,
+                wasm: true
+            }
+        );
+        assert_eq!(record(jvm_behavior()), IrKlibChecks::default());
+    }
+
+    #[test]
+    fn a_null_receiver_goes_unchecked_on_both_klib_platforms_until_fixed() {
+        let record = |profile| {
+            let mut ir = IrFile {
+                reference: profile,
+                ..IrFile::default()
+            };
+            ir.record_klib_checks();
+            ir.null_receiver_is_unchecked
         };
         assert_eq!(
             record(ReferenceProfile::default()),

@@ -279,12 +279,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// ([`krusty::kotlin_version::Quirk::NullReceiverIsNotChecked`]), check nothing and let the
     /// member access read through address zero.
     pub(super) fn null_check(&mut self, receiver: Value) -> Result<(), Unsupported> {
-        if self
-            .file
-            .ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::NullReceiverIsNotChecked)
-        {
+        if self.file.ir.null_receiver_is_unchecked.native {
             return Ok(());
         }
         let is_null = self.is_null(receiver);

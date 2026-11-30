@@ -205,6 +205,7 @@ fn stdlib_platform(
     target: krusty::compilation_target::CompilationTarget,
     dependencies: &[PathBuf],
     friend_dependencies: &[PathBuf],
+    link: krusty::klib_libraries::KlibSignatureLink,
 ) -> PlatformLibraries {
     STDLIB_KLIBS.with(|opened| {
         if !dependencies.is_empty() {
@@ -224,7 +225,7 @@ fn stdlib_platform(
                 klib_stdlib_semantics(target),
             ));
             libraries.extend(wasm_test_library(target));
-            let (libraries, native_imports) = open_klib_inputs(target, &libraries)
+            let (libraries, native_imports) = open_klib_inputs(target, &libraries, link)
                 .unwrap_or_else(|error| panic!("opening the {target:?} dependency KLIBs: {error}"));
             return PlatformLibraries {
                 semantics: Box::new(libraries),
@@ -247,7 +248,7 @@ fn stdlib_platform(
             klib_stdlib_semantics(target),
         )];
         inputs.extend(wasm_test_library(target));
-        let (libraries, native_imports) = open_klib_inputs(target, &inputs)
+        let (libraries, native_imports) = open_klib_inputs(target, &inputs, link)
             .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
         let compilation = PlatformLibraries {
             semantics: Box::new(libraries.for_compilation()),
@@ -357,6 +358,7 @@ fn klib_stdlib_semantics(
 fn open_klib_inputs(
     target: krusty::compilation_target::CompilationTarget,
     inputs: &[krusty::klib_libraries::KlibLibraryInput],
+    link: krusty::klib_libraries::KlibSignatureLink,
 ) -> Result<
     (
         krusty::klib_libraries::KlibLibraries,
@@ -367,13 +369,9 @@ fn open_klib_inputs(
     if target == krusty::compilation_target::CompilationTarget::Native {
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
-        return krusty_native::NativeKlibInputs::open(
-            inputs,
-            native_target,
-            krusty::klib_libraries::KlibSignatureLink::default(),
-        )
-        .map(krusty_native::NativeKlibInputs::into_parts)
-        .map_err(|error| error.to_string());
+        return krusty_native::NativeKlibInputs::open(inputs, native_target, link)
+            .map(krusty_native::NativeKlibInputs::into_parts)
+            .map_err(|error| error.to_string());
     }
     krusty::klib_libraries::KlibLibraries::open(inputs)
         .map(|libraries| (libraries, Vec::new()))
@@ -447,7 +445,12 @@ pub fn compile_with_features<B: Backend>(
     let PlatformLibraries {
         semantics,
         native_imports,
-    } = stdlib_platform(compilation_target, &dependencies, &[]);
+    } = stdlib_platform(
+        compilation_target,
+        &dependencies,
+        &[],
+        krusty_native::signature_link(features.reference()),
+    );
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
         .with_native_plugins(atomicfu_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
@@ -560,13 +563,18 @@ pub fn analyze_module(
         directive_source,
         backend_target,
     ));
+    let features = module_features(directive_source, unit.common_file_count);
     let PlatformLibraries {
         semantics,
         native_imports,
-    } = stdlib_platform(backend_target, &dependencies, module_dependencies.friends);
+    } = stdlib_platform(
+        backend_target,
+        &dependencies,
+        module_dependencies.friends,
+        krusty_native::signature_link(features.reference()),
+    );
     let platform = krusty::frontend::PlatformProvider::new(backend_target, semantics)
         .with_native_plugins(atomicfu_plugins(directive_source, backend_target));
-    let features = module_features(directive_source, unit.common_file_count);
     let diagnostics_start = diags.diags.len();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
@@ -1238,6 +1246,36 @@ fn owned_fatal_outcomes_cannot_be_blessed_as_box_failures() {
     );
 }
 
+/// Whether `outcome` is a run whose `box()` gave `answer`. A failed run quotes its whole answer,
+/// and a retained failure appends where its artifacts are.
+fn answers(outcome: &Outcome, answer: &str) -> bool {
+    match outcome {
+        Outcome::Pass => answer == "OK",
+        Outcome::Failed(reason) => {
+            answer != "OK" && reason.contains(&format!("box() answered {answer:?}"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `outcome` is a run that ended without `box()` answering.
+fn dies_before_answering(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Failed(reason) if !reason.contains("box() answered"))
+}
+
+#[test]
+fn a_run_answers_what_its_box_returned() {
+    assert!(answers(&Outcome::Pass, "OK"));
+    assert!(!answers(&Outcome::Pass, "fail construction: C"));
+    let failed = Outcome::Failed(
+        "program \"p\"; box() answered \"fail construction: C\"; failure artifacts: a".to_string(),
+    );
+    assert!(answers(&failed, "fail construction: C"));
+    assert!(!answers(&failed, "construction: C"));
+    assert!(!answers(&failed, "OK"));
+    assert!(!answers(&Outcome::Harness("x".to_string()), "OK"));
+}
+
 /// The platform's own kotlinc, named in an oracle failure.
 fn reference_compiler(target: TestTarget) -> &'static str {
     match target {
@@ -1274,18 +1312,43 @@ fn outcome(
     // An owned program is portable: the lane's own kotlinc must answer what the JVM answered,
     // whether the case is one file or a module graph. A program that names a key giving the
     // JVM's behaviour where this lane's kotlinc has the quirk asserts what that kotlinc has no
-    // key for; `tests/kotlinc_defects_e2e.rs` pins kotlinc's own behaviour for each quirk instead.
-    if super::box_inventory::owned(file)
-        && !krusty::kotlin_version::QuirkFixes::changes_answer_on(
+    // key for. Without those keys krusty reproduces kotlinc's quirks, so the same program compiled
+    // without them must give kotlinc's exact answer; `tests/kotlinc_defects_e2e.rs` pins each
+    // quirk's behaviour as well.
+    if super::box_inventory::owned(file) {
+        let names_fixes = krusty::kotlin_version::QuirkFixes::changes_answer_on(
             &source,
             lane.test_target().kotlinc_platform(),
-        )
-    {
+        );
         let oracle = timed(Stage::TargetOracle, || {
             super::box_klib_bytes::reference_answer(lane.test_target(), file, &source)
         });
         let compiler = reference_compiler(lane.test_target());
         match oracle {
+            Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if names_fixes => {
+                let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
+                let reproduced =
+                    lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
+                if !answers(&reproduced, &answer) {
+                    return Outcome::Harness(format!(
+                        "without its quirk keys, krusty must answer {compiler}'s {answer:?}, \
+                         got {reproduced:?}"
+                    ));
+                }
+            }
+            // kotlinc's program died before `box()` answered, as a quirk can make it do (a
+            // segmentation fault, a trap, an uncaught exception): krusty's must not answer either.
+            Err(error) if names_fixes && error.contains(" program exited with ") => {
+                let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
+                let reproduced =
+                    lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
+                if !dies_before_answering(&reproduced) {
+                    return Outcome::Harness(format!(
+                        "without its quirk keys, krusty's program must die as {compiler}'s does \
+                         ({error}), got {reproduced:?}"
+                    ));
+                }
+            }
             Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if answer == "OK" => {}
             Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) => {
                 return Outcome::Harness(format!(
@@ -1302,6 +1365,18 @@ fn outcome(
             }
         }
     }
+    lane_outcome(lane, klib_route, scratch, file, stem, source)
+}
+
+/// What the lane makes of `source` once its oracles agree: krusty compiles and runs it.
+fn lane_outcome(
+    lane: &dyn Lane,
+    klib_route: &KlibRoute,
+    scratch: &Path,
+    file: &Path,
+    stem: &str,
+    source: String,
+) -> Outcome {
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }

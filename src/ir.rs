@@ -1510,6 +1510,11 @@ pub struct IrFile {
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
+    /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
+    /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's
+    /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
+    /// compilation; the KLIB backends realize it and never ask the profile.
+    pub null_receiver_is_unchecked: IrKlibChecks<bool>,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,

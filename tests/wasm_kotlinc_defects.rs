@@ -5,7 +5,8 @@
 //! the list before it reads the argument), `ArrayLiteralReadsSpreadsWhenFilled`,
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
-//! `NullCastToNonNullTypeIsClassCast`, classes initializing after their constructor arguments,
+//! `NullCastToNonNullTypeIsClassCast`, `NullReceiverIsNotChecked` (a call on a `null` receiver
+//! traps), classes initializing after their constructor arguments,
 //! and the messages of an integer division or remainder by zero.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
@@ -17,11 +18,20 @@ use crate::box_lane::{Lane, Outcome};
 use krusty::compilation_target::CompilationTarget;
 use krusty_wasm::WasmTarget;
 
-/// One defect's program, the kotlinc-wasm answer that shows it, and the targets that have it.
+/// What a defect's program observes under kotlinc-wasm.
+#[derive(Clone, Copy, Debug)]
+enum Observed {
+    /// `box()` answers this text.
+    Answer(&'static str),
+    /// The program traps before `box()` answers.
+    Trap,
+}
+
+/// One defect's program, what kotlinc-wasm's program observes, and the targets that have it.
 struct WasmDefect {
     stem: &'static str,
     source: &'static str,
-    answer: &'static str,
+    observed: Observed,
     targets: &'static [WasmTarget],
     /// The kotlinc arguments the program needs, which krusty's lane derives from its directives.
     arguments: &'static [&'static str],
@@ -33,49 +43,56 @@ const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
         stem: "wasmListAddAllOfItsRange",
         source: include_str!("kotlinc_defects/listAddAllOfItsRange.kt"),
-        answer: "raised [1, 2, 3, null, null]",
+        observed: Observed::Answer("raised [1, 2, 3, null, null]"),
         targets: BOTH,
         arguments: &[],
     },
     WasmDefect {
         stem: "wasmArrayLiteralSpreadReadWhenFilled",
         source: include_str!("kotlinc_defects/arrayLiteralSpreadReadWhenFilled.kt"),
-        answer: "after, tail",
+        observed: Observed::Answer("after, tail"),
         targets: BOTH,
         arguments: &[],
     },
     WasmDefect {
         stem: "wasmStringCompareToSign",
         source: include_str!("kotlinc_defects/stringCompareToSign.kt"),
-        answer: "-1 1",
+        observed: Observed::Answer("-1 1"),
         targets: &[WasmTarget::Js],
         arguments: &[],
     },
     WasmDefect {
         stem: "wasmStringBuilderReversedRange",
         source: include_str!("kotlinc_defects/stringBuilderReversedRange.kt"),
-        answer: "illegal argument",
+        observed: Observed::Answer("illegal argument"),
         targets: BOTH,
         arguments: &[],
     },
     WasmDefect {
         stem: "wasmSuspendFunctionCast",
         source: include_str!("kotlinc_defects/suspendFunctionCast.kt"),
-        answer: "rejected",
+        observed: Observed::Answer("rejected"),
         targets: BOTH,
         arguments: &[],
     },
     WasmDefect {
         stem: "wasmNullCastToNonNullType",
         source: include_str!("kotlinc_defects/nullCastToNonNullType.kt"),
-        answer: "class cast, class cast, class cast",
+        observed: Observed::Answer("class cast, class cast, class cast"),
+        targets: BOTH,
+        arguments: &[],
+    },
+    WasmDefect {
+        stem: "wasmNullReceiverThroughAdapter",
+        source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
+        observed: Observed::Trap,
         targets: BOTH,
         arguments: &[],
     },
     WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
-        answer: "aBD",
+        observed: Observed::Answer("aBD"),
         targets: BOTH,
         arguments: &["-XXLanguage:+CompanionBlocksAndExtensions"],
     },
@@ -125,15 +142,31 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
         &[reference_source],
         &arguments,
     )
-    .expect("the exact Kotlin/Wasm reference compiler is provisioned")
-    .unwrap_or_else(|error| panic!("{stem} on {} reference: {error}", target.name()));
-    let expected = reference.trim_end();
-    assert_eq!(
-        expected,
-        defect.answer,
-        "kotlinc-wasm {} no longer has the behaviour {stem} shows",
-        target.name()
-    );
+    .expect("the exact Kotlin/Wasm reference compiler is provisioned");
+    let expected = match (defect.observed, reference) {
+        (Observed::Answer(answer), Ok(reference)) => {
+            assert_eq!(
+                reference.trim_end(),
+                answer,
+                "kotlinc-wasm {} no longer has the behaviour {stem} shows",
+                target.name()
+            );
+            answer
+        }
+        (Observed::Trap, Err(error)) => {
+            assert!(
+                error.contains("RuntimeError"),
+                "kotlinc-wasm {} no longer traps in {stem}: {error}",
+                target.name()
+            );
+            "a trap"
+        }
+        (observed, reference) => panic!(
+            "kotlinc-wasm {} no longer has the behaviour {stem} shows: expected {observed:?}, \
+             got {reference:?}",
+            target.name()
+        ),
+    };
     let program = defect.source.replacen("fun box()", "fun observed()", 1);
     let source = format!(
         "// FILE: {stem}.kt\n{program}\nfun box(): String {{\n    val seen = observed()\n    \
@@ -141,12 +174,21 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     );
     let (units, _) =
         krusty::conformance::split_files(&source).expect("the defect program names its one file");
-    assert_eq!(
-        lane.compile_and_run(&work, stem, &units, &source),
-        Outcome::Pass,
-        "{stem} on {} against the reference's `{expected}`",
-        target.name()
-    );
+    let outcome = lane.compile_and_run(&work, stem, &units, &source);
+    match defect.observed {
+        Observed::Answer(_) => assert_eq!(
+            outcome,
+            Outcome::Pass,
+            "{stem} on {} against the reference's `{expected}`",
+            target.name()
+        ),
+        Observed::Trap => assert!(
+            matches!(&outcome, Outcome::Failed(reason)
+                if reason.contains("RuntimeError") && !reason.contains("box() answered")),
+            "{stem} on {} must trap as the reference does, got {outcome:?}",
+            target.name()
+        ),
+    }
     std::fs::remove_dir_all(work).unwrap();
 }
 

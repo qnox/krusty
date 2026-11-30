@@ -26,6 +26,13 @@ fn payload<'a>(line: &'a str, name: &str) -> Option<&'a str> {
         .strip_prefix(':')
 }
 
+/// Whether `line` is one of the quirk directives.
+fn is_directive(line: &str) -> bool {
+    DIRECTIVES
+        .iter()
+        .any(|(name, _)| payload(line, name).is_some())
+}
+
 impl QuirkFixes {
     /// The quirks a test program's directives fix, or why a directive names no quirk of its kind.
     pub fn from_test_directives(src: &str) -> Result<Self, String> {
@@ -62,6 +69,14 @@ impl QuirkFixes {
                 .any(|&quirk| fixes.fixes(quirk) && quirk.platforms().contains(&platform))
         })
     }
+
+    /// `src` without its quirk directives, so a compiler reproduces every quirk, as kotlinc does.
+    pub fn without_test_directives(src: &str) -> String {
+        src.lines()
+            .filter(|line| !is_directive(line))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -74,6 +89,20 @@ mod tests {
         KotlincPlatform::WasmJs,
         KotlincPlatform::WasmWasi,
     ];
+
+    #[test]
+    fn a_program_without_its_directives_keeps_everything_else() {
+        let src = "// JVM_PLATFORM_BEHAVIOR: NativeClassInitializesAlone\n\
+                   // LANGUAGE: +CompanionBlocks\n\
+                   \x20 // FIX_KOTLINC_DEFECTS: NullFunctionValueConvertsToAdapter\n\
+                   fun box() = \"OK\"\n";
+        let stripped = QuirkFixes::without_test_directives(src);
+        assert_eq!(
+            stripped,
+            "// LANGUAGE: +CompanionBlocks\nfun box() = \"OK\"\n"
+        );
+        assert!(!stripped.lines().any(is_directive));
+    }
 
     #[test]
     fn a_program_without_directives_fixes_nothing() {
