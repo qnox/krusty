@@ -151,6 +151,13 @@ impl super::JvmLibraries {
                 _ => (left, right),
             }
         };
+        // A Java collection's `(Mutable)` interval is flexibility too: it compares by its classifier
+        // and arguments, like the mutable face it spans.
+        let flexible_face = |ty: Ty| match ty.kind() {
+            TyKind::MutabilityFlexible(face) => face,
+            _ => ty,
+        };
+        let (left, right) = (flexible_face(left), flexible_face(right));
         match (left.kind(), right.kind()) {
             (TyKind::InProjection(left), TyKind::InProjection(right))
             | (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {

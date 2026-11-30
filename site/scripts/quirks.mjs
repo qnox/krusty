@@ -40,6 +40,26 @@ function quirkKind(name, defect, kind) {
   throw new Error(`${QUIRKS_RS}: ${name} has neither \`kind\` nor \`defect: true|false\``);
 }
 
+/**
+ * The platforms whose kotlinc gives another answer because of the quirk, as the table's
+ * `platforms: [Native, WasmJs]` names them (`KotlincPlatform`); empty for an output detail.
+ * An entry without the field (an older table) has none listed.
+ */
+const PLATFORMS = { Jvm: "JVM", Native: "Native", WasmJs: "Wasm (JS)", WasmWasi: "Wasm (WASI)" };
+function platformList(name, platforms) {
+  if (platforms === undefined) return [];
+  const m = platforms.match(/^\[([\s\S]*)\]$/);
+  if (!m) throw new Error(`${QUIRKS_RS}: ${name}: cannot read the platforms \`${platforms}\``);
+  return m[1]
+    .split(",")
+    .map((p) => p.trim().split("::").pop())
+    .filter(Boolean)
+    .map((p) => {
+      if (!(p in PLATFORMS)) throw new Error(`${QUIRKS_RS}: ${name}: unknown platform \`${p}\``);
+      return PLATFORMS[p];
+    });
+}
+
 /** Splits `a: x, b: Some(y(1, 2)), c: true` at top-level commas. */
 function fields(body, where) {
   const parts = [];
@@ -47,8 +67,8 @@ function fields(body, where) {
   let start = 0;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
-    if (c === "(") depth++;
-    else if (c === ")") depth--;
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
     else if (c === "," && depth === 0) {
       parts.push(body.slice(start, i));
       start = i + 1;
@@ -94,7 +114,7 @@ export function parseQuirks(source) {
     }
     if (doc.length === 0) throw new Error(`${QUIRKS_RS}: ${name} has no doc comment`);
     const text = doc.join(" ").replace(/\s+/g, " ").trim();
-    const { since, fixed_in, defect, kind, ...rest } = f;
+    const { since, fixed_in, defect, kind, platforms, ...rest } = f;
     quirks.push({
       name,
       doc: text,
@@ -102,6 +122,7 @@ export function parseQuirks(source) {
       since: release(since, `${name}.since`),
       fixedIn: release(fixed_in, `${name}.fixed_in`),
       kind: quirkKind(name, defect, kind),
+      platforms: platformList(name, platforms),
       // Fields the table may gain later; shown as written.
       extra: rest,
     });

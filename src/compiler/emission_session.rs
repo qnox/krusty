@@ -65,9 +65,10 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
         analysis: impl Into<StreamingSourceSetAnalysis>,
         stems: &[String],
         metadata: &M,
-        module_name: &str,
         diags: &mut DiagSink,
     ) -> Option<EmittedDependencyModule> {
+        let analysis = analysis.into();
+        let module_name = analysis.session().module_name().to_owned();
         let target = self.backend.compilation_target();
         if metadata.compilation_target() != target {
             diags.error(
@@ -102,7 +103,6 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
                 state,
                 dependency_support: &mut self.dependency_support,
             },
-            module_name,
             diags,
             super::PassTwoHooks {
                 before_target: &mut |file, diags| {
@@ -125,8 +125,8 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
         self.target_artifacts.extend(outputs);
         self.checked.extend(checked);
         Some(EmittedDependencyModule {
-            name: module_name.to_string(),
-            artifacts: metadata.finalize(metadata_state, module_name),
+            artifacts: metadata.finalize(metadata_state, &module_name),
+            name: module_name,
         })
     }
 

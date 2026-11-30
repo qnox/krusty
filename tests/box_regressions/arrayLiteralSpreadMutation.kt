@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: ArrayLiteralReadsSpreadsWhenFilled
 // A spread contributes the elements its array holds when the spread is evaluated: a later operand
 // that changes the array does not change the literal.
 private fun change(a: Array<String>): String {

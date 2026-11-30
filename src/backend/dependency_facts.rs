@@ -615,6 +615,7 @@ mod tests {
                 defaults,
                 extension_receiver_parameter,
                 default_provider,
+                ..
             } = access.callee().unwrap()
             else {
                 panic!("an exact external getter")

@@ -101,7 +101,7 @@ fn stdlib_array_walk_reads_its_captured_element() {
                 if matches!(
                     &**callee,
                     crate::ir::Callee::Intrinsic {
-                        operation: crate::ir::IrIntrinsic::ArrayGet,
+                        operation: crate::ir::IrIntrinsic::ArrayGet { .. },
                         ..
                     }
                 ) =>

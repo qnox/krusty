@@ -849,7 +849,7 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
                     .is_some_and(|setter| ir.inline_fns.contains(&setter)),
                 ..ext.modifiers
             },
-            setter_visibility: ext.visibility,
+            setter_visibility: ext.setter_visibility,
             tparam: None,
             receiver: Some(ext.receiver),
             type_params: ext.type_params.clone(),

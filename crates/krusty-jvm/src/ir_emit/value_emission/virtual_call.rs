@@ -145,7 +145,9 @@ impl super::super::Emitter<'_> {
             let mut physical = vec![bridge.as_ref().map_or_else(
                 || match erased_receiver {
                     Some(_) => Ty::obj(&owner),
-                    None => self.value_ty(recv),
+                    None => self
+                        .bound_receiver_slot(recv, krusty::types::type_name(&owner))
+                        .unwrap_or_else(|| self.value_ty(recv)),
                 },
                 |bridge| Ty::obj_name(bridge.owner),
             )];

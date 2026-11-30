@@ -578,7 +578,10 @@ pub(super) fn synth_value_members(
             // 1-char closing paren via `append(C)` — a nested concat would emit a second builder.
             let prefix = str_const(ir, format!("{simple}({fname}="));
             let close = str_const(ir, ")".to_string());
-            let acc = ir.add_expr(IrExpr::StringConcat(vec![prefix, rendered, close]));
+            let acc = ir.add_expr(IrExpr::StringConcat(
+                vec![prefix, rendered, close],
+                krusty::ir::IrConcatForm::Template,
+            ));
             let sbody = ret_block(ir, acc);
             let impl_fid = add_static(ir, "toString-impl", vec![u_ir], str_ir, sbody);
             ir.jvm_value_class_generated_any
@@ -1132,6 +1135,7 @@ fn guard_false(ir: &mut IrFile, cond: ExprId) -> ExprId {
     });
     ir.add_expr(IrExpr::When {
         branches: vec![(Some(cond), blk)],
+        origin: krusty::ir::IrWhenOrigin::Synthesized,
     })
 }
 
@@ -1185,6 +1189,7 @@ fn nested_value_text(
         let named = nested_to_string_impl(ir, nested, underlying.non_null(), under, present);
         let guarded = ir.add_expr(IrExpr::When {
             branches: vec![(Some(is_null), text), (None, named)],
+            origin: krusty::ir::IrWhenOrigin::Synthesized,
         });
         ir.set_physical_type(guarded, Ty::String);
         ir.set_logical_type(guarded, Ty::obj_name(nested));

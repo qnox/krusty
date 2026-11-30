@@ -1577,7 +1577,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // debug-local table yet, so it consumes the marker exactly as the JavaScript backend
             // does instead of rejecting an otherwise ordinary inline expansion.
             IrExpr::InlineFrameMarker => {}
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 self.when(&branches, None)?;
             }
             IrExpr::While {
@@ -1991,7 +1991,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     None => Ok(None),
                 }
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 let result = self.checked_type(id);
                 self.when(&branches, result)
             }
@@ -2005,6 +2005,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 arg,
                 type_operand,
                 erased,
+                klib,
             } => {
                 if matches!(
                     op,
@@ -2027,13 +2028,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         type_operand,
                         erased,
                         self.file.ir.declaration_result_coercions.contains(&id),
+                        klib.native.function_interface,
                     )
                 }
             }
             operation @ IrExpr::PrimitiveBinOp { .. } => self.primitive_binary(id, operation),
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs),
             IrExpr::PrimitiveNeg { operand, ty } => self.negate(operand, ty),
-            IrExpr::StringConcat(parts) => self.concat(&parts),
+            IrExpr::StringConcat(parts, ..) => self.concat(&parts),
             IrExpr::BottomValue {
                 producer,
                 completion,
@@ -2102,7 +2104,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 array_type,
                 spreads,
                 elements,
-            } => self.vararg(array_type, &spreads, &elements),
+                spreads_read_when_filled,
+            } => self.vararg(
+                array_type,
+                &spreads,
+                &elements,
+                spreads_read_when_filled.native,
+            ),
             IrExpr::Lambda { .. } | IrExpr::CallableReference(_) => self.lambda(id),
             IrExpr::InvokeFunction {
                 func,

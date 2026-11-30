@@ -376,6 +376,7 @@ fn a_value_when_without_a_recorded_result_is_an_incomplete_fact() {
     assert_eq!(ir.validate_complete_facts(HERE), Ok(()));
     let unrecorded = ir.add_expr(IrExpr::When {
         branches: vec![(Some(condition), one), (None, two)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     assert_eq!(ir.unrecorded_when_result(), Some(unrecorded));
     assert_eq!(

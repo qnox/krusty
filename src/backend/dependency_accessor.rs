@@ -147,6 +147,7 @@ impl DependencyAccessor<'_> {
             substitutions: self.substitutions.to_vec(),
             defaults: Vec::new(),
             extension_receiver_parameter,
+            relational_operator: false,
         })
     }
 }

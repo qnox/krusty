@@ -554,7 +554,7 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
             stmts.iter_mut().for_each(|value| *value = map(*value));
             map_option(value, &mut map);
         }
-        IrExpr::When { branches } => branches.iter_mut().for_each(|(condition, body)| {
+        IrExpr::When { branches, .. } => branches.iter_mut().for_each(|(condition, body)| {
             map_option(condition, &mut map);
             *body = map(*body);
         }),
@@ -575,7 +575,7 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
         | IrExpr::RefGet { holder: arg, .. }
         | IrExpr::NewArray { size: arg, .. }
         | IrExpr::PrimitiveNeg { operand: arg, .. } => *arg = map(*arg),
-        IrExpr::StringConcat(values)
+        IrExpr::StringConcat(values, ..)
         | IrExpr::New { args: values, .. }
         | IrExpr::Vararg {
             elements: values, ..
@@ -1005,6 +1005,7 @@ mod tests {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         };
         let source = ir.add_expr(super::super::IrExpr::Call {
             callee: Box::new(callee.clone()),
