@@ -3807,11 +3807,9 @@ pub(crate) fn finalized_streamed_signature_index(
         failed.sort_by_key(|declaration| declaration.raw());
         failed.dedup();
     }
-    // Classifier publication resolves supertype headers after the solver's report; what it records
-    // joins the same module report on every exit from publication.
-    // Publication appends diagnostics monotonically. Advance this cursor after every publication
-    // result so an unconditional finding is emitted once, and a conditional finding is considered
-    // only alongside the declaration whose publication just failed.
+    // Classifier publication records diagnostics after the solver; they join the module report.
+    // The cursor advances after each publication result: an unconditional finding is emitted once,
+    // and a conditional finding is considered only with the declaration whose publication failed.
     let mut publication_diagnostics = solver_diagnostics;
     macro_rules! emit_publication_diagnostics {
         () => {{
@@ -3997,14 +3995,22 @@ pub(crate) fn finalized_streamed_signature_index(
                 .flags
                 .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
     }) {
-        let published = stable_members
-            .property(stub.id)
-            .filter(|(parameters, _, receiver)| receiver.is_none() && parameters.is_empty())
-            .and_then(|(parameters, result, _)| {
-                let result = semantics.complete_postponed_variables(result)?;
-                index.publish_signature(stub.id, parameters, result).ok()
-            });
-        if published.is_none() {
+        let Some((parameters, result, receiver)) = stable_members.property(stub.id) else {
+            emit_publication_diagnostics!(stub.id);
+            failed.push(stub.id);
+            continue;
+        };
+        let Some(result) = semantics.complete_postponed_variables(result) else {
+            emit_publication_diagnostics!(stub.id);
+            failed.push(stub.id);
+            continue;
+        };
+        if receiver.is_some()
+            || !parameters.is_empty()
+            || index
+                .publish_signature(stub.id, parameters, result)
+                .is_err()
+        {
             emit_publication_diagnostics!(stub.id);
             failed.push(stub.id);
             continue;
