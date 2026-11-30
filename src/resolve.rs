@@ -25013,8 +25013,8 @@ struct MemberExtensionFunctionShape {
 }
 
 /// Which secondary constructor's delegation is being resolved, and how to report it.
-/// `delegates_to_this` is the `CtorDelegation::This` arm. The label and keyword identify the
-/// clause a mapping failure is reported on.
+/// `delegates_to_this` is the `CtorDelegation::This` arm. The keyword identifies the clause a
+/// mapping failure is reported on.
 struct CtorDelegationSite<'a> {
     class: DeclId,
     secondary: usize,
@@ -25026,7 +25026,6 @@ struct CtorDelegationSite<'a> {
     argument_names: &'a [Option<Span>],
     /// The delegating class's name, which a `this(...)` delegation's target constructors belong to.
     class_name: &'a str,
-    label: &'a str,
 }
 
 /// The arguments of a member-EXTENSION call, grouped so the resolution entry point stays under the
@@ -30102,15 +30101,14 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let reported = self.report_rejected_delegation(
+                if !self.report_rejected_delegation(
                     scope,
                     arguments,
                     &candidates,
                     &rejected,
                     (site.class, site.secondary, site.span),
-                );
-                if !reported
-                    && !self.report_delegation_mapping_error(
+                ) {
+                    self.report_delegation_mapping_error(
                         if site.keyword == Span::new(0, 0) {
                             site.span
                         } else {
@@ -30119,19 +30117,7 @@ impl<'a> Checker<'a> {
                         site.class_name,
                         arguments,
                         site.argument_names,
-                        if site.reporting_candidates.is_empty() {
-                            &candidates
-                        } else {
-                            &site.reporting_candidates
-                        },
-                    )
-                {
-                    self.diags.error(
-                        site.span,
-                        format!(
-                            "krusty: {}(...) has no matching target constructor",
-                            site.label
-                        ),
+                        &candidates,
                     );
                 }
                 return;
@@ -34404,7 +34390,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                label: "this",
                             },
                             delegation,
                             candidates,
@@ -34423,7 +34408,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                label: "super",
                             },
                             delegation,
                             candidates,
@@ -34444,7 +34428,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                label: "super",
                             },
                             current_owner,
                         );
