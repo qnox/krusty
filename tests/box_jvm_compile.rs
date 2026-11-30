@@ -21,7 +21,6 @@ use super::common;
 /// Time spent compiling single-source cases (ns, accumulated across all files and threads).
 pub(super) static T_EMIT: AtomicU64 = AtomicU64::new(0);
 
-/// Why krusty compiled a case to no classes.
 /// A refused command line as the driver reports it: the messages and the exit status.
 #[derive(Debug)]
 pub(super) struct CommandLineRefusal {
@@ -39,6 +38,7 @@ impl CommandLineRefusal {
     }
 }
 
+/// Why krusty compiled a case to no classes.
 #[derive(Debug)]
 pub(super) enum CompileFailure {
     /// krusty reported errors: their messages, in the order it reported them, and the complete
@@ -253,16 +253,9 @@ fn command_line<'a>(
         .cloned()
         .collect();
     if !refusals.is_empty() {
-        // An unreadable argument ends the driver with status 1; otherwise the status is the
-        // driver's own for the errors.
-        let status = if options.argument_errors.is_empty() {
-            options.error_exit_status()
-        } else {
-            1
-        };
         return Err(CompileFailure::CommandLineRefused(CommandLineRefusal {
             messages: refusals,
-            status,
+            status: options.refusal_exit_status(),
         }));
     }
     if !options.configuration_errors.is_empty() {

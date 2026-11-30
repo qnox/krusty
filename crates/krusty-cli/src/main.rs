@@ -613,10 +613,6 @@ fn argument_error_report(opts: &cli::Options) -> Option<String> {
     Some(report)
 }
 
-/// Whether an option error is kotlinc's own rather than a refusal of something kotlinc compiles.
-/// kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any error, so such a
-/// command line exits 1 here too; one whose every error is a refusal exits 2.
-
 /// The options krusty reports and exits on before compiling: invalid ones, as kotlinc's `error:`
 /// lines, and ones krusty refuses, as `krusty: error:` lines.
 fn error_report(opts: &cli::Options) -> Option<String> {
