@@ -68,8 +68,6 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     );
     file.language.custom_equals_in_value_classes = features.has("CustomEqualsInValueClasses");
     file.language.normalize_nan_in_const_context = features.has("NormalizeNaNValuesInConstContext");
-    file.language.no_when_branch_matched_with_subject =
-        features.has("NoWhenBranchMatchedExceptionWithMessage");
     file.language.intrinsic_const_evaluation = features.has("IntrinsicConstEvaluation");
     file.language.return_value_checker = features.return_value_checker_mode();
     file.language.return_value_checker_is_stable = features.has("ReturnValueCheckerIsStable");
