@@ -104,3 +104,20 @@ fn nested_open_variables_are_reported_in_statement_and_loop_positions() {
         5,
     );
 }
+
+#[test]
+fn a_star_projected_expected_type_leaves_the_variable_open() {
+    // `*` states only the variable's own bound, so it solves nothing; `out Number` bounds it.
+    assert_same(
+        "star_expected",
+        "fun <R> one(x: R): R = x\n\
+         fun f() {\n\
+         \x20   val a: Set<*> = mutableSetOf()\n\
+         \x20   val b: List<*> = emptyList()\n\
+         \x20   val c: Set<*> = one(mutableSetOf())\n\
+         \x20   val d: List<out Number> = emptyList()\n\
+         \x20   val e: Set<*> = mutableSetOf<Int>()\n\
+         }\n",
+        3,
+    );
+}

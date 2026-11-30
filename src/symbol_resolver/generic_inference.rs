@@ -935,10 +935,45 @@ pub(crate) fn unprojected_expected_result_formals(
 /// unprojected expected type. Inference bindings have already stripped use-site projections, so
 /// inspecting the bound value cannot distinguish invariant `Box<Any?>` from `Box<out Any?>`.
 fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal: &str) -> bool {
+    formal_has_expected_occurrence(declared, expected, formal, &|expected| {
+        expected.projection_inner().is_none()
+    })
+}
+
+/// Result formals the expected type constrains: at least one occurrence in the declared result is
+/// paired with something other than a star projection. A star states only the formal's own
+/// declared bound, so a formal it alone meets has no constraint from the expected result and
+/// stays open (`val s: Set<*> = mutableSetOf()` cannot infer the element type).
+pub(crate) fn expected_constrained_result_formals(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    expected: Ty,
+) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
+    let Some(declared) = return_shape_at_expected_owner(source, signature.ret, expected) else {
+        return crate::fx_hash::HashSet::default();
+    };
+    signature
+        .formals
+        .iter()
+        .filter(|formal| {
+            formal_has_expected_occurrence(declared, expected, formal, &|expected| {
+                !expected.is_star_projection()
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether at least one occurrence of `formal` in the declared result is paired with an expected
+/// type that `accepts`.
+fn formal_has_expected_occurrence(
+    declared: Ty,
+    expected: Ty,
+    formal: &str,
+    accepts: &dyn Fn(Ty) -> bool,
+) -> bool {
     match declared.kind() {
-        TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal => {
-            expected.projection_inner().is_none()
-        }
+        TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal => accepts(expected),
         TyKind::Obj(declared_name, declared_args) => match expected.non_null().kind() {
             TyKind::Obj(expected_name, expected_args)
                 if declared_name == expected_name && declared_args.len() == expected_args.len() =>
@@ -947,7 +982,7 @@ fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal
                     .iter()
                     .zip(expected_args)
                     .any(|(&declared, &expected)| {
-                        formal_has_unprojected_expected_occurrence(declared, expected, formal)
+                        formal_has_expected_occurrence(declared, expected, formal, accepts)
                     })
             }
             _ => false,
@@ -962,13 +997,9 @@ fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal
                 {
                     declared.params.iter().zip(expected.params.iter()).any(
                         |(&declared, &expected)| {
-                            formal_has_unprojected_expected_occurrence(declared, expected, formal)
+                            formal_has_expected_occurrence(declared, expected, formal, accepts)
                         },
-                    ) || formal_has_unprojected_expected_occurrence(
-                        declared.ret,
-                        expected.ret,
-                        formal,
-                    )
+                    ) || formal_has_expected_occurrence(declared.ret, expected.ret, formal, accepts)
                 }
                 _ => false,
             }
@@ -976,11 +1007,11 @@ fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal
         TyKind::Nullable(declared)
         | TyKind::PlatformNullable(declared)
         | TyKind::MutabilityFlexible(declared) => {
-            formal_has_unprojected_expected_occurrence(declared, expected.non_null(), formal)
+            formal_has_expected_occurrence(declared, expected.non_null(), formal, accepts)
         }
         TyKind::InProjection(declared) | TyKind::OutProjection(declared) => {
             expected.projection_inner().is_some_and(|expected| {
-                formal_has_unprojected_expected_occurrence(declared, expected, formal)
+                formal_has_expected_occurrence(declared, expected, formal, accepts)
             })
         }
         _ => false,

@@ -210,21 +210,17 @@ impl Checker<'_> {
         reported || nested
     }
 
-    /// Report the open formals of an initializer's call. An initializer with a declared type has
-    /// its own variable fixed or reported by the assignment, so only the calls it passes as
-    /// arguments are reported here; the answer is whether the initializer itself stays uninferred.
+    /// Report the open formals of an initializer's call, including those an expected type leaves
+    /// open (`val s: Set<*> = mutableSetOf()`: a star states only the formal's own bound). The
+    /// answer is whether an initializer without a declared type stays uninferred.
     pub(super) fn report_initializer_open_formals(
         &mut self,
         scope: &CheckerScope<'_>,
         init: ExprId,
         declared: bool,
     ) -> bool {
-        if declared {
-            self.report_nested_call_open_formals(scope, init);
-            false
-        } else {
-            self.report_unbound_call_result_type_parameter(scope, init)
-        }
+        let uninferred = self.report_unbound_call_result_type_parameter(scope, init);
+        !declared && uninferred
     }
 
     /// Whether the callee of `call` carries an error other than an unresolved reference. A call
@@ -240,17 +236,6 @@ impl Checker<'_> {
                 && diagnostic.span.hi <= callee.hi
                 && diagnostic.name != Some(crate::diag::names::UNRESOLVED_REFERENCE)
         })
-    }
-
-    /// Report the formals left open by the generic calls `call` passes as arguments. An enclosing
-    /// call that an expected type already bounds has none of its own to report, yet kotlinc still
-    /// reports its arguments' unconstrained variables.
-    pub(super) fn report_nested_call_open_formals(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-    ) -> bool {
-        !self.callee_failed_to_apply(call) && self.report_argument_open_formals(scope, call)
     }
 
     fn report_argument_open_formals(&mut self, scope: &CheckerScope<'_>, call: ExprId) -> bool {

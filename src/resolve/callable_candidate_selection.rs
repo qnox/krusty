@@ -867,6 +867,15 @@ impl Checker<'_> {
                             bindings = trial;
                         }
                     }
+                    // A star expected occurrence states only the formal's own bound, so a formal it
+                    // alone meets stays open for the call to report.
+                    let constrained = crate::symbol_resolver::expected_constrained_result_formals(
+                        &source,
+                        &result_signature,
+                        expected,
+                    );
+                    let mut result_bindings = result_bindings;
+                    result_bindings.retain(|formal, _| constrained.contains(formal.as_str()));
                     crate::symbol_resolver::merge_generic_upper_bindings(
                         &signature,
                         type_args,
