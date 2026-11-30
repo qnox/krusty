@@ -43,7 +43,7 @@ const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
         stem: "wasmListAddAllOfItsRange",
         source: include_str!("kotlinc_defects/listAddAllOfItsRange.kt"),
-        observed: Observed::Answer("raised [1, 2, 3, null, null]"),
+        observed: Observed::Answer("raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]"),
         targets: BOTH,
         arguments: &[],
     },
