@@ -38,7 +38,12 @@ impl<'ir> FieldTable<'ir> {
         let order = ir
             .class_id_by_name(companion)
             .and_then(|companion| ir.class_source_order(companion))
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                panic!(
+                    "the companion `{}` of `{fq_name}` has no recorded source position",
+                    companion.render()
+                )
+            });
         Self(Some(ProgramOrderStatics::new(
             ir, c, fq_name, companion, order,
         )))
