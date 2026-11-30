@@ -2,6 +2,7 @@
 
 use crate::fir::FirSamConversion;
 use crate::ir::{ExprId, IrExpr, IrSamTarget};
+use crate::types::Ty;
 
 pub(super) fn ir_sam_method(method: crate::fir::FirSamMethod) -> crate::ir::IrSamMethod {
     match method {
@@ -133,6 +134,10 @@ impl BodyLowering<'_> {
             self.ir.sam_function_value_adapter(target, function, name)?;
         self.record_sam_adapter_origin(implementation);
         self.place_sam_adapter_in_lifting_sequence(implementation);
+        // The conversion's value is the interface, also for a call argument, which records no
+        // type of its own.
+        self.ir
+            .set_logical_type_if_absent(expression, Ty::obj_name(conversion.classifier));
         Some(expression)
     }
 

@@ -37,7 +37,7 @@
 mod constructor_prefix_tests;
 
 mod factory_adaptation;
-mod inline_scope;
+pub(crate) mod inline_scope;
 
 /// The declaration implementation at the root of a chain of call-site specializations.
 pub(super) fn specialization_source(ir: &IrFile, mut function: FunId) -> FunId {
@@ -697,11 +697,6 @@ struct Capture {
     shared_holder: Option<TypeName>,
 }
 
-/// Realize every lambda whose function type needs a class, including `FunctionN`'s packed bridge
-/// and shapes `LambdaMetafactory` cannot adapt.
-/// A lambda of a shape this step does not realize is recorded instead, so emitting it as an
-/// `invokedynamic`, which cannot link, is an error rather than a silent fallback. A lambda an inline
-/// call's splice consumes is recorded too: the splice emits no value for it.
 /// Give each class a fused fun interface conversion realized the reference it reflects as its
 /// `FunctionAdapter` delegate, found by the implementation that class's method is.
 pub(super) fn attach_function_delegates(
@@ -723,6 +718,11 @@ pub(super) fn attach_function_delegates(
     }
 }
 
+/// Realize every lambda whose function type needs a class, including `FunctionN`'s packed bridge
+/// and shapes `LambdaMetafactory` cannot adapt.
+/// A lambda of a shape this step does not realize is recorded instead, so emitting it as an
+/// `invokedynamic`, which cannot link, is an error rather than a silent fallback. A lambda an inline
+/// call's splice consumes is recorded too: the splice emits no value for it.
 pub(super) fn realize(
     ir: &mut IrFile,
     classifiers: &dyn krusty::types::ClassifierFactSource,

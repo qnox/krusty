@@ -682,7 +682,7 @@ pub(super) fn emit_func_ref_class(
 
 /// Leave a new runtime reference carrying `fr`'s identity on the stack, as kotlinc's
 /// `FunctionAdapter.getFunctionDelegate` builds the reference a fun interface conversion wraps:
-/// `new FunctionReferenceImpl(arity, owner.class, name, signature, flags)`.
+/// `new FunctionReferenceImpl(arity, owner.class, name, signature, flags)` (`AdaptedFunctionReference` for an adapted reference).
 pub(super) fn emit_reference_delegate(
     ir: &IrFile,
     fr: &krusty::ir::FuncRef,
@@ -700,8 +700,14 @@ pub(super) fn emit_reference_delegate(
     let owner_class = krusty::jvm::names::array_class_descriptor(&owner_class)
         .unwrap_or_else(|| krusty::jvm::jvm_class_map::to_jvm_internal(&owner_class).to_string());
     let signature = reflected_signature(ir, fr, &target_param_tys, fr.call_owner);
-    const RUNTIME: &str = "kotlin/jvm/internal/FunctionReferenceImpl";
-    let class = cw.class_ref(RUNTIME);
+    // The runtime class the carrier would extend, so a delegate equals the same reference stored
+    // as a value.
+    let runtime = if fr.adapted {
+        "kotlin/jvm/internal/AdaptedFunctionReference"
+    } else {
+        "kotlin/jvm/internal/FunctionReferenceImpl"
+    };
+    let class = cw.class_ref(runtime);
     code.new_obj(class);
     code.dup();
     code.push_int(i32::from(physical_arity), cw);
@@ -710,7 +716,7 @@ pub(super) fn emit_reference_delegate(
     code.push_string(&signature, cw);
     code.push_int(fr.flags, cw);
     let constructor = cw.methodref(
-        RUNTIME,
+        runtime,
         "<init>",
         "(ILjava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V",
     );

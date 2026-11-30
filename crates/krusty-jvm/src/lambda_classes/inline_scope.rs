@@ -42,7 +42,7 @@ pub struct InlineScopes {
 }
 
 impl InlineScopes {
-    pub(super) fn new(ir: &IrFile) -> Self {
+    pub(crate) fn new(ir: &IrFile) -> Self {
         let mut lambda_scopes = HashMap::<FunId, Vec<(ExprId, IrEnclosure)>>::default();
         for (node, expression) in ir.exprs.iter().enumerate() {
             let IrExpr::Lambda { impl_fn, .. } = expression else {
@@ -92,6 +92,13 @@ impl InlineScopes {
                 let owner = self.inline_owner(ir, scope, &mut visited)?;
                 Some(self.scope_at(ir, lambda, owner, node))
             })
+    }
+
+    /// Whether a value written in `scope` is written inside an `inline` declaration, which then
+    /// owns its class.
+    pub(crate) fn written_in_inline(&self, ir: &IrFile, scope: IrEnclosure) -> bool {
+        self.inline_owner(ir, scope, &mut HashSet::default())
+            .is_some()
     }
 
     /// The inline declaration that owns the source implementation copied into `lambda`. A copy
