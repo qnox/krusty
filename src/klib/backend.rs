@@ -400,9 +400,9 @@ impl KlibBackend {
         // Ordinary IR is an all-or-nothing module channel: it is published only while every
         // metadata declaration of every file of the module is one of the exact serialized
         // declarations. Otherwise the module retains the independently valid prepared component
-        // without claiming that it is the module's complete body graph.
-        let complete =
-            ir.package_type_aliases.is_empty() && ir.package_functions.len() == functions.len();
+        // without claiming that it is the module's complete body graph. A type alias is not among
+        // them: kotlinc records it in metadata only, and a body's types are already expanded.
+        let complete = ir.package_functions.len() == functions.len();
         state.ordinary = match (
             state.ordinary.take(),
             complete,
@@ -524,8 +524,8 @@ impl KlibBackend {
 pub struct KlibModule {
     fragments: Vec<(String, Vec<u8>)>,
     inline_functions: Vec<super::inline_ir::PreparedFunction>,
-    /// The module's source files in compilation order, while every declaration of each is
-    /// written; `None` once one is not.
+    /// The module's source files in compilation order (the finished library lists them sorted by
+    /// name), while every declaration of each is written; `None` once one is not.
     ordinary: Option<Vec<super::inline_ir::MainFile>>,
     /// What the module's files publish for the calls between them.
     module_functions: super::body_tree::ModuleFunctions,

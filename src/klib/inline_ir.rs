@@ -617,7 +617,8 @@ impl MainFile {
 }
 
 /// Lay a module out as Kotlin 2.4's ordinary and prepared-inline IR components: one ordinary
-/// `IrFile` for each of `files`, in compilation order, and the prepared copies of `inline`.
+/// `IrFile` for each of `files`, in the order `files` lists them (the module's files sorted by
+/// name, as kotlinc lists them), and the prepared copies of `inline`.
 ///
 /// kotlinc writes an `IrFile` for every source file of the module, a file declaring nothing or
 /// only type aliases included, so the ordinary component lists them all once any declares one.

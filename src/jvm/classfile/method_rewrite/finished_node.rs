@@ -83,7 +83,8 @@ impl ClassWriter {
             let at = offsets.partition_point(|&at| at < usize::from(pc));
             (at, node.new_label())
         });
-        let builder_labels = builder_labels(&mut node, source, &offsets, code_len);
+        let mut builder_labels = builder_labels(&mut node, source, &offsets, code_len);
+        open_regions_after_their_lines(&mut node, source, &offsets, code_len, &mut builder_labels);
 
         // The labels an instruction gets besides the reader's: they stand right after the
         // reader's label there, ahead of its line numbers, as one run of labels does in kotlinc. A
@@ -136,6 +137,69 @@ impl ClassWriter {
     }
 }
 
+/// Where each label the reader placed in `node` stands.
+fn reader_label_offsets(
+    node: &MethodNode,
+    offsets: &[usize],
+    code_len: usize,
+) -> HashMap<LabelId, usize> {
+    let mut label_offsets: HashMap<LabelId, usize> = HashMap::default();
+    let mut index = 0;
+    for entry in &node.nodes {
+        match entry {
+            Node::Label(label) => {
+                label_offsets.insert(*label, offsets.get(index).copied().unwrap_or(code_len));
+            }
+            Node::Insn(_) => index += 1,
+            Node::Line { .. } => {}
+        }
+    }
+    label_offsets
+}
+
+/// Open each protected region the builder opened after marking its offset's line at a label of
+/// its own that stands after that line number, as kotlinc's `try` start label stands after the
+/// `try` keyword's `LineNumberNode`. The reader's label at that offset precedes the line, and the
+/// node right after a region's start label is where an analysis with pruned exception edges
+/// enters the region's handlers (`FastAnalyzer`'s `isTcbStart`).
+fn open_regions_after_their_lines(
+    node: &mut MethodNode,
+    source: &RewriteSource,
+    offsets: &[usize],
+    code_len: usize,
+    standing: &mut BTreeMap<usize, Vec<(Node, bool)>>,
+) {
+    let opened = source.builder.ranges_opened_after_line();
+    if opened.is_empty() {
+        return;
+    }
+    let label_offsets = reader_label_offsets(node, offsets, code_len);
+    let at = |label: LabelId| label_offsets.get(&label).copied();
+    let mut own: HashMap<usize, LabelId> = HashMap::default();
+    for position in 0..node.try_catch_blocks.len() {
+        let block = &node.try_catch_blocks[position];
+        let Some(range) = at(block.start)
+            .zip(at(block.end))
+            .zip(at(block.handler))
+            .map(|((start, end), handler)| (start, end, handler))
+        else {
+            continue;
+        };
+        if !opened.contains(&range) {
+            continue;
+        }
+        let start = *own.entry(range.0).or_insert_with(|| {
+            let label = node.new_label();
+            standing
+                .entry(range.0)
+                .or_default()
+                .push((Node::Label(label), true));
+            label
+        });
+        node.try_catch_blocks[position].start = start;
+    }
+}
+
 /// Retarget each jump the builder linked to a label of its own, one per builder label, and return
 /// those labels by the offset they stand at, in the order the builder bound them.
 fn builder_labels(
@@ -154,18 +218,7 @@ fn builder_labels(
             linked.insert(at, label.index);
         }
     }
-    // Where each label the reader placed stands.
-    let mut label_offsets: HashMap<LabelId, usize> = HashMap::default();
-    let mut index = 0;
-    for entry in &node.nodes {
-        match entry {
-            Node::Label(label) => {
-                label_offsets.insert(*label, offsets.get(index).copied().unwrap_or(code_len));
-            }
-            Node::Insn(_) => index += 1,
-            Node::Line { .. } => {}
-        }
-    }
+    let label_offsets = reader_label_offsets(node, offsets, code_len);
     let mut own: BTreeMap<u32, LabelId> = BTreeMap::new();
     let mut fresh = Vec::new();
     let mut index = 0;
@@ -323,6 +376,107 @@ mod tests {
                     start: reader
                 },
                 Node::Label(goto_target),
+            ],
+            "{nodes:?}"
+        );
+    }
+
+    #[test]
+    fn a_region_opened_after_its_line_starts_after_the_line_number() {
+        // `try { return } catch (e: Throwable) {}` whose `try` marks line 3 before binding its
+        // region's start: kotlinc's start label follows that `LineNumberNode`, so the `nop` right
+        // after it is where an analysis that prunes exception edges enters the handler.
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(1);
+        let start = code.new_label();
+        let end = code.new_label();
+        let handler = code.new_label();
+        code.mark_line(3);
+        code.bind(start);
+        code.nop();
+        code.ret_void();
+        code.bind(end);
+        code.bind_handler(handler, &[(start, end)]);
+        code.set_stack(1);
+        code.astore(0);
+        code.ret_void();
+        let throwable = writer.class_ref("java/lang/Throwable");
+        code.add_exception(start, end, handler, throwable);
+        code.link();
+        writer.add_method(ACC_PUBLIC | ACC_STATIC, "f", "()V", &code);
+
+        let method = &writer.methods[0];
+        let source = method.rewrite_source.as_deref().expect("rewrite source");
+        let bytes = method.code.as_deref().expect("method body");
+        let pool = PoolLookup::new(&writer.cp, &writer.bootstrap_methods);
+        let finished = writer
+            .finished_node(method, source, bytes, &pool)
+            .expect("finished node");
+
+        let nodes = &finished.node.nodes;
+        let [block] = finished.node.try_catch_blocks.as_slice() else {
+            panic!("one protected region: {:?}", finished.node.try_catch_blocks);
+        };
+        let Node::Label(reader) = nodes[0] else {
+            panic!("the reader's label: {nodes:?}");
+        };
+        assert_eq!(
+            nodes[..4],
+            [
+                Node::Label(reader),
+                Node::Line {
+                    line: 3,
+                    start: reader
+                },
+                Node::Label(block.start),
+                Node::Insn(Insn::Op(0x00)),
+            ],
+            "{nodes:?}"
+        );
+    }
+
+    #[test]
+    fn a_region_opened_before_its_line_keeps_the_readers_label() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(1);
+        let start = code.new_label();
+        let end = code.new_label();
+        let handler = code.new_label();
+        code.bind(start);
+        code.mark_line(3);
+        code.nop();
+        code.ret_void();
+        code.bind(end);
+        code.bind_handler(handler, &[(start, end)]);
+        code.set_stack(1);
+        code.astore(0);
+        code.ret_void();
+        let throwable = writer.class_ref("java/lang/Throwable");
+        code.add_exception(start, end, handler, throwable);
+        code.link();
+        writer.add_method(ACC_PUBLIC | ACC_STATIC, "f", "()V", &code);
+
+        let method = &writer.methods[0];
+        let source = method.rewrite_source.as_deref().expect("rewrite source");
+        let bytes = method.code.as_deref().expect("method body");
+        let pool = PoolLookup::new(&writer.cp, &writer.bootstrap_methods);
+        let finished = writer
+            .finished_node(method, source, bytes, &pool)
+            .expect("finished node");
+
+        let nodes = &finished.node.nodes;
+        let [block] = finished.node.try_catch_blocks.as_slice() else {
+            panic!("one protected region: {:?}", finished.node.try_catch_blocks);
+        };
+        assert_eq!(
+            nodes[..3],
+            [
+                Node::Label(block.start),
+                Node::Line {
+                    line: 3,
+                    start: block.start
+                },
+                Node::Insn(Insn::Op(0x00)),
             ],
             "{nodes:?}"
         );
