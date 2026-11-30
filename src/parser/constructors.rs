@@ -90,4 +90,17 @@ impl Parser<'_> {
             visibility_written: has_visibility_modifier(modifiers),
         }
     }
+
+    /// A constructor delegation's parenthesized arguments, with each argument's name and the span
+    /// of its `name =` label.
+    fn parse_delegation_arguments(
+        &mut self,
+    ) -> (Vec<ExprId>, Vec<Option<String>>, Vec<Option<Span>>) {
+        if !self.eat(TokenKind::LParen) {
+            return (Vec::new(), Vec::new(), Vec::new());
+        }
+        let arguments = self.parse_call_argument_list();
+        self.expect(TokenKind::RParen, "')'");
+        arguments
+    }
 }
