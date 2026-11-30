@@ -122,3 +122,71 @@ fn a_static_with_the_file_runs_with_the_file_even_on_an_object() {
     assert!(plan.classes().is_empty());
     assert!(!plan.is_deferred(owned));
 }
+
+/// A class `p/Owner` with a companion object written at order 10, in a file compiled for `release`.
+fn owner_with_companion(release: crate::kotlin_version::KotlinVersion, after: bool) -> IrFile {
+    let mut ir = crate::ir::test_support::file_for_release(release);
+    let mut companion = crate::ir::test_support::blank_class("p/Owner$Companion");
+    companion.is_object = true;
+    let companion = ir.add_class(companion);
+    ir.record_class_source_order(companion, 10);
+    let mut owner = crate::ir::test_support::blank_class("p/Owner");
+    owner.companion_class = Some(type_name("p/Owner$Companion"));
+    let mut steps = vec![IrClassActivationStep::OwnStatics(type_name("p/Owner"))];
+    if after {
+        steps.push(IrClassActivationStep::OwnStaticsAfterCompanion(type_name(
+            "p/Owner",
+        )));
+    }
+    owner.activation.steps = steps.into_boxed_slice();
+    ir.add_class(owner);
+    ir
+}
+
+#[test]
+fn from_2_5_the_statics_written_after_the_companion_run_in_a_group_of_their_own() {
+    let mut ir = owner_with_companion(crate::kotlin_version::KotlinVersion::V2_5_0_RC2, true);
+    let before = static_of(&mut ir, "before", Some("p/Owner"), true);
+    let after = static_of(&mut ir, "after", Some("p/Owner"), true);
+    ir.statics[before as usize].source_order = 5;
+    ir.statics[after as usize].source_order = 20;
+
+    let plan = ClassStaticPlan::new(&ir).expect("program order orders the statics");
+
+    let group = &plan.classes()[0];
+    assert_eq!(
+        (group.statics.to_vec(), group.after_companion.as_deref()),
+        (vec![before], Some(&[after][..]))
+    );
+}
+
+#[test]
+fn before_2_5_every_static_runs_before_the_companion() {
+    let mut ir = owner_with_companion(crate::kotlin_version::KotlinVersion::V2_4_21, false);
+    let before = static_of(&mut ir, "before", Some("p/Owner"), true);
+    let after = static_of(&mut ir, "after", Some("p/Owner"), true);
+    ir.statics[before as usize].source_order = 5;
+    ir.statics[after as usize].source_order = 20;
+
+    let plan = ClassStaticPlan::new(&ir).expect("every static runs in the one group");
+
+    let group = &plan.classes()[0];
+    assert_eq!(
+        (group.statics.to_vec(), group.after_companion.as_deref()),
+        (vec![before, after], None)
+    );
+}
+
+#[test]
+fn a_static_after_the_companion_with_no_step_to_run_it_is_declined() {
+    let mut ir = owner_with_companion(crate::kotlin_version::KotlinVersion::V2_5_0_RC2, false);
+    let after = static_of(&mut ir, "after", Some("p/Owner"), true);
+    ir.statics[after as usize].source_order = 20;
+
+    assert_eq!(
+        ClassStaticPlan::new(&ir).map(|_| ()),
+        Err(UnorderedClassStatic {
+            owner: type_name("p/Owner")
+        })
+    );
+}

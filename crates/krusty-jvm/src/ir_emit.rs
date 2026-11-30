@@ -880,7 +880,7 @@ fn emit_jvm_interface_companion_surface(
         // object are stored before `$$INSTANCE` is read, which is what runs the companion's
         // own initializer. Interface companions keep that body on the companion object.
         let mut clinit_lines = Vec::new();
-        for step in static_fields::class_initializer_steps(ir, c, &clinit_statics) {
+        for step in static_fields::class_initializer_steps(ir, &clinit_statics) {
             match step {
                 static_fields::ClassInitializerStep::ConstructCompanion => {
                     emit_companion_init(emitter.cw, &mut clinit, &fq_name, c);

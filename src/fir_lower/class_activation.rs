@@ -35,8 +35,9 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         ir.statics[position].deferred = deferred;
     }
     let profile = ir.reference;
+    let program_order = !profile.has(Quirk::ClassStaticsInitializeBeforeCompanionBody);
     for class in &mut ir.classes {
-        let steps = activation(index, class.fq_name);
+        let steps = activation(index, class.fq_name, program_order);
         class.activation = IrClassActivation {
             native: native_triggers(profile, class.fq_name, &steps),
             wasm: wasm_triggers(profile, class.fq_name, &steps),
@@ -72,7 +73,9 @@ fn native_triggers(
         .filter(|&step| {
             matches!(
                 step,
-                IrClassActivationStep::OwnStatics(owner) | IrClassActivationStep::Companion(owner)
+                IrClassActivationStep::OwnStatics(owner)
+                    | IrClassActivationStep::Companion(owner)
+                    | IrClassActivationStep::OwnStaticsAfterCompanion(owner)
                     if owner == class
             )
         })
@@ -97,7 +100,9 @@ fn wasm_triggers(
             IrClassActivationStep::Companion(owner) => {
                 steps.contains(&IrClassActivationStep::OwnStatics(owner))
             }
-            IrClassActivationStep::OwnStatics(_) | IrClassActivationStep::Dependency(_) => true,
+            IrClassActivationStep::OwnStatics(_)
+            | IrClassActivationStep::OwnStaticsAfterCompanion(_)
+            | IrClassActivationStep::Dependency(_) => true,
         });
     IrActivationTriggers {
         before_arguments: Box::default(),
@@ -106,10 +111,18 @@ fn wasm_triggers(
     }
 }
 
-/// `class`'s own statics, when its activation runs any.
+/// `class`'s own statics, when its activation runs any: the ones written before its companion
+/// object and the ones written after it.
 fn own_statics(class: TypeName, steps: &[IrClassActivationStep]) -> Box<[IrClassActivationStep]> {
-    let own = IrClassActivationStep::OwnStatics(class);
-    steps.iter().copied().filter(|&step| step == own).collect()
+    let own = [
+        IrClassActivationStep::OwnStatics(class),
+        IrClassActivationStep::OwnStaticsAfterCompanion(class),
+    ];
+    steps
+        .iter()
+        .copied()
+        .filter(|step| own.contains(step))
+        .collect()
 }
 
 /// Whether `declaration`'s initializer runs with its class rather than with the file.
@@ -132,7 +145,11 @@ fn waits_for_its_class(ir: &IrFile, declaration: &IrStatic) -> bool {
 
 /// The steps that initializing `class` takes: its superclass chain root first, and for each
 /// class of it the superinterfaces it initializes, its own statics, then its companion.
-fn activation(index: &ResolvedModuleIndex, class: TypeName) -> Vec<IrClassActivationStep> {
+fn activation(
+    index: &ResolvedModuleIndex,
+    class: TypeName,
+    program_order: bool,
+) -> Vec<IrClassActivationStep> {
     let mut chain = Vec::new();
     let mut steps = Vec::new();
     let mut current = index.classifier_declaration(class);
@@ -157,19 +174,21 @@ fn activation(index: &ResolvedModuleIndex, class: TypeName) -> Vec<IrClassActiva
                 enumerate_superinterface(index, interface, &mut interfaces);
             }
             for interface in interfaces {
-                own_steps(index, interface, &mut steps);
+                own_steps(index, interface, program_order, &mut steps);
             }
         }
-        own_steps(index, declaration, &mut steps);
+        own_steps(index, declaration, program_order, &mut steps);
     }
     steps
 }
 
 /// A classifier's own statics, then its companion object. An enum's companion is initialized by
-/// the enum's own initialization, not by this sequence.
+/// the enum's own initialization, not by this sequence. In program order, the statics written
+/// after the companion object follow it.
 fn own_steps(
     index: &ResolvedModuleIndex,
     declaration: DeclarationId,
+    program_order: bool,
     steps: &mut Vec<IrClassActivationStep>,
 ) {
     let Some(classifier) = index.classifier_identity(declaration) else {
@@ -179,9 +198,41 @@ fn own_steps(
         steps.push(IrClassActivationStep::OwnStatics(classifier));
     }
     let is_enum = flags(index, declaration).has(DeclarationFlags::ENUM);
-    if !is_enum && index.companion_declaration(declaration).is_some() {
+    let companion = index
+        .companion_declaration(declaration)
+        .filter(|_| !is_enum);
+    if companion.is_some() {
         steps.push(IrClassActivationStep::Companion(classifier));
     }
+    if let (true, Some(companion)) = (program_order, companion) {
+        if writes_statics_after(index, classifier, companion) {
+            steps.push(IrClassActivationStep::OwnStaticsAfterCompanion(classifier));
+        }
+    }
+}
+
+/// Whether `classifier` declares a block property whose initializer runs with the class and is
+/// written after `companion`, the class's `companion object`.
+fn writes_statics_after(
+    index: &ResolvedModuleIndex,
+    classifier: TypeName,
+    companion: DeclarationId,
+) -> bool {
+    let Some(companion_order) = initialization_order(index, companion) else {
+        return false;
+    };
+    index
+        .companion_block_properties(classifier)
+        .iter()
+        .filter(|&&property| runs_with_class(index, property))
+        .filter_map(|&property| initialization_order(index, property))
+        .any(|order| order > companion_order)
+}
+
+fn initialization_order(index: &ResolvedModuleIndex, declaration: DeclarationId) -> Option<u32> {
+    index
+        .declaration_header(declaration)
+        .and_then(|header| header.initialization_order)
 }
 
 /// JLS 12.4.2's recursive enumeration: `interface`'s own superinterfaces first, then `interface`
@@ -212,11 +263,15 @@ fn has_class_statics(index: &ResolvedModuleIndex, classifier: TypeName) -> bool 
     index
         .companion_block_properties(classifier)
         .iter()
-        .any(|&property| {
-            let flags = flags(index, property);
-            (flags.has(DeclarationFlags::HAS_INITIALIZER) || flags.has(DeclarationFlags::DELEGATED))
-                && !flags.has(DeclarationFlags::CONST)
-        })
+        .any(|&property| runs_with_class(index, property))
+}
+
+/// Whether a block property's initializer runs with its class: it has an initializer or a
+/// delegate that is not a compile-time constant.
+fn runs_with_class(index: &ResolvedModuleIndex, property: DeclarationId) -> bool {
+    let flags = flags(index, property);
+    (flags.has(DeclarationFlags::HAS_INITIALIZER) || flags.has(DeclarationFlags::DELEGATED))
+        && !flags.has(DeclarationFlags::CONST)
 }
 
 /// Whether `interface` declares a member function or property that is not abstract.

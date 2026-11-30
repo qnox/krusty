@@ -1087,7 +1087,7 @@ pub(super) fn emit_class_static_initializer(
             lines: &mut clinit_lines,
             closing_line: &mut closing_line,
         };
-        for step in class_initializer_steps(ir, c, &clinit_statics) {
+        for step in class_initializer_steps(ir, &clinit_statics) {
             match step {
                 ClassInitializerStep::Store(static_index, s) => {
                     e.emit_clinit_static_step(static_index, s, &mut clinit, &mut stores);
@@ -1138,20 +1138,11 @@ pub(super) enum ClassInitializerStep<'ir> {
 /// initializer body.
 pub(super) fn class_initializer_steps<'ir>(
     ir: &IrFile,
-    c: &IrClass,
     statics: &[(u32, &'ir krusty::ir::IrStatic, krusty::ir::ExprId)],
 ) -> Vec<ClassInitializerStep<'ir>> {
     let store = |&(index, s, _): &(u32, &'ir krusty::ir::IrStatic, krusty::ir::ExprId)| {
         ClassInitializerStep::Store(index, s)
     };
-    let companion_order = c
-        .companion_class
-        .filter(|_| {
-            !ir.reference
-                .has(krusty::kotlin_version::Quirk::ClassStaticsInitializeBeforeCompanionBody)
-        })
-        .and_then(|companion| ir.class_id_by_name(companion))
-        .and_then(|companion| ir.class_source_order(companion));
     let mut steps = Vec::with_capacity(statics.len() + 2);
     // A static generated as the class's first declaration initializes before the companion object
     // is constructed.
@@ -1159,24 +1150,25 @@ pub(super) fn class_initializer_steps<'ir>(
         .iter()
         .partition(|&&(index, _, _)| ir.static_leads_owner_declarations(index));
     steps.extend(leading.into_iter().map(store));
-    let Some(companion_order) = companion_order else {
-        steps.push(ClassInitializerStep::ConstructCompanion);
-        steps.extend(statics.into_iter().map(store));
-        steps.push(ClassInitializerStep::CompanionBody);
-        return steps;
-    };
-    let declared_by_companion =
-        |&(index, _, _): &(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)| {
-            ir.is_jvm_companion_hoisted_static(index)
-        };
-    let (companion, own): (Vec<_>, Vec<_>) =
-        statics.into_iter().partition(|s| declared_by_companion(s));
-    let (before, after): (Vec<_>, Vec<_>) = own
+    // The statics the class owns, generated ones included, come before the ones its companion
+    // object hoists onto it, which are part of the companion's own initialization.
+    let (hoisted, own): (Vec<_>, Vec<_>) = statics
         .into_iter()
-        .partition(|&&(_, s, _)| s.source_order < companion_order);
+        .partition(|&&(index, _, _)| ir.is_jvm_companion_hoisted_static(index));
+    let companion_first = ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::ClassStaticsInitializeBeforeCompanionBody);
+    let (after, before): (Vec<_>, Vec<_>) = own
+        .into_iter()
+        .partition(|&&(index, _, _)| ir.static_follows_companion(index));
+    if companion_first {
+        steps.push(ClassInitializerStep::ConstructCompanion);
+    }
     steps.extend(before.into_iter().map(store));
-    steps.push(ClassInitializerStep::ConstructCompanion);
-    steps.extend(companion.into_iter().map(store));
+    if !companion_first {
+        steps.push(ClassInitializerStep::ConstructCompanion);
+    }
+    steps.extend(hoisted.into_iter().map(store));
     steps.push(ClassInitializerStep::CompanionBody);
     steps.extend(after.into_iter().map(store));
     steps

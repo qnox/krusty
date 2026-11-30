@@ -22,8 +22,12 @@ use crate::types::TypeName;
 #[derive(Debug)]
 pub struct ClassStatics {
     pub class: ClassId,
-    /// Indexes into `IrFile::statics`, in declaration order.
+    /// Indexes into `IrFile::statics`, in declaration order: the ones the
+    /// [`IrClassActivationStep::OwnStatics`] step runs.
     pub statics: Box<[u32]>,
+    /// The ones the [`IrClassActivationStep::OwnStaticsAfterCompanion`] step runs, when the
+    /// class's activation records it.
+    pub after_companion: Option<Box<[u32]>>,
 }
 
 /// A class owns a static whose initialization this plan cannot order with the rest of the class:
@@ -44,15 +48,17 @@ pub struct ClassStaticPlan {
 
 impl ClassStaticPlan {
     pub fn new(ir: &IrFile) -> Result<Self, UnorderedClassStatic> {
-        let mut groups: HashMap<ClassId, Vec<u32>> = HashMap::new();
+        let mut groups: HashMap<ClassId, (Vec<u32>, Option<Vec<u32>>)> = HashMap::new();
         for (position, declaration) in ir.classes.iter().enumerate() {
             let class = ClassId::try_from(position).expect("class ids fit in u32");
-            if declaration
-                .activation
-                .steps
-                .contains(&IrClassActivationStep::OwnStatics(declaration.fq_name))
-            {
-                groups.insert(class, Vec::new());
+            let steps = &declaration.activation.steps;
+            if steps.contains(&IrClassActivationStep::OwnStatics(declaration.fq_name)) {
+                let after = steps
+                    .contains(&IrClassActivationStep::OwnStaticsAfterCompanion(
+                        declaration.fq_name,
+                    ))
+                    .then(Vec::new);
+                groups.insert(class, (Vec::new(), after));
             }
         }
         let mut owners = HashMap::new();
@@ -75,14 +81,21 @@ impl ClassStaticPlan {
             {
                 return Err(unordered);
             }
-            groups.get_mut(&class).ok_or(unordered)?.push(index as u32);
+            let (before, after) = groups.get_mut(&class).ok_or(unordered)?;
+            if ir.static_follows_companion(index as u32) {
+                // The activation recorded no step to run it after the companion.
+                after.as_mut().ok_or(unordered)?.push(index as u32);
+            } else {
+                before.push(index as u32);
+            }
             owners.insert(index as u32, class);
         }
         let mut classes: Vec<ClassStatics> = groups
             .into_iter()
-            .map(|(class, statics)| ClassStatics {
+            .map(|(class, (statics, after_companion))| ClassStatics {
                 class,
                 statics: statics.into_boxed_slice(),
+                after_companion: after_companion.map(Vec::into_boxed_slice),
             })
             .collect();
         classes.sort_unstable_by_key(|group| group.class);

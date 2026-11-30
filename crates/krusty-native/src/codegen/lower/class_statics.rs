@@ -13,7 +13,24 @@ use krusty::ir::IrClassActivationStep;
 /// A file's class static plan, and the emitted initializer of each class it gives statics.
 pub(super) struct FileClassStatics {
     pub(super) plan: ClassStaticPlan,
-    initializers: HashMap<ClassId, ClassInitializer>,
+    initializers: HashMap<(ClassId, StaticsPhase), ClassInitializer>,
+}
+
+/// Which of a class's statics an initializer runs: the ones written before its companion object,
+/// or the ones written after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StaticsPhase {
+    BeforeCompanion,
+    AfterCompanion,
+}
+
+impl StaticsPhase {
+    fn symbol_prefix(self) -> &'static str {
+        match self {
+            Self::BeforeCompanion => "kt_classinit",
+            Self::AfterCompanion => "kt_classinit_after_companion",
+        }
+    }
 }
 
 impl FileClassStatics {
@@ -44,30 +61,36 @@ impl<'a> FileLowering<'a> {
     /// Declare the initializer function and flag of every class the plan gives statics.
     pub(super) fn declare_class_initializers(&mut self) -> Result<(), Unsupported> {
         let ir = self.ir;
-        let classes: Vec<ClassId> = self
+        let groups: Vec<(ClassId, bool)> = self
             .class_statics
             .plan
             .classes()
             .iter()
-            .map(|group| group.class)
+            .map(|group| (group.class, group.after_companion.is_some()))
             .collect();
-        for class in classes {
+        for (class, has_after) in groups {
             let declaration = &ir.classes[class as usize];
             let base = super::super::super::symbols::c_identifier(&declaration.fq_name());
-            let function =
-                self.declare_local_function(&format!("kt_classinit_{base}"), &[], Ty::Unit)?;
-            let flag = self.declare_local_data(&format!("kt_classinit_done_{base}"), true)?;
-            let mut description = DataDescription::new();
-            description.define(Box::new([0u8]));
-            description.set_align(1);
-            self.module
-                .define_data(flag, &description)
-                .map_err(|error| {
-                    format!("defining the initialization flag of `{base}` ({error})")
-                })?;
-            self.class_statics
-                .initializers
-                .insert(class, ClassInitializer { function, flag });
+            let phases = [StaticsPhase::BeforeCompanion]
+                .into_iter()
+                .chain(has_after.then_some(StaticsPhase::AfterCompanion));
+            for phase in phases {
+                let prefix = phase.symbol_prefix();
+                let function =
+                    self.declare_local_function(&format!("{prefix}_{base}"), &[], Ty::Unit)?;
+                let flag = self.declare_local_data(&format!("{prefix}_done_{base}"), true)?;
+                let mut description = DataDescription::new();
+                description.define(Box::new([0u8]));
+                description.set_align(1);
+                self.module
+                    .define_data(flag, &description)
+                    .map_err(|error| {
+                        format!("defining the initialization flag of `{base}` ({error})")
+                    })?;
+                self.class_statics
+                    .initializers
+                    .insert((class, phase), ClassInitializer { function, flag });
+            }
         }
         Ok(())
     }
@@ -75,11 +98,19 @@ impl<'a> FileLowering<'a> {
     /// Define every class initializer [`Self::declare_class_initializers`] declared.
     pub(super) fn define_class_initializers(&mut self) -> Result<(), Unsupported> {
         let ir = self.ir;
-        for position in 0..self.class_statics.plan.classes().len() {
-            let group = &self.class_statics.plan.classes()[position];
-            let class = group.class;
-            let declarations: Vec<_> = group
-                .statics
+        let mut work: Vec<(ClassId, StaticsPhase, Vec<u32>)> = Vec::new();
+        for group in self.class_statics.plan.classes() {
+            work.push((
+                group.class,
+                StaticsPhase::BeforeCompanion,
+                group.statics.to_vec(),
+            ));
+            if let Some(after) = &group.after_companion {
+                work.push((group.class, StaticsPhase::AfterCompanion, after.to_vec()));
+            }
+        }
+        for (class, phase, statics) in work {
+            let declarations: Vec<_> = statics
                 .iter()
                 .map(|&index| {
                     let declaration = &ir.statics[index as usize];
@@ -90,9 +121,17 @@ impl<'a> FileLowering<'a> {
                     )
                 })
                 .collect();
-            let initializer = &self.class_statics.initializers[&class];
+            let initializer = &self.class_statics.initializers[&(class, phase)];
             let (function, flag) = (initializer.function, initializer.flag);
-            let name = format!("{}.<clinit>", ir.classes[class as usize].fq_name());
+            let name = match phase {
+                StaticsPhase::BeforeCompanion => {
+                    format!("{}.<clinit>", ir.classes[class as usize].fq_name())
+                }
+                StaticsPhase::AfterCompanion => format!(
+                    "{}.<clinit after companion>",
+                    ir.classes[class as usize].fq_name()
+                ),
+            };
             let signature = self.signature_of(&[], Ty::Unit)?;
             self.emit_function(function, signature, Ty::Unit, &name, &mut |body, _| {
                 let flag_address = body.data_address(flag);
@@ -180,14 +219,35 @@ impl FileLowering<'_> {
             for &step in declaration.activation.steps.iter() {
                 let (entry, target) = match step {
                     IrClassActivationStep::OwnStatics(owner) if owner == declaration.fq_name => {
-                        let initializer =
-                            self.class_statics.initializers.get(&class).ok_or_else(|| {
+                        let initializer = self
+                            .class_statics
+                            .initializers
+                            .get(&(class, StaticsPhase::BeforeCompanion))
+                            .ok_or_else(|| {
                                 declined!(
                                     "the statics of `{}` without an initializer",
                                     declaration.fq_name()
                                 )
                             })?;
                         (ClassActivationEntry::Statics, initializer.function)
+                    }
+                    IrClassActivationStep::OwnStaticsAfterCompanion(owner)
+                        if owner == declaration.fq_name =>
+                    {
+                        let initializer = self
+                            .class_statics
+                            .initializers
+                            .get(&(class, StaticsPhase::AfterCompanion))
+                            .ok_or_else(|| {
+                                declined!(
+                                    "the statics of `{}` after its companion without an initializer",
+                                    declaration.fq_name()
+                                )
+                            })?;
+                        (
+                            ClassActivationEntry::StaticsAfterCompanion,
+                            initializer.function,
+                        )
                     }
                     IrClassActivationStep::Companion(owner) if owner == declaration.fq_name => (
                         ClassActivationEntry::Companion,
@@ -228,7 +288,12 @@ impl BodyLowering<'_, '_, '_> {
         let steps = steps(&self.file.ir.classes[class as usize].activation.native).to_vec();
         for step in steps {
             match step {
-                IrClassActivationStep::OwnStatics(owner) => self.run_class_statics(owner)?,
+                IrClassActivationStep::OwnStatics(owner) => {
+                    self.run_class_statics(owner, StaticsPhase::BeforeCompanion)?
+                }
+                IrClassActivationStep::OwnStaticsAfterCompanion(owner) => {
+                    self.run_class_statics(owner, StaticsPhase::AfterCompanion)?
+                }
                 IrClassActivationStep::Companion(owner) => self.initialize_companion(owner)?,
                 IrClassActivationStep::Dependency(superclass) => {
                     self.activate_dependency_superclass(superclass)?;
@@ -243,10 +308,20 @@ impl BodyLowering<'_, '_, '_> {
 
     /// Run `owner`'s own statics: this file's initializer of it, or the entry the file that
     /// declares it defines.
-    fn run_class_statics(&mut self, owner: TypeName) -> Result<(), Unsupported> {
+    fn run_class_statics(
+        &mut self,
+        owner: TypeName,
+        phase: StaticsPhase,
+    ) -> Result<(), Unsupported> {
         match self.file.ir.class_id_by_name(owner) {
-            Some(class) => self.initialize_own_statics(class),
-            None => self.call_activation_entry(owner, ClassActivationEntry::Statics),
+            Some(class) => self.initialize_own_statics(class, phase),
+            None => self.call_activation_entry(
+                owner,
+                match phase {
+                    StaticsPhase::BeforeCompanion => ClassActivationEntry::Statics,
+                    StaticsPhase::AfterCompanion => ClassActivationEntry::StaticsAfterCompanion,
+                },
+            ),
         }
     }
 
@@ -275,12 +350,16 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// Run `class`'s own statics here unless they already ran.
-    pub(super) fn initialize_own_statics(&mut self, class: ClassId) -> Result<(), Unsupported> {
+    fn initialize_own_statics(
+        &mut self,
+        class: ClassId,
+        phase: StaticsPhase,
+    ) -> Result<(), Unsupported> {
         let function = self
             .file
             .class_statics
             .initializers
-            .get(&class)
+            .get(&(class, phase))
             .ok_or_else(|| declined!("class statics without an initializer"))?
             .function;
         let func_ref = self.func_ref(function);
