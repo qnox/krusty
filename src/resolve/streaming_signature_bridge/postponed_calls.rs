@@ -202,46 +202,48 @@ impl ProductionSignatureSemantics<'_> {
             type_arguments,
             trailing_lambda,
         } = call;
-        let shared = Self::probe_call_arguments(callables.functions(), arguments, trailing_lambda)
-            .and_then(|(kinds, slots)| {
-                let projected = self.project_postponed_callables(
-                    scope,
-                    receiver,
-                    callables.clone(),
-                    crate::symbol_resolver::FamilyArguments::Shared(&kinds),
-                );
-                use crate::symbol_resolver::CandidateSelection;
-                let parameters = match resolver.select_receiver_function_with_params_tracking(
-                    receiver,
-                    spelling,
-                    crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
-                    type_arguments,
-                    projected.callables(),
-                    None,
-                ) {
-                    CandidateSelection::Selected((_, parameters, _)) => parameters,
-                    // Typed arguments need no shape: an ambiguous family leaves a nested call open.
-                    CandidateSelection::Ambiguous if arguments.iter().all(|a| a.is_typed()) => {
-                        return Some(Default::default());
-                    }
-                    _ => self.common_postponed_parameters(
-                        resolver,
-                        arguments,
-                        resolver.receiver_function_parameter_shapes(
-                            receiver,
-                            projected.arguments(),
-                            type_arguments,
-                            projected.callables(),
-                        ),
-                    )?,
-                };
-                Some((parameters, slots))
-            });
-        let (parameters, slots) = shared.or_else(|| {
-            let mapped =
+        let (parameters, slots) = if let Some((kinds, slots)) =
+            Self::probe_call_arguments(callables.functions(), arguments, trailing_lambda)
+        {
+            let projected = self.project_postponed_callables(
+                scope,
+                receiver,
+                callables,
+                crate::symbol_resolver::FamilyArguments::Shared(&kinds),
+            );
+            use crate::symbol_resolver::CandidateSelection;
+            let all_typed = arguments
+                .iter()
+                .all(crate::fir::SigCallArgumentProbe::is_typed);
+            let parameters = match resolver.select_receiver_function_with_params_tracking(
+                receiver,
+                spelling,
+                crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
+                type_arguments,
+                projected.callables(),
+                None,
+            ) {
+                CandidateSelection::Selected((_, parameters, _)) => parameters,
+                // Typed arguments need no shape: an ambiguous family leaves a nested call open.
+                CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
+                _ => self.common_postponed_parameters(
+                    resolver,
+                    arguments,
+                    resolver.receiver_function_parameter_shapes(
+                        receiver,
+                        projected.arguments(),
+                        type_arguments,
+                        projected.callables(),
+                    ),
+                )?,
+            };
+            (parameters, slots)
+        } else {
+            let parameters =
                 self.common_candidate_mapped_parameters(resolver, callables.functions(), call)?;
-            Some((mapped, (0..arguments.len()).map(Some).collect()))
-        })?;
+            let slots = (0..arguments.len()).map(Some).collect();
+            (parameters, slots)
+        };
         let parameters = parameters
             .into_iter()
             .map(|parameter| {
@@ -357,8 +359,9 @@ impl ProductionSignatureSemantics<'_> {
                         if shapes.len() > 1 {
                             return None;
                         }
+                        // `Some(None)`: the arguments contradict this declaration, so it shapes nothing.
                         let Some(shape) = shapes.pop() else {
-                            return Some(Vec::new());
+                            return Some(None);
                         };
                         shape
                     }
@@ -388,11 +391,11 @@ impl ProductionSignatureSemantics<'_> {
                 assigned
                     .iter()
                     .all(|assigned| *assigned)
-                    .then_some(source_parameters)
+                    .then_some(Some(source_parameters))
             })
             .collect::<Option<Vec<_>>>()?
             .into_iter()
-            .filter(|shape| !shape.is_empty())
+            .flatten()
             .collect::<Vec<_>>();
         crate::trace_compiler!(
             "signature",

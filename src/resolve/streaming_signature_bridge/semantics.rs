@@ -1981,7 +1981,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             }
         }
         // An implicit receiver's member level precedes the top-level family on the tower.
-        if !spelling.contains('.') {
+        if !qualified {
             if let Ok(expectations) = self.bare_member_call_expectations(
                 scope,
                 spelling,
