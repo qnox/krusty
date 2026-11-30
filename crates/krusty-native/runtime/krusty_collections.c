@@ -758,6 +758,9 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
         return;
     }
     KRef iterator = kt_iterable_iterator(elements);
+    if (kt_raised()) {
+        return;
+    }
     while (kt_more(iterator)) {
         KRef element = kt_iterator_next(iterator);
         if (kt_raised()) {
@@ -776,8 +779,8 @@ void kt_mutable_list_add_all_reading_first(KRef self, KRef elements) {
 }
 
 /* Make room for `count` elements at `index` of a list that is no range: the storage grows to hold
-   them, the elements from `index` on move up by `count` in one pass, and the gap holds nulls until
-   the caller fills it. The index is already checked. Answers whether it succeeded: a failed growth
+   them, the elements from `index` on move up by `count` in one pass, and the gap keeps the values it
+   held before the shift, as in kotlinc-native, until the caller fills it. The index is already checked. Answers whether it succeeded: a failed growth
    raises and leaves the list as it was. */
 static kt_boolean kt_mutable_list_open_gap(KRef self, kt_int index, kt_int count) {
     KMutableList *list = (KMutableList *)self;
@@ -793,9 +796,6 @@ static kt_boolean kt_mutable_list_open_gap(KRef self, kt_int index, kt_int count
     KRef *elements = kt_elements_of(list->elements);
     for (kt_int at = before; at > index; at--) {
         elements[at - 1 + count] = elements[at - 1];
-    }
-    for (kt_int at = index; at < index + count; at++) {
-        elements[at] = NULL;
     }
     list->modifications++;
     return true;

@@ -122,7 +122,8 @@ fun box(): String {
 const CLASS_INITIALIZATION_ORDER: &str =
     include_str!("kotlinc_defects/classInitializationOrder.kt");
 
-/// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends a range of itself.
+/// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends, and inserts at an index, a
+/// range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
 
 /// `NativeAtomicAddAndGetEvaluatesDeltaTwice`: `addAndGet` on an `Int` and a `Long` atomic, each
@@ -249,8 +250,12 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[Platform::Jvm],
             source: LIST_ADD_ALL_OF_ITS_RANGE,
             java: &[],
-            with_defect: Outcome::Answer("raised [1, 2, 3, null, null]".to_string()),
-            fixed: Outcome::Answer("appended [1, 2, 3, 1, 2]".to_string()),
+            with_defect: Outcome::Answer(
+                "raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "inserted [1, 2, 3, 1, 2]; inserted [1, 1, 2, 2, 3]".to_string(),
+            ),
         }),
         Quirk::NullReceiverIsNotChecked => Some(Defect {
             platforms: &[Platform::Native],

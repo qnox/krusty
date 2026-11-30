@@ -19,7 +19,7 @@ fn a_list_appending_a_range_of_itself_raises_as_kotlinc_wasm_does() {
         "wasmListAddAllOfItsRange",
         LIST_ADD_ALL_OF_ITS_RANGE,
         &[],
-        "raised [1, 2, 3, null, null]",
+        "raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]",
     );
 }
 
