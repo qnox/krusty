@@ -282,6 +282,7 @@ mod intersection_inference;
 mod intersection_receiver_selection;
 mod invoke_selection;
 mod lexical_value_invoke;
+mod rejected_candidate_report;
 mod unnarrowed_member_receiver;
 use lexical_value_invoke::{DeferredInvokePeers, DeferredLexicalInvoke, LexicalInvokeSite};
 mod lambda_call_shapes;
@@ -25148,9 +25149,6 @@ struct CtorDelegationSite<'a> {
     argument_names: &'a [Option<Span>],
     /// The delegating class's name, which a `this(...)` delegation's target constructors belong to.
     class_name: &'a str,
-    /// Every constructor `this(...)` can name, including the delegating one, when a failure is
-    /// reported; empty for a delegation whose selection candidates are all of them.
-    reporting_candidates: Vec<CtorDelegationCandidate>,
     label: &'a str,
 }
 
@@ -30773,7 +30771,6 @@ impl<'a> Checker<'a> {
             keyword,
             argument_names,
             class_name,
-            reporting_candidates,
             label,
         } = site;
         let selected = match self.select_source_constructor(scope, arguments, &candidates) {
@@ -30781,47 +30778,19 @@ impl<'a> Checker<'a> {
                 resolved: selected, ..
             } => *selected,
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                // kotlinc's candidates for `this(...)` include the delegating constructor, so its
-                // rejection, not the narrower selection's, says which argument does not fit.
-                let (reported_candidates, reported_rejections) = if reporting_candidates.is_empty()
-                {
-                    (&candidates, rejected)
-                } else {
-                    match self.select_source_constructor(scope, arguments, &reporting_candidates) {
-                        SourceConstructorSelection::NoMatch { rejected, .. } => {
-                            (&reporting_candidates, rejected)
-                        }
-                        _ => (&candidates, rejected),
-                    }
-                };
-                let keyword = if keyword == Span::new(0, 0) {
-                    span
-                } else {
-                    keyword
-                };
-                if !self.report_delegation_type_mismatches(
+                self.report_delegation_failure(
                     scope,
-                    keyword,
-                    class_name,
-                    arguments,
-                    reported_candidates,
-                    &reported_rejections,
-                ) && !self.report_delegation_mapping_error(
-                    keyword,
-                    class_name,
-                    arguments,
-                    argument_names,
-                    if reporting_candidates.is_empty() {
-                        &candidates
-                    } else {
-                        &reporting_candidates
-                    },
-                ) {
-                    self.diags.error(
+                    constructor_delegation_failure::DelegationFailureSite {
                         span,
-                        format!("krusty: {label}(...) has no matching target constructor"),
-                    );
-                }
+                        keyword,
+                        class_name,
+                        label,
+                        argument_names,
+                    },
+                    arguments,
+                    &candidates,
+                    &rejected,
+                );
                 return;
             }
             SourceConstructorSelection::Ambiguous => {
@@ -35146,20 +35115,13 @@ impl<'a> Checker<'a> {
                                         })
                                 })
                             });
-                        let [candidates, reporting_candidates] =
-                            [false, true].map(|include_self| {
-                                c.this_ctor_delegation_candidates(
-                                    delegation_scope,
-                                    cl,
-                                    sc_index,
-                                    &primary_params,
-                                    &secondary_params,
-                                    this_delegation_candidates::ThisCandidatePolicy {
-                                        supports_default_abi,
-                                        include_self,
-                                    },
-                                )
-                            });
+                        let candidates = c.this_ctor_delegation_candidates(
+                            delegation_scope,
+                            cl,
+                            &primary_params,
+                            &secondary_params,
+                            supports_default_abi,
+                        );
                         c.select_ctor_delegation(
                             delegation_scope,
                             CtorDelegationSite {
@@ -35170,7 +35132,6 @@ impl<'a> Checker<'a> {
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
                                 label: "this",
-                                reporting_candidates,
                             },
                             delegation,
                             candidates,
@@ -35188,7 +35149,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             delegation,
@@ -35215,7 +35175,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             &arguments,

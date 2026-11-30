@@ -39,59 +39,67 @@ impl Checker<'_> {
         )
     }
 
-    /// Report the type mismatches of the delegation candidates whose arguments all mapped, as a
-    /// call's are: one such candidate reports each mismatch at its argument, several are listed
-    /// under "none of the following candidates is applicable:". A candidate whose arguments did
-    /// not map is not among them. Returns whether anything was reported.
-    pub(super) fn report_delegation_type_mismatches(
+    /// Report why `this(...)` or `super(...)` reached no constructor: the type mismatches of the
+    /// candidates whose arguments mapped, through the report every call shares; else the mapping
+    /// failure every candidate agrees on; else a plain "no matching target constructor".
+    pub(super) fn report_delegation_failure(
         &mut self,
         scope: &CheckerScope<'_>,
-        keyword: Span,
-        class_name: &str,
+        site: DelegationFailureSite<'_>,
         arguments: &CtorDelegationCall,
         candidates: &[CtorDelegationCandidate],
         rejected: &[ConstructorCandidateRejection],
-    ) -> bool {
-        let mapped = rejected
+    ) {
+        let DelegationFailureSite {
+            span,
+            keyword,
+            class_name,
+            label,
+            argument_names,
+        } = site;
+        let keyword = if keyword == Span::new(0, 0) {
+            span
+        } else {
+            keyword
+        };
+        let mismatched = rejected
             .iter()
-            .filter(|rejection| {
-                rejection
-                    .mapped_mismatches
-                    .iter()
-                    .any(|mismatch| self.rejected_argument_reason(mismatch).is_some())
+            .filter_map(|rejection| {
+                let candidate = candidates.get(rejection.candidate_index)?;
+                self.rejected_constructor_candidate(
+                    arguments.args.len(),
+                    Self::constructor_candidate_display(class_name, candidate),
+                    rejection,
+                    false,
+                )
             })
             .collect::<Vec<_>>();
-        let [first, rest @ ..] = mapped.as_slice() else {
-            return false;
-        };
-        if rest.is_empty() {
-            let Some(candidate) = candidates.get(first.candidate_index) else {
-                return false;
-            };
-            return self.report_single_constructor_argument_mismatches(
-                scope,
+        if self.report_rejected_candidates(scope, keyword, &arguments.args, mismatched)
+            || self.report_delegation_mapping_error(
+                keyword,
+                class_name,
                 arguments,
-                std::slice::from_ref(candidate),
-                std::slice::from_ref(*first),
-            );
+                argument_names,
+                candidates,
+            )
+        {
+            return;
         }
-        let mut message = String::from(INAPPLICABLE_OVERLOAD_PREFIX);
-        for rejection in mapped {
-            let Some(candidate) = candidates.get(rejection.candidate_index) else {
-                continue;
-            };
-            message.push_str(&format!(
-                "\n\n{}:",
-                Self::constructor_candidate_display(class_name, candidate)
-            ));
-            for mismatch in &rejection.mapped_mismatches {
-                if let Some(reason) = self.rejected_argument_reason(mismatch) {
-                    message.push_str("\n  ");
-                    message.push_str(&reason.message);
-                }
-            }
-        }
-        self.diags.error(keyword, message);
-        true
+        self.diags.error(
+            span,
+            format!("krusty: {label}(...) has no matching target constructor"),
+        );
     }
+}
+
+/// Where a failed delegation is reported and how it is worded.
+pub(super) struct DelegationFailureSite<'a> {
+    /// The whole constructor, for a failure no keyword can carry.
+    pub(super) span: Span,
+    /// The written `this`/`super` keyword; empty when the delegation is implicit.
+    pub(super) keyword: Span,
+    pub(super) class_name: &'a str,
+    pub(super) label: &'a str,
+    /// Each argument's `name =` label, parallel to the arguments; empty when none is named.
+    pub(super) argument_names: &'a [Option<Span>],
 }
