@@ -52,11 +52,6 @@ pub struct KotlinVersion {
     pre: PreRelease,
 }
 
-/// Releases whose recorded data and gated behaviour are in the tree before the `kotlin-versions`
-/// manifest claims them. Adding the manifest line is the last step of supporting a release; it
-/// leaves this list.
-pub const MODELED_AHEAD_OF_SUPPORT: [KotlinVersion; 1] = [KotlinVersion::V2_5_0_RC2];
-
 impl KotlinVersion {
     /// The numeric boundary of the 2.5 release family, which a quirk fixed in 2.5 is bounded by.
     pub const V2_5_0: Self = Self::new(2, 5, 0);
@@ -115,13 +110,14 @@ impl KotlinVersion {
         versions
     }
 
-    /// Every release krusty holds recorded data for: the supported ones, and the releases it models
-    /// ahead of claiming them ([`MODELED_AHEAD_OF_SUPPORT`]). A modeled release is reachable
-    /// through `LangFeatures::for_release` and the like, never through a flag, the environment or
-    /// the manifest, so no compilation selects it by accident.
+    /// Every release krusty holds recorded data for: the manifest's, and any release whose feature
+    /// table is vendored before the manifest lists it. Such a release is reachable through
+    /// `LangFeatures::for_release` and the like, never through a flag, the environment or the
+    /// manifest, so no compilation selects it by accident. The set is derived from the vendored
+    /// tables and the manifest; no list of versions is kept here.
     pub fn modeled() -> Vec<Self> {
         let mut versions = Self::supported();
-        versions.extend(MODELED_AHEAD_OF_SUPPORT);
+        versions.extend(crate::features::recorded_releases());
         versions.sort();
         versions.dedup();
         versions
