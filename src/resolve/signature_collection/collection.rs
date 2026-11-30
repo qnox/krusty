@@ -2779,7 +2779,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     .with_is_override(true)
                                     .with_is_final(true),
                                 annotations: Vec::new(),
-                                equality_bound: None,
+                                equality_bound: (name == "equals"
+                                    && file.language.structural_equality_bound)
+                                    .then(|| Ty::obj_name(internal)),
                                 vararg_index: None,
                                 required: parameter_count,
                                 param_defaults: vec![false; parameter_count].into(),

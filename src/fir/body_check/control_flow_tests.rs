@@ -239,6 +239,50 @@ fn equality_bound_refines_parameter_and_equal_stable_operand_in_checked_fir() {
     ));
 }
 
+/// The checked FIR of `read` in a data class program under `StrictEquals`, with the generated
+/// `equals` bound to its class from the release that has strict equality for structural classes.
+fn generated_bound_read(release: crate::kotlin_version::KotlinVersion) -> Option<Ty> {
+    let features = crate::features::LangFeatures::for_release(
+        release,
+        crate::language_version::LanguageVersion::V2_5,
+        crate::language_version::LanguageVersion::V2_5,
+    );
+    let source = "// LANGUAGE: +StrictEquals\n\
+         data class Point(val x: Int)\n\
+         fun read(a: Any): Int {\n\
+             if (Point(1) != a) return 0\n\
+             return a.x\n\
+         }\n";
+    let (body, _) = super::test_support::try_checked_function_body_rewriting(
+        source,
+        "read",
+        jvm_semantics(),
+        &features,
+        |_, _| {},
+    )
+    .ok()?;
+    (0..body.expression_count()).find_map(|raw| {
+        let expression = body.expr(FirExprId::from_raw(raw as u32))?;
+        let FirExprKind::PropertyRead {
+            dispatch_receiver: Some(receiver),
+            ..
+        } = &expression.kind
+        else {
+            return None;
+        };
+        (expression.ty.get() == Ty::Int).then(|| body.expr(receiver.value).map(|r| r.ty.get()))?
+    })
+}
+
+#[test]
+fn a_generated_equals_bound_narrows_the_other_operand_from_the_release_that_binds_it() {
+    use crate::kotlin_version::KotlinVersion;
+    assert_eq!(
+        generated_bound_read(KotlinVersion::V2_5_0_RC2),
+        Some(Ty::obj("Point")),
+    );
+}
+
 #[test]
 fn stable_top_level_val_flow_intersection_publishes_primitive_read() {
     let (body, _) = checked_function_body_with_platform(
