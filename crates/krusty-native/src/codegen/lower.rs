@@ -1416,22 +1416,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             IrExpr::Return(Some(value)) if matches!(self.file.ir.expr(value), IrExpr::NoResult) => {
                 // The body ends on a `Nothing` read, so no result exists; the return completes
-                // with the null reference of the function's reference result.
-                match self.result {
-                    Carrier::Void => {
-                        self.run_finallys_for_return()?;
-                        if !self.terminated {
-                            self.builder.ins().return_(&[]);
-                        }
-                    }
-                    Carrier::Ref => {
-                        let null = self.builder.ins().iconst(types::I64, 0);
-                        self.run_finallys_for_return()?;
-                        if !self.terminated {
-                            self.builder.ins().return_(&[null]);
-                        }
-                    }
-                    _ => return Err("a default completion of a non-reference result".into()),
+                // with the zero of the function's own result carrier.
+                let completion = match self.result {
+                    Carrier::Void => None,
+                    _ => Some(self.zero_of(self.result_type)),
+                };
+                self.run_finallys_for_return()?;
+                if !self.terminated {
+                    match completion {
+                        Some(zero) => self.builder.ins().return_(&[zero]),
+                        None => self.builder.ins().return_(&[]),
+                    };
                 }
                 self.terminate();
             }
