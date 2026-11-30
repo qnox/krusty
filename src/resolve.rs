@@ -38353,9 +38353,12 @@ impl<'a> Checker<'a> {
         // owns the same formal, its constraints must not leak into an enclosing invocation of that
         // declaration. Walk the inference frames innermost-first and shadow only duplicate formal
         // identities; constraints on distinct enclosing variables continue to propagate normally.
+        // A value fits a capture when it fits the capture's lower bound, which may name a call
+        // variable (`Int` against `Cap(in K)` bounds `K` from below).
+        let constrained = expected.written_face();
         let inferred = crate::symbol_resolver::collect_assignability_constraints_from_symbols(
             &self.fed_source(),
-            expected,
+            constrained,
             actual,
         );
         let mut shadowed_formals = crate::fx_hash::HashSet::default();
@@ -38363,7 +38366,7 @@ impl<'a> Checker<'a> {
         for constraints in frames.iter_mut().rev() {
             constraints.constrain_assignable(
                 &self.fed_source(),
-                expected,
+                constrained,
                 actual,
                 &inferred,
                 &shadowed_formals,

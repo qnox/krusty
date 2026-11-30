@@ -88,6 +88,25 @@ impl Ty {
         approximate(self, Flow::Read, Projected::Keep, Some(variance))
     }
 
+    /// What a value must be to fit `self`: a capture with a lower bound (`Cap(in X)`) admits
+    /// exactly the values that fit that bound, so it reads as the bound; any other type is itself.
+    pub fn written_face(self) -> Ty {
+        let (inner, nullable) = match self.kind() {
+            TyKind::Nullable(inner) => (inner, true),
+            _ => (self, false),
+        };
+        match inner.kind() {
+            TyKind::Captured(_, bounds) if bounds.lower != Ty::Nothing => {
+                if nullable {
+                    Ty::nullable(bounds.lower)
+                } else {
+                    bounds.lower
+                }
+            }
+            _ => self,
+        }
+    }
+
     /// Whether a capture occurs anywhere in this type.
     pub fn mentions_capture(self) -> bool {
         match self.kind() {

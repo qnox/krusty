@@ -2060,7 +2060,7 @@ pub(crate) fn infer_generic_return_bindings(
     expected: Ty,
     admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
-    infer_generic_return_bindings_impl(None, generic_sig, expected, admits)
+    infer_generic_return_bindings_impl(None, generic_sig, expected.written_face(), admits)
 }
 
 fn infer_generic_return_bindings_impl(
@@ -2192,6 +2192,9 @@ pub(crate) fn infer_generic_return_bindings_from_symbols(
     expected: Ty,
     admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
+    // A value fits a capture exactly when it fits the capture's lower bound, so that bound is what
+    // the expectation asks of the produced value.
+    let expected = expected.written_face();
     // A Java collection expectation is mutability-flexible (`(Mutable)Map<K!, V!>!`): a declared
     // read-only result (`emptyMap(): Map<K, V>`) relates through the read-only face.
     let (declared, expected) =

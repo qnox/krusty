@@ -340,6 +340,12 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     if sub == sup {
         return true;
     }
+    // A capture is one type however far its bound was unrolled where it names itself.
+    if let (TyKind::Captured(a, _), TyKind::Captured(b, _)) = (sub.kind(), sup.kind()) {
+        if a == b {
+            return true;
+        }
+    }
     // A capture is rigid: its platform form (`Cap!`, a Java parameter read through a projection)
     // admits what the capture admits, and null.
     if let TyKind::PlatformNullable(inner) = sup.kind() {
@@ -387,6 +393,12 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     // A capture is a supertype of its lower bound and of nothing else: two captures of one
     // projection made apart are unrelated types.
     if let TyKind::Captured(_, bounds) = sup.kind() {
+        // Another capture is below this one when its own bound is (`Cap(out Cap1)` fits `Cap1`).
+        if let TyKind::Captured(_, source) = sub.kind() {
+            if assignable_inner(cx, oracle, source.upper, sup) {
+                return true;
+            }
+        }
         return bounds.lower != Ty::Nothing && assignable_inner(cx, oracle, sub, bounds.lower);
     }
     // `T & Any` is the intersection of the parameter and `Any`: a source fits it only when it fits
@@ -710,6 +722,8 @@ fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool
             !bound.upper_bound_admits_null()
                 && matches!(wrapped.kind(), TyKind::Var(inner, _) if inner == name)
         }
+        // A capture is one type however far its bound was unrolled where it names itself.
+        (TyKind::Captured(a, _), TyKind::Captured(b, _)) => a == b,
         (TyKind::Obj(a, aa), TyKind::Obj(b, ba)) => {
             a == b
                 && aa.len() == ba.len()

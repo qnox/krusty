@@ -45,7 +45,7 @@ enum ReifiedProblem {
         in_array: bool,
         in_dnn_or_flexible: bool,
     },
-    ForbiddenSubstitution(&'static str),
+    ForbiddenSubstitution(String),
     DefinitelyNonNullable,
     Intersection {
         parts: Vec<Ty>,
@@ -314,9 +314,19 @@ impl Checker<'_> {
                     problems,
                 );
             }
-            TyKind::Nothing => problems.push(ReifiedProblem::ForbiddenSubstitution("Nothing")),
+            TyKind::Nothing => {
+                problems.push(ReifiedProblem::ForbiddenSubstitution("Nothing".to_string()))
+            }
             TyKind::Null | TyKind::Nullable(Ty::Nothing) if !features.nullable_nothing => {
-                problems.push(ReifiedProblem::ForbiddenSubstitution("Nothing?"));
+                problems.push(ReifiedProblem::ForbiddenSubstitution(
+                    "Nothing?".to_string(),
+                ));
+            }
+            // A capture names no type a runtime could materialize.
+            TyKind::Captured(..) => {
+                problems.push(ReifiedProblem::ForbiddenSubstitution(
+                    argument.source_name(),
+                ));
             }
             TyKind::Intersection(parts) => problems.push(ReifiedProblem::Intersection {
                 parts: parts.to_vec(),

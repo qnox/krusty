@@ -22,6 +22,9 @@ use super::{Checker, ExprId};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum CaptureSite {
     Stable(PathRoot),
+    /// A lexical value by its written declaration, which every re-check of the body that declares
+    /// it shares, unlike the flow identity each check allocates anew.
+    Declared(super::lexical_bindings::LexicalValueDeclaration),
     Expression(ExprId),
 }
 
@@ -33,10 +36,24 @@ pub(super) struct ReceiverCaptures(RefCell<Made>);
 #[derive(Default)]
 struct Made {
     next: u32,
+    declarations: HashMap<u32, super::lexical_bindings::LexicalValueDeclaration>,
     ids: HashMap<(CaptureSite, usize, Ty), CaptureId>,
 }
 
 impl ReceiverCaptures {
+    /// Record the declaration the lexical value with flow identity `flow` was written by.
+    pub(super) fn note_declaration(
+        &self,
+        flow: u32,
+        declaration: super::lexical_bindings::LexicalValueDeclaration,
+    ) {
+        self.0.borrow_mut().declarations.insert(flow, declaration);
+    }
+
+    fn declaration(&self, flow: u32) -> Option<super::lexical_bindings::LexicalValueDeclaration> {
+        self.0.borrow().declarations.get(&flow).copied()
+    }
+
     fn id(&self, site: &CaptureSite, argument: usize, projection: Ty) -> CaptureId {
         let mut made = self.0.borrow_mut();
         let key = (site.clone(), argument, projection);
@@ -58,7 +75,13 @@ impl Checker<'_> {
             Some(path)
                 if path.segments.is_empty() && !matches!(path.root, PathRoot::TopLevel(_)) =>
             {
-                CaptureSite::Stable(path.root)
+                match path.root {
+                    PathRoot::Value(flow) => self
+                        .receiver_captures
+                        .declaration(flow)
+                        .map_or(CaptureSite::Stable(path.root), CaptureSite::Declared),
+                    root => CaptureSite::Stable(root),
+                }
             }
             _ => CaptureSite::Expression(receiver),
         };
@@ -144,7 +167,18 @@ impl Checker<'_> {
                             | (TyKind::InProjection(inner), TypeVariance::In) => inner,
                             _ => {
                                 let id = self.receiver_captures.id(site, index, argument);
-                                Ty::captured(id, argument, bound)
+                                // A bound that names its own formal (`T : A<T>`) names the
+                                // capture inside itself. The capture is not a finite tree, so it
+                                // unrolls once: inside its bound it stands as a capture bounded by
+                                // the projection read, which approximates back to `A<*>`.
+                                captured[index] = Ty::captured(id, argument, bound);
+                                let unrolled = formal_bound(
+                                    &classifier,
+                                    arguments.as_slice(),
+                                    &captured,
+                                    index,
+                                );
+                                Ty::captured(id, argument, unrolled)
                             }
                         };
                     }
