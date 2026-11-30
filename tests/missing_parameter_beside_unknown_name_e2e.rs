@@ -1,5 +1,5 @@
 //! kotlinc names every unfilled required parameter beside an unknown argument name, in source
-//! order, instead of stopping at the unknown name.
+//! order, instead of stopping at the unknown name. An annotation's arguments map the same way.
 
 use super::common;
 use super::diagnostics_parity_support::complete_errors;
@@ -20,6 +20,11 @@ fun partial() = top(1, z = 2)
 fun varargTail() = select(unknown = 1)
 
 fun filled() = top(a = 1, b = 2, z = 3)
+
+annotation class Tag(val a: Int, val b: String, val c: Int = 0)
+
+@Tag(z = 1)
+fun annotated() = 0
 ";
 
 #[test]
