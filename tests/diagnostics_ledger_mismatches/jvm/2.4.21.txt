@@ -4755,7 +4755,6 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt37692.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsInDifferentPositions.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsMixed.kt
-compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsWithRecursiveGenerics.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/withVariance.kt
 compiler/testData/diagnostics/tests/resolve/parameterAsDefaultValueInLocalFunction.kt
 compiler/testData/diagnostics/tests/resolve/priority/invokeExtensionVsOther.kt

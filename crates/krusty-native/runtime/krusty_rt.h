@@ -1102,6 +1102,7 @@ KRef kt_map_get_or_default(KRef self, KRef key, KRef fallback);
    keeps its index, and so its position. */
 KRef kt_map_put(KRef self, KRef key, KRef value);
 void kt_map_set(KRef self, KRef key, KRef value);
+void kt_map_put_all(KRef self, KRef other);
 KRef kt_map_remove(KRef self, KRef key);
 void kt_map_clear(KRef self);
 kt_boolean kt_map_contains_key(KRef self, KRef key);

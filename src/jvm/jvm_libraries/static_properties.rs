@@ -242,6 +242,7 @@ impl JvmLibraries {
                         ty,
                         f.access,
                         f.nullability,
+                        &f.type_argument_nullability,
                     ))
                 };
                 let constant = f.const_value.as_ref().map(|value| LibraryConst {

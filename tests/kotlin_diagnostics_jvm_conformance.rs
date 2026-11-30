@@ -80,8 +80,12 @@ enum Verdict {
     Accepted,
     /// Rejected, with the errors the compiler reported.
     Rejected(Vec<String>),
-    /// Refused the command line the case selects before reading a source, with these messages.
-    Refused(Vec<String>),
+    /// Refused the command line the case selects before reading a source, with these messages and
+    /// this exit status.
+    Refused {
+        messages: Vec<String>,
+        status: i32,
+    },
     /// Neither: the compilation could not be built or did not finish.
     Failed(String),
 }
@@ -311,9 +315,12 @@ fn kotlinc_verdict(compiled: Result<(), ReferenceFailure>) -> Result<Verdict, St
         Err(failure @ ReferenceFailure::Rejected { .. }) => {
             Ok(Verdict::Rejected(vec![failure.to_string()]))
         }
-        Err(ReferenceFailure::CommandLineRefused { diagnostics, .. }) => {
-            Ok(Verdict::Refused(refusals(&diagnostics)))
-        }
+        Err(ReferenceFailure::CommandLineRefused {
+            code, diagnostics, ..
+        }) => Ok(Verdict::Refused {
+            messages: refusals(&diagnostics),
+            status: code,
+        }),
         Err(
             failure @ (ReferenceFailure::KotlincNoVerdict { .. } | ReferenceFailure::NoVerdict(_)),
         ) => Ok(Verdict::Failed(failure.to_string())),
@@ -336,7 +343,10 @@ fn krusty(
     match compiled {
         Ok(Ok(_)) => Verdict::Accepted,
         Ok(Err(CompileFailure::Rejected { errors, .. })) => Verdict::Rejected(errors),
-        Ok(Err(CompileFailure::CommandLineRefused(messages))) => Verdict::Refused(messages),
+        Ok(Err(CompileFailure::CommandLineRefused(refusal))) => Verdict::Refused {
+            messages: refusal.messages,
+            status: refusal.status,
+        },
         Ok(Err(CompileFailure::Harness(reason))) => Verdict::Failed(reason),
         Err(panic) => Verdict::Failed(format!("panicked: {}", panic_message(&panic))),
     }
@@ -378,7 +388,9 @@ fn worker_verdict(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
     match krusty(&prepared, stem, &classpath, jdk) {
         Verdict::Accepted => "A".to_string(),
         Verdict::Rejected(errors) => format!("R\t{}", errors.first().cloned().unwrap_or_default()),
-        Verdict::Refused(messages) => format!("C\t{}", messages.join(REFUSAL_SEPARATOR)),
+        Verdict::Refused { messages, status } => {
+            format!("C\t{status}\t{}", messages.join(REFUSAL_SEPARATOR))
+        }
         Verdict::Failed(reason) => format!("F\t{reason}"),
     }
 }
@@ -392,12 +404,20 @@ fn krusty_in_worker(workers: &Workers, file: &Path) -> Verdict {
         Reply::Line(line) => match line.split_once('\t') {
             None if line == "A" => Verdict::Accepted,
             Some(("R", error)) => Verdict::Rejected(vec![error.to_string()]),
-            Some(("C", messages)) => Verdict::Refused(
-                messages
-                    .split(REFUSAL_SEPARATOR)
-                    .map(str::to_string)
-                    .collect(),
-            ),
+            Some(("C", refusal)) => {
+                let (status, messages) = refusal
+                    .split_once('\t')
+                    .unwrap_or_else(|| panic!("a worker replied {line:?}"));
+                Verdict::Refused {
+                    messages: messages
+                        .split(REFUSAL_SEPARATOR)
+                        .map(str::to_string)
+                        .collect(),
+                    status: status
+                        .parse()
+                        .unwrap_or_else(|_| panic!("a worker replied {line:?}")),
+                }
+            }
             Some(("F", reason)) => Verdict::Failed(reason.to_string()),
             _ => panic!("a worker replied {line:?}"),
         },
@@ -503,10 +523,9 @@ fn run_case(
             Outcome::NotScored(format!("kotlinc failed: {}", first_line(reason)))
         }
         (_, Verdict::Failed(reason)) => Outcome::KrustyFailed(reason),
-        (Verdict::Refused(expected), Verdict::Refused(actual)) if *expected == actual => {
-            Outcome::Agree
-        }
-        (expected @ Verdict::Refused(_), actual) | (expected, actual @ Verdict::Refused(_)) => {
+        (expected @ Verdict::Refused { .. }, actual) if *expected == actual => Outcome::Agree,
+        (expected @ Verdict::Refused { .. }, actual)
+        | (expected, actual @ Verdict::Refused { .. }) => {
             Outcome::CommandLineMismatch(format!("kotlinc: {expected:?}; krusty: {actual:?}"))
         }
         (Verdict::Rejected(errors), Verdict::Accepted) => {

@@ -11,7 +11,7 @@ use crate::types::TyKind;
 /// The function shape a lambda takes from a projected function classifier (`Function1<*, *>`):
 /// each parameter is what the projection admits as input and the result is what it reads back,
 /// so a star parameter is `Nothing` and a star result is its upper bound, as kotlinc types them.
-fn projected_function_shape(function: Ty) -> Ty {
+pub(super) fn projected_function_shape(function: Ty) -> Ty {
     let TyKind::Fun(signature) = function.kind() else {
         return function;
     };
@@ -26,6 +26,34 @@ fn projected_function_shape(function: Ty) -> Ty {
         signature.has_receiver,
         signature.suspend,
     )
+}
+
+/// The signature a lambda is checked against: it reads its inputs and result through the function
+/// type's projection, so a star input is `Nothing` and a star result its bound, however the
+/// expected type reached the lambda.
+pub(super) fn projected_lambda_signature(
+    signature: &'static crate::types::FnSig,
+) -> &'static crate::types::FnSig {
+    let function = Ty::fun_with_shape(
+        signature.params.clone(),
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+        signature.suspend,
+    );
+    match projected_function_shape(function).kind() {
+        TyKind::Fun(projected) => projected,
+        _ => signature,
+    }
+}
+
+/// A star expected for a value is a function type's star result: a value is assignable to what
+/// that star reads as, its bound.
+pub(super) fn star_expectation_as_bound(expected: Ty) -> Ty {
+    match expected.kind() {
+        TyKind::StarProjection(bound) => bound,
+        _ => expected,
+    }
 }
 
 /// A call whose lambda arguments are not typed yet, as a lambda's shape is derived from it.
@@ -48,6 +76,11 @@ impl Checker<'_> {
     /// A nullable classifier (`FunctionN<P..., R>?`) projects onto the nullable function type.
     pub(super) fn declared_function_semantic_type(&self, ty: Ty) -> Ty {
         let nominal = ty.non_null();
+        if matches!(nominal.kind(), TyKind::Fun(_)) {
+            // A provider that decoded `Function1<*, *>` (a classfile or klib signature, or a
+            // typealias expansion) already published the function shape with its projections.
+            return ty.rewrap_nullability(projected_function_shape(nominal));
+        }
         let Some(internal) = nominal.kotlin_class_internal() else {
             return ty;
         };

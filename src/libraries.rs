@@ -66,7 +66,7 @@ pub use call_realization::{
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::required_arity;
+pub use call_sig::{map_call_sig_args, required_arity};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::KlibClassIdentity;
 pub(crate) use classifier_application::{
@@ -1174,6 +1174,10 @@ pub struct CallSig {
     ///
     /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
     pub vararg_element_mapped_whole: bool,
+    /// The declaration's parameter names are not stable, so a call cannot pass an argument by
+    /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers
+    /// publish it at their boundary; consumers never ask where a callable came from.
+    pub non_stable_parameter_names: bool,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
