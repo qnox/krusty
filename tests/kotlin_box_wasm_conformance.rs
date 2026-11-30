@@ -1857,6 +1857,9 @@ fn wasm_whole_catch_programs_realize_their_library_member_calls() {
 #[path = "wasm_escaping_closures.rs"]
 mod escaping_closures;
 
+#[path = "wasm_suspend_copied_parameter.rs"]
+mod suspend_copied_parameter;
+
 #[path = "wasm_default_identity_hash.rs"]
 mod default_identity_hash;
 

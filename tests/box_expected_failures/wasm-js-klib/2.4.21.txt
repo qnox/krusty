@@ -258,7 +258,6 @@ coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
 coroutines/suspendFunctionTypeCall/manyParametersNoCapture.kt
 coroutines/suspensionInsideSafeCallWithElvis.kt
 coroutines/tailCallOptimizations/crossinline.kt
-coroutines/tailCallOptimizations/innerObjectRetransformation.kt
 coroutines/tailCallOptimizations/tryCatch.kt
 coroutines/tailCallToNothing.kt
 coroutines/tailOperations/suspendWithTryCatch.kt
