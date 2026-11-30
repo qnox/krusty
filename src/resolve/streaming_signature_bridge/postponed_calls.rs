@@ -356,14 +356,11 @@ impl ProductionSignatureSemantics<'_> {
                             type_arguments,
                             projected.callables(),
                         );
-                        if shapes.len() > 1 {
-                            return None;
+                        match shapes.len() {
+                            0 => return Some(None), // the arguments contradict it: no shape
+                            1 => shapes.remove(0),
+                            _ => return None,
                         }
-                        // `Some(None)`: the arguments contradict this declaration, so it shapes nothing.
-                        let Some(shape) = shapes.pop() else {
-                            return Some(None);
-                        };
-                        shape
                     }
                 };
                 let mut source_parameters = vec![Ty::obj("kotlin/Any"); arguments.len()];
