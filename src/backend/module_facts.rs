@@ -859,7 +859,8 @@ impl BackendModuleFacts {
     }
 }
 
-/// The sources that declare a property marked `@EagerInitialization`, in source order.
+/// The sources that declare a top-level property marked `@EagerInitialization`, in source order.
+/// A member or local property carrying it does not make its file initialize at program start.
 fn eager_initialization_files(
     index: &crate::fir::ResolvedModuleIndex,
 ) -> Box<[crate::fir::SourceFileId]> {
@@ -877,6 +878,9 @@ fn eager_initialization_files(
                 .iter()
                 .any(|declaration| {
                     index.property_for_declaration(*declaration).is_some()
+                        && index
+                            .declaration_header(*declaration)
+                            .is_some_and(|header| header.owner.is_none())
                         && index
                             .declaration_annotations(*declaration)
                             .iter()
