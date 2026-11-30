@@ -77,8 +77,8 @@ fn kind(kind: OutlineKind) -> AnalysisDeclarationKind {
 mod tests {
     use super::*;
     use crate::diag::DiagSink;
-    use crate::features::LangFeatures;
-    use crate::frontend::{analyze_source_set_prefix_with_features, PlatformProvider, SourceInput};
+    use crate::features::Session;
+    use crate::frontend::{analyze_source_set_prefix_in, PlatformProvider, SourceInput};
     use crate::libraries::EmptySymbolSource;
 
     fn session(sources: &[(&str, &str)]) -> AnalysisSession {
@@ -87,12 +87,12 @@ mod tests {
             .map(|(_, text)| SourceInput::kotlin(text))
             .collect();
         let mut diagnostics = DiagSink::new();
-        let analysis = analyze_source_set_prefix_with_features(
+        let analysis = analyze_source_set_prefix_in(
             &inputs,
             0,
             inputs.len(),
             PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         let paths: Vec<_> = sources.iter().map(|(path, _)| path.to_string()).collect();
@@ -155,12 +155,12 @@ mod tests {
     fn mismatched_path_and_text_counts_are_refused() {
         let inputs = [SourceInput::kotlin("class A")];
         let mut diagnostics = DiagSink::new();
-        let analysis = analyze_source_set_prefix_with_features(
+        let analysis = analyze_source_set_prefix_in(
             &inputs,
             0,
             1,
             PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         assert_eq!(

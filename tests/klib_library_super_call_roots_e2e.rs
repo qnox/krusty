@@ -57,26 +57,24 @@ fn a_super_call_in_a_library_anonymous_class_or_initializer_runs_the_interface_d
     .expect("read the serialized library");
     let inputs = [krusty::source::SourceInput::kotlin(&consumer).with_file_stem("Consumer")];
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "consumer",
+        ),
         &mut diags,
     );
     let target = krusty_native::NativeTarget::host().expect("host Native target");
     let backend = krusty_native::CraneliftBackend::new(target)
         .with_entry(krusty_native::Entry::Box)
         .verified();
-    let artifacts = krusty::compiler::emit_analyzed(
-        analysis,
-        &["Consumer".to_owned()],
-        &backend,
-        "consumer",
-        &mut diags,
-    );
+    let artifacts =
+        krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &backend, &mut diags);
     assert_eq!(
         diags
             .diags

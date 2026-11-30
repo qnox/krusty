@@ -44,7 +44,10 @@ impl BodyLowering<'_> {
             // Checked FIR lowering folds a template of literal text to its constant value.
             return unsupported("a string template of literal text alone");
         }
-        Ok(self.ir.add_expr(IrExpr::StringConcat(lowered)))
+        Ok(self.ir.add_expr(IrExpr::StringConcat(
+            lowered,
+            crate::ir::IrConcatForm::Template,
+        )))
     }
 
     /// The literal text read since the last value, as one constant part; empty text is no part.

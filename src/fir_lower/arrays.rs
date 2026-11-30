@@ -23,6 +23,7 @@ impl BodyLowering<'_> {
             array_type: array_type.get(),
             spreads,
             elements: values,
+            spreads_read_when_filled: Default::default(),
         }))
     }
 

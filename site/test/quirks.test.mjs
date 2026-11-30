@@ -69,3 +69,22 @@ test("a pre-release has a quirk as the table's numeric bounds say", () => {
   assert.equal(affects(fixed, "2.4.21"), true);
   assert.equal(affects(introduced, "2.4.21"), false);
 });
+
+test("the platforms list is read, and a bracketed field does not split the entry", () => {
+  const table = `quirks! {
+    /// Wasm only.
+    WasmOnly {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// An output detail.
+    Detail { since: None, fixed_in: None, kind: Output, platforms: [] }
+}`;
+  const [wasm, detail] = parseQuirks(table);
+  assert.deepEqual(wasm.platforms, ["Wasm (JS)", "Wasm (WASI)"]);
+  assert.deepEqual(wasm.extra, {});
+  assert.deepEqual(detail.platforms, []);
+  assert.throws(() => parseQuirks("quirks! {\n    /// Doc.\n    Odd { since: None, fixed_in: None, kind: Defect, platforms: [Jsvm] }\n}"), /unknown platform/);
+});

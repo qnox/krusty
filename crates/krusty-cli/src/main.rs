@@ -796,11 +796,12 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
         .collect::<Vec<_>>();
     // The module name reaches diagnostics that spell it (an `expect` with no `actual` names the
     // module it looked in), never resolution.
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+    let session =
+        krusty::features::Session::new(opts.language_settings.features.clone(), &opts.module_name);
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
         platform,
-        &opts.language_settings.features,
-        &opts.module_name,
+        &session,
         &mut diags,
     );
 
@@ -811,19 +812,15 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     // module; nothing reaches `-d` unless the compilation succeeds.
     let mut output = StagedOutput::new(&opts.dest);
     let mut emitted = 0;
-    krusty::compiler::emit_analyzed_to(
-        analysis,
-        &stems,
-        &backend,
-        &opts.module_name,
-        &mut diags,
-        &mut |(rel, bytes)| {
-            if rel.ends_with(".class") {
-                emitted += 1;
-            }
-            output.write(&rel, &bytes);
-        },
-    );
+    krusty::compiler::emit_analyzed_to(analysis, &stems, &backend, &mut diags, &mut |(
+        rel,
+        bytes,
+    )| {
+        if rel.ends_with(".class") {
+            emitted += 1;
+        }
+        output.write(&rel, &bytes);
+    });
 
     // Render each diagnostic against ITS OWN source file (by `Diagnostic::file`), once — not the
     // whole list against every file, which mis-attributed multi-file errors to the wrong source.

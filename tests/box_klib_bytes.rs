@@ -1,4 +1,6 @@
-//! Module-qualified KLIB entry scoring in the runnable platform/version box matrix.
+//! The exact platform kotlinc's KLIBs for a box case in the runnable platform/version matrix: their
+//! module-qualified entries score krusty's KLIB bytes, and the program linked from them answers
+//! what `box()` returns on that platform.
 mod emission;
 mod emission_capture;
 pub(super) use emission::backend as metadata_backend;
@@ -8,6 +10,10 @@ pub(super) use emission_capture::{
 mod native_interop;
 mod reference;
 mod reference_cache;
+mod reference_program;
+pub(super) use reference_program::{
+    answer as reference_answer, assert_reference_program_answers, ReferenceAnswer,
+};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -97,18 +103,8 @@ fn score(
     outcome: &Outcome,
     actual: Result<QualifiedArtifacts, String>,
 ) -> CaseScore {
-    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("Case");
-    let source = match target {
-        TestTarget::WasmJs | TestTarget::WasmWasi => {
-            match krusty::conformance::with_wasm_additional_sources(source, file) {
-                Ok(prepared) => prepared,
-                Err(error) => return CaseScore::RefFail(error),
-            }
-        }
-        TestTarget::Jvm | TestTarget::Native => source.to_string(),
-    };
-    let units = match units(&source, stem, target) {
-        Ok(units) => units,
+    let (source, units) = match reference_input(target, file, source) {
+        Ok(input) => input,
         Err(error) => return CaseScore::RefFail(error),
     };
     let reference = box_lane_profile::timed(Stage::TargetOracle, || {
@@ -128,6 +124,24 @@ fn score(
         matches!(outcome, Outcome::Pass),
         &actual,
     )
+}
+
+/// The case as every reference compilation sees it: Wasm's additional sources joined, and its
+/// module plan.
+fn reference_input(
+    target: TestTarget,
+    file: &Path,
+    source: &str,
+) -> Result<(String, Vec<ModuleUnit>), String> {
+    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("Case");
+    let source = match target {
+        TestTarget::WasmJs | TestTarget::WasmWasi => {
+            krusty::conformance::with_wasm_additional_sources(source, file)?
+        }
+        TestTarget::Jvm | TestTarget::Native => source.to_string(),
+    };
+    let units = units(&source, stem, target)?;
+    Ok((source, units))
 }
 
 fn units(source: &str, stem: &str, target: TestTarget) -> Result<Vec<ModuleUnit>, String> {

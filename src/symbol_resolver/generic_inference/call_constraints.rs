@@ -1082,7 +1082,18 @@ fn collect_call_inference_constraints(
                 .as_ref()
                 .map(|classifier| classifier.type_param_variances.clone())
                 .unwrap_or_default();
-            for (index, (&argument, &actual)) in arguments.iter().zip(actual_arguments).enumerate()
+            // A star the decoder read without a nested type reads as the star of its declared bound
+            // (`KClass<*>` of `KClass<T : Any>` reads `Any`, not the placeholder `Any?`), exactly as
+            // members and supertypes read it.
+            let actual_arguments = match &classifier {
+                Some(classifier) => crate::libraries::application_arguments_with_star_bounds(
+                    &classifier.type_parameters,
+                    actual_arguments.as_slice(),
+                ),
+                None => actual_arguments.to_vec(),
+            };
+            for (index, (&argument, &actual)) in
+                arguments.iter().zip(actual_arguments.iter()).enumerate()
             {
                 let declared_variance = variances
                     .get(index)

@@ -37,10 +37,10 @@ fn core_array_declarations_keep_written_arguments_and_class_literal_projections(
              {bare}"
         );
         let mut diagnostics = DiagSink::new();
-        let analysis = analyze_source_set_with_features(
+        let analysis = analyze_source_set_in(
             &[SourceInput::kotlin(&source)],
             PlatformProvider::jvm(Box::new(CoreClassLiteralPlatform)),
-            &LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

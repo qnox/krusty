@@ -109,6 +109,8 @@ pub(super) struct LocalMemberFields<'a> {
     pub(super) declaring: &'a KlibIrSymbol,
     pub(super) receiver: Ty,
     pub(super) fields: Vec<LocalStoredField<'a>>,
+    /// The class's properties with a backing field: the property, then that field.
+    pub(super) properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
     pub(super) outer: Option<OuterInstance<'a>>,
 }
 
@@ -416,6 +418,8 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) local_interfaces: Vec<KlibIrSignature>,
     pub(super) fields: Vec<IrField>,
     pub(super) stored: Vec<LocalStoredField<'a>>,
+    /// The class's properties with a backing field: the property, then that field.
+    pub(super) properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
     pub(super) ctor_args: Vec<IrCtorArg>,
     pub(super) declaration: ConstructorDeclaration,
     pub(super) access: IrConstructorAccess,
@@ -1240,6 +1244,7 @@ fn prepare_class<'a>(
         local_interfaces,
         fields,
         stored,
+        properties: super::class_storage::backed_properties(&class.members),
         ctor_args,
         declaration: {
             let declaration = ConstructorDeclaration::local(

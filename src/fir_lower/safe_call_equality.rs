@@ -82,6 +82,7 @@ fn fold(ir: &mut IrFile, equality: ExprId) {
     let absent = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
     ir.exprs[guard as usize] = IrExpr::When {
         branches: vec![(Some(condition), absent), (None, compared)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     };
     ir.whens.exhaustive.insert(guard, Ty::Boolean);
     ir.set_logical_type(guard, Ty::Boolean);
@@ -161,7 +162,7 @@ fn safe_call_guard(ir: &IrFile, expression: ExprId) -> Option<SafeCallGuard> {
     if !ir.null_guards.contains(guard) {
         return None;
     }
-    let IrExpr::When { branches } = ir.expr(*guard) else {
+    let IrExpr::When { branches, .. } = ir.expr(*guard) else {
         return None;
     };
     let [(Some(condition), null_result), (None, selector)] = branches.as_slice() else {

@@ -90,10 +90,10 @@ pub(super) fn prepare_fir_source(
     features: &LangFeatures,
 ) -> PreparedFirSource {
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         inputs,
         crate::frontend::PlatformProvider::jvm(platform),
-        features,
+        &crate::features::Session::from(features.clone()),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

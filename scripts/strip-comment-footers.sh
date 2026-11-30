@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Remove the footer an integration appends to the comments it posts, as check-attribution.sh
-# --strip-footer removes it from a pull request body. An integration that appends a footer also
-# appends it again when its own account edits the comment, so the footer is removed here with the
-# workflow's token instead.
+# --strip-footer removes it from a pull request body; a sweep also cleans pull request bodies. An
+# integration that appends a footer also appends it again when its own account edits the comment,
+# so the footer is removed here with the workflow's token instead.
 #
 #   scripts/strip-comment-footers.sh --comment <api-path>  one issue comment, review comment or
 #                                                          review, by its REST API path
 #   scripts/strip-comment-footers.sh --since <timestamp>   every issue and review comment updated
-#                                                          since then, and every review of a pull
-#                                                          request updated since then
+#                                                          since then, and the body and reviews of
+#                                                          every pull request updated since then
 #
 # GH_REPO names the repository (owner/name). Dependabot's text quotes upstream release notes and
 # is left as it is.
@@ -55,9 +55,15 @@ case "${1:-}" in
     for kind in issues/comments pulls/comments; do
       gh api --paginate "repos/$GH_REPO/$kind?since=$2&per_page=100" --jq ".[] | $item" >> "$work/list"
     done
-    # Reviews have no repository-wide listing: read those of each pull request updated since then.
+    # The issues listing carries each pull request updated since then with its body. GitHub runs no
+    # workflow for a pull request event while the pull request has a merge conflict, so a body
+    # written then keeps its footer until this sweep. Reviews have no repository-wide listing:
+    # read those of each such pull request.
     gh api --paginate "repos/$GH_REPO/issues?state=all&since=$2&per_page=100" \
-      --jq '.[] | select(.pull_request) | .number' > "$work/pulls"
+      --jq '.[] | select(.pull_request) | {url: .pull_request.url, login: (.user.login // ""), body: (.body // "")} | @json' \
+      > "$work/bodies"
+    jq -r '.url | sub(".*/"; "")' "$work/bodies" > "$work/pulls"
+    cat "$work/bodies" >> "$work/list"
     while IFS= read -r pr; do
       gh api --paginate "repos/$GH_REPO/pulls/$pr/reviews?per_page=100" \
         --jq ".[] | .url = \"repos/$GH_REPO/pulls/$pr/reviews/\\(.id)\" | $item" >> "$work/list"

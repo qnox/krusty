@@ -29,6 +29,9 @@ const INLINE_MEMBERS: &str =
     include_str!("box_regressions/multimodule/publicInlineMemberNonLocalReturnAcrossModules.kt");
 const REIFIED_INLINE_FUNCTIONS: &str =
     include_str!("box_regressions/multimodule/multimoduleReifiedCallableOrigins.kt");
+const SOURCE_FORMS: &str = include_str!("box_regressions/multimodule/librarySourceForms.kt");
+const CONCATENATION_FORMS: &str =
+    include_str!("box_regressions/multimodule/libraryConcatenationForms.kt");
 
 /// The provisioned reference Kotlin/Native distribution, whose stdlib the library compiles against.
 /// A missing distribution fails the oracle rather than skipping it.
@@ -83,13 +86,13 @@ fn write_library(work: &Path, source: &str) -> PathBuf {
     let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Library")];
     let features = krusty::features::LangFeatures::from_source_in_environment(source);
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &features,
+        &krusty::features::Session::new(features.clone(), "lib"),
         &mut diags,
     );
     let backend = KlibBackend::new(
@@ -101,13 +104,8 @@ fn write_library(work: &Path, source: &str) -> PathBuf {
         krusty_native::Os::Linux,
     ))
     .expect("the official consumer fixture targets Kotlin/Native linux_x64");
-    let entries = krusty::compiler::emit_analyzed(
-        analysis,
-        &["Library".to_owned()],
-        &backend,
-        "lib",
-        &mut diags,
-    );
+    let entries =
+        krusty::compiler::emit_analyzed(analysis, &["Library".to_owned()], &backend, &mut diags);
     assert_eq!(
         diags
             .diags
@@ -318,8 +316,18 @@ fn functions(dump: &str, names: &[&str]) -> String {
 }
 
 /// The functions whose bodies common IR records in the very form kotlinc's serializer writes:
-/// their whole dump is kotlinc's. (An `if` is a `when` whose `IF` origin common IR does not keep.)
-const KOTLINC_SHAPED: [&str; 6] = ["answer", "sum", "greet", "isNegative", "differs", "twice"];
+/// their whole dump is kotlinc's. The others differ in how common IR spells a lowered `when`, an
+/// elvis or a skipped `else`: its temporaries, blocks and implicit branches.
+const KOTLINC_SHAPED: [&str; 8] = [
+    "answer",
+    "sum",
+    "greet",
+    "larger",
+    "forced",
+    "isNegative",
+    "differs",
+    "twice",
+];
 
 /// kotlinc's `klib dump-ir` prints each function `shaped` names identically for the KLIB krusty
 /// writes from `program`'s library module and the one kotlinc-native writes from it.
@@ -356,6 +364,26 @@ fn kotlinc_reads_krusty_written_varargs_as_it_writes_them() {
 #[test]
 fn kotlinc_reads_krusty_written_class_bodies_as_it_writes_them() {
     assert_kotlinc_dump(CLASS_PROGRAM, "krusty-class-bodies-dump");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_source_forms_as_it_writes_them() {
+    assert_kotlinc_dump(SOURCE_FORMS, "krusty-source-forms-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_source_forms() {
+    kotlinc_native_runs(SOURCE_FORMS, "source-forms");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_concatenations_as_it_writes_them() {
+    assert_kotlinc_dump(CONCATENATION_FORMS, "krusty-concatenation-forms-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_concatenations() {
+    kotlinc_native_runs(CONCATENATION_FORMS, "concatenation-forms");
 }
 
 #[test]
@@ -411,43 +439,6 @@ fn kotlinc_native_inlines_krusty_written_inline_functions() {
     kotlinc_native_runs(INLINE_FUNCTIONS, "inline-functions");
 }
 
-/// The functions of the inline program whose bodies common IR records in a later form than
-/// kotlinc's serializer writes: an `if` is a `when` without its `IF` origin, a comparison's
-/// `compareTo` call has no operator origin, and a `String` addition is already the flattened
-/// concatenation kotlinc builds only after serialization, its receiver without kotlinc's implicit
-/// cast to the bound declaring the member. Their declarations, erased types included, still match.
-const SOURCE_FORM_BODIES: [&str; 2] = ["larger", "describe"];
-
-/// `dump` without the body of each function `names` lists.
-fn without_bodies(dump: &str, names: &[&str]) -> String {
-    let mut kept = String::new();
-    let mut function_indent = None;
-    let mut body_indent = None;
-    for line in dump.lines() {
-        let indent = line.len() - line.trim_start().len();
-        if body_indent.is_some_and(|body| indent > body) {
-            continue;
-        }
-        body_indent = None;
-        if let Some(rest) = line.trim_start().strip_prefix("FUN name:") {
-            function_indent = names
-                .contains(&rest.split(' ').next().unwrap_or_default())
-                .then_some(indent);
-        } else if function_indent.is_some_and(|function| indent <= function) {
-            function_indent = None;
-        }
-        if function_indent.is_some_and(|function| indent == function + 2)
-            && line.trim_start() == "BLOCK_BODY"
-        {
-            body_indent = Some(indent);
-            continue;
-        }
-        kept.push_str(line);
-        kept.push('\n');
-    }
-    kept
-}
-
 /// The prepared inline copies krusty writes are the ones kotlinc-native writes, as its own
 /// `klib dump-ir-inlinable-functions` prints them, and the library's declarations match too.
 #[test]
@@ -457,12 +448,7 @@ fn kotlinc_reads_krusty_written_inline_functions_as_it_writes_them() {
     let work = scratch("krusty-inline-functions-dump");
     let krusty_library = write_library(&work, &library_source);
     let kotlinc_library = kotlinc_library(&native_root, &work, &library_source);
-    let shaped = |dump: String| {
-        without_bodies(
-            &dump.replace("origin=IMPLICIT_ARGUMENT", "origin=null"),
-            &SOURCE_FORM_BODIES,
-        )
-    };
+    let shaped = |dump: String| dump.replace("origin=IMPLICIT_ARGUMENT", "origin=null");
     assert_eq!(
         shaped(dump_inlinable(&native_root, &krusty_library)),
         shaped(dump_inlinable(&native_root, &kotlinc_library)),

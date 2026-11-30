@@ -159,7 +159,7 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         volatile_name.as_str().into(),
     )));
     // A reference updater also names the field's class, `Object` for the `Any?` it stores.
-    let field_class = (!matches!(updater.value, AtomicValue::Int | AtomicValue::Long)).then(|| {
+    let field_class = updater.value.is_reference().then(|| {
         ir.add_expr(IrExpr::ClassConst {
             internal: Some(type_name("kotlin/Any")),
         })
@@ -246,7 +246,7 @@ fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &Update
 /// The result of `updated`, a call of an updater function for an atomic of `value`. A reference
 /// updater's generic function returns the `Any?` it stores, which each use reads at its own type,
 /// as kotlinc reads it. A primitive type argument's value is unboxed where it is read, whatever
-/// its use.
+/// its use. A Boolean atomic's stored `Int` is read as the Boolean it stands for.
 pub(super) fn operation_result(
     ir: &mut IrFile,
     mut updated: ExprId,
@@ -264,6 +264,9 @@ pub(super) fn operation_result(
             ));
             ir.declaration_result_coercions.insert(updated);
         }
+    }
+    if function.ret == value.storage() {
+        updated = value.boolean_read(ir, updated);
     }
     updated
 }
@@ -343,6 +346,7 @@ fn external(function: &BoundRuntimeFunction) -> Callee {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
+        relational_operator: false,
     }
 }
 

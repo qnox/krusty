@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::Session;
 
 #[test]
 fn bounded_contract_declaration_publishes_by_stable_identity() {
@@ -27,7 +28,7 @@ fn bounded_contract_declaration_publishes_by_stable_identity() {
         classpath.push(jdk);
     }
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
@@ -35,7 +36,7 @@ fn bounded_contract_declaration_publishes_by_stable_identity() {
             ))
             .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -96,7 +97,7 @@ fn generic_source_contract_uses_callee_type_parameter_identity_at_call_site() {
         classpath.push(jdk);
     }
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
@@ -104,7 +105,7 @@ fn generic_source_contract_uses_callee_type_parameter_identity_at_call_site() {
             ))
             .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -176,7 +177,7 @@ fn pass_one_contract_is_visible_when_caller_source_streams_first() {
         classpath.push(jdk);
     }
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
@@ -184,7 +185,7 @@ fn pass_one_contract_is_visible_when_caller_source_streams_first() {
             ))
             .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );

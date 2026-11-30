@@ -5,6 +5,23 @@
 //! exits through the runtime ABI.
 
 use super::*;
+use krusty::kotlin_version::{Quirk, ReferenceProfile};
+
+/// The runtime's bit for each library behaviour of kotlinc-native that differs from the JVM's,
+/// as `krusty_rt.h` numbers them (`KT_LIBRARY_*`).
+const LIBRARY_QUIRKS: [(Quirk, i64); 3] = [
+    (Quirk::StringCompareToAnswersOnlyTheSign, 1),
+    (Quirk::StringBuilderReversedRangeIsIllegalArgument, 2),
+    (Quirk::FunctionReferenceEqualityAsksItsReceiver, 4),
+];
+
+/// The runtime library behaviours a program reproduces, as `kt_runtime_library_quirks` takes them.
+fn library_quirks(profile: ReferenceProfile) -> i64 {
+    LIBRARY_QUIRKS
+        .iter()
+        .filter(|(quirk, _)| profile.has(*quirk))
+        .fold(0, |bits, (_, bit)| bits | bit)
+}
 
 impl<'a> FileLowering<'a> {
     /// `kt_program_entry`: what the runtime's `_start` calls. Records the stack bottom for the
@@ -30,6 +47,8 @@ impl<'a> FileLowering<'a> {
             .declare_function(PROGRAM_ENTRY, Linkage::Export, &void)
             .map_err(|error| format!("declaring `{PROGRAM_ENTRY}` ({error})"))?;
         let init = self.import("kt_runtime_init", &[Ty::obj("kotlin/Any")], Ty::Unit)?;
+        let quirks = self.import("kt_runtime_library_quirks", &[Ty::Int], Ty::Unit)?;
+        let library_quirks = library_quirks(self.ir.reference);
         let exit = self.import("kt_exit", &[Ty::Int], Ty::Unit)?;
         let uncaught = self.import("kt_check_uncaught", &[], Ty::Unit)?;
         let arguments = if takes_arguments {
@@ -73,6 +92,11 @@ impl<'a> FileLowering<'a> {
             let bottom = builder.ins().stack_addr(types::I64, slot, 0);
             let init_ref = self.module.declare_func_in_func(init, builder.func);
             builder.ins().call(init_ref, &[bottom]);
+            // The library behaviours the program reproduces are settled before any of its code
+            // runs.
+            let quirks_ref = self.module.declare_func_in_func(quirks, builder.func);
+            let bits = builder.ins().iconst(types::I32, library_quirks);
+            builder.ins().call(quirks_ref, &[bits]);
             // This file's top-level properties initialize before the entry, through the same
             // once-only function a cross-file call uses. A second call, from another file, is a
             // return.
@@ -131,5 +155,26 @@ impl<'a> FileLowering<'a> {
             .map_err(|error| format!("compiling `{PROGRAM_ENTRY}` ({error})"))?;
         self.module.clear_context(&mut context);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_reproduces_kotlinc_natives_library_unless_it_fixes_its_defects() {
+        use krusty::kotlin_version::{QuirkFixes, QuirkKind};
+        let reproduced = ReferenceProfile::default();
+        assert_eq!(library_quirks(reproduced), 7);
+        let jvm = reproduced.with_fixes(QuirkFixes::all(QuirkKind::PlatformBehavior));
+        assert_eq!(library_quirks(jvm), 0);
+        let fixes = QuirkFixes::from_argument(
+            "-Xjvm-platform-behavior=StringCompareToAnswersOnlyTheSign,\
+             FunctionReferenceEqualityAsksItsReceiver",
+        )
+        .expect("a fix argument")
+        .expect("platform behaviors");
+        assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 2);
     }
 }

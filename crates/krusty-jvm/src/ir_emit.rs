@@ -5304,7 +5304,7 @@ impl<'a> Emitter<'a> {
             // The multi-part `StringConcat` itself spills branchy parts internally, so as a whole it
             // leaves only its `String` result — but a parent operand sequence still must treat it as
             // branchy if any part is (it builds the StringBuilder mid-stack otherwise).
-            IrExpr::StringConcat(parts) => parts.iter().any(|&p| self.emits_control_flow(p)),
+            IrExpr::StringConcat(parts, ..) => parts.iter().any(|&p| self.emits_control_flow(p)),
             IrExpr::Equality { .. } | IrExpr::PrimitiveBinOp { .. } => {
                 self.comparison_emits_control_flow(e)
             }
@@ -5629,7 +5629,7 @@ impl<'a> Emitter<'a> {
             return jvm_declared_ty(&result);
         }
         match self.ir.expr(e) {
-            IrExpr::StringConcat(_) => Ty::String,
+            IrExpr::StringConcat(..) => Ty::String,
             // A JVM class literal is a reference, so equality uses reference comparison.
             IrExpr::ClassConst { .. } => Ty::obj("java/lang/Class"),
             IrExpr::KClassLiteral { .. } => Ty::obj("kotlin/reflect/KClass"),

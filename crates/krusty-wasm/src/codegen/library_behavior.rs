@@ -1,0 +1,15 @@
+//! The kotlinc-wasm library behaviour a module's runtime reproduces, decided from the reference
+//! profile its files reproduce.
+
+use krusty::kotlin_version::{Quirk, ReferenceProfile};
+
+use crate::runtime::LibraryBehavior;
+
+/// The library behaviour of a module whose files reproduce `profile`.
+pub(crate) fn of(profile: ReferenceProfile) -> LibraryBehavior {
+    LibraryBehavior {
+        string_compare_answers_only_the_sign: profile.has(Quirk::StringCompareToAnswersOnlyTheSign),
+        builder_reversed_range_is_illegal_argument: profile
+            .has(Quirk::StringBuilderReversedRangeIsIllegalArgument),
+    }
+}
