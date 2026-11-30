@@ -62,6 +62,9 @@ struct DependencyExportDefinition {
     member_receiver: Option<krusty::backend::DependencyMemberReceiver>,
     default_entry: Option<String>,
     dispatch_entry: Option<String>,
+    /// Whether the declaration has a body to export. A bodyless member publishes only its
+    /// default-argument entry.
+    defines_body: bool,
     /// Further symbols the same body is exported under: the instance link of an entry that is
     /// also a KLIB-published callable (a constructor's entry serves both).
     aliases: Vec<String>,
@@ -145,6 +148,12 @@ pub struct CodegenModule {
     /// Entries survive source-module boundaries for one emission session; the module component
     /// distinguishes legal same-signature internals in unrelated dependencies.
     dependency_symbols:
+        krusty::fx_hash::HashMap<krusty::backend::KlibDependencyCallable, DependencyExport>,
+    /// The default-argument entry of each bodyless member a source module declares, such as an
+    /// abstract interface function with defaults, by the same identity. Such a member has no
+    /// export of its own: only a call leaving its arguments out reaches the entry, which
+    /// evaluates the defaults and dispatches on the receiver.
+    dependency_default_entries:
         krusty::fx_hash::HashMap<krusty::backend::KlibDependencyCallable, DependencyExport>,
     /// Stable imported-interface member numbers, shared by every file in each source module.
     dependency_interface_numbers: krusty::fx_hash::HashMap<String, lower::ModuleInterfaceNumbers>,
@@ -488,6 +497,65 @@ impl Backend for CraneliftBackend {
                     member_receiver: file.dependency_exports.member_receiver(callable),
                     default_entry,
                     dispatch_entry,
+                    defines_body: true,
+                    aliases: Vec::new(),
+                },
+            );
+        }
+        // A bodyless member, such as an abstract interface function with defaults, exports no
+        // code, but a later module's call leaving an argument out needs its default entry.
+        for function in 0..file.ir.functions.len() {
+            let callable = u32::try_from(function).expect("too many functions");
+            if dependency_exports.contains_key(&callable) {
+                continue;
+            }
+            let Some(identity) = file.dependency_exports.member_declaration(callable) else {
+                continue;
+            };
+            if file.ir.functions[function].body.is_some()
+                || krusty::backend::default_arguments::published_entry(&file.ir, callable).is_none()
+            {
+                continue;
+            }
+            let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
+                &file.ir,
+                callable,
+                file.dependency_exports.member_receiver(callable),
+            ) {
+                Ok(signature) => signature,
+                Err(error) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("internal error: {error}"),
+                    );
+                    return Vec::new();
+                }
+            };
+            let symbol = format!("kt_klib_export_{}", state.next_dependency_symbol);
+            state.next_dependency_symbol += 1;
+            let default_entry = format!("{symbol}__defaults");
+            state.dependency_default_entries.insert(
+                identity.clone(),
+                DependencyExport {
+                    symbol: symbol.clone(),
+                    reference_declaration: None,
+                    signature: signature.clone(),
+                    member_receiver: file.dependency_exports.member_receiver(callable),
+                    singleton_member_receiver: None,
+                    singleton_extension_receiver: None,
+                    default_entry: Some(default_entry.clone()),
+                    dispatch_entry: None,
+                },
+            );
+            dependency_exports.insert(
+                callable,
+                DependencyExportDefinition {
+                    symbol,
+                    signature,
+                    member_receiver: file.dependency_exports.member_receiver(callable),
+                    default_entry: Some(default_entry),
+                    dispatch_entry: None,
+                    defines_body: false,
                     aliases: Vec::new(),
                 },
             );
@@ -534,6 +602,7 @@ impl Backend for CraneliftBackend {
                         member_receiver: None,
                         default_entry: None,
                         dispatch_entry: None,
+                        defines_body: true,
                         aliases: Vec::new(),
                     });
                 }
@@ -584,6 +653,7 @@ impl Backend for CraneliftBackend {
                 dependency_exports: &dependency_exports,
                 dependency_signatures: &file.dependency_exports,
                 dependency_symbols: &state.dependency_symbols,
+                dependency_default_entries: &state.dependency_default_entries,
                 dependency_instances: &instance_reads,
                 dependency_interface_numbers: &mut dependency_interface_numbers,
                 unimplementable_interface_members: &mut state.unimplementable_interface_members,

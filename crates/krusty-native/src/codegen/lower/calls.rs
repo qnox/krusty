@@ -506,16 +506,27 @@ impl BodyLowering<'_, '_, '_> {
                     return realized;
                 }
                 let symbols = self.file.dependency_symbols;
+                // A bodyless member, an abstract interface function, has no export; a call
+                // leaving its arguments out goes through the default entry its module published.
+                let entries = self.file.dependency_default_entries;
+                let omits_arguments = !defaults.is_empty();
                 let export_of = |realization: &krusty::backend::BackendCallableFact| {
                     realization
                         .dependency_callable
                         .as_ref()
-                        .and_then(|identity| symbols.get(identity))
+                        .and_then(|identity| {
+                            symbols.get(identity).or_else(|| {
+                                omits_arguments.then(|| entries.get(identity)).flatten()
+                            })
+                        })
                 };
                 // A call through a dependency interface's member is virtual: the receiver's class
                 // may override it. The exported default body is what a class that inherits the
                 // default reaches from its dispatch record, so a call never enters it directly.
+                // A call that omits arguments enters the declaration's default entry instead,
+                // which evaluates the defaults and then dispatches.
                 let virtual_interface_member = dispatch_receiver.is_some()
+                    && defaults.is_empty()
                     && realization.owner_is_interface
                     && realization.is_member_function()
                     && realization.member_realization
