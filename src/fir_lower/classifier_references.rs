@@ -98,6 +98,7 @@ impl BodyLowering<'_> {
             let construction = self.constructor_reference_call(
                 target, classifier, parameters, None, None, &arguments,
             )?;
+            let constructed = Ty::obj_name(classifier);
             let body =
                 self.ir
                     .callable_reference_adapter_body(construction, result.get(), reference.ret);
@@ -125,7 +126,10 @@ impl BodyLowering<'_> {
                 },
                 function,
                 reference_ty,
-                self.constructor_reference_signature(target, outer)?,
+                (
+                    self.constructor_reference_signature(target, outer)?,
+                    constructed,
+                ),
                 None,
                 None,
             ));
@@ -241,6 +245,7 @@ impl BodyLowering<'_> {
             &arguments,
         )?;
         self.next_temporary = enclosing_temporary;
+        let constructed = Ty::obj_name(classifier);
         let body =
             self.ir
                 .callable_reference_adapter_body(construction, result.get(), reference.ret);
@@ -273,7 +278,10 @@ impl BodyLowering<'_> {
             },
             function,
             reference_ty,
-            self.constructor_reference_signature(target, outer)?,
+            (
+                self.constructor_reference_signature(target, outer)?,
+                constructed,
+            ),
             capture,
             adaptation,
         ))
@@ -313,10 +321,11 @@ impl BodyLowering<'_> {
         target: crate::ir::IrCallableReferenceTarget,
         adapter: crate::ir::FunId,
         function_type: Ty,
-        declaration_parameters: Vec<Ty>,
+        declaration: (Vec<Ty>, Ty),
         capture: Option<ExprId>,
         adaptation: Option<&FirReferenceAdaptation>,
     ) -> ExprId {
+        let (declaration_parameters, declaration_result) = declaration;
         self.ir.add_expr(IrExpr::CallableReference(Box::new(
             crate::ir::IrCallableReference {
                 target,
@@ -326,7 +335,7 @@ impl BodyLowering<'_> {
                 bound_contexts: 0,
                 function_type,
                 declaration_parameters: declaration_parameters.into_boxed_slice(),
-                declaration_result: Ty::Unit,
+                declaration_result,
                 declaration_suspend: false,
                 adaptation: adaptation.map(|adaptation| Box::new(adaptation.clone())),
                 reflection_owner: None,

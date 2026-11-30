@@ -204,7 +204,6 @@ callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
 callableReference/inlineArrayConstructors.kt
-callableReference/kt37604.kt
 callableReference/kt47988.kt
 callableReference/kt49526.kt
 callableReference/kt49526_sam.kt

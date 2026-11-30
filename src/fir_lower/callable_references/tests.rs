@@ -1607,7 +1607,7 @@ fn reflective_unbound_inner_constructor_reference_keeps_structural_identity() {
         reference.declaration_parameters.as_ref(),
         [Ty::obj("Outer")]
     );
-    assert_eq!(reference.declaration_result, Ty::Unit);
+    assert_eq!(reference.declaration_result, Ty::obj("Outer$Inner"));
 }
 
 #[test]

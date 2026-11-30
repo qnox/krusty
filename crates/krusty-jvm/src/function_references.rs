@@ -385,6 +385,10 @@ fn realize_adapter_reference(
     }
     let adaptation_flags = i32::from(reference.adaptation_flags());
     let adapted = reference.is_adapted();
+    let constructor = matches!(
+        reference.target,
+        krusty::ir::IrCallableReferenceTarget::Constructor { .. }
+    );
     let capture_fields = local_capture_fields(ir, &reference).unwrap_or_else(|| {
         (0..reference.captures.len() - bound_contexts)
             .map(|index| format!("$captured${index}"))
@@ -549,10 +553,14 @@ fn realize_adapter_reference(
         // reference. A local function is reflected by the signature it was lifted to instead.
         declared
     } else {
-        (
-            reference.declaration_parameters.into_vec(),
-            reference.declaration_result,
-        )
+        // A constructor is reflected by its `<init>` descriptor, which returns `V` whatever
+        // class it constructs.
+        let result = if constructor {
+            Ty::Unit
+        } else {
+            reference.declaration_result
+        };
+        (reference.declaration_parameters.into_vec(), result)
     };
     // A projection left in that signature is not a JVM value type: the carrier's physical
     // reflection descriptor uses its readable upper bound. This is representation of an
