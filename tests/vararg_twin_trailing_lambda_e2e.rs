@@ -17,3 +17,9 @@ fn a_default_between_a_vararg_and_the_trailing_lambda_leaves_the_elements_in_the
         "VarargWithDefaultBeforeTrailingLambdaInInferredResult",
     );
 }
+
+#[test]
+fn a_strictly_more_specific_vararg_overload_beats_the_fixed_arity_one_in_an_inferred_result() {
+    let source = include_str!("box_regressions/varargMoreSpecificThanFixedInInferredResult.kt");
+    common::expect_box_ok_with_stdlib(source, "VarargMoreSpecificThanFixedInInferredResult");
+}
