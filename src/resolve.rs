@@ -38288,6 +38288,7 @@ impl<'a> Checker<'a> {
         if expected == Ty::Error || actual == Ty::Error {
             return;
         }
+        let expected = lambda_call_shapes::star_expectation_as_bound(expected);
         let declared_expected = expected;
         let declared_actual = actual;
         let expected = self.declared_function_semantic_type(expected);
@@ -47359,6 +47360,7 @@ impl<'a> Checker<'a> {
             has_receiver,
             result_constraint,
         } = shape;
+        let signature = lambda_call_shapes::projected_lambda_signature(signature);
         // A generic callable parameter can become a complete function type only after call-site
         // substitution (`listOf<Canvas.() -> Unit> { ... }`). In that case the declaration-side
         // metadata has no independently decoded input vector, but `signature` is already the exact
