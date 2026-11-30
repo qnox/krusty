@@ -585,8 +585,13 @@ impl ProductionSignatureSemantics<'_> {
                         .overloads
                         .retain(|candidate| candidate.flags.operator);
                     let callables = crate::libraries::Callables::from_parts(functions, properties);
-                    let (kinds, slots) =
-                        Self::probe_call_arguments(callables.functions(), arguments, false)?;
+                    let (kinds, slots) = Self::probe_call_arguments(
+                        callables.functions(),
+                        arguments,
+                        arguments
+                            .last()
+                            .is_some_and(|argument| argument.trailing_lambda()),
+                    )?;
                     resolver
                         .select_receiver_function_with_params(
                             callee.get(),

@@ -254,6 +254,7 @@ pub(super) fn selects_in_place_assignment(
         spread: false,
         integer_literal: None,
         lambda: false,
+        trailing_lambda: false,
         contextual_call: false,
         wrapped_contextual_call: false,
     }];

@@ -2809,6 +2809,7 @@ fn compact_graph_walker_delegates_every_semantic_operation() {
         name: None,
         spread: false,
         lambda: false,
+        trailing_lambda: false,
     }]);
     let call = graph.add_expr(SigExpr::Call {
         target: call_selection,
@@ -2834,6 +2835,7 @@ fn compact_graph_walker_delegates_every_semantic_operation() {
         name: None,
         spread: false,
         lambda: false,
+        trailing_lambda: false,
     }]);
     let member_call = graph.add_expr(SigExpr::MemberCall {
         receiver: string,
@@ -2847,6 +2849,7 @@ fn compact_graph_walker_delegates_every_semantic_operation() {
         name: None,
         spread: false,
         lambda: false,
+        trailing_lambda: false,
     }]);
     let invoke = graph.add_expr(SigExpr::Invoke {
         callee: member,

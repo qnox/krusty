@@ -55,8 +55,13 @@ impl ProductionSignatureSemantics<'_> {
                 .retain(|candidate| candidate.flags.operator);
             functions.overloads = self.implicit_context_candidates(scope, functions.overloads);
             let callables = crate::libraries::Callables::from_parts(functions, properties);
-            let (argument_kinds, argument_types) =
-                Self::mapped_call_arguments(callables.functions(), arguments, false)?;
+            let (argument_kinds, argument_types) = Self::mapped_call_arguments(
+                callables.functions(),
+                arguments,
+                arguments
+                    .last()
+                    .is_some_and(|argument| argument.trailing_lambda),
+            )?;
             let crate::symbol_resolver::CandidateSelection::Selected((
                 selected,
                 parameters,
