@@ -4,12 +4,12 @@ mod completion;
 mod document_symbols;
 mod folding_ranges;
 pub mod java;
-mod kotlin_classifiers;
 mod navigation;
 mod rendering;
 mod semantic;
 mod signature_help;
 mod source_scan;
+mod kotlin_classifiers;
 
 use krusty::ast::{ClassDecl, Decl, File, FunBody, FunDecl, PropDecl, Stmt, TypeRef};
 use krusty::diag::{DiagSink, Diagnostic, DiagnosticKind, Severity};
@@ -32,12 +32,12 @@ pub(crate) use folding_ranges::{
     FOLDING_KIND_REGION, TEXT_BLOCK_COMMENT, TEXT_BRACES, TEXT_IMPORTS, TEXT_KDOC,
     TEXT_PARENTHESES, TEXT_RAW_STRING, TEXT_REGION_LABEL,
 };
-pub(crate) use kotlin_classifiers::published_classifiers;
 pub use krusty::frontend::{FrontendSymbols, FrontendTypeInfo};
 pub use navigation::{DefinitionOccurrence, DefinitionSymbols, DefinitionTarget, LibraryRef};
 pub(crate) use rendering::render_ty;
 pub(crate) use semantic::{hover_wire_cost, SemanticLimits, MAX_LIBRARY_DEFINITION_BYTES};
 pub use semantic::{HighlightOccurrence, HighlightSymbols, HoverOccurrence};
+pub(crate) use kotlin_classifiers::published_classifiers;
 pub(crate) use signature_help::{SignatureCandidate, SignatureHelpCall, SignatureHelpSymbols};
 
 const BOOLEAN_EXPRESSION_SIMPLIFICATION: &str = "Boolean expression can be simplified";
