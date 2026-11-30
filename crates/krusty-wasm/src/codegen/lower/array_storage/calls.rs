@@ -112,7 +112,9 @@ impl Body<'_> {
             (StorageCall::StringChars, None, Some(0), [string]) => {
                 self.string_char_storage(*string)
             }
-            _ => Err(format!("an array storage call {call:?} with malformed operands").into()),
+            _ => Err(format!(
+                "an array storage call {call:?} with malformed operands"
+            )),
         }
     }
 }
