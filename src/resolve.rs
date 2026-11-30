@@ -30072,7 +30072,7 @@ impl<'a> Checker<'a> {
             class_name,
             label,
         } = site;
-        if self.note_supertype_initialization_without_primary(class) {
+        if self.note_supertype_initialization_without_primary(class, secondary) {
             return;
         }
         let delegating = delegates_to_this.then_some(secondary);

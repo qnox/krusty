@@ -503,6 +503,7 @@ impl Checker<'_> {
             self.select_source_constructor(scope, &arguments, &candidates, true),
             SourceConstructorSelection::Selected { .. }
         ) {
+            self.report_zero_arg_error_constructor_conflict(site.class, site.secondary);
             self.diags.error(
                 site.span,
                 "explicit 'this' or 'super' call is required. There is no constructor in the superclass that can be called without arguments.".to_string(),

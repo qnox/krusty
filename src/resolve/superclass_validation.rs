@@ -205,13 +205,46 @@ impl Checker<'_> {
     }
 
     /// A secondary `this` or `super` call on a class whose header already invoked a constructor
-    /// without declaring a primary. That diagnostic is emitted when the header is collected, before
-    /// the unresolved supertype. Kotlinc does not also diagnose the delegation.
-    pub(super) fn note_supertype_initialization_without_primary(&mut self, class: DeclId) -> bool {
-        let Decl::Class(classifier) = self.file.decl(class) else {
+    /// without declaring a primary. That diagnostic is emitted when the header is collected. A
+    /// zero-argument secondary also conflicts with the error constructor that header introduces.
+    pub(super) fn note_supertype_initialization_without_primary(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+    ) -> bool {
+        if !self.header_introduced_error_constructor(class) {
             return false;
+        }
+        self.report_zero_arg_error_constructor_conflict(class, secondary);
+        true
+    }
+
+    /// The header wrote a superclass constructor call and declared no primary constructor.
+    fn header_introduced_error_constructor(&self, class: DeclId) -> bool {
+        let key = match self.file.decl(class) {
+            Decl::Class(classifier) => header_constructor_call_key(classifier),
+            _ => None,
         };
-        header_constructor_call_without_primary(self.file, classifier).is_some()
+        key.is_some_and(|key| self.file.base_class_callee_spans.contains_key(&key))
+    }
+
+    /// A zero-argument secondary conflicts with the error constructor of an illegal header call.
+    /// kotlinc lists that error constructor, then every other zero-argument secondary.
+    pub(super) fn report_zero_arg_error_constructor_conflict(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+    ) {
+        if !self.header_introduced_error_constructor(class) {
+            return;
+        }
+        let report = match self.file.decl(class) {
+            Decl::Class(classifier) => zero_arg_error_constructor_conflict(classifier, secondary),
+            _ => None,
+        };
+        if let Some((span, message)) = report {
+            self.diags.report_error(span, message);
+        }
     }
 }
 
@@ -229,15 +262,84 @@ pub(in crate::resolve) fn report_header_constructor_without_primary(
     let Some(span) = header_constructor_call_without_primary(file, class) else {
         return;
     };
+    if let Some((name, message)) = class_name_error_constructor_conflict(class) {
+        diags.report_error(name, message);
+    }
     diags.error(span, SUPERTYPE_WITHOUT_PRIMARY);
 }
 
 /// The callee of a written superclass constructor call (`: Missing()`) when the class has no
 /// primary constructor. A parenless supertype is not a constructor call.
 fn header_constructor_call_without_primary(file: &File, class: &ClassDecl) -> Option<Span> {
+    let header = header_constructor_call_key(class)?;
+    file.base_class_callee_spans.get(&header).copied()
+}
+
+fn header_constructor_call_key(class: &ClassDecl) -> Option<u32> {
     if class.primary_ctor_annotations.is_some() {
         return None;
     }
-    let header = class.base_class_span?;
-    file.base_class_callee_spans.get(&header.lo).copied()
+    Some(class.base_class_span?.lo)
+}
+
+/// The error constructor is anchored at the class name and lists every zero-argument secondary.
+fn class_name_error_constructor_conflict(
+    class: &ClassDecl,
+) -> Option<(Span, crate::diag::NamedMessage)> {
+    let secondaries = class
+        .secondary_ctors
+        .iter()
+        .filter(|constructor| constructor.params.is_empty())
+        .count();
+    if secondaries == 0 {
+        return None;
+    }
+    let displays = (0..secondaries).map(|_| constructor_conflict_display(class, "constructor"));
+    Some((
+        class.name_span,
+        crate::diagnostic_wording::conflicting_overloads(displays),
+    ))
+}
+
+/// One zero-argument secondary, listing the error constructor and the other zero-argument
+/// secondaries.
+fn zero_arg_error_constructor_conflict(
+    class: &ClassDecl,
+    secondary: usize,
+) -> Option<(Span, crate::diag::NamedMessage)> {
+    let constructor = class.secondary_ctors.get(secondary)?;
+    if !constructor.params.is_empty() {
+        return None;
+    }
+    let mut displays = vec![constructor_conflict_display(class, "error_constructor")];
+    displays.extend(
+        class
+            .secondary_ctors
+            .iter()
+            .enumerate()
+            .filter(|(index, constructor)| *index != secondary && constructor.params.is_empty())
+            .map(|_| constructor_conflict_display(class, "constructor")),
+    );
+    Some((
+        constructor.signature_span,
+        crate::diagnostic_wording::conflicting_overloads(displays),
+    ))
+}
+
+/// `constructor(): Child`, `error_constructor<T>(): Box<T>`, or `Outer.constructor(): Outer.Inner`.
+fn constructor_conflict_display(class: &ClassDecl, keyword: &str) -> String {
+    let names = class.type_parameters.type_params();
+    let type_parameters = if names.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", names.join(", "))
+    };
+    let (receiver, rendered) = match class.inner_of.as_deref() {
+        Some(outer) => (
+            format!("{outer}."),
+            format!("{outer}.{}{type_parameters}", class.name),
+        ),
+        None => (String::new(), format!("{}{type_parameters}", class.name)),
+    };
+    format!("{receiver}{keyword}{type_parameters}(): {rendered}")
 }
