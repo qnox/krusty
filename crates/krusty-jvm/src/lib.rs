@@ -46,6 +46,7 @@ mod implicit_null_assertions;
 mod in_place_delegates;
 mod inherited_collection_bridges;
 mod inherited_default_realization;
+mod inline_lambda_placement;
 mod inline_parameters;
 mod inner_classes;
 mod internal_names;

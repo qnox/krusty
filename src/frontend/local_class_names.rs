@@ -75,6 +75,8 @@ pub(crate) struct SettledGeneratedClassNames {
     /// with the file's declarations under the naming walk's names; these replace them when the
     /// classes are realized. Empty when the naming walk's names are final.
     pub classes: HashMap<DeclId, LocalClassNameProvenance>,
+    /// Each `KCallable.name` read of a reference that binds no value, by the name it reads.
+    pub name_reads: HashMap<ExprId, Box<str>>,
 }
 
 impl SettledGeneratedClassNames {
@@ -119,6 +121,19 @@ pub(crate) struct ResolvedNamingFacts {
     pub converted: crate::fx_hash::HashSet<ExprId>,
     /// The calls that selected the contract intrinsic `kotlin.contracts.contract`.
     pub contract_descriptions: crate::fx_hash::HashSet<ExprId>,
+    /// The `KCallable.name` reads kotlinc replaces by the name they read.
+    pub name_reads: ReferenceNameReads,
+}
+
+/// The `KCallable.name` reads kotlinc replaces by the name they read.
+#[derive(Default)]
+pub(crate) struct ReferenceNameReads {
+    /// Each read, with the reference it reads the name of and that name. The reference is never
+    /// created, so it takes no position.
+    pub reads: HashMap<ExprId, (ExprId, Box<str>)>,
+    /// Whether the checked fragment released other declarations' syntax. Such a file cannot be
+    /// walked again, so its reads are folded without renumbering the classes around them.
+    pub released_syntax: bool,
 }
 
 /// Replay the naming walk of `file` knowing what resolution decided, from the sequence positions
@@ -128,8 +143,20 @@ pub(crate) fn settle_generated_class_names(
     file: &File,
     resolved: ResolvedNamingFacts,
 ) -> SettledGeneratedClassNames {
-    if resolved.converted.is_empty() && resolved.contract_descriptions.is_empty() {
-        return SettledGeneratedClassNames::default();
+    let name_reads = resolved
+        .name_reads
+        .reads
+        .iter()
+        .map(|(read, (_, name))| (*read, name.clone()))
+        .collect();
+    if resolved.converted.is_empty()
+        && resolved.contract_descriptions.is_empty()
+        && (resolved.name_reads.reads.is_empty() || resolved.name_reads.released_syntax)
+    {
+        return SettledGeneratedClassNames {
+            name_reads,
+            ..SettledGeneratedClassNames::default()
+        };
     }
     let mut counters = file.generated_class_sequence_starts.clone();
     let names = walk(file, &mut counters, Some(&resolved));
@@ -137,6 +164,7 @@ pub(crate) fn settle_generated_class_names(
         references: Some(names.references),
         conversions: names.conversions,
         classes: names.classes,
+        name_reads,
     }
 }
 
@@ -610,6 +638,17 @@ impl Inventor<'_> {
         Some(own)
     }
 
+    /// Whether `expression` is a reference whose `name` alone is read, which is never created.
+    fn reads_only_name(&self, expression: ExprId) -> bool {
+        self.resolved.is_some_and(|resolved| {
+            resolved
+                .name_reads
+                .reads
+                .values()
+                .any(|(reference, _)| *reference == expression)
+        })
+    }
+
     fn expr_inner(&mut self, expression: ExprId, chain: &Chain) {
         let file = self.file;
         let converted = self.function_value_conversion(expression, chain);
@@ -627,9 +666,11 @@ impl Inventor<'_> {
                 self.in_callable(|inventor| inventor.expr(*body, &lambda_chain));
             }
             // A class literal has no generated callable-reference class and therefore consumes no
-            // position. Its bound expression, when present, remains in the surrounding chain.
+            // position, nor does a reference whose `name` alone is read. Its bound expression, when
+            // present, remains in the surrounding chain.
             Expr::CallableRef { receiver, .. }
-                if file.class_literal_references.contains(&expression.0) =>
+                if file.class_literal_references.contains(&expression.0)
+                    || self.reads_only_name(expression) =>
             {
                 if let Some(receiver) = receiver {
                     self.expr(*receiver, chain);
@@ -732,7 +773,7 @@ impl Inventor<'_> {
                             enclosing_function: chain.enclosing_function,
                             ..Chain::classifier(
                                 Some(declaration),
-                                format!("local:{}", declaration.0),
+                                format!("local:{}", source.name_span.lo),
                             )
                         };
                         self.class_body(declaration, hoisted, &own, false);

@@ -921,9 +921,26 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
-/* `a.compareTo(b)`, by UTF-16 code unit and with Java's magnitude: the difference of the first
-   units that differ, or of the lengths when one string is a prefix of the other. */
+/* `a.compareTo(b)`, by UTF-16 code unit: the difference of the first units that differ, or of the
+   lengths when one string is a prefix of the other, or only its sign where the program reproduces
+   kotlinc-native's library (`KT_LIBRARY_STRING_ORDER_IS_SIGN`). */
 kt_int kt_string_compare_to(KRef a, KRef b);
+
+/* The behaviours of kotlinc-native's standard library that differ from the JVM's, one bit each.
+   A program reproduces all of them unless its entry passes the ones it keeps to
+   `kt_runtime_library_quirks` before anything else runs; each names its `Quirk`. */
+enum {
+    /* `Quirk::StringCompareToAnswersOnlyTheSign`. */
+    KT_LIBRARY_STRING_ORDER_IS_SIGN = 1,
+    /* `Quirk::StringBuilderReversedRangeIsIllegalArgument`. */
+    KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT = 2,
+    /* `Quirk::FunctionReferenceEqualityAsksItsReceiver`. */
+    KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
+};
+
+/* The library behaviours `kt_runtime_library_quirks` set. */
+kt_boolean kt_library_quirk(kt_int quirk);
+void kt_runtime_library_quirks(kt_int quirks);
 
 /* Whether `length` UTF-16 units of `self` from `self_offset` equal `other`'s from `other_offset`;
    both ranges are already within their strings (Kotlin/Native's `unsafeRangeEquals`). */

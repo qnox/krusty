@@ -149,7 +149,7 @@ fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::PrimitiveNeg { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::TypeOp { .. } => {
             let mut reads = false;
             crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {

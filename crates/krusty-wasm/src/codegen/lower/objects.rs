@@ -8,7 +8,9 @@
 //! the validator.
 
 use krusty::backend::class_tables::module_slots::PlanKey;
-use krusty::backend::class_tables::{function_key, local_property_target, AnyMember, SlotKey};
+use krusty::backend::class_tables::{
+    function_key, member_property_access, AccessorRole, AnyMember, MemberPropertyAccess, SlotKey,
+};
 use krusty::backend::interface_identity::member_identity;
 use krusty::fir::{
     CallableId, ExternalCallableId, PropertyId, ResolvedFunctionOverrideTarget,
@@ -753,8 +755,10 @@ impl Body<'_> {
         if call.params.len() != args.len() {
             return Err("a call whose arguments do not match its parameters".into());
         }
-        self.runtime
-            .null_receiver_throws(self.module, self.classifiers)?;
+        if !self.ir.null_receiver_is_unchecked.wasm {
+            self.runtime
+                .null_receiver_throws(self.module, self.classifiers)?;
+        }
         self.value(receiver, any())?;
         for (arg, param) in args.iter().zip(&call.params) {
             self.argument(*arg, *param)?;
@@ -1069,26 +1073,19 @@ impl Body<'_> {
             return Err("an accessor call whose arguments do not match its parameters".to_string());
         }
         let declared = self.ir.classes[class as usize].properties[index].clone();
-        let slot = local_property_target(self.ir, class, index)
-            .filter(|_| !self.ir.classes[class as usize].is_value)
-            .and_then(|target| {
-                let key = if setter {
-                    SlotKey::Setter(target)
-                } else {
-                    SlotKey::Getter(target)
-                };
-                self.file_classes().ok()?.tables.slot(class, &key)
-            });
-        if let Some(slot) = slot {
-            return self.dispatch(class, slot, receiver, args, &params, None);
-        }
-        match if setter {
-            declared.setter
+        let role = if setter {
+            AccessorRole::Setter
         } else {
-            declared.getter
-        } {
-            Some(accessor) => self.direct_member_call(accessor, receiver, args),
-            None => Err(format!(
+            AccessorRole::Getter
+        };
+        match self.member_access(class, index, role) {
+            Some(MemberPropertyAccess::Dispatch(slot)) => {
+                self.dispatch(class, slot, receiver, args, &params, None)
+            }
+            Some(MemberPropertyAccess::Accessor(accessor)) => {
+                self.direct_member_call(accessor, receiver, args)
+            }
+            Some(MemberPropertyAccess::Field(_)) | None => Err(format!(
                 "a property with context parameters and no accessor (`{}`)",
                 declared.name
             )),
@@ -1200,23 +1197,14 @@ impl Body<'_> {
         let property = self.ir.classes[class as usize].properties[index].clone();
         let receiver =
             receiver.ok_or_else(|| format!("a receiver-less read of `{}`", property.name))?;
-        // A value class's property is final: it is accessed directly, as its members are called.
-        let slot = local_property_target(self.ir, class, index)
-            .filter(|_| !self.ir.classes[class as usize].is_value)
-            .and_then(|target| {
-                self.file_classes()
-                    .ok()?
-                    .tables
-                    .slot(class, &SlotKey::Getter(target))
-            });
-        if let Some(slot) = slot {
-            return self.dispatch(class, slot, receiver, &[], &[], None);
-        }
-        if let Some(getter) = property.getter {
-            return self.direct_member_call(getter, receiver, &[]);
-        }
-        match property.backing_field {
-            Some(field) => {
+        match self.member_access(class, index, AccessorRole::Getter) {
+            Some(MemberPropertyAccess::Dispatch(slot)) => {
+                self.dispatch(class, slot, receiver, &[], &[], None)
+            }
+            Some(MemberPropertyAccess::Accessor(getter)) => {
+                self.direct_member_call(getter, receiver, &[])
+            }
+            Some(MemberPropertyAccess::Field(field)) => {
                 self.guarded_field_read(receiver, class, field)?;
                 // The field keeps its storage type. Callers of the read see the public type: the
                 // checker lowers a read of the field itself as a field access, so a property read
@@ -1233,6 +1221,18 @@ impl Body<'_> {
                 property.name
             )),
         }
+    }
+
+    /// How an access to property `index` of `class` is carried out, through this file's tables.
+    fn member_access(
+        &self,
+        class: ClassId,
+        index: usize,
+        role: AccessorRole,
+    ) -> Option<MemberPropertyAccess<u32>> {
+        member_property_access(self.ir, class, index, role, |key| {
+            self.file_classes().ok()?.tables.slot(class, key)
+        })
     }
 
     pub(super) fn property_write(
@@ -1288,23 +1288,16 @@ impl Body<'_> {
         let property = self.ir.classes[class as usize].properties[index].clone();
         let receiver =
             receiver.ok_or_else(|| format!("a receiver-less write of `{}`", property.name))?;
-        // A value class's property is final: it is accessed directly, as its members are called.
-        let slot = local_property_target(self.ir, class, index)
-            .filter(|_| !self.ir.classes[class as usize].is_value)
-            .and_then(|target| {
-                self.file_classes()
-                    .ok()?
-                    .tables
-                    .slot(class, &SlotKey::Setter(target))
-            });
-        if let Some(slot) = slot {
-            return self.dispatch(class, slot, receiver, &[value], &[property.ty], None);
-        }
-        if let Some(setter) = property.setter {
-            return self.direct_member_call(setter, receiver, &[value]);
-        }
-        match property.backing_field {
-            Some(field) => self.field_write(receiver, class, field, value),
+        match self.member_access(class, index, AccessorRole::Setter) {
+            Some(MemberPropertyAccess::Dispatch(slot)) => {
+                self.dispatch(class, slot, receiver, &[value], &[property.ty], None)
+            }
+            Some(MemberPropertyAccess::Accessor(setter)) => {
+                self.direct_member_call(setter, receiver, &[value])
+            }
+            Some(MemberPropertyAccess::Field(field)) => {
+                self.field_write(receiver, class, field, value)
+            }
             None => Err(format!(
                 "a property with neither storage nor a setter (`{}`)",
                 property.name
@@ -1500,10 +1493,16 @@ impl Body<'_> {
     /// `x as C`: the value, cast to the classifier `C` — a class or an interface of the module or
     /// of a library, an array type, `String` or `Any`, tested as `is C` tests it. Kotlin checks
     /// the cast, so a value that is no `C` throws the runtime `ClassCastException` through the
-    /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws the Kotlin
-    /// NPE as any other cast to a non-null type does. A cast to a class with a physical layout or
-    /// to `String` then reads the checked reference as that structure.
-    pub(super) fn cast(&mut self, arg: u32, target: Ty, non_null: bool) -> Result<(), Unsupported> {
+    /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws as any other
+    /// cast to a non-null type does. A cast to a class with a physical layout or to `String` then
+    /// reads the checked reference as that structure.
+    pub(super) fn cast(
+        &mut self,
+        arg: u32,
+        target: Ty,
+        null: super::exceptions::NullOperand,
+    ) -> Result<(), Unsupported> {
+        let non_null = null != super::exceptions::NullOperand::Passes;
         let tested = target.non_null();
         let structure = if tested.is_array() {
             // An array's values are its array form's objects, even where a library also
@@ -1522,9 +1521,7 @@ impl Body<'_> {
         self.reference_type_test(tested, true)?;
         self.throw_class_cast_unless()?;
         self.code.local_get(value);
-        if non_null {
-            self.require_nonnull_reference(REFERENCE)?;
-        }
+        self.reject_null(REFERENCE, null)?;
         if let Some(structure) = structure {
             self.code.ref_cast(!non_null, HeapType::Concrete(structure));
         } else if tested == Ty::String {
@@ -2082,14 +2079,19 @@ fn emit_module_property_getter(
     code: &mut Code,
 ) -> Result<Vec<ValType>, Unsupported> {
     let declaration = &context.ir.classes[class as usize].properties[property as usize];
-    let slot = local_property_target(context.ir, class, property as usize)
-        .and_then(|target| classes.tables.slot(class, &SlotKey::Getter(target)));
-    if let Some(slot) = slot {
+    let access = member_property_access(
+        context.ir,
+        class,
+        property as usize,
+        AccessorRole::Getter,
+        |key| classes.tables.slot(class, key),
+    );
+    if let Some(MemberPropertyAccess::Dispatch(slot)) = access {
         code.local_get(0);
         emit_module_property_dispatch(classes, runtime, class, slot, code)?;
         return Ok(Vec::new());
     }
-    if let Some(getter) = declaration.getter {
+    if let Some(MemberPropertyAccess::Accessor(getter)) = access {
         let function = context
             .functions
             .get(getter as usize)
@@ -2103,9 +2105,9 @@ fn emit_module_property_getter(
     let storage = declaration
         .storage_ty
         .filter(|storage| *storage != public_ty);
-    let field = declaration
-        .backing_field
-        .ok_or_else(|| "a module property with neither storage nor a getter".to_string())?;
+    let Some(MemberPropertyAccess::Field(field)) = access else {
+        return Err("a module property with neither storage nor a getter".to_string());
+    };
     let structure = classes.structure(class);
     code.local_get(0)
         .ref_cast(false, HeapType::Concrete(structure))
@@ -2136,14 +2138,19 @@ fn emit_module_property_setter(
     code: &mut Code,
 ) -> Result<Vec<ValType>, Unsupported> {
     let declaration = &context.ir.classes[class as usize].properties[property as usize];
-    let slot = local_property_target(context.ir, class, property as usize)
-        .and_then(|target| classes.tables.slot(class, &SlotKey::Setter(target)));
-    if let Some(slot) = slot {
+    let access = member_property_access(
+        context.ir,
+        class,
+        property as usize,
+        AccessorRole::Setter,
+        |key| classes.tables.slot(class, key),
+    );
+    if let Some(MemberPropertyAccess::Dispatch(slot)) = access {
         code.local_get(0).local_get(1);
         emit_module_property_dispatch(classes, runtime, class, slot, code)?;
         return Ok(Vec::new());
     }
-    if let Some(setter) = declaration.setter {
+    if let Some(MemberPropertyAccess::Accessor(setter)) = access {
         let function = context
             .functions
             .get(setter as usize)
@@ -2157,9 +2164,9 @@ fn emit_module_property_setter(
     let storage = declaration
         .storage_ty
         .filter(|storage| *storage != public_ty);
-    let field = declaration
-        .backing_field
-        .ok_or_else(|| "a module property with neither storage nor a setter".to_string())?;
+    let Some(MemberPropertyAccess::Field(field)) = access else {
+        return Err("a module property with neither storage nor a setter".to_string());
+    };
     let structure = classes.structure(class);
     let field_index = classes.field(class, field);
     code.local_get(0)

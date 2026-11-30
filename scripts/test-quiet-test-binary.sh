@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Exercise scripts/quiet-test-binary.sh against stand-in libtest binaries: a passing run prints only
+# its phase and progress lines, a failing run replays everything but the passing-test lines, and a
+# run past its deadline reports the timeout and returns 124.
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+source "$repo/scripts/test-deadline.sh"
+source "$repo/scripts/phase-timing.sh"
+source "$repo/scripts/quiet-test-binary.sh"
+phase_log_prefix=probe
+
+cat >"$fixture/passing" <<'EOF'
+#!/usr/bin/env bash
+echo
+echo "running 3 tests"
+echo "test a::one ... ok"
+echo "warning: a note on stderr" >&2
+echo "test a::two ... ok"
+echo "test a::three ... ignored"
+echo
+echo "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+EOF
+cat >"$fixture/failing" <<'EOF'
+#!/usr/bin/env bash
+echo
+echo "running 3 tests"
+echo "test a::one ... ok"
+echo "test a::two ... FAILED"
+echo "test a::three ... ok"
+echo
+echo "failures:"
+echo
+echo "---- a::two stdout ----"
+echo "thread 'a::two' panicked at tests/a.rs:3:5:"
+echo "expected 1, got 2"
+echo
+echo "failures:"
+echo "    a::two"
+echo
+echo "test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+exit 101
+EOF
+cat >"$fixture/slow" <<'EOF'
+#!/usr/bin/env bash
+echo
+echo "running 2 tests"
+echo "test a::one ... ok"
+sleep 30
+EOF
+chmod +x "$fixture/passing" "$fixture/failing" "$fixture/slow"
+
+failures=0
+fail() {
+    echo "FAIL $*" >&2
+    failures=$((failures + 1))
+}
+
+# run <name> <expected status> <timeout> <binary>: the function's stderr lands in $fixture/<name>.err.
+run() {
+    local status=0
+    run_test_binary "$1" "$3" "$4" --test-threads=2 >"$fixture/$1.out" 2>"$fixture/$1.err" || status=$?
+    [ "$status" -eq "$2" ] || fail "$1: expected status $2, got $status"
+    [ ! -s "$fixture/$1.out" ] || fail "$1: wrote to stdout: $(cat "$fixture/$1.out")"
+}
+
+run passing 0 10 "$fixture/passing"
+expected="probe: phase start passing
+probe: passing 3/3 tests
+probe: phase passing 0s"
+[ "$(sed 's/ [0-9]*s$/ 0s/' "$fixture/passing.err")" = "$expected" ] \
+    || fail "passing run printed:"$'\n'"$(cat "$fixture/passing.err")"
+
+run failing 101 10 "$fixture/failing"
+expected="probe: phase start failing
+probe: failing 3/3 tests
+probe: phase failing 0s
+probe: $fixture/failing exited with status 101
+
+running 3 tests
+test a::two ... FAILED
+
+failures:
+
+---- a::two stdout ----
+thread 'a::two' panicked at tests/a.rs:3:5:
+expected 1, got 2
+
+failures:
+    a::two
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+[ "$(sed 's/ [0-9]*s$/ 0s/' "$fixture/failing.err")" = "$expected" ] \
+    || fail "failing run printed:"$'\n'"$(cat "$fixture/failing.err")"
+
+KRUSTY_TEST_PROGRESS_SECONDS=1 run slow 124 3 "$fixture/slow"
+grep -q -x 'probe: slow 1/2 tests in [0-9]*s' "$fixture/slow.err" \
+    || fail "slow run printed no progress line:"$'\n'"$(cat "$fixture/slow.err")"
+grep -q -x 'probe: TIMEOUT after 3s' "$fixture/slow.err" \
+    || fail "slow run did not report its timeout:"$'\n'"$(cat "$fixture/slow.err")"
+if grep -q -E '^test .* \.\.\. ok$' "$fixture/slow.err"; then
+    fail "slow run replayed a passing test:"$'\n'"$(cat "$fixture/slow.err")"
+fi
+
+if [ "$failures" -ne 0 ]; then
+    echo "quiet-test-binary: $failures failure(s)" >&2
+    exit 1
+fi
+echo "quiet-test-binary: ok"

@@ -19,6 +19,7 @@
 mod direct_fields;
 mod field_updaters;
 mod source_facts;
+mod updater_extensions;
 
 pub use source_facts::AtomicfuFileFacts;
 

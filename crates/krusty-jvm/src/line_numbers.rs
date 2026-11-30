@@ -89,9 +89,12 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         | IrExpr::While { .. }
         | IrExpr::BottomValue { .. }
         | IrExpr::InlineFrameMarker
+        // `visitClassReference` marks no line: a class literal leaves its line to the next operand
+        // that marks one.
+        | IrExpr::KClassLiteral { value: None, .. }
         // An `invokedynamic` concatenation has no constructor to mark. The `StringBuilder` form
         // marks its own `new`; the first operand marks an indy concatenation.
-        | IrExpr::StringConcat(_) => false,
+        | IrExpr::StringConcat(..) => false,
         // An empty vararg marks nothing, and the call it is passed to marks its line at the
         // invoke: kotlinc builds an omitted vararg's array, and an empty factory's (`arrayOf()`),
         // without offsets. `emptyArray()` is a call of its own and marks its line.
@@ -101,6 +104,15 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         }
         _ => true,
     }
+}
+
+/// Whether `expression` is the array of an empty array factory call (`arrayOf()`,
+/// `intArrayOf()`). kotlinc builds that array without offsets, so nothing marks it: a declaration
+/// storing it takes only its own line, at the store. `emptyArray()` is a call of its own and has
+/// offsets.
+pub(crate) fn is_offsetless_empty_factory_array(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(ir.expr(expression), IrExpr::Vararg { elements, .. } if elements.is_empty())
+        && ir.factory_line(expression).is_some()
 }
 
 /// Whether `expression` states its own line where its code starts even where it is a statement or

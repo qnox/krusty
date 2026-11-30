@@ -77,22 +77,17 @@ mod tests {
         for (_, source) in sources {
             features.apply_source_directives(source);
         }
-        let analysis = crate::frontend::analyze_source_set_streaming_with_features(
+        let analysis = crate::frontend::analyze_source_set_streaming(
             &inputs,
             crate::frontend::PlatformProvider::new(
                 CompilationTarget::Js,
                 Box::new(EmptySymbolSource),
             ),
-            &features,
+            &crate::features::Session::from(features.clone()),
             &mut diags,
         );
-        let outputs = crate::compiler::emit_analyzed(
-            analysis,
-            &stems,
-            &super::JsBackend::new(),
-            "main",
-            &mut diags,
-        );
+        let outputs =
+            crate::compiler::emit_analyzed(analysis, &stems, &super::JsBackend::new(), &mut diags);
         (outputs, diags)
     }
 

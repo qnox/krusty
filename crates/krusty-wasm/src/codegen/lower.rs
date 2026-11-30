@@ -50,6 +50,7 @@ pub(super) use shared_cells::cell_reference;
 pub(super) use string_builders::{declared_by_string_builder, is_string_builder};
 mod string_conversion;
 mod type_of;
+mod type_operations;
 
 #[cfg(test)]
 use tests::lower_alone;
@@ -654,14 +655,6 @@ fn expression_type(
         {
             Ty::Unit
         }
-        IrExpr::Checked(checked_op)
-            if matches!(
-                &**checked_op,
-                krusty::ir::IrCheckedOperation::IllegalProgressionStep { .. }
-            ) =>
-        {
-            return Ok(None)
-        }
         IrExpr::Variable { .. }
         | IrExpr::SetValue { .. }
         | IrExpr::SetStatic { .. }
@@ -727,7 +720,7 @@ fn expression_type(
         }
         // A `when` without an `else` branch, such as a guard a counted loop's lowering adds, is a
         // statement: no branch's value can be its own.
-        IrExpr::When { branches }
+        IrExpr::When { branches, .. }
             if ir.checked_type(id).is_none()
                 && branches.iter().all(|(condition, _)| condition.is_some()) =>
         {
@@ -1295,7 +1288,7 @@ impl<'a> Body<'a> {
                 }
                 self.control_transfer(exceptions::Transfer::Return, None)?;
             }
-            IrExpr::When { branches } => self.when(id, &branches)?,
+            IrExpr::When { branches, .. } => self.when(id, &branches)?,
             IrExpr::While {
                 cond,
                 body,
@@ -1342,7 +1335,7 @@ impl<'a> Body<'a> {
                 }
                 _ => return Err(format!("negation of `{}`", describe(ty))),
             },
-            IrExpr::StringConcat(parts) => {
+            IrExpr::StringConcat(parts, ..) => {
                 for (position, part) in parts.iter().enumerate() {
                     self.string_of(*part)?;
                     if position > 0 {
@@ -1518,7 +1511,9 @@ impl<'a> Body<'a> {
                 let (Some(receiver), [index]) = (dispatch_receiver, args.as_slice()) else {
                     return Err("an authenticated array read with malformed operands".into());
                 };
-                self.array_get(receiver, *index)?;
+                let array = self.type_of(receiver)?.ok_or("an array read without its type")?;
+                let checked = self.ir.array_read_null_check(array).wasm;
+                self.array_get(receiver, *index, checked)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -1747,85 +1742,12 @@ impl<'a> Body<'a> {
                 }
             }
             IrExpr::TypeOp {
-                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
+                op,
                 arg,
-                type_operand, ..
-            } if self.is_classifier_cast(type_operand) => {
-                self.cast(arg, type_operand, op == IrTypeOp::CastNonNull)?
-            }
-            // `as Int` and `as Int?` on a reference check it against the primitive's box.
-            IrExpr::TypeOp {
-                op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
-                arg,
-                type_operand, .. } if self.is_primitive_cast(arg, type_operand) => {
-                self.checked_primitive_cast(arg, type_operand)?
-            }
-            IrExpr::TypeOp {
-                op: op @ (IrTypeOp::Cast | IrTypeOp::CastNonNull),
-                arg,
-                type_operand, .. } if matches!(type_operand.non_null().kind(), TyKind::Fun(_)) => {
-                self.function_cast(arg, type_operand, op == IrTypeOp::CastNonNull)?
-            }
-            IrExpr::TypeOp {
-                op: op @ (IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf | IrTypeOp::SafeCast),
-                arg,
-                type_operand, .. } => self.type_test(id, op, arg, type_operand)?,
-            // A cast to a non-null type is the cast to its nullable form, then a null check: `as
-            // String` on an `Any` reads the reference as the runtime's string and throws the
-            // Kotlin NPE on `null`, as a cast to a class or an interface does.
-            IrExpr::TypeOp {
-                op: op @ (IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull),
-                arg,
-                type_operand, .. } => {
-                let source = self.carrier_of(arg)?;
-                // The checker widens a mixed operator's operand to the type the selected operator
-                // takes (`Int.plus(Long)` reads its receiver as a `Long`); only the instruction is
-                // this generator's. A source `as` never converts a number.
-                let widens = |target: ValType| {
-                    op == IrTypeOp::ImplicitCoercion
-                        && source
-                            .and_then(rank)
-                            .zip(rank(target))
-                            .is_some_and(|(from, to)| from < to)
-                };
-                match carrier(type_operand)? {
-                    // A coercion to `Unit` discards the value.
-                    None => self.statement(arg)?,
-                    Some(target) if widens(target) => self.value(arg, type_operand)?,
-                    Some(target)
-                        if source.is_some_and(|source| {
-                            source != target
-                                && !matches!(
-                                    (source, target),
-                                    (ValType::Ref { .. }, ValType::Ref { .. })
-                                )
-                                && !(op == IrTypeOp::ImplicitCoercion
-                                    && (rank(source).is_none() || rank(target).is_none()))
-                        }) =>
-                    {
-                        if op != IrTypeOp::ImplicitCoercion {
-                            return Err(format!("a coercion to `{}`", describe(type_operand)));
-                        }
-                        self.numeric_narrowing(arg, type_operand)?;
-                    }
-                    Some(target) => {
-                        self.value(arg, type_operand)?;
-                        if op == IrTypeOp::CastNonNull && matches!(target, ValType::Ref { .. }) {
-                            self.require_nonnull_reference(target)?;
-                        }
-                        // An inline expansion keeps the declaration type parameter a coercion
-                        // names while its checked result is the call's substitution; the value
-                        // is read at that type from here on.
-                        if op == IrTypeOp::ImplicitCoercion {
-                            if let Some(result) = self.type_of(id)? {
-                                if result != type_operand && carrier(result)? != Some(target) {
-                                    self.coerce_emitted_value(type_operand, result)?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+                type_operand,
+                klib,
+                ..
+            } => self.type_operation(id, op, arg, type_operand, klib.wasm)?,
             IrExpr::NotNullAssert { operand, .. } => {
                 let operand_carrier = self.carrier_of(operand)?;
                 // `!!` on a nullable scalar reads the box back to its carrier. The box is keyed
@@ -1881,18 +1803,18 @@ impl<'a> Body<'a> {
                 self.no_such_enum_constant(classifier, name)?
             }
             IrExpr::Throw { operand } => self.throw_value(operand)?,
-            IrExpr::Checked(ref checked_op)
-                if let krusty::ir::IrCheckedOperation::IllegalProgressionStep { step } =
-                    &**checked_op =>
-            {
-                self.illegal_progression_step(*step)?
-            }
             IrExpr::Vararg {
                 array_type,
                 spreads,
                 elements,
+                spreads_read_when_filled,
             } => {
-                self.array_literal(array_type, &spreads, &elements)?;
+                self.array_literal(
+                    array_type,
+                    &spreads,
+                    &elements,
+                    spreads_read_when_filled.wasm,
+                )?;
             }
             IrExpr::NewArray { array_type, size } => self.new_array(array_type, size)?,
             IrExpr::Try {
@@ -2762,7 +2684,6 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::RangeConstruction { .. } => "RangeConstruction",
         IrCheckedOperation::RangeContains { .. } => "RangeContains",
         IrCheckedOperation::ComparableRangeContains { .. } => "ComparableRangeContains",
-        IrCheckedOperation::IllegalProgressionStep { .. } => "IllegalProgressionStep",
         IrCheckedOperation::AtomicField { .. } => "AtomicField",
         IrCheckedOperation::FieldDesignation { .. } => "FieldDesignation",
         IrCheckedOperation::AtomicFieldThrough { .. } => "AtomicFieldThrough",

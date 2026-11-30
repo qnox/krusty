@@ -106,7 +106,10 @@ fn lower_unit_operand(
         dispatch_receiver: None,
         param_checks: Vec::new(),
     });
-    let mut started = super::super::Started::new(target);
+    let mut started = super::super::Started::new(
+        target,
+        crate::codegen::library_behavior::of(krusty::kotlin_version::ReferenceProfile::default()),
+    );
     let properties = krusty::backend::local_properties::realize(&mut ir).unwrap();
     lower_alone(&ir, &properties, &mut started).map(|_| ())
 }

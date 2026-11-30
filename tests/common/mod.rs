@@ -1,6 +1,7 @@
 //! Shared test helpers.
 
 use krusty::compilation_target::CompilationTarget;
+use krusty::features::Session;
 mod box_execution;
 mod java_runner;
 pub use box_execution::run_box;
@@ -422,13 +423,13 @@ pub(crate) fn emit_in_process<B: krusty::compiler::Backend>(
     let stems = [stem.to_string()];
     let features = krusty::features::LangFeatures::from_source_in_environment(src);
     // The backend names the target; the analysis it consumes is checked under the same rules.
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         with_native_plugins(backend.compilation_target(), platform),
-        &features,
+        &Session::from(features.clone()),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, backend, "main", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, backend, &mut diags);
     let has_errors = diags.has_errors();
     InProcessEmissionReport {
         artifacts,
@@ -555,10 +556,10 @@ pub fn compile_in_process_metadata_cp_module_target(
     let inputs = [SourceInput::kotlin(src).with_file_stem(stem)];
     let stems = [stem.to_string()];
     let features = krusty::features::LangFeatures::from_source_in_environment(src);
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         with_native_plugins(CompilationTarget::Jvm, platform),
-        &features,
+        &Session::new(features, module_name),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diags,
     );
@@ -566,7 +567,6 @@ pub fn compile_in_process_metadata_cp_module_target(
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(cp).with_class_major(class_major),
-        module_name,
         &mut diags,
     );
     let classes = outputs
@@ -737,7 +737,7 @@ pub fn front_end_diagnostics_files(
 /// Shared production-shaped diagnostic path. The preparation callback is the only difference
 /// between a frontend-only consumer and a backend-aware batch compile; parsing, feature handling,
 /// expect/actual stripping, signature inference, checking, and diagnostic deduplication stay in
-/// `frontend::analyze_source_set_with_features_and_prepare` instead of being copied into the test
+/// `frontend::analyze_source_set_in_and_prepare` instead of being copied into the test
 /// harness.
 fn front_end_diagnostics_files_with_prepare<F>(
     sources: &[&str],
@@ -768,10 +768,10 @@ where
         .map(|source| krusty::frontend::SourceInput::kotlin(source))
         .collect::<Vec<_>>();
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         prepare,
         &mut diags,
     );
@@ -1990,10 +1990,10 @@ fn krusty_lib_out(sources: &[(&str, &str)]) -> Result<Option<PathBuf>, String> {
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
             .expect("JVM provider initialization"),
     );
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diags,
     );
@@ -2001,7 +2001,6 @@ fn krusty_lib_out(sources: &[(&str, &str)]) -> Result<Option<PathBuf>, String> {
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(cp),
-        "main",
         &mut diags,
     );
     if diags.has_errors() {
@@ -2444,7 +2443,7 @@ pub fn inspect_checker_with_classpath<T>(
     ) -> T,
 ) -> (Vec<String>, T) {
     use krusty::diag::DiagSink;
-    use krusty::frontend::{analyze_source_set_with_features, SourceInput};
+    use krusty::frontend::{analyze_source_set_in, SourceInput};
     let mut diags = DiagSink::new();
     let features = krusty::features::LangFeatures::from_source_in_environment(main);
     let cp = std::rc::Rc::new(Classpath::new(classpath));
@@ -2452,10 +2451,10 @@ pub fn inspect_checker_with_classpath<T>(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
     );
     let inputs = [SourceInput::kotlin(main)];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &features,
+        &Session::from(features.clone()),
         &mut diags,
     );
     let file = analysis

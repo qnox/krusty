@@ -135,7 +135,7 @@ impl ReprCtx<'_> {
                 callee: call_callee,
                 ..
             } if let Callee::Intrinsic {
-                operation: krusty::ir::IrIntrinsic::ArrayGet,
+                operation: krusty::ir::IrIntrinsic::ArrayGet { .. },
                 ..
             } = &**call_callee =>
             {
@@ -161,7 +161,7 @@ impl ReprCtx<'_> {
             IrExpr::NotNullAssert { operand, .. } => self.is_boxed_vc(*operand, x),
             // A `when` whose non-null branch yields a boxed `x` (a nullable safe-call: `box-impl` vs `null`) is
             // a boxed `x`.
-            IrExpr::When { branches } => branches.iter().any(|(_, r)| self.is_boxed_vc(*r, x)),
+            IrExpr::When { branches, .. } => branches.iter().any(|(_, r)| self.is_boxed_vc(*r, x)),
             // A sole-field access of a value class whose underlying is itself a boxed value class
             // (`ZN(val z: Z1?)`) reads as `ImplicitCoercion(ZN.unbox-impl(): LZ1;)` — transparently a boxed
             // `Z1`. Recurse into the coerced value so a further `.x` on it `unbox-impl`s.
