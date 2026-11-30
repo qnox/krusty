@@ -23,6 +23,7 @@ use std::collections::hash_map::Entry;
 pub use crate::fir::BuiltinImplementation;
 use crate::fir::{CharSequenceProtocol, ExternalCallableId, ExternalPropertyId};
 pub use crate::libraries::CompilerIntrinsic as BackendCompilerIntrinsic;
+pub use crate::libraries::DependencyCallableSignature;
 pub use crate::libraries::DependencyGetterSignature;
 /// A dependency classifier a target may represent itself
 /// ([`super::Backend::represents_dependency_classifier`]).
@@ -149,6 +150,18 @@ impl BackendCallableFact {
             .as_ref()
             .filter(|accessor| accessor.role == crate::libraries::KlibAccessorRole::Getter)
             .map(|accessor| &*accessor.name)
+    }
+
+    /// The declared signature a target recognizes its own runtime's declarations by: the
+    /// provider's normalized owner, name, kind, parameters and result.
+    pub fn declared_signature(&self) -> Option<DependencyCallableSignature<'_>> {
+        Some(DependencyCallableSignature {
+            owner: self.declaration_owner?,
+            name: &self.name,
+            kind: self.kind,
+            parameters: &self.params,
+            result: self.ret,
+        })
     }
 
     /// The selected operation shared by declaration and member realization views.

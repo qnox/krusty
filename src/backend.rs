@@ -45,7 +45,8 @@ pub use dependency_call_shape::{DeclaredOperandRoles, DependencyCallShape, Depen
 pub use dependency_facts::referenced_dependencies;
 pub use dependency_facts::{
     BackendCallableFact, BackendCompilerIntrinsic, BackendPropertyFact, BackendSemanticCallRole,
-    CheckedBackendCallables, DependencyClassifier, DependencyFactError, DependencyGetterSignature,
+    CheckedBackendCallables, DependencyCallableSignature, DependencyClassifier,
+    DependencyFactError, DependencyGetterSignature,
 };
 pub(crate) use dependency_metadata::has_standalone_dependency_code;
 pub use dependency_metadata::{authenticated_singleton_receiver, inert_staged_singleton_bindings};
@@ -240,6 +241,13 @@ pub trait Backend {
     /// A positive target implementation of a provider-authenticated declaration. This does not
     /// authorize common folding or replace a retained dependency export.
     fn realizes_dependency_intrinsic(&self, _operation: BackendCompilerIntrinsic) -> bool {
+        false
+    }
+
+    /// A positive target implementation of a dependency function the target recognizes by its
+    /// exact declared signature, without a compiler-intrinsic tag. Like an intrinsic, it never
+    /// authorizes common folding or replaces a retained dependency export.
+    fn realizes_dependency_callable(&self, _signature: DependencyCallableSignature<'_>) -> bool {
         false
     }
 
