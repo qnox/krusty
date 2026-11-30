@@ -661,7 +661,7 @@ fn zero_arg_clone_owners(
 }
 
 #[test]
-fn erased_top_clone_realizes_object_through_semantic_any() {
+fn erased_top_clone_realizes_object_but_not_semantic_any() {
     let (Some(stdlib), Some(jdk)) = (
         crate::toolchain::stdlib_jar(),
         crate::toolchain::jdk_modules(),

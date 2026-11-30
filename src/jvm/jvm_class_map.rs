@@ -676,6 +676,10 @@ struct BuiltinIds {
     /// JVM classifier of a one-way group → its Kotlin classifier. A Java declaration naming it does
     /// not denote the Kotlin declaration, but overrides one through it.
     one_way_to_kotlin: FxHashMap<TypeName, TypeName>,
+    /// JVM classifiers whose explicit spelling in a Kotlin type reference names the Java class
+    /// itself rather than the group's Kotlin declaration (provenance
+    /// [`BuiltinScopeProvenance::KotlinDeclarationOnKotlinSpelling`]).
+    explicit_jvm_spellings: FxHashSet<TypeName>,
     /// Groups whose JVM face is a `java/util/*` collection interface, as a bitmask by group index.
     collection_groups: u32,
     /// Groups whose Kotlin metadata declaration replaces, rather than joins, the JVM source scope.
@@ -712,6 +716,7 @@ fn builtin_ids() -> &'static BuiltinIds {
         let mut collection_groups = 0u32;
         let mut authoritative_scope_groups = 0u32;
         let mut authoritative_kotlin_spellings = FxHashSet::default();
+        let mut explicit_jvm_spellings = FxHashSet::default();
         let mut java_serializable_groups = 0u32;
         let mut one_way_groups = 0u32;
         let mut coll_to_kotlin = FxHashMap::default();
@@ -776,6 +781,7 @@ fn builtin_ids() -> &'static BuiltinIds {
             }
             if *scope == BuiltinScopeProvenance::KotlinDeclarationOnKotlinSpelling {
                 authoritative_kotlin_spellings.extend(kotlin_names.iter().map(|name| tn(name)));
+                explicit_jvm_spellings.insert(jvm_id);
             }
             if *java_serializable {
                 java_serializable_groups |= 1 << group;
@@ -840,6 +846,7 @@ fn builtin_ids() -> &'static BuiltinIds {
             collection_groups,
             authoritative_scope_groups,
             authoritative_kotlin_spellings,
+            explicit_jvm_spellings,
             java_serializable_groups,
             one_way_groups,
             coll_to_kotlin,
@@ -1088,6 +1095,18 @@ pub(super) fn to_kotlin_type_name(internal: TypeName) -> TypeName {
         .unwrap_or(internal)
 }
 
+/// The classifier a Kotlin type reference denotes when it names `internal` from a classpath or an
+/// alias target. Like [`to_kotlin_type_name`], except that a group whose Kotlin declaration owns
+/// only the Kotlin spelling's scope keeps an explicit JVM spelling as the ordinary Java class:
+/// `java.lang.Object` written out declares `getClass` and `wait`, `kotlin.Any` does not.
+pub(super) fn to_kotlin_source_type_name(internal: TypeName) -> TypeName {
+    if builtin_ids().explicit_jvm_spellings.contains(&internal) {
+        internal
+    } else {
+        to_kotlin_type_name(internal)
+    }
+}
+
 fn primitive_wrapper(t: Ty) -> Option<(&'static str, TypeName)> {
     let scalar = t.scalar_value_repr()?;
     let internal = t.obj_internal()?;
@@ -1120,7 +1139,8 @@ mod tests {
         mapped_builtin_has_authoritative_kotlin_scope, mapped_builtin_is_java_serializable,
         mapped_collection, maps_to_distinct_jvm_internal, platform_flexible_upper_bound,
         to_jvm_classfile_type_name, to_jvm_internal, to_jvm_type_name, to_kotlin_internal,
-        to_kotlin_type_name, wrapper_internal, wrapper_to_kotlin_prim_name, wrapper_type_name,
+        to_kotlin_source_type_name, to_kotlin_type_name, wrapper_internal,
+        wrapper_to_kotlin_prim_name, wrapper_type_name,
     };
     use crate::types::{type_name, CollectionKind, MappedCollection, Ty};
 
@@ -1148,6 +1168,33 @@ mod tests {
                 None,
                 None,
             ]
+        );
+    }
+
+    /// An explicit JVM spelling denotes the Kotlin declaration only where that declaration owns
+    /// the JVM class's scope too; `java/lang/Object` stays the Java class beside `kotlin/Any`.
+    #[test]
+    fn explicit_jvm_spelling_follows_scope_provenance() {
+        let source = [
+            "java/lang/Object",
+            "java/lang/String",
+            "java/util/List",
+            "java/lang/Void",
+        ]
+        .map(|name| to_kotlin_source_type_name(type_name(name)));
+        assert_eq!(
+            source,
+            [
+                "java/lang/Object",
+                "kotlin/String",
+                "kotlin/collections/List",
+                "java/lang/Void"
+            ]
+            .map(type_name)
+        );
+        assert_eq!(
+            to_kotlin_type_name(type_name("java/lang/Object")),
+            type_name("kotlin/Any")
         );
     }
 
