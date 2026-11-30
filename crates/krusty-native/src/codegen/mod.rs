@@ -501,8 +501,8 @@ impl Backend for CraneliftBackend {
                     default_entry,
                     dispatch_entry,
                     defines_body: true,
-                    initializes_file: !file.dependency_exports.is_class_member(callable),
                     aliases: Vec::new(),
+                    initializes_file: !file.dependency_exports.is_class_member(callable),
                 },
             );
         }
