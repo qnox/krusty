@@ -887,6 +887,7 @@ impl JvmLibraries {
                 })
             });
             props.push(PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: Some(property.return_value_status),
                 name: property.name.clone(),
                 kind: PropKind::Extension,
@@ -2787,6 +2788,7 @@ impl JvmLibraries {
                         Some(callable)
                     });
                     overloads.push(PropertyInfo {
+                        stores_backing_field: false,
                         return_value_status: Some(mp.return_value_status),
                         name: name.to_string(),
                         kind: PropKind::MemberExtension,
@@ -2942,6 +2944,9 @@ impl JvmLibraries {
                     Some(setter)
                 });
                 let mut property = PropertyInfo {
+                    stores_backing_field: mp.field.as_ref().is_some_and(|field| {
+                        ci.fields.iter().any(|stored| stored.name == field.name)
+                    }),
                     return_value_status: Some(mp.return_value_status),
                     name: name.to_string(),
                     kind: PropKind::Member,
@@ -3087,6 +3092,7 @@ impl JvmLibraries {
                 // of applicability, so an inaccessible declaration cannot hide an accessible bean
                 // property; when both apply, this later declaration wins the equal-priority tie.
                 overloads.push(PropertyInfo {
+                    stores_backing_field: false,
                     return_value_status: None,
                     name: name.to_string(),
                     kind: PropKind::Member,
@@ -3191,6 +3197,7 @@ impl JvmLibraries {
                         .map_or(visibility, |setter| setter.visibility);
                     let setter = setter.map(|setter| setter.callable);
                     overloads.push(PropertyInfo {
+                        stores_backing_field: false,
                         return_value_status: None,
                         name: name.to_string(),
                         kind: PropKind::Member,
@@ -4041,6 +4048,7 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
                     .map_or(function.visibility, |setter| setter.visibility);
                 let setter = setter.map(|setter| setter.callable);
                 overloads.push(crate::libraries::PropertyInfo {
+                    stores_backing_field: false,
                     return_value_status: None,
                     name: property.to_owned(),
                     kind: crate::libraries::PropKind::Member,

@@ -736,14 +736,41 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// Report a member access of `expression` that resolved to a Java field behind the Kotlin
+    /// property `shadowing` hides.
+    pub(super) fn report_shadowed_member(
+        &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+        name: &str,
+        expression: ExprId,
+    ) {
+        let span = self.member_name_span(expression, name);
+        self.report_java_field_shadowed(shadowing, name, span);
+    }
+
+    /// Report an assignment `statement` whose target resolved to a Java field behind the Kotlin
+    /// property `shadowing` hides.
+    pub(super) fn report_shadowed_assignment(
+        &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+        name: &str,
+        statement: StmtId,
+    ) {
+        let span = self.assignment_target_span(statement);
+        self.report_java_field_shadowed(shadowing, name, span);
+    }
+
     /// Report an access that resolved to a Java field behind the Kotlin property `shadowing`
     /// hides, unless the language admits the field access.
-    pub(super) fn report_java_field_shadowed(
+    fn report_java_field_shadowed(
         &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
         name: &str,
-        shadowing: crate::symbol_resolver::ShadowingKotlinProperty,
         span: Span,
     ) {
+        let Some(shadowing) = shadowing else {
+            return;
+        };
         if self
             .file
             .language

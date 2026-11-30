@@ -37,6 +37,12 @@ impl PropertyInfo {
             || self.producer == PropertyProducer::KotlinAccessor
     }
 
+    /// Whether a Java field of this name clashes with this property (KT-56386): a Kotlin
+    /// declaration that stores a backing field of its own.
+    pub(crate) fn clashes_with_java_field(&self) -> bool {
+        self.is_kotlin_declared() && self.stores_backing_field
+    }
+
     /// Whether member selection should treat this as a Java bean property rather than a declaration.
     pub(crate) fn accessor_derived(&self) -> bool {
         self.producer == PropertyProducer::JavaAccessor

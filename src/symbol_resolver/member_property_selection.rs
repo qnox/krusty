@@ -2,8 +2,7 @@
 
 use super::{
     direct_supertypes, hierarchy_projection, member_hierarchy::declared_callables,
-    member_is_inheritable, PropKind, PropertyAccess, SelectedMemberProperty,
-    ShadowingKotlinProperty, SymbolResolver, Ty,
+    member_is_inheritable, PropKind, PropertyAccess, SelectedMemberProperty, SymbolResolver, Ty,
 };
 use crate::symbol_source::SymbolSource;
 use crate::types::TyKind;
@@ -127,7 +126,7 @@ impl SymbolResolver<'_> {
                         .overloads
                         .iter()
                         .find(|property| {
-                            property.is_kotlin_declared()
+                            property.clashes_with_java_field()
                                 && !member_is_inheritable(property.visibility)
                         })
                         .map(ShadowingKotlinProperty::of);
@@ -387,6 +386,23 @@ impl SymbolResolver<'_> {
     }
 }
 
+/// A Kotlin property that a Java field of the same name is selected behind (KT-56386): one on a
+/// nearer rung that the use site cannot see, so the scope tower continued to the field behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadowingKotlinProperty {
+    pub mutable: bool,
+    pub ty: Ty,
+}
+
+impl ShadowingKotlinProperty {
+    pub(crate) fn of(property: &crate::libraries::PropertyInfo) -> Self {
+        Self {
+            mutable: property.setter.is_some(),
+            ty: property.ty,
+        }
+    }
+}
+
 /// The Kotlin property that `field`, a Java field, is selected behind: an invisible one of a nearer
 /// rung, or a private one of a nearer supertype.
 fn shadowed_by_kotlin_property(
@@ -399,7 +415,7 @@ fn shadowed_by_kotlin_property(
     }
     invisible
         .and_then(|selected| selected.property.as_ref())
-        .filter(|property| property.is_kotlin_declared())
+        .filter(|property| property.clashes_with_java_field())
         .map(ShadowingKotlinProperty::of)
         .or(hiding)
 }

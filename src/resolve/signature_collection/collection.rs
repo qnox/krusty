@@ -1526,6 +1526,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             (
                                 header.name.clone(),
                                 DeclaredPropertySig {
+                                    stores_backing_field: false,
                                     ty,
                                     storage_ty: None,
                                     visibility: header.visibility,
@@ -2425,6 +2426,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             ));
                         }
                         let declared_property = DeclaredPropertySig {
+                            stores_backing_field: crate::fir::property_stores_field(
+                                crate::fir::DeclarationFlags::default().with(
+                                    crate::fir::DeclarationFlags::INTERFACE,
+                                    classifier_flags.has(ClassFlags::INTERFACE),
+                                ),
+                                property_header.flags,
+                            ),
                             ty: property_ty,
                             storage_ty,
                             visibility: property_header.visibility,

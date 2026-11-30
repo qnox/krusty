@@ -2061,6 +2061,9 @@ pub struct PropertyInfo {
     pub producer: PropertyProducer,
     /// Semantic repeat-read stability, normalized by the declaration provider.
     pub read_stability: PropertyReadStability,
+    /// Whether the declaration stores a backing field of its own. A Java field a Kotlin property
+    /// shadows clashes with it only then (KT-56386). Providers normalize this from the declaration.
+    pub stores_backing_field: bool,
     /// See [`LibraryMember::return_value_status`]; `None` for a Java or current-module property.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
 }
