@@ -1108,7 +1108,6 @@ inference/pcla/issues/kt47744.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt49160a.kt
 inference/pcla/issues/kt49160b.kt
-inference/pcla/issues/kt49887.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt60291c.kt
 inference/pcla/issues/kt63840b.kt
