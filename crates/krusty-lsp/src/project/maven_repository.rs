@@ -11,20 +11,26 @@
 //! One `RepositorySystem` request resolves every library that still has a missing
 //! jar: `resolveDependencies` for a transitive root and `resolveArtifact` for a
 //! pinned jar. Settings, mirrors, and credentials come from the embedder session.
-//! Editor refresh does not call this. A library whose jars do not all exist
-//! afterwards stays missing.
+//! The editor installs those jars before it publishes a classpath for navigation
+//! or symbol resolution. A library whose jars do not all exist afterwards stays
+//! missing.
 
 use std::io;
 use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use super::intellij_classpath::jar_repositories;
 use super::model::{ProviderKind, RepositoryLibrary};
 use super::tooling::{self, MavenArtifactRequest, MavenBatch, MavenExclusion, MavenRepository};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallResult {
     pub installed: usize,
     pub failed: usize,
+    /// The resolver's own error, when it returned one. Jars that landed anyway still count
+    /// as installed; this says why the rest did not.
+    pub error: Option<String>,
 }
 
 /// One resolver request for every library that still has a missing jar. No repository
@@ -146,7 +152,9 @@ fn pinned_jar(jar: &Path) -> Option<PinnedJar> {
 }
 
 /// JPS only. Gradle and Maven projects keep the classpath their own probe returned.
-/// Editor refresh does not call this.
+///
+/// Called when a project model is published, before navigation or symbol resolution
+/// reads the classpath. A later call is a no-op once every recorded jar exists.
 pub fn ensure_repository_libraries(
     kind: ProviderKind,
     root: &Path,
@@ -169,6 +177,21 @@ fn library_complete(library: &RepositoryLibrary) -> bool {
 /// `resolve` runs once. A library counts as installed only when every jar it lists
 /// is present afterwards. A jar that landed without its siblings does not make the
 /// library resolved.
+/// How many `classpath` entries are still absent after repository libraries are installed.
+///
+/// The count is taken after `resolve` returns, so a caller cannot navigate against the
+/// jars the model named and the disk did not have.
+#[cfg(test)]
+fn missing_classpath_after_correction(
+    kind: ProviderKind,
+    libraries: &[RepositoryLibrary],
+    classpath: &[PathBuf],
+    resolve: impl FnOnce(&[&RepositoryLibrary]) -> io::Result<()>,
+) -> usize {
+    resolve_missing_libraries(kind, libraries, resolve);
+    classpath.iter().filter(|path| !path.exists()).count()
+}
+
 fn resolve_missing_libraries(
     kind: ProviderKind,
     libraries: &[RepositoryLibrary],
@@ -184,8 +207,11 @@ fn resolve_missing_libraries(
     if pending.is_empty() {
         return InstallResult::default();
     }
-    let _ = resolve(&pending);
-    let mut result = InstallResult::default();
+    let resolved = resolve(&pending);
+    let mut result = InstallResult {
+        error: resolved.err().map(|error| error.to_string()),
+        ..InstallResult::default()
+    };
     for library in &pending {
         if library_complete(library) {
             result.installed += 1;
@@ -376,7 +402,8 @@ mod tests {
             partial,
             InstallResult {
                 installed: 0,
-                failed: 2
+                failed: 2,
+                error: None,
             }
         );
         assert!(classic.is_file());
@@ -394,7 +421,8 @@ mod tests {
             installed,
             InstallResult {
                 installed: 2,
-                failed: 0
+                failed: 0,
+                error: Some("a later module failed".to_string()),
             }
         );
         assert!(core.is_file());
@@ -460,6 +488,44 @@ mod tests {
         maven_resolve_all(&[&library], &repositories).unwrap();
         let batches = crate::project::tooling::maven_batches();
         assert_eq!(batches, vec![batch]);
+    }
+
+    #[test]
+    fn missing_jars_are_installed_before_the_classpath_is_counted() {
+        let tree = crate::project::testing::TempTree::new("maven-library-before-navigation");
+        let jar = tree.path("repository/org/jetbrains/annotations/26.0.2/annotations-26.0.2.jar");
+        let libraries = vec![library(
+            "jetbrains-annotations",
+            "org.jetbrains:annotations:26.0.2",
+            vec![jar.clone()],
+        )];
+        let classpath = vec![jar];
+        let missing = missing_classpath_after_correction(
+            ProviderKind::Jps,
+            &libraries,
+            &classpath,
+            |pending| write_jars(pending[0]),
+        );
+        assert_eq!(missing, 0);
+        assert!(libraries[0].jars[0].is_file());
+    }
+
+    #[test]
+    fn a_non_jps_model_keeps_a_missing_jar_missing() {
+        let tree = crate::project::testing::TempTree::new("maven-library-gradle-untouched");
+        let jar = tree.path("missing.jar");
+        let libraries = vec![library(
+            "kotlin-stdlib",
+            "org.jetbrains.kotlin:kotlin-stdlib:2.2.20",
+            vec![jar.clone()],
+        )];
+        let missing = missing_classpath_after_correction(
+            ProviderKind::Gradle,
+            &libraries,
+            &[jar],
+            |_| panic!("a Gradle model must not resolve JPS repository libraries"),
+        );
+        assert_eq!(missing, 1);
     }
 
     #[test]

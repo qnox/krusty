@@ -43,6 +43,15 @@ pub(super) fn launch_from(
     options: &LspOptions,
     runner: &ProcessRunner,
 ) -> (Vec<PathBuf>, Option<PathBuf>) {
+    // Named JPS libraries are Maven coordinates. Install them before the classpath is
+    // published: navigation and symbol resolution read whatever this returns.
+    if let Some(model) = sync.model() {
+        let _installed = krusty_lsp::project::maven_repository::ensure_repository_libraries(
+            sync.kind(),
+            sync.root(),
+            &model.repository_libraries,
+        );
+    }
     let classpath = sync.project_classpath();
     if options.no_jdk() {
         return (classpath, None);
