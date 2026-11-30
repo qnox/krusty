@@ -18,6 +18,7 @@ use super::id_signature::{
     decode_public_id_signature, KlibIdSignatureDecodeError, KlibPublicIdSignature,
 };
 
+mod arena_construction;
 #[cfg(test)]
 mod arena_fixtures;
 mod class_index;

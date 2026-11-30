@@ -1039,8 +1039,67 @@ impl Body<'_> {
                 Some(&function) => self.direct_member_call(function, receiver, args),
                 None => self.dependency_super_call(*target, params.len(), *ret, receiver, args),
             },
+            Callee::Super {
+                owner,
+                kind: IrSuperCallKind::PropertyGetter(property),
+                ..
+            } => self.super_property(*owner, *property, false, receiver, args),
+            Callee::Super {
+                owner,
+                kind: IrSuperCallKind::PropertySetter(property),
+                ..
+            } => self.super_property(*owner, *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
             _ => Err("a member call through this calling convention".to_string()),
+        }
+    }
+
+    /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
+    /// dispatches, since the override that asks is what the slot reaches: a source accessor of the
+    /// qualifier runs directly, and a default one is the field the qualifier contributes.
+    fn super_property(
+        &mut self,
+        owner: TypeName,
+        target: PropertyId,
+        setter: bool,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<(), Unsupported> {
+        let (class, index) = self.member_property(None, target)?;
+        if self.ir.class_id_by_name(owner) != Some(class) {
+            return Err("a `super` property target owned by another class".to_string());
+        }
+        let property = self.ir.classes[class as usize].properties[index].clone();
+        let missing = || {
+            format!(
+                "a `super` access to `{}` with neither an accessor nor storage",
+                property.name
+            )
+        };
+        match (setter, args) {
+            (false, []) => match (property.getter, property.backing_field) {
+                (Some(getter), _) => self.direct_member_call(getter, receiver, &[]),
+                (None, Some(field)) => {
+                    self.guarded_field_read(receiver, class, field)?;
+                    match property.storage_ty {
+                        Some(storage) if storage != property.ty => {
+                            self.coerce_emitted_value(storage, property.ty)
+                        }
+                        _ => Ok(()),
+                    }
+                }
+                (None, None) => Err(missing()),
+            },
+            (true, [value]) => match (property.setter, property.backing_field) {
+                (Some(setter), _) => self.direct_member_call(setter, receiver, &[*value]),
+                (None, Some(field)) => self.field_write(receiver, class, field, *value),
+                (None, None) => Err(missing()),
+            },
+            _ => Err(format!(
+                "a `super` access to `{}` with {} operands",
+                property.name,
+                args.len()
+            )),
         }
     }
 

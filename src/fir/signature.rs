@@ -2397,7 +2397,7 @@ impl ResolvedModuleIndex {
     /// Every published signature whose inferred result carries a typealias abbreviation.
     pub fn result_abbreviations(
         &self,
-    ) -> impl Iterator<Item = (DeclarationId, &ResolvedTypeAbbreviation)> {
+    ) -> impl Iterator<Item = (DeclarationId, &ResolvedTypeAbbreviations)> {
         self.signatures
             .iter()
             .filter_map(|(&declaration, signature)| {

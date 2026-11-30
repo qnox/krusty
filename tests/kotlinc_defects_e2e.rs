@@ -17,8 +17,9 @@
 //!
 //! krusty compiles Kotlin/Wasm programs in process only, reproducing every quirk, so its Wasm
 //! programs are checked by the Wasm lane's own test (`tests/wasm_kotlinc_defects.rs`), which
-//! requires them to give what kotlinc-wasm gives. No krusty entry point compiles Kotlin/Wasm under
-//! a fix flag yet.
+//! requires them to give what kotlinc-wasm gives. It also pins kotlinc-wasm's answer for a
+//! `// MODULE:` graph, whose program it links from kotlinc-wasm's own KLIBs. No krusty entry
+//! point compiles Kotlin/Wasm under a fix flag yet.
 
 use std::path::Path;
 
@@ -125,7 +126,8 @@ fun box(): String {
 const CLASS_INITIALIZATION_ORDER: &str =
     include_str!("kotlinc_defects/classInitializationOrder.kt");
 
-/// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends a range of itself.
+/// `ArrayListAddAllGrowsBeforeReadingItsArgument`: a list appends, and inserts at an index, a
+/// range of itself.
 const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAllOfItsRange.kt");
 
 /// `NativeAtomicAddAndGetEvaluatesDeltaTwice`: `addAndGet` on an `Int` and a `Long` atomic, each
@@ -218,7 +220,8 @@ const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
 /// under different parameter names, and each of two others calls its own dependency's by name.
 /// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
-/// both calls reach `second`'s.
+/// both calls reach `second`'s. `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: kotlinc-wasm's
+/// program lists `first` first, so both reach `first`'s.
 const EQUAL_SIGNATURES_OF_TWO_LIBRARIES: &str =
     include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
 
@@ -278,8 +281,12 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: LIST_ADD_ALL_OF_ITS_RANGE,
             java: &[],
-            with_defect: Outcome::Answer("raised [1, 2, 3, null, null]".to_string()),
-            fixed: Outcome::Answer("appended [1, 2, 3, 1, 2]".to_string()),
+            with_defect: Outcome::Answer(
+                "raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "inserted [1, 2, 3, 1, 2]; inserted [1, 1, 2, 2, 3]".to_string(),
+            ),
             wasm: None,
         }),
         Quirk::NullReceiverIsNotChecked => Some(Defect {
@@ -320,11 +327,27 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer("ggc".to_string()),
             wasm: None,
         }),
+        Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/inlineLambdaClassNamedLikeSamWrapper.kt"),
+            java: &[],
+            with_defect: Outcome::Answer("unspecialized aString".to_string()),
+            fixed: Outcome::Answer("aString aString".to_string()),
+            wasm: None,
+        }),
         Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt => Some(Defect {
             fixed_on: &[],
             source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
             java: &[],
             with_defect: Outcome::Answer("second/second second/second".to_string()),
+            fixed: Outcome::Answer("first/first second/second".to_string()),
+            wasm: None,
+        }),
+        Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt => Some(Defect {
+            fixed_on: &[],
+            source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
+            java: &[],
+            with_defect: Outcome::Answer("first/first first/first".to_string()),
             fixed: Outcome::Answer("first/first second/second".to_string()),
             wasm: None,
         }),
@@ -589,6 +612,10 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
                     common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
                 }
             })
+        }
+        // The Wasm lane's own test links a module graph's program from kotlinc-wasm's KLIBs.
+        KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi if source.contains("// MODULE:") => {
+            None
         }
         KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi => {
             kotlinc_wasm_outcome(compilation_target(platform), source)

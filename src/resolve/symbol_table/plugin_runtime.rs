@@ -79,6 +79,14 @@ fn declared_overloads(
                 .clone(),
             FnKind::TopLevel,
         ),
+        // A package's top-level extension functions are its callables of the extension kind.
+        RuntimeDeclaration::PackageExtension(package) => (
+            source
+                .symbols(SymbolNamespace::Package(package), requirement.name)
+                .callables
+                .clone(),
+            FnKind::Extension,
+        ),
         // A classifier's members are its normalized declared callables.
         RuntimeDeclaration::Member(owner) => (
             source

@@ -1273,6 +1273,18 @@ impl Checker<'_> {
             self.invoke_function_view(scope, receiver, receiver_ty)
                 .unwrap_or(receiver_ty)
         };
+        // A function value whose type keeps a star (a `Function1<*, *>`, or an alias expanded with
+        // one) is invoked through its projection: a star parameter admits no argument and a star
+        // result reads as its bound.
+        let semantic_receiver_ty = if semantic_receiver_ty.non_null().is_fun() {
+            semantic_receiver_ty.rewrap_nullability(
+                super::lambda_call_shapes::projected_function_shape(
+                    semantic_receiver_ty.non_null(),
+                ),
+            )
+        } else {
+            semantic_receiver_ty
+        };
         crate::trace_compiler!(
             "resolve",
             "invoke selection call={call:?} receiver={receiver:?} nominal={receiver_ty:?} semantic={semantic_receiver_ty:?} args={arg_tys:?}",

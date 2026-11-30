@@ -281,6 +281,13 @@ pub trait Backend {
         crate::ir::SameModuleInlining::ExpandInIr
     }
 
+    /// Whether common lowering expands a call to a dependency's inline function from the body its
+    /// KLIB serializes. A backend that writes a library keeps the call, as kotlinc serializes it,
+    /// and the program that links the library expands it there.
+    fn expands_dependency_inline_calls(&self) -> bool {
+        true
+    }
+
     /// Consume one checked common-IR file produced by the streaming FIR path. No parsed source or
     /// AST-keyed semantic table crosses this boundary; target realization consumes only checked IR
     /// and compact stable module facts.

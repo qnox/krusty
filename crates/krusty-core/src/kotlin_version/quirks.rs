@@ -279,9 +279,10 @@ quirks! {
     /// The Kotlin/Native and Kotlin/Wasm standard library's `ArrayList.addAll` makes room for the
     /// new elements before it reads the argument, so a range of the list being appended to is
     /// invalidated first: `list.addAll(list.subList(0, 2))` raises
-    /// `ConcurrentModificationException` and leaves the list grown by two nulls. The JVM's reads
-    /// the argument first and appends the range. A library behavior, which only those platforms'
-    /// backends test.
+    /// `ConcurrentModificationException` and leaves the list grown by two nulls, and
+    /// `list.addAll(index, list.subList(0, 2))` raises the same way after opening its gap. The
+    /// JVM's reads the argument first and inserts the range. A library behavior, which only those
+    /// platforms' backends test.
     ArrayListAddAllGrowsBeforeReadingItsArgument {
         since: None,
         fixed_in: None,
@@ -350,6 +351,17 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// The inliner takes a class by its spelling, and a name containing `$sam$` is a SAM wrapper.
+    /// The class a lambda in an inline function named `sam` gets (`FileKt$sam$1`) is therefore
+    /// neither regenerated for a call site's reified type arguments nor copied: the call site
+    /// reuses it unspecialized and its reified operation throws `UnsupportedOperationException` at
+    /// run time. No KT issue tracks it yet.
+    InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A Kotlin/Native program keeps one declaration of each signature that several of its
     /// libraries serialize, the one of the last library in its library order (each `-library` in
     /// order, after those of its dependencies not already listed), and links every reference to
@@ -362,6 +374,18 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [Native],
+    }
+    /// A Kotlin/Wasm program keeps one declaration of each signature that several of its
+    /// libraries serialize, the one of the first library in its `-libraries` order, whatever the
+    /// libraries depend on, and links every reference to the signature there, inline functions'
+    /// included. A library calling its dependency's `shared.answer()` reaches an unrelated
+    /// library's `shared.answer()` listed before it. No KT issue tracks it yet. A link quirk, which
+    /// only a Wasm program's link tests.
+    LinkBindsASignatureToTheFirstLibraryDeclaringIt {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
     }
     /// kotlinc-native's atomicfu plugin lowers `addAndGet(delta)` as `getAndAdd(delta) + delta`
     /// with a copy of the argument, so the delta expression is evaluated a second time after the

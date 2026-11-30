@@ -193,6 +193,43 @@ impl IrFile {
             .get_mut(&declaration)
     }
 
+    /// Mark `binding`, which copies a local nothing writes during an inline call into a parameter
+    /// declared as `parameter`, as that call's local operand. `cause` is the checked origin the
+    /// argument was lowered from.
+    pub(crate) fn mark_inline_local_operand(
+        &mut self,
+        binding: ExprId,
+        cause: crate::fir::OriginId,
+        parameter: Ty,
+    ) {
+        self.fir_origins.insert(
+            binding,
+            IrNodeOrigin::Synthetic {
+                cause,
+                kind: crate::fir::SyntheticOriginKind::InlineLocalOperand,
+            },
+        );
+        self.record_inline_declared_type(binding, parameter);
+    }
+
+    /// `binding` is also the store of the parameter it binds, so it keeps storage of its own.
+    pub(crate) fn unmark_inline_local_operand(&mut self, binding: ExprId) {
+        if self.is_inline_local_operand(binding) {
+            self.fir_origins.remove(&binding);
+        }
+    }
+
+    /// Whether `binding` is an inline call's local operand (see [`Self::mark_inline_local_operand`]).
+    pub fn is_inline_local_operand(&self, binding: ExprId) -> bool {
+        matches!(
+            self.fir_origins.get(&binding),
+            Some(IrNodeOrigin::Synthetic {
+                kind: crate::fir::SyntheticOriginKind::InlineLocalOperand,
+                ..
+            })
+        )
+    }
+
     pub(crate) fn mark_inline_result_boundary(&mut self, expression: ExprId) {
         self.inline_expansions.result_boundaries.insert(expression);
     }
