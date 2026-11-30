@@ -4362,8 +4362,8 @@ struct Emitter<'a> {
     /// The declarations that read a suspend lambda's parameters from their fields, in the
     /// `invokeSuspend` being emitted. Each is marked for the transformer.
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
-    /// Function-value invocations whose consumer takes `invoke`'s erased `Object` as it is.
-    erased_invocations: HashSet<krusty::ir::ExprId>,
+    /// Invocations and block-value coercions whose consumer takes the erased `Object` as it is.
+    erased_results: HashSet<krusty::ir::ExprId>,
     /// Signature-polymorphic calls being emitted as statements, which the JVM resolves against a
     /// `void` result.
     discarded_polymorphic_calls: HashSet<krusty::ir::ExprId>,
@@ -4544,7 +4544,7 @@ impl<'a> Emitter<'a> {
             discarded_inline_results: HashSet::default(),
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
-            erased_invocations: HashSet::default(),
+            erased_results: HashSet::default(),
             discarded_polymorphic_calls: HashSet::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
@@ -5310,7 +5310,7 @@ impl<'a> Emitter<'a> {
             // The multi-part `StringConcat` itself spills branchy parts internally, so as a whole it
             // leaves only its `String` result — but a parent operand sequence still must treat it as
             // branchy if any part is (it builds the StringBuilder mid-stack otherwise).
-            IrExpr::StringConcat(parts) => parts.iter().any(|&p| self.emits_control_flow(p)),
+            IrExpr::StringConcat(parts, ..) => parts.iter().any(|&p| self.emits_control_flow(p)),
             IrExpr::Equality { .. } | IrExpr::PrimitiveBinOp { .. } => {
                 self.comparison_emits_control_flow(e)
             }
@@ -5635,7 +5635,7 @@ impl<'a> Emitter<'a> {
             return jvm_declared_ty(&result);
         }
         match self.ir.expr(e) {
-            IrExpr::StringConcat(_) => Ty::String,
+            IrExpr::StringConcat(..) => Ty::String,
             // A JVM class literal is a reference, so equality uses reference comparison.
             IrExpr::ClassConst { .. } => Ty::obj("java/lang/Class"),
             IrExpr::KClassLiteral { .. } => Ty::obj("kotlin/reflect/KClass"),

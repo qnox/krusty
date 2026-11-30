@@ -455,7 +455,7 @@ fn returned_tails(
         return true;
     }
     match &ir.exprs[value as usize] {
-        IrExpr::When { branches } => branches.iter().all(|&(condition, branch)| {
+        IrExpr::When { branches, .. } => branches.iter().all(|&(condition, branch)| {
             condition.is_none_or(|condition| !expr_calls_suspend(ir, condition, suspend_functions))
                 && returned_tails(ir, branch, suspend_functions, declared_return, calls)
         }),
@@ -559,7 +559,7 @@ fn return_tail_calls(
         return;
     }
     match ir.exprs[value as usize].clone() {
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, origin } => {
             let branches = branches
                 .into_iter()
                 .map(|(condition, branch)| {
@@ -568,7 +568,7 @@ fn return_tail_calls(
                     (condition, branch_return)
                 })
                 .collect();
-            ir.exprs[value as usize] = IrExpr::When { branches };
+            ir.exprs[value as usize] = IrExpr::When { branches, origin };
         }
         IrExpr::Block {
             mut stmts,

@@ -85,6 +85,7 @@ impl super::IrFile {
                         position,
                     }]),
                     lifted: true,
+                    in_parameter_default: false,
                 },
             ),
         );

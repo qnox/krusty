@@ -24,17 +24,19 @@ use crate::plugins::runtime_declarations::BoundRuntimeFunction;
 use crate::types::{type_name, Ty, Visibility};
 
 /// What [`lower_declaration`] made of one atomic, for its operations.
-struct LoweredUpdater {
-    class: ClassId,
+pub(super) struct LoweredUpdater {
+    pub(super) class: ClassId,
     /// The private static getter of the updater.
-    getter: u32,
-    value: AtomicValue,
+    pub(super) getter: u32,
+    pub(super) value: AtomicValue,
 }
 
 pub(super) fn transform(ir: &mut IrFile) {
     let Some(AtomicfuFileFacts {
         updaters,
         operations,
+        extensions,
+        extension_calls,
     }) = ir.plugin_facts.take::<AtomicfuFileFacts>()
     else {
         return;
@@ -46,6 +48,7 @@ pub(super) fn transform(ir: &mut IrFile) {
     for operation in &operations {
         lower_operation(ir, &lowered[operation.updater], operation);
     }
+    super::updater_extensions::lower(ir, &extensions, &extension_calls, &lowered);
 }
 
 /// Replace one atomic property by its volatile field, the field's updater, and their accessors.
@@ -156,7 +159,7 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         volatile_name.as_str().into(),
     )));
     // A reference updater also names the field's class, `Object` for the `Any?` it stores.
-    let field_class = (!matches!(updater.value, AtomicValue::Int | AtomicValue::Long)).then(|| {
+    let field_class = updater.value.is_reference().then(|| {
         ir.add_expr(IrExpr::ClassConst {
             internal: Some(type_name("kotlin/Any")),
         })
@@ -229,13 +232,30 @@ fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &Update
         .collect();
     // The backend realizes a plugin's runtime calls among the expressions the plugin adds, so the
     // operation becomes a block whose value is a new call.
-    let mut updated = call(ir, &operation.function, Some(operation.read), args);
-    // A reference updater's generic function returns the `Any?` it stores, which each use reads
-    // at its own type, as kotlinc reads it. A primitive type argument's value is unboxed where it
-    // is read, whatever its use.
-    if updater.value.is_reference() && operation.function.ret != Ty::Boolean {
-        ir.call_declared_ret.insert(updated, operation.function.ret);
-        let value = updater.value.ty();
+    let updated = call(ir, &operation.function, Some(operation.read), args);
+    let updated = operation_result(ir, updated, &operation.function, updater.value);
+    if let Some(line) = ir.statement_line(operation.expression) {
+        ir.set_statement_line(updated, line);
+    }
+    ir.exprs[operation.expression as usize] = IrExpr::Block {
+        stmts: vec![],
+        value: Some(updated),
+    };
+}
+
+/// The result of `updated`, a call of an updater function for an atomic of `value`. A reference
+/// updater's generic function returns the `Any?` it stores, which each use reads at its own type,
+/// as kotlinc reads it. A primitive type argument's value is unboxed where it is read, whatever
+/// its use. A Boolean atomic's stored `Int` is read as the Boolean it stands for.
+pub(super) fn operation_result(
+    ir: &mut IrFile,
+    mut updated: ExprId,
+    function: &BoundRuntimeFunction,
+    value: AtomicValue,
+) -> ExprId {
+    if value.is_reference() && function.ret != Ty::Boolean {
+        ir.call_declared_ret.insert(updated, function.ret);
+        let value = value.ty();
         if value.is_jvm_scalar() {
             updated = ir.add_expr(IrExpr::type_op(
                 crate::ir::IrTypeOp::ImplicitCoercion,
@@ -245,13 +265,10 @@ fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &Update
             ir.declaration_result_coercions.insert(updated);
         }
     }
-    if let Some(line) = ir.statement_line(operation.expression) {
-        ir.set_statement_line(updated, line);
+    if function.ret == value.storage() {
+        updated = value.boolean_read(ir, updated);
     }
-    ir.exprs[operation.expression as usize] = IrExpr::Block {
-        stmts: vec![],
-        value: Some(updated),
-    };
+    updated
 }
 
 /// The JVM accessor name of a generated property: `get` + its capitalized name.
@@ -329,10 +346,11 @@ fn external(function: &BoundRuntimeFunction) -> Callee {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
+        relational_operator: false,
     }
 }
 
-fn call(
+pub(super) fn call(
     ir: &mut IrFile,
     function: &BoundRuntimeFunction,
     receiver: Option<ExprId>,

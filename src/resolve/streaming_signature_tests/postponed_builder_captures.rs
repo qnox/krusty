@@ -2,6 +2,7 @@
 //! solved.
 
 use super::*;
+use crate::features::Session;
 
 #[test]
 fn selected_anonymous_member_effect_constrains_postponed_receiver_lambda() {
@@ -21,10 +22,10 @@ fn selected_anonymous_member_effect_constrains_postponed_receiver_lambda() {
     )
     .with_file_stem("AnonymousPostponedReceiverSignature")];
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -67,10 +68,10 @@ fn retained_builder_receiver_capture_records_the_completed_builder_solution() {
     )
     .with_file_stem("RetainedBuilderReceiverCapture")];
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 

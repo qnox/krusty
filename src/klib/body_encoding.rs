@@ -484,6 +484,7 @@ impl<'t> BodyEncoder<'t> {
         match constant {
             IrConst::Null => encoded.field_varint(1, 0),
             IrConst::Boolean(value) => encoded.field_varint(2, u64::from(*value)),
+            IrConst::Char(value) => encoded.field_varint(3, u64::from(*value)),
             IrConst::Int(value) => encoded.field_varint(6, i64::from(*value) as u64),
             IrConst::Long(value) => encoded.field_varint(7, *value as u64),
             IrConst::Double(value) => encoded.field_fixed64(9, value.to_bits()),

@@ -254,6 +254,7 @@ fn serialized_varargs_preserve_one_array_and_each_spread_in_source_order() {
                 array_type,
                 spreads,
                 elements,
+                ..
             } => Some((*array_type, spreads.clone(), elements.len())),
             _ => None,
         })

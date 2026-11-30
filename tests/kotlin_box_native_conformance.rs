@@ -816,21 +816,23 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
         .map(|((_, text), stem)| krusty::source::SourceInput::kotlin(text).with_file_stem(stem))
         .collect::<Vec<_>>();
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            &consumer.name,
+        ),
         &mut diags,
     );
     let backend = CraneliftBackend::new(target)
         .with_entry(Entry::Box)
         .with_entry_module(consumer.name.clone())
         .verified();
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &consumer.name, &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
     let outcome = NativeLane {
         target: Some(target),
@@ -1402,4 +1404,11 @@ fn native_links_a_library_s_public_inline_members_from_its_klib() {
         ),
         "nativePublicInlineMemberNonLocalReturn",
     );
+}
+
+/// kotlinc-native's own program is the lane's oracle for every owned box regression: its answer
+/// reaches the lane verbatim, as does its rejection of a program.
+#[test]
+fn the_kotlinc_native_program_answers_for_an_owned_regression() {
+    super::box_klib_bytes::assert_reference_program_answers(TestTarget::Native);
 }
