@@ -2669,16 +2669,16 @@ mod tests {
     fn surviving_placeholder_declines_emit() {
         // A placeholder that reaches the JVM emitter (plugin never ran) must make the file decline,
         // not miscompile. `run` here is a non-`@Serializable` no-op, so the marker survives.
-        let (mut ir, placeholder_id, _) = placeholder("encodeToString");
+        let (mut ir, _mid, _) = placeholder("encodeToString");
         assert!(
             !crate::jvm::emission_readiness::jvm_can_emit(&ir),
             "a surviving PluginPlaceholder must be declined by jvm_can_emit"
         );
         assert_eq!(
             crate::jvm::emission_readiness::first_residual(&ir),
-            Some(format!(
-                "expression #{placeholder_id} is an unspecialized `serialization` plugin placeholder `encodeToString`"
-            ))
+            Some(
+                "an unspecialized `serialization` plugin placeholder `encodeToString`".to_string()
+            )
         );
         // After specialization the file is emittable again.
         specialize_expression_placeholders(&mut ir, &PluginContext::default());

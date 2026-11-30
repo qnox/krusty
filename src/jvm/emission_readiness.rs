@@ -67,20 +67,17 @@ pub fn first_residual(ir: &IrFile) -> Option<String> {
             | Callee::Intrinsic { .. } => None,
         }
     }
-    if let Some((index, _)) = ir
+    if ir
         .functions
         .iter()
-        .enumerate()
-        .find(|(_, f)| !ty_ok(&f.ret) || !f.params.iter().all(ty_ok))
+        .any(|f| !ty_ok(&f.ret) || !f.params.iter().all(ty_ok))
     {
-        return Some(format!(
-            "function #{index} has an unrealized type in its signature"
-        ));
+        return Some("a function with an unrealized type in its signature".into());
     }
-    if let Some((index, _)) = ir.statics.iter().enumerate().find(|(_, s)| !ty_ok(&s.ty)) {
-        return Some(format!("static #{index} has an unrealized type"));
+    if ir.statics.iter().any(|s| !ty_ok(&s.ty)) {
+        return Some("a static with an unrealized type".into());
     }
-    ir.exprs.iter().enumerate().find_map(|(index, e)| {
+    ir.exprs.iter().find_map(|e| {
         let what: String = match e {
             IrExpr::Variable { ty, .. } if !ty_ok(ty) => "a local with an unrealized type".into(),
             IrExpr::Call { callee, .. } => callee_residual(callee)?.into(),
@@ -96,7 +93,7 @@ pub fn first_residual(ir: &IrFile) -> Option<String> {
             IrExpr::AbsentArgument { .. } => "an absent default-argument operand".into(),
             _ => return None,
         };
-        Some(format!("expression #{index} is {what}"))
+        Some(what)
     })
 }
 
