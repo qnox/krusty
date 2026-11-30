@@ -264,6 +264,8 @@ pub fn plan_modules(
         .collect();
 
     let mut plans = Vec::new();
+    // A Kotlin declaration is not its path. Each dependency file is read once per plan.
+    let mut kotlin_declarations: HashMap<PathBuf, KotlinDeclarations> = HashMap::new();
     for (index, module) in model.modules.iter().enumerate() {
         let (checked, java) = &owned[index];
         if checked.is_empty() {
@@ -304,8 +306,14 @@ pub fn plan_modules(
         let (ranked_java, ranked_kotlin) = if inferred_total + dependency_total > budget {
             let targets = reference_targets(&checked);
             (
-                rank_dependency_sources(dependency_java, &targets, "java", true),
-                rank_dependency_sources(inferred, &targets, "kt", false),
+                rank_dependency_sources(dependency_java, &targets, "java", true, None),
+                rank_dependency_sources(
+                    inferred,
+                    &targets,
+                    "kt",
+                    false,
+                    Some(&mut kotlin_declarations),
+                ),
             )
         } else {
             (unranked(dependency_java), unranked(inferred))
@@ -442,41 +450,59 @@ fn reference_targets(checked: &[PathBuf]) -> ReferenceTargets {
 /// Named dependency sources first. Java also ranks a star-imported package ahead of the rest.
 ///
 /// The plan's file budget is shared. Path order drops a sibling the module actually calls.
+struct KotlinDeclarations {
+    package: Vec<String>,
+    names: Vec<String>,
+}
+
 fn rank_dependency_sources(
     paths: Vec<PathBuf>,
     targets: &ReferenceTargets,
     extension: &str,
     rank_packages: bool,
+    mut kotlin_declarations: Option<&mut HashMap<PathBuf, KotlinDeclarations>>,
 ) -> RankedFiles {
     if targets.types.is_empty() && !(rank_packages && !targets.packages.is_empty()) {
         return unranked(paths);
     }
     let mut by_stem: HashMap<std::ffi::OsString, Vec<usize>> = HashMap::new();
-    for (index, path) in paths.iter().enumerate() {
-        if path.extension().and_then(|ext| ext.to_str()) != Some(extension) {
-            continue;
-        }
-        if let Some(stem) = path.file_stem() {
-            by_stem.entry(stem.to_owned()).or_default().push(index);
+    if kotlin_declarations.is_none() {
+        for (index, path) in paths.iter().enumerate() {
+            if path.extension().and_then(|ext| ext.to_str()) != Some(extension) {
+                continue;
+            }
+            if let Some(stem) = path.file_stem() {
+                by_stem.entry(stem.to_owned()).or_default().push(index);
+            }
         }
     }
     // 0 = a file the checked sources name, 1 = a star-imported package, 2 = the rest.
     // The index keeps the existing path order inside each rank.
+    // Java files are the language's path for a type. A Kotlin type is the declaration, which
+    // need not use that file name or directory.
     let mut rank = vec![2u8; paths.len()];
-    for segments in &targets.types {
-        let Some(name) = segments.last() else {
-            continue;
-        };
-        let Some(indices) = by_stem.get(std::ffi::OsStr::new(name)) else {
-            continue;
-        };
-        let package = &segments[..segments.len() - 1];
-        for &index in indices {
-            if paths[index]
-                .parent()
-                .is_some_and(|directory| path_ends_with_segments(directory, package))
-            {
+    if let Some(cache) = kotlin_declarations.as_mut() {
+        for (index, path) in paths.iter().enumerate() {
+            if kotlin_declares_target(path, targets, cache) {
                 rank[index] = 0;
+            }
+        }
+    } else {
+        for segments in &targets.types {
+            let Some(name) = segments.last() else {
+                continue;
+            };
+            let Some(indices) = by_stem.get(std::ffi::OsStr::new(name)) else {
+                continue;
+            };
+            let package = &segments[..segments.len() - 1];
+            for &index in indices {
+                if paths[index]
+                    .parent()
+                    .is_some_and(|directory| path_ends_with_segments(directory, package))
+                {
+                    rank[index] = 0;
+                }
             }
         }
     }
@@ -502,6 +528,115 @@ fn rank_dependency_sources(
         specific,
         packaged,
     }
+}
+
+fn kotlin_declares_target(
+    path: &Path,
+    targets: &ReferenceTargets,
+    cache: &mut HashMap<PathBuf, KotlinDeclarations>,
+) -> bool {
+    let declared = cache
+        .entry(path.to_path_buf())
+        .or_insert_with(|| read_kotlin_declarations(path));
+    targets.types.iter().any(|segments| {
+        let Some((name, package)) = segments.split_last() else {
+            return false;
+        };
+        declared.package.as_slice() == package
+            && declared.names.iter().any(|declared| declared == name)
+    })
+}
+
+fn read_kotlin_declarations(path: &Path) -> KotlinDeclarations {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return KotlinDeclarations {
+            package: Vec::new(),
+            names: Vec::new(),
+        };
+    };
+    kotlin_declarations(&text)
+}
+
+/// Top-level classifiers in one Kotlin file. The name is the declaration, not the file stem.
+fn kotlin_declarations(text: &str) -> KotlinDeclarations {
+    use krusty::token::TokenKind;
+    let mut diags = krusty::diag::DiagSink::new();
+    let tokens = krusty::lexer::lex(text, &mut diags);
+    let mut package = Vec::new();
+    let mut names = Vec::new();
+    let mut depth = 0i32;
+    let mut index = 0;
+    while index < tokens.len() {
+        match tokens[index].kind {
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+            TokenKind::KwPackage if depth == 0 && package.is_empty() && names.is_empty() => {
+                index += 1;
+                while index < tokens.len() && tokens[index].kind == TokenKind::Ident {
+                    package.push(tokens[index].text(text).to_string());
+                    index += 1;
+                    if index < tokens.len() && tokens[index].kind == TokenKind::Dot {
+                        index += 1;
+                    } else {
+                        break;
+                    }
+                }
+                continue;
+            }
+            TokenKind::KwClass if depth == 0 => {
+                if let Some(name) = classifier_name(&tokens[index + 1..], text) {
+                    names.push(name);
+                }
+            }
+            TokenKind::Ident
+                if depth == 0
+                    && matches!(
+                        tokens[index].text(text),
+                        "object" | "interface" | "typealias"
+                    ) =>
+            {
+                if let Some(name) = classifier_name(&tokens[index + 1..], text) {
+                    names.push(name);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    names.sort();
+    names.dedup();
+    KotlinDeclarations { package, names }
+}
+
+fn classifier_name(tokens: &[krusty::token::Token], text: &str) -> Option<String> {
+    use krusty::token::TokenKind;
+    for token in tokens {
+        match token.kind {
+            TokenKind::Ident => {
+                let name = token.text(text);
+                if matches!(
+                    name,
+                    "data"
+                        | "value"
+                        | "annotation"
+                        | "enum"
+                        | "inner"
+                        | "sealed"
+                        | "abstract"
+                        | "open"
+                        | "expect"
+                        | "actual"
+                        | "companion"
+                ) {
+                    continue;
+                }
+                return Some(name.to_string());
+            }
+            TokenKind::KwClass | TokenKind::KwFun => continue,
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn java_directory_matches(path: &Path, packages: &[Vec<String>]) -> bool {
@@ -803,6 +938,34 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    fn diagnostic_lines(report: &ModuleReport) -> Vec<String> {
+        assert_eq!(
+            report.error_count,
+            report
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.severity == "error")
+                .count()
+        );
+        report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                format!(
+                    "{}:{}: {}: {}",
+                    diagnostic
+                        .file
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(""),
+                    diagnostic.line,
+                    diagnostic.severity,
+                    diagnostic.message
+                )
+            })
+            .collect()
     }
 
     fn list_tree(root: &Path) -> Vec<PathBuf> {
@@ -1208,27 +1371,9 @@ mod tests {
         let mut lib = module("lib", vec![SourceRoot::source(tree.path("lib/src"))], &[]);
         lib.base_directory = tree.path("lib");
         let model = model(vec![app, lib]);
-        let lister = |root: &Path| {
-            let mut found = Vec::new();
-            let mut pending = vec![root.to_path_buf()];
-            while let Some(directory) = pending.pop() {
-                let Ok(entries) = std::fs::read_dir(&directory) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        pending.push(path);
-                    } else {
-                        found.push(path);
-                    }
-                }
-            }
-            found
-        };
         let plans = plan_modules(
             &model,
-            &lister,
+            &list_tree,
             PlanOptions {
                 max_inferred_files: 2,
                 jdk_modules: false,
@@ -1244,14 +1389,7 @@ mod tests {
         assert_eq!(app.java.len(), 2, "the budget still caps dependency Java");
         assert!(app.truncated);
         let report = run_plan(app);
-        assert!(
-            report
-                .diagnostics
-                .iter()
-                .all(|diagnostic| !diagnostic.message.contains("Widget")),
-            "Widget resolves from the sibling source: {:?}",
-            report.diagnostics
-        );
+        assert_eq!(diagnostic_lines(&report), Vec::<String>::new());
     }
 
     /// Inferred Kotlin used to spend the whole budget, so a module whose siblings are mostly
@@ -1309,14 +1447,7 @@ mod tests {
         );
         assert!(app.truncated);
         let report = run_plan(app);
-        assert!(
-            report
-                .diagnostics
-                .iter()
-                .all(|diagnostic| !diagnostic.message.contains("Widget")),
-            "Widget resolves from the sibling source: {:?}",
-            report.diagnostics
-        );
+        assert_eq!(diagnostic_lines(&report), Vec::<String>::new());
     }
 
     /// Path order keeps `Aaa.kt` and drops the sibling Kotlin the module calls once the cap bites.
@@ -1365,14 +1496,50 @@ mod tests {
         );
         assert!(app.truncated);
         let report = run_plan(app);
-        assert!(
-            report
-                .diagnostics
-                .iter()
-                .all(|diagnostic| !diagnostic.message.contains("Widget")),
-            "Widget resolves from the sibling source: {:?}",
-            report.diagnostics
+        assert_eq!(diagnostic_lines(&report), Vec::<String>::new());
+    }
+
+    /// `Aaa.kt` declares `Widget`. A file named `Widget.kt` that declares something else must not
+    /// take the only budget slot.
+    #[test]
+    fn a_referenced_kotlin_declaration_outranks_a_same_named_file() {
+        let tree = crate::project::TempTree::new("parity-declared-kotlin");
+        let declared = tree.path("lib/src/com/example/Aaa.kt");
+        tree.write(
+            "app/src/Use.kt",
+            "package app\nimport com.example.Widget\nfun mention(widget: Widget) {}\n",
         );
+        tree.write(
+            "lib/src/com/example/Aaa.kt",
+            "package com.example\nobject Widget\n",
+        );
+        tree.write(
+            "lib/src/com/example/Widget.kt",
+            "package com.example\nobject Other\n",
+        );
+        let mut app = module(
+            "app",
+            vec![SourceRoot::source(tree.path("app/src"))],
+            &["lib"],
+        );
+        app.base_directory = tree.path("app");
+        let mut lib = module("lib", vec![SourceRoot::source(tree.path("lib/src"))], &[]);
+        lib.base_directory = tree.path("lib");
+        let model = model(vec![app, lib]);
+        let plans = plan_modules(
+            &model,
+            &list_tree,
+            PlanOptions {
+                max_inferred_files: 1,
+                jdk_modules: false,
+                ..PlanOptions::default()
+            },
+        );
+        let app = plans.iter().find(|plan| plan.module == "app").unwrap();
+        assert_eq!(app.inferred, vec![declared]);
+        assert!(app.truncated);
+        let report = run_plan(app);
+        assert_eq!(diagnostic_lines(&report), Vec::<String>::new());
     }
 
     /// The flag means "inputs were dropped", not "the plan was large". A module inside its budget
