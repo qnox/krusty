@@ -546,6 +546,9 @@ void kt_mutable_list_clear(KRef self);
 void kt_mutable_list_plus_assign(KRef self, KRef value);
 void kt_mutable_list_add_all(KRef self, KRef elements);
 void kt_mutable_list_add_all_reading_first(KRef self, KRef elements);
+/* `addAll(index, elements)`: whether the argument held any element. */
+kt_boolean kt_mutable_list_add_all_at(KRef self, kt_int index, KRef elements);
+kt_boolean kt_mutable_list_add_all_at_reading_first(KRef self, kt_int index, KRef elements);
 kt_boolean kt_list_iterator_has_next(KRef iterator);
 KRef kt_list_iterator_next(KRef iterator);
 /* `ListIterator`'s members over a list's iterator. `kt_list_iterator_at` is `listIterator(index)`. */
