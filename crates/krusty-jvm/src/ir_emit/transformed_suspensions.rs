@@ -106,6 +106,13 @@ impl Emitter<'_> {
         caller
     }
 
+    /// A suspend lambda's body placed under the caller's own machine reads every continuation as
+    /// the bare fake one, as a body armed with the lambda's own machine does. Returns the previous
+    /// placed-lambda state, which [`Self::leave_placed_fake_continuations`] restores.
+    pub(super) fn place_suspend_lambda_in_caller_machine(&mut self) -> bool {
+        std::mem::replace(&mut self.transformed_suspensions.placed_lambda, true)
+    }
+
     pub(super) fn leave_placed_fake_continuations(&mut self, reads: &[ExprId], caller: bool) {
         for read in reads {
             self.transformed_suspensions.fake_continuations.remove(read);

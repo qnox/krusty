@@ -60,6 +60,11 @@ pub(super) fn compile_declared_classes(
     let classes = &env.run.compiled_inline_callees.classes;
     for (class_id, class) in ir.classes.iter().enumerate() {
         let class_id = class_id as ClassId;
+        // The callee's own continuation carries the machine its file's emission builds from the
+        // finished class; a caller inlines the `$$forInline` copy, never that class.
+        if ir.jvm_continuation_functions.get(&class_id) == Some(&function) {
+            continue;
+        }
         // A continuation class is code of the suspend function whose machine it carries.
         let scope = class.enclosure.or_else(|| {
             ir.jvm_continuation_functions

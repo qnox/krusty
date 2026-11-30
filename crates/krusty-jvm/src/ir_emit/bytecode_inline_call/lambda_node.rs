@@ -667,7 +667,12 @@ impl Emitter<'_> {
         let caller_machine = placed_machine
             .map(|(machine, completion)| self.arm_placed_suspend_lambda(machine, completion));
         let caller_type_parameters = self.type_parameter_function.replace(impl_fn);
-        let caller_fakes = self.enter_placed_fake_continuations(&fake_continuations);
+        let caller_fakes = if suspend && caller_machine.is_none() && self.transformer_owns_method()
+        {
+            self.place_suspend_lambda_in_caller_machine()
+        } else {
+            self.enter_placed_fake_continuations(&fake_continuations)
+        };
         let brace_depth = self.unit_lambda_brace_depth();
         let caller_in_lambda = self.enter_inline_lambda_body();
         // A lambda nested in a `crossinline` one moves wherever that one does. Its private access
