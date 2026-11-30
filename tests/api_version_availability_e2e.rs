@@ -16,7 +16,7 @@ fn version_args(api: &str) -> Vec<String> {
 
 #[test]
 fn an_older_api_hides_a_newer_since_kotlin_extension() {
-    common::assert_errors_match_kotlinc(&[("main.kt", SORTED)], &version_args("2.0"));
+    common::assert_errors_match_kotlinc(&[("main.kt", SORTED)], &version_args("2.2"));
 }
 
 #[test]
