@@ -1,7 +1,8 @@
 // WITH_STDLIB
 // A local class named from an anonymous object nested inside another anonymous object: in the outer
 // object's supertype-constructor argument (a lambda building the inner object), in a member body, and
-// in a property initializer. Every nesting level sees the local classes the outermost one sees.
+// in a property initializer. Every nesting level sees the local classes the outermost one sees, and a
+// local class a nearer scope declares under the same name shadows the outer one.
 
 interface Parser<T> {
     fun parse(raw: String): T
@@ -30,6 +31,16 @@ fun box(): String {
             override fun parse(raw: String): Value = Value(raw.length)
         }
 
+        fun shadowed(): Int {
+            class Value(val v: Int) {
+                val doubled get() = v * 2
+            }
+            val holder = object {
+                fun make(raw: String): Value = Value(raw.toInt())
+            }
+            return holder.make("21").doubled
+        }
+
         val property: Parser<Value> = object : Parser<Value> {
             override fun parse(raw: String): Value = Value(-raw.toInt())
         }
@@ -42,5 +53,7 @@ fun box(): String {
     if (fromMember != 4) return "FAIL member: $fromMember"
     val fromProperty = outer.property.parse("5").v
     if (fromProperty != -5) return "FAIL property: $fromProperty"
+    val fromShadowed = outer.shadowed()
+    if (fromShadowed != 42) return "FAIL shadowed: $fromShadowed"
     return "OK"
 }
