@@ -1511,7 +1511,11 @@ impl Emitter<'_> {
         let (slot, local) = self.slots[value];
         let category = Category::of_descriptor(&type_descriptor(local));
         let checkcast = (category == Category::Reference
-            && !krusty::jvm::names::same_type_descriptor(local, parameter))
+            && !krusty::jvm::names::same_type_descriptor(local, parameter)
+            && !super::operand_representation::is_array_widening_to_object_elements(
+                &type_descriptor(local),
+                &type_descriptor(parameter),
+            ))
         .then(|| checkcast_internal(parameter))
         .flatten();
         Binding::CallerLocal {
