@@ -446,6 +446,20 @@ impl<'a> KlibCalleeFacts<'a> {
         )
     }
 
+    /// The edges of the statements every caller of the constructor `identity` of a class the
+    /// target lays out runs after its delegation within the class.
+    pub(crate) fn target_class_constructor_callees(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<Option<Vec<KlibDependencyCallable>>, super::decline::KlibBodyDeclineReason> {
+        super::class_initialization::target_class_delegation_callees(
+            self.initialized_class_member(identity)?,
+            bodies,
+            self,
+        )
+    }
+
     /// The library objects the initialization of the class `identity` constructs reads as values.
     pub(crate) fn constructor_initialization_objects(
         &self,

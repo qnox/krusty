@@ -52,6 +52,7 @@ impl<'s> Linker<'_, 's> {
                 target: initializer.target(),
                 declaration,
                 materialized: None,
+                body: None,
             });
         }
         let external = self
@@ -78,6 +79,16 @@ impl<'s> Linker<'_, 's> {
                 ))
             }
         };
+        let body = if role == ConstructorRole::Allocation
+            && self
+                .sources
+                .callees
+                .target_represents(declaration.classifier)
+        {
+            self.runtime_owned_constructor(ir, &identity, selected, function)?
+        } else {
+            None
+        };
         let materialized = if allocating {
             None
         } else {
@@ -95,6 +106,62 @@ impl<'s> Linker<'_, 's> {
             target,
             declaration,
             materialized,
+            body,
         })
+    }
+
+    /// The function an allocation of a class the target lays out itself runs, when the selected
+    /// constructor delegates to another constructor of the class and then runs statements of its
+    /// own, as the stdlib's `HashMap(original) = this(original.size); putAll(original)` does. Its
+    /// body builds the instance the delegation names, runs those statements on it and returns it;
+    /// each caller in the unit expands it, as a source construction expands the same template.
+    /// A constructor that only delegates, or delegates to a superclass, is the construction the
+    /// target realizes.
+    fn runtime_owned_constructor(
+        &mut self,
+        ir: &mut IrFile,
+        identity: &KlibDependencyCallable,
+        selected: KlibBodyCallable<'s>,
+        function: &'s KlibIrFunction,
+    ) -> Result<Option<FunId>, KlibBodyDeclineReason> {
+        if let Some(&declared) = self.functions.get(identity) {
+            return Ok(Some(declared));
+        }
+        let Some(delegation) = super::super::class_initialization::delegation_within_class(
+            selected,
+            self.sources.bodies,
+        )?
+        else {
+            return Ok(None);
+        };
+        let class = &delegation.header;
+        let this = &class
+            .class
+            .this_receiver
+            .as_ref()
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "a constructor's class has no instance receiver".to_owned(),
+                )
+            })?
+            .base
+            .symbol;
+        let header = super::super::function_lowering::constructor_template_header(class)?;
+        let declared = super::super::inline_templates::declare_constructor_template(ir, &header);
+        self.functions.insert(identity.clone(), declared);
+        self.pending.push_back(PendingBody {
+            identity: identity.clone(),
+            arena: class.arena,
+            symbol: &function.base.symbol,
+            statements: delegation.statements,
+            header,
+            function: declared,
+            initialization: None,
+            value_member: None,
+            local_body: None,
+            static_initialization: None,
+            constructor_instance: Some(this),
+        });
+        Ok(Some(declared))
     }
 }

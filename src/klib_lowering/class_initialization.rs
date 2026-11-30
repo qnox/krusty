@@ -842,6 +842,86 @@ fn own_delegation_callees(
     ))
 }
 
+/// A constructor that delegates to another constructor of its own class and then runs statements
+/// of its own, as the stdlib's `HashMap(original) = this(original.size); putAll(original)` does.
+/// For a class the target lays out itself, the target builds the instance the delegation names
+/// and every caller runs the constructor's statements on it. A constructor that only delegates,
+/// or one that delegates to a superclass constructor, is the target's construction.
+pub(super) struct DelegationWithinClass<'a, 'b> {
+    pub(super) header: ClassMemberHeader<'a, 'b>,
+    /// The constructor's statements, the delegation first.
+    pub(super) statements: &'b [KlibIrStatement],
+}
+
+pub(super) fn delegation_within_class<'a, 'b>(
+    selected: KlibBodyCallable<'a>,
+    bodies: &'b KlibDeclarationBodies,
+) -> Result<Option<DelegationWithinClass<'a, 'b>>, KlibBodyDeclineReason> {
+    let KlibDeclarationSignature::Public(own) = &selected.identity().declaration else {
+        return Ok(None);
+    };
+    let header = class_headers::authenticate(selected, bodies)?;
+    let Some(KlibIrBody::Block(statements)) = &header.function.body else {
+        return Ok(None);
+    };
+    let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
+        return Ok(None);
+    };
+    let KlibIrExprKind::DelegatingConstructorCall(access) = &header.arena.expr(*delegate).kind
+    else {
+        return Ok(None);
+    };
+    let KlibIrSignature::Public(target) = &access.symbol.signature else {
+        return Ok(None);
+    };
+    if rest.is_empty()
+        || access.symbol.kind != KlibIrSymbolKind::Constructor
+        || target.package() != own.package()
+        || target.declaration() != own.declaration()
+    {
+        return Ok(None);
+    }
+    Ok(Some(DelegationWithinClass { header, statements }))
+}
+
+/// The edges of the statements a caller runs for a constructor of a class the target lays out,
+/// the same [`delegation_within_class`] lowering expands. The class itself stays the target's: no
+/// unit materializes it.
+pub(super) fn target_class_delegation_callees(
+    selected: KlibBodyCallable<'_>,
+    bodies: &KlibDeclarationBodies,
+    callees: &super::KlibCalleeFacts<'_>,
+) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
+    let Some(delegation) = delegation_within_class(selected, bodies)?
+        .filter(|delegation| callees.target_represents(delegation.header.contract.classifier))
+    else {
+        return Ok(None);
+    };
+    let header = &delegation.header;
+    let roots = parameter_defaults(header.function)
+        .into_iter()
+        .chain(
+            header
+                .arena
+                .statement_expression_roots(delegation.statements),
+        )
+        .collect();
+    Ok(Some(
+        header
+            .arena
+            .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
+            .into_iter()
+            .filter_map(|symbol| crate::klib_libraries::member_signature(&symbol.signature))
+            .filter_map(|signature| {
+                match bodies.linked_origin(&header.contract.module, &signature) {
+                    KlibCalleeOrigin::Exact(identity) => Some(identity),
+                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                }
+            })
+            .collect(),
+    ))
+}
+
 /// The constructors that initialize an instance of the ordinary class `class`: its primary
 /// constructor, or each of its constructors when it has no primary one. A secondary constructor of
 /// a class with a primary one delegates to it and initializes nothing itself. `None` when the

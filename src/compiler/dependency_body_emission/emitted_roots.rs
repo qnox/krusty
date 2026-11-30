@@ -395,6 +395,15 @@ pub(super) fn declarations(
                     .constructor_initialization_objects(&identity, bodies)
                     .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
                 read_values(platform, bodies, &facts, &objects, &mut state)?;
+            } else if let Some(callees) = facts
+                .target_class_constructor_callees(&identity, bodies)
+                .map_err(|reason| format!("an invalid target class constructor: {reason:?}"))?
+            {
+                // A class the target lays out runs this constructor's own statements at each
+                // caller, which reach their callees as a body's calls do.
+                state
+                    .pending
+                    .extend(callees.into_iter().map(|callee| (callee, None)));
             }
             let dispatched = facts
                 .constructor_dispatched_members(&identity, bodies)

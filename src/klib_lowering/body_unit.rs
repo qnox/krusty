@@ -325,6 +325,9 @@ struct PendingBody<'a> {
     local_body: Option<super::same_library_class::LocalBody<'a>>,
     /// The static a top-level property's initialization stores, and its serialized initializer.
     static_initialization: Option<(StaticField, crate::metadata::klib_ir::tree::KlibIrExprId)>,
+    /// The class's `this` symbol, when the body is a constructor of a class the target lays out
+    /// itself, run as a function that builds and returns the instance.
+    constructor_instance: Option<&'a KlibIrSymbol>,
 }
 
 /// What a materialized constructor's private initialization function runs.
@@ -1000,6 +1003,20 @@ impl DependencyBodyUnit {
             );
             let lowered = if let Some((field, initializer)) = body.static_initialization {
                 lowering.initialize_static(field, initializer)
+            } else if let Some(this) = body.constructor_instance {
+                lowering
+                    .constructor_template_body(this, body.statements)
+                    .and_then(|lowered| {
+                        publish_parameter_defaults(
+                            body.arena,
+                            function,
+                            &body.header,
+                            &self.builtins,
+                            &mut self.ir,
+                            &mut linker,
+                        )
+                        .map(|()| lowered)
+                    })
             } else if let Some(local) = &body.local_body {
                 match local {
                     super::same_library_class::LocalBody::Initialize(plan) => {
@@ -2673,6 +2690,7 @@ impl<'s> Linker<'_, 's> {
             value_member,
             local_body: None,
             static_initialization: None,
+            constructor_instance: None,
         });
         Ok(declared)
     }
