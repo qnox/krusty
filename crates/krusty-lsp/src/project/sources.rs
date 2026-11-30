@@ -1849,4 +1849,107 @@ mod tests {
         fs::remove_file(path).ok();
         assert_eq!(result.unwrap_err(), read_error_message());
     }
+
+    #[test]
+    fn a_jps_module_resolves_a_sibling_source_when_its_output_is_absent() {
+        let tree = crate::project::testing::TempTree::new("jps-sibling-source");
+        tree.write(
+            ".idea/modules.xml",
+            r#"<project version="4">
+                 <component name="ProjectModuleManager">
+                   <modules>
+                     <module fileurl="file://$PROJECT_DIR$/lib/lib.iml" filepath="$PROJECT_DIR$/lib/lib.iml" />
+                     <module fileurl="file://$PROJECT_DIR$/app/app.iml" filepath="$PROJECT_DIR$/app/app.iml" />
+                   </modules>
+                 </component>
+               </project>"#,
+        );
+        tree.write(
+            ".idea/misc.xml",
+            r#"<project version="4">
+                 <component name="ProjectRootManager" languageLevel="JDK_17">
+                   <output url="file://$PROJECT_DIR$/out" />
+                 </component>
+               </project>"#,
+        );
+        tree.write(
+            "lib/lib.iml",
+            r#"<module>
+                 <component name="NewModuleRootManager" inherit-compiler-output="true">
+                   <content url="file://$MODULE_DIR$">
+                     <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
+                   </content>
+                 </component>
+               </module>"#,
+        );
+        tree.write(
+            "app/app.iml",
+            r#"<module>
+                 <component name="NewModuleRootManager" inherit-compiler-output="true">
+                   <content url="file://$MODULE_DIR$">
+                     <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
+                   </content>
+                   <orderEntry type="module" module-name="lib" />
+                 </component>
+               </module>"#,
+        );
+        let widget = tree.path("lib/src/com/example/Widget.java");
+        tree.write(
+            "lib/src/com/example/Widget.java",
+            "package com.example;\npublic class Widget { public int size() { return 3; } }\n",
+        );
+        tree.write(
+            "app/src/Use.kt",
+            "package app\nfun use(): Int = com.example.Widget().size()\n",
+        );
+        let provider = crate::project::jps::JpsProvider::new(tree.root());
+        let model = crate::project::provider::ProjectProvider::probe(
+            &provider,
+            &crate::project::runner::ProcessRunner,
+        )
+        .expect("jps model");
+        let lib = model
+            .module(&ModuleId::new("lib", "main"))
+            .expect("lib module");
+        assert!(
+            lib.class_output_is_absent(),
+            "the fixture must not invent a class output"
+        );
+        let plans = crate::parity::plan_modules(
+            &model,
+            &|root: &std::path::Path| {
+                let mut found = Vec::new();
+                let mut pending = vec![root.to_path_buf()];
+                while let Some(directory) = pending.pop() {
+                    let Ok(entries) = std::fs::read_dir(&directory) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            pending.push(path);
+                        } else {
+                            found.push(path);
+                        }
+                    }
+                }
+                found
+            },
+            crate::parity::PlanOptions {
+                depth: crate::parity::DependencyDepth::None,
+                jdk_modules: false,
+                ..crate::parity::PlanOptions::default()
+            },
+        );
+        let app = plans
+            .iter()
+            .find(|plan| plan.module == "app:main")
+            .expect("app plan");
+        assert_eq!(app.java, vec![widget]);
+        assert!(
+            app.classpath.is_empty(),
+            "an absent output is not replaced with a jar: {:?}",
+            app.classpath
+        );
+    }
 }

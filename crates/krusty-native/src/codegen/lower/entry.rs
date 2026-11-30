@@ -71,6 +71,17 @@ impl<'a> FileLowering<'a> {
         } else {
             None
         };
+        // The files whose `@EagerInitialization` property starts with the program, other than
+        // this one, which initializes below: each is initialized through the once-only function
+        // its own object defines.
+        let mut eager_files = Vec::new();
+        for eager in self.module_facts.eager_initialization_files() {
+            if *eager != self.source {
+                let symbol =
+                    super::super::super::symbols::file_init_symbol(self.module_name, *eager);
+                eager_files.push(self.import(&symbol, &[], Ty::Unit)?);
+            }
+        }
         let main = self.functions[main_index].expect("the entry function has a body");
         let frontend_config = self.module.target_config();
 
@@ -101,6 +112,13 @@ impl<'a> FileLowering<'a> {
             // once-only function a cross-file call uses. A second call, from another file, is a
             // return.
             let uncaught_ref = self.module.declare_func_in_func(uncaught, builder.func);
+            // An initializer that threw has left its exception pending: the program ends here,
+            // reporting it, before any later initializer or the entry runs.
+            for eager in &eager_files {
+                let eager_ref = self.module.declare_func_in_func(*eager, builder.func);
+                builder.ins().call(eager_ref, &[]);
+                builder.ins().call(uncaught_ref, &[]);
+            }
             let file_init_ref = self.module.declare_func_in_func(file_init, builder.func);
             builder.ins().call(file_init_ref, &[]);
             if statics_may_throw {

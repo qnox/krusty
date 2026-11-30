@@ -1238,15 +1238,20 @@ impl JvmBackend {
             &run,
         );
         let Some(classes) = classes else {
+            let site = run.inline_failure.site();
             if let Some(reason) = run.inline_bail() {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("krusty: JVM backend inline error: {reason}"),
+                let (offset, message) = crate::ir_emit::inline_failure::diagnostic(
+                    &ir,
+                    site,
+                    &format!("krusty: JVM backend inline error: {reason}"),
                 );
+                diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             if let Some(reason) = run.emit_error() {
-                diags.error(krusty::diag::Span::new(0, 0), reason);
+                let (offset, message) =
+                    crate::ir_emit::inline_failure::diagnostic(&ir, site, &reason);
+                diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             diags.error(

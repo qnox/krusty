@@ -228,3 +228,18 @@ pub fn unresolved_operator_reference_on(
         message,
     }
 }
+
+/// `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY` (KT-56386): a variable access that resolves to a Java
+/// field while a Kotlin property of the same name hides it; `property` is that property's
+/// `val name: Type` signature.
+pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY,
+        message: format!(
+            "this variable access is resolved to Java field, but it is clashed with Kotlin \
+             property '{property}' with backing field which leads to the incorrect bytecode \
+             generation and failure at runtime. So such calls are prohibited until corresponding \
+             bug will be fixed. See https://youtrack.jetbrains.com/issue/KT-56386 for more details."
+        ),
+    }
+}

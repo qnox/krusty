@@ -593,6 +593,10 @@ fn materialize_delegation(
                         });
                     continue;
                 }
+                let dispatched = delegation_property_modifiers(&property.overridden).dispatches(
+                    ir.classes[class as usize].is_value,
+                    crate::types::Visibility::Public,
+                );
                 ir.classes[class as usize].properties.push(IrProperty {
                     origin: crate::ir::IrPropertyOrigin::Declaration,
                     name,
@@ -613,6 +617,7 @@ fn materialize_delegation(
                     backing_field: None,
                     is_var: property.setter.is_some(),
                     is_open: true,
+                    dispatched,
                     modifiers: delegation_property_modifiers(&property.overridden),
                     delegate_field: None,
                     has_constant_initializer: false,

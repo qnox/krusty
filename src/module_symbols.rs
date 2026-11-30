@@ -886,6 +886,7 @@ impl<'a> ModuleSymbols<'a> {
                 }
             }
             PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_string(),
                 kind: PropKind::MemberExtension,
@@ -1263,6 +1264,7 @@ fn source_property(
         setter
     });
     PropertyInfo {
+        stores_backing_field: property.stores_backing_field,
         return_value_status: None,
         name: name.to_string(),
         kind: PropKind::Member,
@@ -1577,6 +1579,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                 .filter(|ty| !ty.mentions_pending() && !ty.mentions_error())
                 .unwrap_or(property.ty);
             properties.push(PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.clone(),
                 kind: PropKind::TopLevel,
@@ -1669,6 +1672,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                     }
                 }
                 properties.push(PropertyInfo {
+                    stores_backing_field: false,
                     return_value_status: None,
                     name: property_name.clone(),
                     kind: if associated_classifier.is_some() {
@@ -1989,6 +1993,7 @@ mod tests {
         holder.declared_props.insert(
             "value".to_string(),
             crate::resolve::DeclaredPropertySig {
+                stores_backing_field: false,
                 ty: Ty::Int,
                 storage_ty: None,
                 visibility: Visibility::Public,
@@ -2038,6 +2043,7 @@ mod tests {
         companion.declared_props.insert(
             "maxValue".to_string(),
             crate::resolve::DeclaredPropertySig {
+                stores_backing_field: false,
                 ty: Ty::Int,
                 storage_ty: None,
                 visibility: Visibility::Public,
@@ -2371,6 +2377,7 @@ mod tests {
         base.declared_props.insert(
             "state".into(),
             FrontendDeclaredPropertySig {
+                stores_backing_field: false,
                 ty: Ty::String,
                 storage_ty: None,
                 visibility: Visibility::Protected,
@@ -2445,6 +2452,7 @@ mod tests {
         base.declared_props.insert(
             "state".into(),
             FrontendDeclaredPropertySig {
+                stores_backing_field: false,
                 ty: Ty::String,
                 storage_ty: None,
                 visibility: Visibility::Public,

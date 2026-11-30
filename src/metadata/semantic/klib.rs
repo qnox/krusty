@@ -1500,6 +1500,29 @@ fn semantic_accessor_modifiers(
     Ok(modifiers)
 }
 
+/// The string `parameter` of `annotation`, when the declaration records that annotation.
+fn declaration_version(
+    annotations: &[metadata::AnnotationApplication],
+    annotation: &str,
+    parameter: &str,
+) -> Option<crate::language_version::LanguageVersion> {
+    let identity = crate::types::type_name(annotation);
+    annotations.iter().find_map(|application| {
+        if application.identity != identity {
+            return None;
+        }
+        match application.argument(parameter)? {
+            metadata::AnnotationArgument::String(text) => {
+                crate::language_version::LanguageVersion::from_major_minor_text(text)
+            }
+            metadata::AnnotationArgument::Enum { .. }
+            | metadata::AnnotationArgument::Array(_)
+            | metadata::AnnotationArgument::Value(_)
+            | metadata::AnnotationArgument::Annotation(_) => None,
+        }
+    })
+}
+
 fn semantic_property(
     body: &[u8],
     tables: &SemanticTables<'_>,
@@ -1764,6 +1787,13 @@ fn semantic_property(
         accessor_annotations(&[16, 153, 178])?,
         "property setter",
     )?;
+    let since_kotlin =
+        declaration_version(&annotation_applications, "kotlin/SinceKotlin", "version");
+    let hidden_since = declaration_version(
+        &annotation_applications,
+        "kotlin/DeprecatedSinceKotlin",
+        "hiddenSince",
+    );
     let member = metadata::KotlinMember {
         name: name.clone(),
         receiver: receiver.clone(),
@@ -1817,6 +1847,8 @@ fn semantic_property(
         context_kinds,
         constant,
         annotations,
+        since_kotlin,
+        hidden_since,
         return_value_status: member.return_value_status,
         read_stability: crate::metadata::property_read_stability::declared_read_stability(
             modern_flags,

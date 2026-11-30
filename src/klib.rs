@@ -34,6 +34,7 @@ mod class_ir;
 mod inline_ir;
 mod ir_tables;
 mod prepared_inline;
+mod property_ir;
 pub mod write;
 
 use std::collections::BTreeMap;
