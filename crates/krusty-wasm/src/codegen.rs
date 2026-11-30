@@ -201,6 +201,15 @@ impl Backend for WasmBackend {
                 && self.target == WasmTarget::Js)
     }
 
+    /// The stdlib's GC array classes and its `String` seam over them are this target's own array
+    /// and string representation, recognized by their exact declared signatures.
+    fn realizes_dependency_callable(
+        &self,
+        signature: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        lower::array_storage::calls::recognize(signature).is_some()
+    }
+
     /// An array classifier's `storage` property is this target's own array storage, and an
     /// value class's storage is the scalar it travels as.
     fn realizes_dependency_getter(

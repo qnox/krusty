@@ -27,6 +27,7 @@ mod default_value;
 mod dependency_access_policy;
 mod dependency_body_contract;
 mod dependency_body_modifiers;
+mod dependency_callable_signature;
 pub mod function_classifiers;
 mod generic_signature;
 mod inline_body;
@@ -98,6 +99,7 @@ pub(crate) use dependency_body_contract::{
     DependencyBodyProviderRole, DependencyBodyProviderSnapshot, DependencyBodySnapshot,
 };
 pub(crate) use dependency_body_modifiers::KlibBodyDeclarationModifiers;
+pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};

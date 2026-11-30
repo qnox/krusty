@@ -683,6 +683,41 @@ impl<'a> KlibCalleeFacts<'a> {
         Ok(Some(operation))
     }
 
+    /// Authenticate a declaration the target recognizes by its exact declared signature and
+    /// implements without lowering its serialized body.
+    pub(crate) fn target_callable(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+        supports: &dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
+    ) -> Result<bool, super::decline::KlibBodyDeclineReason> {
+        use super::decline::KlibBodyDeclineReason;
+        use super::function_lowering::{selected_function_header, HeaderPurpose};
+        let selected = match self.get(identity) {
+            Some(KlibCalleeFact::Ambiguous) => {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "conflicting provider contracts for a target declaration".to_owned(),
+                ));
+            }
+            Some(KlibCalleeFact::Selected(callables)) => callables[0],
+            None => return Ok(false),
+        };
+        if !selected.declared_signature().is_some_and(supports) {
+            return Ok(false);
+        }
+        let (arena, declaration) = bodies
+            .function(identity)
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
+        selected_function_header(
+            selected,
+            HeaderPurpose::External,
+            arena,
+            declaration,
+            Some(bodies),
+        )?;
+        Ok(true)
+    }
+
     pub(crate) fn with_declaration(&self, declaration: KlibBodyCallable<'a>) -> Self {
         let mut facts = self.clone();
         facts.add_declaration(declaration);

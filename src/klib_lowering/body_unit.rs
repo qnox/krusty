@@ -74,6 +74,7 @@ enum DependencyExternalRealization {
     AllocatingConstructor,
     ConstructorInitializer,
     PropertyGetter,
+    TargetCallable,
     TargetMember,
     ProviderLeaf,
 }
@@ -137,6 +138,14 @@ impl EmittedDependencyCallable {
         }
     }
 
+    /// A function the target recognizes by its declared signature and realizes at each call.
+    pub(crate) fn target_callable(target: ExternalCallableId) -> Self {
+        Self {
+            realization: DependencyExternalRealization::TargetCallable,
+            ..Self::new(target, None, None)
+        }
+    }
+
     pub(crate) fn property_getter(target: ExternalCallableId) -> Self {
         Self {
             realization: DependencyExternalRealization::PropertyGetter,
@@ -167,6 +176,7 @@ impl EmittedDependencyCallable {
             DependencyExternalRealization::EmittedBody
                 | DependencyExternalRealization::TargetIntrinsic(_)
                 | DependencyExternalRealization::PropertyGetter
+                | DependencyExternalRealization::TargetCallable
                 | DependencyExternalRealization::TargetMember
                 | DependencyExternalRealization::ProviderLeaf
         )
@@ -177,6 +187,13 @@ impl EmittedDependencyCallable {
             DependencyExternalRealization::TargetIntrinsic(operation) => Some(operation),
             _ => None,
         }
+    }
+
+    fn is_target_callable(self) -> bool {
+        matches!(
+            self.realization,
+            DependencyExternalRealization::TargetCallable
+        )
     }
 
     fn is_target_member(self) -> bool {
@@ -1940,6 +1957,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 }
             }
             let purpose = if emitted.target_intrinsic().is_some()
+                || emitted.is_target_callable()
                 || emitted.is_target_member()
                 || declaration.body.is_none()
                 || self.is_published_member(&identity, arena, declaration, selected.is_none())

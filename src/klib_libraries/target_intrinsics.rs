@@ -24,7 +24,6 @@ use super::declaration_signatures::SignedFunction;
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
-mod wasm_array_storage;
 mod wasm_imports;
 
 use ir_annotation_arguments::ir_string_annotation;
@@ -1536,15 +1535,9 @@ fn wasm(
     placement: crate::libraries::CallablePlacement,
     declaration: &KotlinFunction,
 ) -> Option<KlibIntrinsicShape> {
-    if let crate::libraries::CallablePlacement::Member { owner, .. } = placement {
-        return wasm_array_storage::array_member(owner, declaration);
-    }
     let crate::libraries::CallablePlacement::Package(package) = placement else {
         return None;
     };
-    if let Some(shape) = wasm_array_storage::string_storage(package, declaration) {
-        return Some(shape);
-    }
     // The metadata spelling of `WASM_OPERATION_PACKAGES`.
     if package != type_name("kotlin") && package != type_name("kotlin/wasm/internal") {
         return None;
@@ -1679,7 +1672,7 @@ mod tests {
         }
     }
 
-    pub(super) fn wasm_annotation(operation: &str) -> AnnotationApplication {
+    fn wasm_annotation(operation: &str) -> AnnotationApplication {
         AnnotationApplication {
             identity: type_name("kotlin/wasm/internal/WasmOp"),
             arguments: vec![(
