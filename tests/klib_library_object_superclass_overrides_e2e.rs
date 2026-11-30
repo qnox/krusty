@@ -1,32 +1,47 @@
-//! PLATFORM-SPECIFIC: the Native consumer imports a KLIB the official kotlinc-native produced, so
-//! the consumer lowers the library's own function bodies from that KLIB. Each library is the
-//! producer part of a portable program in `tests/box_regressions/`, whose own `box` is the
-//! single-module oracle on every lane.
+//! PLATFORM-SPECIFIC: the Native consumer imports an official KLIB. The producer's object extends a
+//! sealed class and overrides an interface member, and a producer function reads the object, so the
+//! consumer lowers the object's overrides from the KLIB. The portable program is
+//! `tests/box_regressions/libraryObjectOverridesThroughSealedSuperclass.kt`, whose Wasm
+//! counterpart runs in `tests/wasm_dependency_constructor_exports.rs`.
 
 use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
-/// Build the part of `program` before its `box` with the official compiler as a KLIB, then run
-/// `consumer` against it on Native and require `OK`.
-fn consumed_library_answers_ok(program: &str, consumer: &str, name: &str) {
-    let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from) else {
+const PROGRAM: &str =
+    include_str!("box_regressions/libraryObjectOverridesThroughSealedSuperclass.kt");
+
+#[test]
+fn a_library_object_names_the_declarations_its_overrides_implement_through_its_superclass() {
+    let Some(_) = std::env::var_os("KRUSTY_KOTLIN_NATIVE") else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
             "Native distribution required"
         );
         return;
     };
-    common::expect_box_ok_with_stdlib(program, &format!("{name}Oracle"));
-    let consumer = format!("package fixture\n{consumer}");
-    let work = common::scratch_dir().expect("allocate library producer directory");
-    let source = work.join("Library.kt");
-    let producer = program
-        .split_once("\nfun box():")
-        .expect("the shared program declares box")
-        .0;
+    let modules = krusty::conformance::split_modules(PROGRAM).expect("the shared two modules");
+    let [library_module, consumer_module] = modules.as_slice() else {
+        panic!("the library and its consumer")
+    };
+    let [(_, producer)] = library_module.files.as_slice() else {
+        panic!("one library file")
+    };
+    let [(_, consumer)] = consumer_module.files.as_slice() else {
+        panic!("one consumer file")
+    };
+    common::expect_box_ok_against_ref(
+        "LibraryObjectOverridesThroughSealedSuperclass",
+        producer,
+        consumer,
+    );
+    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
+        .map(std::path::PathBuf::from)
+        .expect("the caller requires an official Native distribution");
+    let work = common::scratch_dir().expect("allocate inherited-default producer directory");
+    let source = work.join("Shapes.kt");
     std::fs::write(&source, producer).unwrap();
-    let library = work.join("library");
+    let library = work.join("shapes");
     let output = std::process::Command::new(root.join("bin/kotlinc-native"))
         .args(["-p", "library", "-nopack", "-o"])
         .arg(&library)
@@ -46,7 +61,7 @@ fn consumed_library_answers_ok(program: &str, consumer: &str, name: &str) {
         KlibLibraryInput::dependency(library),
     ])
     .expect("read the serialized library");
-    let inputs = [krusty::source::SourceInput::kotlin(&consumer).with_file_stem("Consumer")];
+    let inputs = [krusty::source::SourceInput::kotlin(consumer).with_file_stem("Consumer")];
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
@@ -76,7 +91,7 @@ fn consumed_library_answers_ok(program: &str, consumer: &str, name: &str) {
     );
     let objects = artifacts
         .into_iter()
-        .filter_map(|(file, bytes)| file.ends_with(".o").then_some(bytes))
+        .filter_map(|(name, bytes)| name.ends_with(".o").then_some(bytes))
         .collect::<Vec<_>>();
     assert!(!objects.is_empty());
     let image = krusty_native::link_program(
@@ -84,8 +99,13 @@ fn consumed_library_answers_ok(program: &str, consumer: &str, name: &str) {
         target,
     )
     .unwrap();
-    let output = common::native_backend::run_native_image(&image, name, &[], &[])
-        .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
+    let output = common::native_backend::run_native_image(
+        &image,
+        "LibraryObjectOverridesThroughSealedSuperclass",
+        &[],
+        &[],
+    )
+    .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
     assert!(
         output.status.success(),
         "Native consumer: {}",
@@ -97,17 +117,4 @@ fn consumed_library_answers_ok(program: &str, consumer: &str, name: &str) {
     );
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
-}
-
-#[test]
-fn a_library_object_with_a_superclass_names_the_declarations_its_overrides_implement() {
-    consumed_library_answers_ok(
-        include_str!("box_regressions/libraryObjectOverridesThroughSealedSuperclass.kt"),
-        "fun box(): String {
-    if (pointName() != \"pointsides=0\") return \"FAIL: \" + pointName()
-    return \"OK\"
-}
-",
-        "LibraryObjectOverridesThroughSealedSuperclass",
-    );
 }

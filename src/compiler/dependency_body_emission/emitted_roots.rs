@@ -810,20 +810,9 @@ fn walk_declared_instances(
     }
     // The class is admitted against its superclass's constructor declaration, which the walk's own
     // facts do not select; every fact read of the admitted class below shares that admission.
-    let Some(primary) = class.primary_constructor.clone() else {
-        return Ok(());
-    };
-    let superclasses = superclass_realizations(
-        platform,
-        bodies,
-        &KlibDependencyCallable {
-            module: class.module.clone(),
-            declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
-        },
-    );
+    let superclasses = object_superclasses(platform, bodies, &class);
     let facts = &with_realized_declarations(facts.clone(), &superclasses);
-    let Some(initialization) = declared_instances_initialization(platform, bodies, facts, &class)?
-    else {
+    let Some(initialization) = admitted_initialization(bodies, facts, &class)? else {
         return Ok(());
     };
     walk.pending.extend(
@@ -1149,15 +1138,41 @@ fn declared_instances_initialization(
     callees: &crate::klib_lowering::KlibCalleeFacts<'_>,
     class: &crate::libraries::KlibBodyClassContract,
 ) -> Result<Option<DeclaredInstancesInitialization>, String> {
-    let Some(primary) = class.primary_constructor.clone() else {
-        return Ok(None);
-    };
-    let identity = KlibDependencyCallable {
-        module: class.module.clone(),
-        declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
-    };
-    let superclasses = superclass_realizations(platform, bodies, &identity);
+    let superclasses = object_superclasses(platform, bodies, class);
     let facts = with_realized_declarations(callees.clone(), &superclasses);
+    admitted_initialization(bodies, &facts, class)
+}
+
+/// The declarations of the superclass constructors the object `class` delegates to, which its
+/// admission needs selected. Empty for a class without a primary constructor.
+fn object_superclasses(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Vec<crate::libraries::ExternalCallableRealization> {
+    let Some(primary) = class.primary_constructor.clone() else {
+        return Vec::new();
+    };
+    superclass_realizations(
+        platform,
+        bodies,
+        &KlibDependencyCallable {
+            module: class.module.clone(),
+            declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
+        },
+    )
+}
+
+/// [`declared_instances_initialization`] over facts that already select the superclass
+/// declarations of `class`.
+fn admitted_initialization(
+    bodies: &KlibDeclarationBodies,
+    facts: &crate::klib_lowering::KlibCalleeFacts<'_>,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Result<Option<DeclaredInstancesInitialization>, String> {
+    if class.primary_constructor.is_none() {
+        return Ok(None);
+    }
     let Some(callees) = facts
         .declared_instances_callees(class, bodies)
         .map_err(|reason| format!("an invalid object initialization: {reason:?}"))?
