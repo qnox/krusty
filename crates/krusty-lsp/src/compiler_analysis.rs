@@ -4,7 +4,6 @@ mod completion;
 mod document_symbols;
 mod folding_ranges;
 pub mod java;
-mod kotlin_classifiers;
 mod navigation;
 mod rendering;
 mod semantic;
@@ -18,7 +17,7 @@ use krusty::frontend;
 #[cfg(test)]
 use krusty::libraries::SemanticPlatform;
 use krusty::source::SourceInput;
-use krusty::types::{Ty, TyKind};
+use krusty::types::{Ty, TyKind, TypeName, Visibility};
 use std::collections::HashMap;
 
 pub(crate) use completion::{CompletionDetails, CompletionKind, CompletionSymbols};
@@ -32,7 +31,6 @@ pub(crate) use folding_ranges::{
     FOLDING_KIND_REGION, TEXT_BLOCK_COMMENT, TEXT_BRACES, TEXT_IMPORTS, TEXT_KDOC,
     TEXT_PARENTHESES, TEXT_RAW_STRING, TEXT_REGION_LABEL,
 };
-pub(crate) use kotlin_classifiers::published_classifiers;
 pub use krusty::frontend::{FrontendSymbols, FrontendTypeInfo};
 pub use navigation::{DefinitionOccurrence, DefinitionSymbols, DefinitionTarget, LibraryRef};
 pub(crate) use rendering::render_ty;
@@ -41,6 +39,20 @@ pub use semantic::{HighlightOccurrence, HighlightSymbols, HoverOccurrence};
 pub(crate) use signature_help::{SignatureCandidate, SignatureHelpCall, SignatureHelpSymbols};
 
 const BOOLEAN_EXPRESSION_SIMPLIFICATION: &str = "Boolean expression can be simplified";
+
+/// Classifiers the header inventory publishes for a set of Kotlin sources.
+///
+/// This is the one read of a Kotlin header. A parse error publishes none of that file's
+/// classifiers. A top-level `Widget::class` is not a declaration of `Widget`.
+pub(crate) fn published_classifiers(
+    inputs: &[SourceInput<'_>],
+    features: &LangFeatures,
+) -> Vec<(TypeName, Visibility)> {
+    let mut diagnostics = DiagSink::new();
+    let module =
+        krusty::fir::stream_file_stub_inventory(inputs, features, &mut diagnostics, |_, _, _| {});
+    module.source_classifiers()
+}
 
 /// Classifiers the module's Kotlin sources declare, for a Java stub resolved beside them.
 ///
