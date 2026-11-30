@@ -36,6 +36,7 @@ pub(super) struct ParcelableProperty {
 }
 
 const PARCELABLE: &str = "android/os/Parcelable";
+const PARCELER: &str = "kotlinx/parcelize/Parceler";
 
 /// The plugin-owned body a generated member holds until [`super::generate`] completes it.
 pub(super) const GENERATED_BODY: &str = "generated-body";
@@ -163,6 +164,20 @@ fn parcelized_class(
     }
     if !class.superclass.matches("kotlin/Any") {
         return Err("a parcelized class with a superclass");
+    }
+    let has_parceler_companion = class.companion_class.is_some_and(|companion| {
+        ir.classes
+            .iter()
+            .find(|candidate| candidate.fq_name_id() == companion)
+            .is_some_and(|companion| {
+                companion
+                    .interfaces
+                    .iter()
+                    .any(|interface| interface.matches(PARCELER))
+            })
+    });
+    if has_parceler_companion {
+        return Err("a parcelized class whose companion object is a custom Parceler");
     }
     if !class
         .interfaces

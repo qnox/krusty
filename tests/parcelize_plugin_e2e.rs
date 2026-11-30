@@ -326,6 +326,43 @@ fn unsupported_parcelized_classes_are_refused() {
     );
 }
 
+const CUSTOM_PARCELER: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parceler
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Tagged(val id: Int) : Parcelable {
+    companion object : Parceler<Tagged> {
+        override fun create(parcel: Parcel): Tagged = Tagged(parcel.readInt() + 1)
+        override fun Tagged.write(parcel: Parcel, flags: Int) = parcel.writeInt(id - 1)
+    }
+}
+"#;
+
+/// A companion that is a custom `Parceler` replaces the generated serialization, which the port does
+/// not delegate to yet, so the class is refused instead of compiled with the wrong parcel format.
+#[test]
+fn a_class_with_a_custom_parceler_companion_is_refused() {
+    let fixture = PluginFixture::new("parcelize-custom-parceler");
+    let sources = [("Tagged.kt", CUSTOM_PARCELER)];
+    assert_eq!(
+        fixture.krusty_refuses(
+            "main",
+            &sources,
+            &android_classpath(),
+            &parcelize_switches()
+        ),
+        "<fixture>/main/src/Tagged.kt:9:1: error: krusty's Parcelize compiler plugin does not \
+         support a parcelized class whose companion object is a custom Parceler yet; compile \
+         this module with kotlinc\n\
+         class Tagged(val id: Int) : Parcelable {\n\
+         ^\n"
+    );
+}
+
 const RAW_VALUE: &str = r#"package demo
 
 import android.os.Parcelable
