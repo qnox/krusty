@@ -22,6 +22,19 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receivers: &mut [ImplicitReceiver],
     ) {
+        // A proof about a receiver outlives the receiver lambdas that push nearer rungs above it:
+        // `fun A?.f() { if (this == null) return; run { member() } }` still sees `this` as `A`.
+        // Those farther rungs are found by their own tower identity.
+        for receiver in receivers.iter_mut().filter(|receiver| !receiver.current) {
+            let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
+            if let Some(narrowed) = self.lookup_path_narrowing(scope, &path) {
+                receiver.ty =
+                    match self.declared_constituent_beside_proof(receiver.declared_ty, narrowed) {
+                        Some(kept) => Ty::intersection(&[narrowed, kept]),
+                        None => narrowed,
+                    };
+            }
+        }
         let Some(narrowed) = self.actual_this_narrow(scope) else {
             return;
         };
