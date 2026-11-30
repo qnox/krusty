@@ -144,6 +144,12 @@ pub(super) fn property_is_contextual(
     if ctx.property_has_annotation(ir, class_id, property, type_name(CONTEXTUAL_FQ)) {
         return true;
     }
+    // `val at: @Contextual T` marks the type, not the property.
+    if super::type_argument_serializers::is_contextual_spelling(
+        ctx.property_declared_type(ir, class_id, property),
+    ) {
+        return true;
+    }
     ctx.property_canonical_type(ir, class_id, property)
         .is_some_and(|canonical| {
             ctx.file_annotation_mentions_canonical_type(
