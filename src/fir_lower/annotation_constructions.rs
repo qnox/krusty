@@ -191,6 +191,7 @@ fn element_value_with_bindings(
             array_type,
             spreads,
             elements,
+            ..
         } => {
             let element = declared.non_null().array_read_elem()?;
             let mut values = Vec::new();
@@ -351,11 +352,13 @@ mod tests {
             array_type: array,
             elements: vec![elements[1]],
             spreads: Vec::new(),
+            spreads_read_when_filled: Default::default(),
         });
         let outer = ir.add_expr(IrExpr::Vararg {
             array_type: array,
             elements: vec![elements[0], middle, elements[2]],
             spreads: vec![false, true, false],
+            spreads_read_when_filled: Default::default(),
         });
         assert_eq!(
             format!("{:?}", element_value(&ir, outer, array)),
@@ -365,6 +368,7 @@ mod tests {
             array_type: array,
             elements: vec![elements[0]],
             spreads: vec![true],
+            spreads_read_when_filled: Default::default(),
         });
         assert!(element_value(&ir, malformed, array).is_none());
     }

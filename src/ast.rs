@@ -771,6 +771,13 @@ pub struct FunDecl {
 }
 
 impl FunDecl {
+    /// The parameters in the order a contract's `value_parameter_reference` numbers them: the
+    /// value parameters, then the context parameters.
+    pub(crate) fn contract_params(&self) -> impl Iterator<Item = &Param> {
+        let (context, value) = self.params.split_at(self.context_count);
+        value.iter().chain(context)
+    }
+
     /// Number of leading context parameters that have source-level value names. Legacy
     /// `context(A, B)` receivers are represented by leading `_` parameters in the transient AST,
     /// but they remain receiver slots rather than lexical values. The distinction is finalized in
@@ -1500,6 +1507,9 @@ pub struct LiftingSite {
     pub owner: String,
     pub container: String,
     pub path: Vec<LiftingStep>,
+    /// Whether a function's parameter default writes the callable: kotlinc moves a default into
+    /// the function's `$default` stub, which lifts after the function's own body.
+    pub in_parameter_default: bool,
 }
 
 /// A local delegated property's place in the callables and references kotlinc generates for it:
@@ -1946,9 +1956,6 @@ pub struct File {
     /// in the structural alias tables rather than `Decl`; this exact owner set lets semantic annotation
     /// resolution use file scope without guessing from names or source text.
     pub type_alias_declaration_starts: crate::fx_hash::HashSet<u32>,
-    /// What this file's compilation reproduces of kotlinc, projected from its language features so
-    /// every later phase reads it from the file instead of a process setting.
-    pub reference: crate::kotlin_version::ReferenceProfile,
 }
 
 impl File {

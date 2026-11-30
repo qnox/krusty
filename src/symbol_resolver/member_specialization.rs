@@ -449,32 +449,35 @@ fn specialize_member_type_with_unbound(
     }
 }
 
+/// What a Java type variable that a slot binds to a type parameter becomes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundTypeParameters {
+    /// An override slot: the overriding declaration states its own type parameters, which stay
+    /// rigid, so a Kotlin override that drops the flexibility does not match.
+    Rigid,
+    /// A result slot: substituting the caller's `T` for the flexible variable gives `T!`
+    /// (`Arrays.asList(t)` is a `List<T!>`), as any other substituted type.
+    Flexible,
+    /// A parameter slot: as [`Flexible`](Self::Flexible), and a variable bound to a nullable type
+    /// `N` is `(N & Any)..N`, so the parameter admits the not-null argument as well
+    /// (`Class<T>` with `T = Matcher?` takes a `Class<Matcher>`). A result keeps the nullable
+    /// element it was given (`singletonList(x)` for `x: String?` is a `List<String?>`).
+    FlexibleInput,
+}
+
 /// `specialized` with each classifier argument that the declaration wrote as a Java type variable
 /// (`Class<? extends T>`) kept flexible. Such a variable is `T!` at that occurrence: its bound
 /// records the Java flexibility, so binding it to a not-null `File` gives `Class<out File!>`, which
-/// a Kotlin override may state with either face. The specialization itself (raw erasure, refreshed
-/// bounds) is already done; where the two shapes differ there is no argument to rewrap.
-pub(crate) fn retain_flexible_type_arguments(declared: Ty, specialized: Ty) -> Ty {
-    fn argument(declared: Ty, specialized: Ty) -> Ty {
-        match (declared.kind(), specialized.kind()) {
-            (TyKind::OutProjection(declared), TyKind::OutProjection(specialized)) => {
-                Ty::out_projection(argument(declared, specialized))
-            }
-            (TyKind::InProjection(declared), TyKind::InProjection(specialized)) => {
-                Ty::in_projection(argument(declared, specialized))
-            }
-            (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), _)
-                if bound.is_platform_nullable()
-                    && specialized.is_reference()
-                    && !specialized.is_nullable()
-                    && !specialized.is_platform_nullable()
-                    && !specialized.is_ty_param() =>
-            {
-                Ty::platform_nullable(specialized)
-            }
-            _ => retain_flexible_type_arguments(declared, specialized),
-        }
-    }
+/// a Kotlin override may state with either face. A variable bound to a type parameter follows
+/// `type_parameters`. The specialization itself (raw erasure, refreshed bounds) is already done;
+/// where the two shapes differ there is no argument to rewrap.
+pub(crate) fn retain_flexible_type_arguments(
+    declared: Ty,
+    specialized: Ty,
+    type_parameters: BoundTypeParameters,
+) -> Ty {
+    let argument =
+        |declared: Ty, specialized: Ty| flexible_argument(declared, specialized, type_parameters);
     match (declared.kind(), specialized.kind()) {
         (TyKind::Obj(declared_owner, declared_arguments), TyKind::Obj(owner, arguments))
             if declared_owner == owner
@@ -491,15 +494,60 @@ pub(crate) fn retain_flexible_type_arguments(declared: Ty, specialized: Ty) -> T
             )
         }
         (TyKind::PlatformNullable(declared), TyKind::PlatformNullable(specialized)) => {
-            Ty::platform_nullable(retain_flexible_type_arguments(declared, specialized))
+            Ty::platform_nullable(retain_flexible_type_arguments(
+                declared,
+                specialized,
+                type_parameters,
+            ))
         }
-        (TyKind::Nullable(declared), TyKind::Nullable(specialized)) => {
-            Ty::nullable(retain_flexible_type_arguments(declared, specialized))
-        }
+        (TyKind::Nullable(declared), TyKind::Nullable(specialized)) => Ty::nullable(
+            retain_flexible_type_arguments(declared, specialized, type_parameters),
+        ),
         (TyKind::MutabilityFlexible(declared), TyKind::MutabilityFlexible(specialized)) => {
-            Ty::mutability_flexible(retain_flexible_type_arguments(declared, specialized))
+            Ty::mutability_flexible(retain_flexible_type_arguments(
+                declared,
+                specialized,
+                type_parameters,
+            ))
         }
         _ => specialized,
+    }
+}
+
+/// One classifier argument of [`retain_flexible_type_arguments`].
+fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypeParameters) -> Ty {
+    match (declared.kind(), specialized.kind()) {
+        (TyKind::OutProjection(declared), TyKind::OutProjection(specialized)) => {
+            Ty::out_projection(flexible_argument(declared, specialized, type_parameters))
+        }
+        (TyKind::InProjection(declared), TyKind::InProjection(specialized)) => {
+            Ty::in_projection(flexible_argument(declared, specialized, type_parameters))
+        }
+        (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), _)
+            if bound.is_platform_nullable()
+                && specialized.is_reference()
+                && !specialized.is_nullable()
+                && !specialized.is_platform_nullable()
+                && match type_parameters {
+                    BoundTypeParameters::Rigid => !specialized.is_ty_param(),
+                    BoundTypeParameters::Flexible => true,
+                    // A parameter keeps a not-null argument as written; only a nullable one
+                    // gains the not-null face.
+                    BoundTypeParameters::FlexibleInput => false,
+                } =>
+        {
+            Ty::platform_nullable(specialized)
+        }
+        // A Java type variable binds to a nullable type as `(N & Any)..N`, so `Class<T>` with
+        // `T = Matcher?` admits `Class<Matcher>` as well as `Class<Matcher?>`.
+        (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), TyKind::Nullable(inner))
+            if bound.is_platform_nullable()
+                && type_parameters == BoundTypeParameters::FlexibleInput
+                && inner.is_reference() =>
+        {
+            Ty::platform_nullable(inner)
+        }
+        _ => retain_flexible_type_arguments(declared, specialized, type_parameters),
     }
 }
 
@@ -563,7 +611,41 @@ pub(crate) fn instantiate_input_slot(
     (ty, projection)
 }
 
+/// A result or parameter slot keeps the Java flexibility of a type variable its declaration wrote
+/// as a type argument: `<E> List<E> of(E)` instantiated with `E = String` returns
+/// `(Mutable)List<String!>!`, so the elements admit `null`, and `Class<T>` with `T = String?`
+/// takes a `Class<String>`. [`retain_flexible_type_arguments`] is the one walker for that rule,
+/// shared with the override slot.
 fn instantiate_slot_with_input_projection(
+    source: &dyn SymbolSource,
+    signature: Option<&GenericSig>,
+    ty: Ty,
+    bindings: &GSigBinds,
+    position: TypePosition,
+    unbound: UnboundSpecialization,
+    input_projection: &mut Option<InputProjection>,
+) -> Ty {
+    let instantiated = instantiate_declared_slot(
+        source,
+        signature,
+        ty,
+        bindings,
+        position,
+        unbound,
+        input_projection,
+    );
+    match (signature, position) {
+        (Some(_), TypePosition::Out) => {
+            retain_flexible_type_arguments(ty, instantiated, BoundTypeParameters::Flexible)
+        }
+        (Some(_), TypePosition::In) => {
+            retain_flexible_type_arguments(ty, instantiated, BoundTypeParameters::FlexibleInput)
+        }
+        _ => instantiated,
+    }
+}
+
+fn instantiate_declared_slot(
     source: &dyn SymbolSource,
     signature: Option<&GenericSig>,
     ty: Ty,

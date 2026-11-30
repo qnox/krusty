@@ -477,6 +477,7 @@ fn realize_expressions(
                     substitutions: substitutions.to_vec(),
                     defaults: Vec::new(),
                     extension_receiver_parameter,
+                    relational_operator: false,
                 }),
                 dispatch_receiver: *receiver,
                 args: arguments.to_vec(),
@@ -506,6 +507,7 @@ fn realize_expressions(
                 substitutions,
                 defaults,
                 extension_receiver_parameter,
+                ..
             } = &**call_callee =>
             {
                 (
@@ -560,7 +562,7 @@ fn realize_expressions(
             };
             let parts = vec![*receiver, argument];
             ir.ext_call_source_receiver.remove(&expression);
-            ir.exprs[index] = IrExpr::StringConcat(parts);
+            ir.exprs[index] = IrExpr::StringConcat(parts, krusty::ir::IrConcatForm::Template);
             continue;
         }
         // A builtin scalar member (`Int.times`, `Boolean.not()`) is a selected Kotlin declaration
@@ -1303,6 +1305,11 @@ fn realize_expressions(
                 let position = callable.context_count.min(args.len());
                 args.insert(position, receiver);
                 extension_receiver_at = Some(position as u32);
+                // `KClass<T>.java` is kotlinc's `JavaClassProperty` intrinsic, which marks its line
+                // before its receiver.
+                if is_java_class_property(&callable.physical_owner, &physical_name, &descriptor) {
+                    default_call_operands.record_intrinsic_call(expression);
+                }
                 **callee = Callee::Static {
                     owner: callable.physical_owner,
                     name: physical_name.clone(),
@@ -1479,7 +1486,7 @@ fn realize_expressions(
                     **callee = Callee::Intrinsic {
                         operation: match intrinsic {
                             krusty::libraries::CompilerIntrinsic::ArrayGet => {
-                                krusty::ir::IrIntrinsic::ArrayGet
+                                krusty::ir::IrIntrinsic::array_get()
                             }
                             krusty::libraries::CompilerIntrinsic::ArraySet => {
                                 krusty::ir::IrIntrinsic::ArraySet
@@ -2096,6 +2103,14 @@ fn align_inline_modifiers(
     }
     roles.resize(argument_count, InlineParameterModifier::None);
     Some(roles.into_boxed_slice())
+}
+
+/// Whether the selected physical callee is the standard library's `KClass<T>.java` getter,
+/// kotlinc's `JavaClassProperty` intrinsic.
+fn is_java_class_property(owner: &krusty::types::TypeName, name: &str, descriptor: &str) -> bool {
+    *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
+        && name == "getJavaClass"
+        && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
 }
 
 #[cfg(test)]

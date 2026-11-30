@@ -885,11 +885,11 @@ impl<'a> BodyLowering<'a> {
                 }
                 (self.closure(*invoke, ty, origin.as_deref())?, ty)
             }
-            KlibIrExprKind::RichPropertyReference { .. } => {
+            KlibIrExprKind::RichPropertyReference { .. }
+            | KlibIrExprKind::PropertyReference { .. } => {
                 let ty = self.ty(expression, "property reference")?;
                 return self.field_designation(expression, ty);
             }
-            KlibIrExprKind::PropertyReference { .. } => return unsupported("a property reference"),
             KlibIrExprKind::LocalDelegatedPropertyReference { .. } => {
                 return unsupported("a local delegated property reference")
             }
@@ -1190,6 +1190,9 @@ impl<'a> BodyLowering<'a> {
         if let Some(narrowed) = self.null_proven_field(id, lowered, actual, expected) {
             return Ok(narrowed);
         }
+        if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
+            return Ok(narrowed);
+        }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
             return Ok(lowered);
         }
@@ -1200,6 +1203,9 @@ impl<'a> BodyLowering<'a> {
         if expected.is_ty_param() && expected.ty_param_bound() == Some(actual) {
             let coerced = self.coercion(lowered, expected);
             return Ok(self.typed(coerced, expected));
+        }
+        if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
+            return Ok(read);
         }
         self.upcast(lowered, actual, expected)
             .ok_or(KlibBodyDeclineReason::ImplicitConversion)
@@ -1320,12 +1326,12 @@ impl<'a> BodyLowering<'a> {
                     return widened;
                 }
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, origin } => {
                 let branches = branches
                     .into_iter()
                     .map(|(condition, result)| (condition, self.declared_value(result, target)))
                     .collect();
-                self.ir.exprs[value as usize] = IrExpr::When { branches };
+                self.ir.exprs[value as usize] = IrExpr::When { branches, origin };
                 self.ir.set_logical_type(value, target);
                 if self.ir.whens.exhaustive.contains_key(&value) {
                     self.ir.whens.exhaustive.insert(value, target);
@@ -1542,7 +1548,7 @@ struct CaptureSite<'a> {
     formals: &'a [crate::types::TyParamName],
 }
 
-/// A value typed `actual` is one of `expected` through the capture of a star projection: the
+/// A value typed `actual` is one of `expected` through the capture of a star or `in` projection: the
 /// call binds a type parameter of its callee to the star, which the serialized call states as
 /// the type parameter's bound (`Key<*>` passed to `get<E : Element>(key: Key<E>)` is read at
 /// `Key<Element>`).
@@ -1584,17 +1590,25 @@ fn captures_star_projection(actual: Ty, expected: Ty, site: CaptureSite<'_>) -> 
         let crate::types::TyKind::TyParam(name, bound) = declared.kind() else {
             return false;
         };
-        let sole = !declared_args
+        let alone_in_declaration = !declared_args
             .iter()
             .enumerate()
-            .any(|(other, argument)| other != slot && calls::names(*argument, name))
-            && site
-                .parameters
-                .iter()
-                .filter(|parameter| calls::names(**parameter, name))
-                .count()
-                == 1;
-        if !have.is_star_projection() || !site.formals.contains(&name) || !sole || *want != bound {
+            .any(|(other, argument)| other != slot && calls::names(*argument, name));
+        // A star captures apart from every other use of the parameter, so it must be the call's
+        // only one. An `in` projection is approximated by the bound alone, and the parameter's
+        // other uses are each checked against that bound on their own.
+        let capturable = if have.is_star_projection() {
+            alone_in_declaration
+                && site
+                    .parameters
+                    .iter()
+                    .filter(|parameter| calls::names(**parameter, name))
+                    .count()
+                    == 1
+        } else {
+            have.is_in_projection() && alone_in_declaration
+        };
+        if !capturable || !site.formals.contains(&name) || *want != bound {
             return false;
         }
         captured = true;
@@ -1649,6 +1663,52 @@ mod capture_conversion_tests {
         assert!(captures_star_projection(
             key(star()),
             key(Ty::obj("demo/Element")),
+            site
+        ));
+    }
+
+    #[test]
+    fn an_in_projection_is_captured_by_a_type_parameter_of_the_callee_at_its_bound() {
+        let (name, e) = formal();
+        let declared = key(e);
+        let site = CaptureSite {
+            declared,
+            parameters: &[declared],
+            formals: &[name],
+        };
+        let contravariant = Ty::in_projection(Ty::obj("demo/Element"));
+        assert!(captures_star_projection(
+            key(contravariant),
+            key(Ty::obj("demo/Element")),
+            site
+        ));
+    }
+
+    /// kotlinc-native binds `sortArrayWith<T>(array: Array<out T>, comparator: Comparator<T>)`,
+    /// called with an `Array<out T>` and a `Comparator<in T>`, at `T := Any?`, the bound the
+    /// capture of `in T` approximates to, although the array parameter applies `T` too.
+    #[test]
+    fn an_in_projection_is_captured_at_the_bound_beside_another_parameter_of_the_same_formal() {
+        let name = TyParamName::from("T");
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let t = Ty::ty_param("T", any);
+        let comparator = |argument| Ty::obj_args("kotlin/Comparator", &[argument]);
+        let array = Ty::obj_args("kotlin/Array", &[Ty::out_projection(t)]);
+        let site = CaptureSite {
+            declared: comparator(t),
+            parameters: &[array, comparator(t)],
+            formals: &[name],
+        };
+        let caller = Ty::ty_param("S", any);
+        assert!(captures_star_projection(
+            comparator(Ty::in_projection(caller)),
+            comparator(any),
+            site
+        ));
+        // An `out` projection's capture approximates to its own argument, not to the bound.
+        assert!(!captures_star_projection(
+            comparator(Ty::out_projection(caller)),
+            comparator(any),
             site
         ));
     }

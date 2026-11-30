@@ -262,7 +262,7 @@ impl ScopeWalk<'_> {
                 }
                 self.close_scope(base);
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 for (c, body) in branches {
                     if let Some(c) = c {
                         self.walk(c);

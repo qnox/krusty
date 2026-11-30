@@ -67,6 +67,7 @@ fn expression_dag_clone_preserves_short_circuit_operator() {
     let false_value = file.add_expr(IrExpr::Const(IrConst::Boolean(false)));
     let short_circuit = file.add_expr(IrExpr::When {
         branches: vec![(Some(left), right), (None, false_value)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     file.short_circuits
         .insert(short_circuit, IrShortCircuitKind::And);
@@ -93,6 +94,7 @@ fn expression_dag_clone_preserves_source_when_origin() {
     let two = file.add_expr(IrExpr::Const(IrConst::Int(2)));
     let when = file.add_expr(IrExpr::When {
         branches: vec![(Some(condition), one), (None, two)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     file.whens.source_lines.insert(when, 7);
     file.whens.elvises.insert(when, 3);
@@ -113,9 +115,11 @@ fn expr_diverges_by_handles_branches_and_custom_leaves() {
     let second = f.add_expr(IrExpr::Throw { operand: condition });
     let exhaustive = f.add_expr(IrExpr::When {
         branches: vec![(Some(condition), first), (None, second)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     let non_exhaustive = f.add_expr(IrExpr::When {
         branches: vec![(Some(condition), first)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     let custom_leaf = f.add_expr(IrExpr::Const(IrConst::Int(1)));
     let unreachable_value = f.add_expr(IrExpr::Const(IrConst::Int(2)));

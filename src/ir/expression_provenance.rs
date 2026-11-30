@@ -10,6 +10,53 @@ pub enum EnumValueOfDeclaration {
     StandardLibraryTopLevel,
 }
 
+/// One step of how a source string concatenation was written, over the parts of the
+/// [`super::IrExpr::StringConcat`] that realizes it. kotlinc's IR keeps this shape and flattens
+/// the concatenation only after serialization. The steps are in postfix order: each operation
+/// takes the values the steps before it produced.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IrConcatStep {
+    /// The part at this index.
+    Part(u32),
+    /// A constant operand as the source wrote it, which the parts fold into a neighbouring one.
+    Constant(super::IrConst),
+    /// A string template over the given number of preceding entries.
+    Template(u32),
+    /// A `String.plus` over the two preceding values, the receiver then the appended value:
+    /// the member, or the `String?` extension the checker selected for a nullable receiver.
+    /// `operator` when the source spelled it `+`.
+    Plus {
+        operator: bool,
+        nullable_receiver: bool,
+    },
+    /// The `Any?.toString()` extension call over the preceding value, whose receiver the parts
+    /// append in its place.
+    NullableToString,
+}
+
+/// What a [`super::IrExpr::StringConcat`] records of the source form its parts came from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IrConcatForm {
+    /// A template the compiler builds, which names no other source form.
+    Template,
+    /// The source shape over the node's parts as postfix steps.
+    Source(Vec<IrConcatStep>),
+    /// A source concatenation whose shape was not recorded; it is written as one template over
+    /// its parts.
+    Flattened,
+}
+
+/// The source form an [`super::IrExpr::When`] realizes, kotlinc's origin of the node.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IrWhenOrigin {
+    /// A source `if`.
+    If,
+    /// A source `when`.
+    When,
+    /// A branch the compiler builds for another construct, which names no source form.
+    Synthesized,
+}
+
 /// Source Boolean operator represented by a generic [`super::IrExpr::When`] after common lowering.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IrShortCircuitKind {

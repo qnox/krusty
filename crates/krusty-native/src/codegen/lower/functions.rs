@@ -121,6 +121,24 @@ fn reference_identity(
     file: &FileLowering<'_>,
     reference: &krusty::ir::IrCallableReference,
 ) -> Result<ReferenceIdentity, Unsupported> {
+    let identity = declaration_reference_identity(file, reference)?;
+    // An adapted reference is not equal to a plain one to the same declaration, nor to one
+    // adapted another way: kotlinc compares the arity and the flags of an adapted reference.
+    let Some(shape) = reference.adaptation_identity() else {
+        return Ok(identity);
+    };
+    Ok(match identity {
+        ReferenceIdentity::Local(marker) => ReferenceIdentity::Local(format!("{marker}_{shape}")),
+        ReferenceIdentity::Program(marker) => {
+            ReferenceIdentity::Program(format!("{marker}_{shape}"))
+        }
+    })
+}
+
+fn declaration_reference_identity(
+    file: &FileLowering<'_>,
+    reference: &krusty::ir::IrCallableReference,
+) -> Result<ReferenceIdentity, Unsupported> {
     use krusty::ir::{
         IrCallableReferenceTarget as Target, IrConstructorReferenceDeclaration as Constructor,
     };
@@ -229,12 +247,22 @@ fn reference_identity(
             classifier,
             operation,
         } => format!(
-            "classifier_{}_{}",
+            "classifier_{}_{}_{}",
             super::super::super::symbols::c_identifier(&classifier.render()),
             match operation {
                 krusty::ir::IrClassifierCallable::EnumValueOf => "enum_value_of",
                 krusty::ir::IrClassifierCallable::SamConstructor => "sam_constructor",
-            }
+                krusty::ir::IrClassifierCallable::ArrayConstructor => "array_constructor",
+            },
+            // An array classifier's constructors are told apart by their signature, which is
+            // what kotlinc's reference equality compares.
+            super::super::super::symbols::c_identifier(&format!(
+                "{:?}",
+                (
+                    &reference.declaration_parameters,
+                    &reference.declaration_result
+                )
+            ))
         ),
     };
     Ok(ReferenceIdentity::Local(format!(
@@ -399,7 +427,15 @@ impl<'a> FileLowering<'a> {
                 }
                 Some(source_arity)
             } else {
-                None
+                match self
+                    .ir
+                    .native_continuation_suspend_role(&body.params[captures.len()..])
+                {
+                    Some(krusty::ir::TypeCheckRole::SuspendFunctionOfArity(arity)) => {
+                        Some(usize::from(arity))
+                    }
+                    _ => None,
+                }
             };
             if let IrExpr::Lambda {
                 arity: declared, ..

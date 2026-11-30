@@ -16,7 +16,7 @@ fn converting_a_checked_exhaustive_when_without_else_preserves_its_proof() {
             matches!(node, IrExpr::When { .. }).then_some(expression as ExprId)
         })
         .expect("the complete checked source lowers its value when");
-    let IrExpr::When { branches } = ir.expr(original) else {
+    let IrExpr::When { branches, .. } = ir.expr(original) else {
         unreachable!();
     };
     let original_branches = branches.clone();
@@ -37,7 +37,7 @@ fn converting_a_checked_exhaustive_when_without_else_preserves_its_proof() {
     assert_eq!(ir.when_result_type(converted), Some(result));
     assert_eq!(ir.whens.exhaustive.get(&converted), Some(&result));
     assert_eq!(ir.whens.exhaustive.get(&original), Some(&Ty::Int));
-    let IrExpr::When { branches } = ir.expr(converted) else {
+    let IrExpr::When { branches, .. } = ir.expr(converted) else {
         panic!("the converted expression remains a when");
     };
     assert_eq!(branches.len(), original_branches.len());

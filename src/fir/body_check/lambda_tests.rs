@@ -1234,10 +1234,10 @@ impl CheckedBodySink for DiscardBodies {
 fn a_provider_member_without_an_identity_fails_as_missing_stable_call_target() {
     const SOURCE: &str = "fun feed(action: test.Action) {}\nfun use() { feed { 1 } }\n";
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(SOURCE).with_file_stem("UnidentifiedSam")],
         crate::frontend::PlatformProvider::jvm(Box::new(unidentified_action())),
-        &crate::features::LangFeatures::new(),
+        &crate::features::Session::default(),
         &mut diagnostics,
     );
     assert!(

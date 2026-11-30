@@ -8,7 +8,9 @@ use crate::ir::{
     IrCheckedSubstitution, IrExpr, IrFunction,
 };
 
-use super::source_calls::{ExternalConstructorRequest, ModuleConstructorRequest};
+use super::source_calls::{
+    ConstructorExpansion, ExternalConstructorRequest, ModuleConstructorRequest,
+};
 use super::{BodyLowering, FirLoweringFailure};
 
 /// A checked callable reference as FIR records it: the resolved target, how it binds its
@@ -981,6 +983,7 @@ impl BodyLowering<'_> {
     pub(super) fn checked_constructor_call(
         &mut self,
         call: &FirConstructorCall,
+        constructed: crate::types::Ty,
     ) -> Result<ExprId, FirLoweringFailure> {
         match &call.target {
             FirConstructorTarget::Module {
@@ -1056,6 +1059,21 @@ impl BodyLowering<'_> {
             } => {
                 let arguments = self.external_arguments(&call.arguments, parameters)?;
                 let outer_receiver = self.receiver(call.outer_receiver)?;
+                if outer_receiver.is_none() && call.context_parameter_count == 0 {
+                    let parameter_types = parameters
+                        .iter()
+                        .map(|parameter| parameter.get())
+                        .collect::<Vec<_>>();
+                    if let Some(expanded) = self.constructor_expansion(ConstructorExpansion {
+                        declaration: *declaration,
+                        classifier: *classifier,
+                        constructed,
+                        parameter_types: &parameter_types,
+                        arguments: &arguments,
+                    })? {
+                        return Ok(expanded);
+                    }
+                }
                 self.external_constructor_call(ExternalConstructorRequest {
                     declaration: *declaration,
                     classifier: *classifier,
@@ -1546,10 +1564,10 @@ pub(super) fn lower_substitutions(values: &[FirTypeSubstitution]) -> Vec<IrCheck
 pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate::ir::IrIntrinsic {
     match operation {
         crate::fir::FirIntrinsic::Assert { mode } => crate::ir::IrIntrinsic::Assert { mode: *mode },
-        crate::fir::FirIntrinsic::ArrayGet => crate::ir::IrIntrinsic::ArrayGet,
+        crate::fir::FirIntrinsic::ArrayGet => crate::ir::IrIntrinsic::array_get(),
         crate::fir::FirIntrinsic::ArraySet => crate::ir::IrIntrinsic::ArraySet,
         crate::fir::FirIntrinsic::StringGet => crate::ir::IrIntrinsic::StringGet,
-        crate::fir::FirIntrinsic::StringPlus => {
+        crate::fir::FirIntrinsic::StringPlus { .. } => {
             unreachable!("a String.plus call is a concatenation, lowered with its flattened parts")
         }
         crate::fir::FirIntrinsic::NullableAnyToString => {

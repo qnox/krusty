@@ -10,7 +10,7 @@
 use crate::kt_string::KtString;
 use crate::types::{
     type_name, AnnotationValue, ClassifierDeclarationFacts, ClassifierDeclarationKind,
-    ResolvedAnnotation, TypeName,
+    EnumEntryFacts, ResolvedAnnotation, TypeName,
 };
 
 use super::annotations::SERIAL_NAME_FQ;
@@ -33,10 +33,31 @@ pub enum ExternalSerializer {
         field: Box<str>,
         companion: TypeName,
         type_parameters: usize,
+        /// Whether the classifier is a sealed or an abstract base, which decides what argument
+        /// serializers its accessor is handed.
+        base: Option<PolymorphicBase>,
     },
     /// An interface with no serializer of its own: kotlinx.serialization serializes it
     /// polymorphically, as `PolymorphicSerializer(<interface>::class)`.
     Polymorphic,
+    /// An enum that is not `@Serializable`: kotlinc builds its serializer where it is used, with
+    /// the runtime's enum factory over the entries and each entry's `@SerialName`.
+    PlainEnum {
+        serial_name: KtString,
+        /// The enum states its own `@SerialName`, which makes kotlinc use the annotated factory.
+        declares_serial_name: bool,
+        /// Each entry's `@SerialName`, in declaration order; `None` for an entry without one.
+        entry_serial_names: Vec<Option<KtString>>,
+    },
+}
+
+/// How a classifier's generated `serializer(…)` treats its type arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolymorphicBase {
+    /// A sealed class or interface: its serializer reads the argument serializers it is given.
+    Sealed,
+    /// An abstract class: its `PolymorphicSerializer` never reads them.
+    Abstract,
 }
 
 /// The serializer kotlinc's plugin generated for `classifier`, a `@Serializable` declaration with no
@@ -55,16 +76,53 @@ pub(crate) fn generated_external_serializer(
             serial_info_unsupported: false,
         }),
         ClassifierDeclarationKind::Enum | ClassifierDeclarationKind::Interface => {
-            companion_serializer(declaration)
+            companion_serializer(declaration, polymorphic_base(declaration))
         }
         ClassifierDeclarationKind::Class
             if declaration.is_abstract || declaration.own_type_parameter_count > 0 =>
         {
-            companion_serializer(declaration)
+            companion_serializer(declaration, polymorphic_base(declaration))
         }
         // The provider must publish the generated classifier before a caller may read its
         // singleton. Naming the plugin ABI is not evidence that this declaration generated it.
         ClassifierDeclarationKind::Class => None,
+    }
+}
+
+/// The serializer kotlinc builds at a use site of an enum that is not `@Serializable`. `None` when
+/// the facts cannot name the enum or carry an annotation value they must read: the element stays
+/// underivable rather than taking a guessed name.
+pub(crate) fn plain_enum_serializer(
+    declaration: &ClassifierDeclarationFacts,
+    annotations: &[ResolvedAnnotation],
+    entries: &[EnumEntryFacts],
+) -> Option<ExternalSerializer> {
+    if declaration.kind != ClassifierDeclarationKind::Enum {
+        return None;
+    }
+    let declared = class_serial_name(annotations)?;
+    let declares_serial_name = declared.is_some();
+    let serial_name =
+        declared.or_else(|| declaration.qualified_name.as_deref().map(KtString::from))?;
+    let entry_serial_names = entries
+        .iter()
+        .map(|entry| class_serial_name(&entry.annotations))
+        .collect::<Option<Vec<_>>>()?;
+    Some(ExternalSerializer::PlainEnum {
+        serial_name,
+        declares_serial_name,
+        entry_serial_names,
+    })
+}
+
+/// How the default generated serializer of `declaration` treats its type arguments.
+fn polymorphic_base(declaration: &ClassifierDeclarationFacts) -> Option<PolymorphicBase> {
+    if declaration.is_sealed {
+        Some(PolymorphicBase::Sealed)
+    } else if declaration.is_abstract && declaration.kind == ClassifierDeclarationKind::Class {
+        Some(PolymorphicBase::Abstract)
+    } else {
+        None
     }
 }
 
@@ -75,18 +133,24 @@ pub(crate) fn generated_external_serializer(
 pub(crate) fn custom_class_serializer(
     declaration: &ClassifierDeclarationFacts,
 ) -> Option<ExternalSerializer> {
-    companion_serializer(declaration)
+    // The accessor constructs the user's serializer, which reads the argument serializers it is
+    // given, whatever the classifier's own kind.
+    companion_serializer(declaration, None)
 }
 
 /// The companion that carries the generated `serializer(…)`. A dependency's metadata records it,
 /// generated or declared. Absence is an unsupported external shape, never permission to invent the
 /// conventional name.
-fn companion_serializer(declaration: &ClassifierDeclarationFacts) -> Option<ExternalSerializer> {
+fn companion_serializer(
+    declaration: &ClassifierDeclarationFacts,
+    base: Option<PolymorphicBase>,
+) -> Option<ExternalSerializer> {
     let (field, companion) = declaration.companion.as_ref()?;
     Some(ExternalSerializer::Companion {
         field: field.clone(),
         companion: *companion,
         type_parameters: declaration.own_type_parameter_count,
+        base,
     })
 }
 
@@ -115,11 +179,33 @@ mod tests {
         ClassifierDeclarationFacts {
             kind,
             is_abstract: false,
+            is_sealed: false,
             own_type_parameter_count: 0,
             companion: Some((Box::from("Companion"), type_name("dep/Kind$Companion"))),
             qualified_name: Some(Box::from("dep.Kind")),
             source: false,
         }
+    }
+
+    /// A custom serializer class is constructed by the accessor with the argument serializers it is
+    /// given, so an abstract or sealed classifier naming one is not a polymorphic base.
+    #[test]
+    fn a_custom_serializer_class_is_not_a_polymorphic_base() {
+        let declaration = ClassifierDeclarationFacts {
+            is_abstract: true,
+            is_sealed: true,
+            own_type_parameter_count: 1,
+            ..facts(ClassifierDeclarationKind::Class)
+        };
+        assert_eq!(
+            custom_class_serializer(&declaration),
+            Some(ExternalSerializer::Companion {
+                field: Box::from("Companion"),
+                companion: type_name("dep/Kind$Companion"),
+                type_parameters: 1,
+                base: None,
+            })
+        );
     }
 
     #[test]
@@ -129,6 +215,7 @@ mod tests {
             field: Box::from("Companion"),
             companion: type_name("dep/Kind$Companion"),
             type_parameters: 0,
+            base: None,
         };
         assert_eq!(
             generated_external_serializer(classifier, &facts(ClassifierDeclarationKind::Enum), &[]),
@@ -143,7 +230,12 @@ mod tests {
                 },
                 &[]
             ),
-            Some(companion)
+            Some(ExternalSerializer::Companion {
+                field: Box::from("Companion"),
+                companion: type_name("dep/Kind$Companion"),
+                type_parameters: 0,
+                base: Some(PolymorphicBase::Abstract),
+            })
         );
         assert_eq!(
             generated_external_serializer(
@@ -158,6 +250,7 @@ mod tests {
                 field: Box::from("Companion"),
                 companion: type_name("dep/Kind$Companion"),
                 type_parameters: 2,
+                base: None,
             })
         );
         assert_eq!(

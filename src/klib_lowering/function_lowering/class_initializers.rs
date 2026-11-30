@@ -88,6 +88,48 @@ pub(in super::super) fn initializer_header(
     })
 }
 
+/// The frame of a constructor template: a function of the constructor's value parameters that
+/// returns the constructed instance. The instance is a local the body declares, not a parameter:
+/// the template builds it from the constructor's delegation and runs the constructor's own
+/// statements on it.
+pub(in super::super) fn constructor_template_header(
+    header: &ClassMemberHeader<'_, '_>,
+) -> Result<FunctionHeader, KlibBodyDeclineReason> {
+    if header.outer.is_some() {
+        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "an inner class constructor template",
+        ));
+    }
+    let mut values = HashMap::default();
+    let mut params = Vec::new();
+    let mut identities = Vec::new();
+    let mut defaults = Vec::new();
+    for (ordinal, parameter) in header.function.regular_parameters.iter().enumerate() {
+        let index = u32::try_from(ordinal).expect("constructor parameters fit u32");
+        bind_slot(&mut values, &parameter.base.symbol, index)?;
+        params.push(semantic_type(header.arena, &header.types, parameter.ty)?);
+        identities.push(IrParameterIdentity::source(parameter.name.clone()));
+        defaults.push(parameter.default_value);
+    }
+    Ok(FunctionHeader {
+        name: header.function.name.clone(),
+        params,
+        ret: super::super::class_headers::declared_receiver(header.contract),
+        identities,
+        context_count: 0,
+        extension_receiver: false,
+        dispatch_receiver: None,
+        receiver_slot: None,
+        value_receiver: None,
+        singleton_extension_unread_receiver: None,
+        values,
+        defaults,
+        type_parameters: header.types.clone(),
+        erasures: HashMap::default(),
+        erased_result: None,
+    })
+}
+
 /// The initializer frame of a same-library file-local class. Slot 0 is the instance receiver at
 /// its declared type, including the class's type arguments; the constructor parameters follow.
 pub(in super::super) fn local_initializer_header(

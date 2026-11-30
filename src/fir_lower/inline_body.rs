@@ -848,7 +848,7 @@ impl BodyLowering<'_> {
                     crate::fir::FirInlineIterationTraversal::Array => {
                         self.ir.add_expr(IrExpr::Call {
                             callee: Box::new(Callee::Intrinsic {
-                                operation: crate::ir::IrIntrinsic::ArrayGet,
+                                operation: crate::ir::IrIntrinsic::array_get(),
                                 ret: element_ty.get(),
                             }),
                             dispatch_receiver: Some(receiver),
@@ -940,6 +940,7 @@ impl BodyLowering<'_> {
                 let overflow = self.external_inline_plan_call(overflow, |_, _| None)?;
                 body_statements.push(self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(negative), overflow)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 }));
             }
         }
@@ -1387,6 +1388,7 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
+                relational_operator: false,
             }),
             dispatch_receiver: receiver.map(|(receiver, _)| receiver),
             args,
@@ -1540,6 +1542,7 @@ impl BodyLowering<'_> {
             .ir
             .function_parameter_identities(implementation)
             .map(<[crate::ir::IrParameterIdentity]>::to_vec);
+        let operand_declarations = preamble.len();
         for (operand, &(value, ty)) in invocation_operands.iter().enumerate() {
             let parameter = capture_count + u32::try_from(operand).ok()?;
             if receiver_parameter == Some(parameter) {
@@ -1593,37 +1596,65 @@ impl BodyLowering<'_> {
                     .and_then(|identities| identities.get(parameter as usize))
                     .and_then(|identity| identity.source_name.clone())
             };
-            match (self.ir.expr(value), source_name, reference_parameter) {
-                (IrExpr::GetValue(slot), None, None) => formal_slots.push(*slot),
-                (_, name, reference_parameter) => {
-                    let slot = self.allocate_temporary();
-                    let declaration = self.ir.add_expr(IrExpr::Variable {
-                        index: slot,
-                        ty,
-                        init: Some(value),
-                        named: name.is_some(),
-                    });
-                    self.ir.call_operand_bindings.insert(declaration);
-                    if let Some(name) = name {
-                        self.ir.value_names.insert(declaration, name);
-                        self.ir.set_debug_local_provenance(
-                            declaration,
-                            crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
-                        );
-                    }
-                    if let Some(ordinal) = reference_parameter {
-                        self.ir.set_debug_local_provenance(
-                            declaration,
-                            crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter {
-                                ordinal: u32::try_from(ordinal).ok()?,
-                            },
-                        );
-                    }
-                    preamble.push(declaration);
-                    formal_slots.push(slot);
+            let name = source_name;
+            // A lone operand that reads the holder of a plain local argument is that argument's
+            // own twin: kotlinc's `genOrGetLocal` gives the plain local no second slot, and the
+            // lambda's parameter copy is the only store. Any other operand, and every operand of
+            // a group, is stored last to first as kotlinc's `invoke` stores its arguments.
+            let plain_local_twin = match *self.ir.expr(value) {
+                IrExpr::GetValue(slot)
+                    if invocation_operands.len() == 1
+                        && name.is_none()
+                        && reference_parameter.is_none()
+                        && statements.iter().any(|&statement| {
+                            self.ir.argument_evaluation_bindings.contains(&statement)
+                                && matches!(
+                                    self.ir.expr(statement),
+                                    IrExpr::Variable { index, init: Some(init), .. }
+                                        if *index == slot
+                                            && matches!(self.ir.expr(*init), IrExpr::GetValue(_))
+                                )
+                        }) =>
+                {
+                    Some(slot)
                 }
+                _ => None,
+            };
+            if let Some(slot) = plain_local_twin {
+                formal_slots.push(slot);
+                continue;
             }
+            let slot = self.allocate_temporary();
+            let declaration = self.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty,
+                init: Some(value),
+                named: name.is_some(),
+            });
+            self.ir.call_operand_bindings.insert(declaration);
+            if let Some(name) = name {
+                self.ir.value_names.insert(declaration, name);
+                self.ir.set_debug_local_provenance(
+                    declaration,
+                    crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
+                );
+            }
+            if let Some(ordinal) = reference_parameter {
+                self.ir.set_debug_local_provenance(
+                    declaration,
+                    crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter {
+                        ordinal: u32::try_from(ordinal).ok()?,
+                    },
+                );
+            }
+            preamble.push(declaration);
+            formal_slots.push(slot);
         }
+        // The invocation's operands are evaluated together and stored last to first, as kotlinc
+        // stores the arguments of the lambda's `invoke`.
+        self.ir
+            .invocation_operand_bindings
+            .extend(preamble[operand_declarations..].iter().copied());
         let marker = self.inline_marker(
             frame.callee.to_string(),
             crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {

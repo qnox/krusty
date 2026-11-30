@@ -1175,6 +1175,7 @@ impl BodyLowering<'_> {
         let unchanged = self.typed(unchanged, operands.ret);
         let result = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(matches), intercepted), (None, unchanged)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         let result = self.typed(result, operands.ret);
         let block = self.ir.add_expr(IrExpr::Block {

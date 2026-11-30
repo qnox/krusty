@@ -18,6 +18,14 @@ impl Emitter<'_> {
             .open
             .pop_if(|frame| frame.block_depth == self.block_depth);
         let default = pending.as_ref().and_then(|frame| frame.default);
+        // Under `-Xuse-inline-scopes-numbers` a callee whose defaults ran an inline call of their
+        // own opens its scope with no call-site line.
+        let defaults_numbered_scopes = default.is_some()
+            && pending
+                .as_ref()
+                .and_then(|frame| frame.scopes_numbered)
+                .zip(self.inline_scopes.map(|scopes| scopes.inlined))
+                .is_some_and(|(before, after)| after > before);
         if let Some(enclosing) = pending.as_ref().map(|frame| frame.enclosing_peak) {
             let reached = self.frame.end_peak(enclosing);
             if default.is_some() {
@@ -58,7 +66,13 @@ impl Emitter<'_> {
         let Some(frame) = self.open_declared_local(declaration, slot, Ty::Int, code) else {
             return;
         };
-        self.open_inline_scope_frame(declaration, frame, parent, code);
+        self.open_inline_scope_frame(
+            declaration,
+            frame,
+            parent,
+            default.map(|default| (defaults_numbered_scopes, default)),
+            code,
+        );
         // Operands are evaluated and opened before the frame marker, but semantically belong to
         // the frame it starts. Bind both their range start and their table-order identity here.
         // Only this expansion's own operands are bound: an operand already bound while a later

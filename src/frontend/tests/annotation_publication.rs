@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::Session;
 
 /// Values are published in declaration order, which the class file needs; the order the source
 /// wrote them in travels beside them.
@@ -27,13 +28,13 @@ class Subject(
         ));
         let mut diagnostics = DiagSink::new();
         let inputs = sources.map(SourceInput::kotlin);
-        let analysis = analyze_source_set_with_features(
+        let analysis = analyze_source_set_in(
             &inputs,
             crate::frontend::PlatformProvider::jvm(Box::new(
                 crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
                     .expect("JVM provider initialization"),
             )),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -98,7 +99,7 @@ class Subject(
         (LanguageVersion::V2_4, true),
     ] {
         let mut diagnostics = DiagSink::new();
-        let analysis = analyze_source_set_with_features(
+        let analysis = analyze_source_set_in(
             &[SourceInput::kotlin(source).with_file_stem("DefaultTargetMode")],
             crate::frontend::PlatformProvider::jvm(Box::new(
                 crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
@@ -108,7 +109,7 @@ class Subject(
                 ))
                 .expect("JVM provider initialization"),
             )),
-            &LangFeatures::for_language_version(language),
+            &Session::from(LangFeatures::for_language_version(language)),
             &mut diagnostics,
         );
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -175,13 +176,13 @@ class Subject(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("ConstructorPropertyAnnotations")],
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -243,10 +244,10 @@ fn pass_one_retains_checked_classifier_annotation_values_by_stable_identity() {
                   @Mark(count = 3, enabled = true, text = \"kept\")\n\
                   class Subject { fun discardedBody(): String = \"not retained\" }\n";
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("Annotations")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -303,13 +304,13 @@ fun build() {
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("BodyLocalAnnotations")],
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -375,10 +376,10 @@ fn checked_target_applications_publish_valid_policies_and_isolate_invalid_recove
         ))
         .expect("JVM provider initialization"),
     );
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("Targets")],
         crate::frontend::PlatformProvider::jvm(platform),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert_eq!(
@@ -414,10 +415,10 @@ fn jvm_analysis(source: &str, stem: &str) -> SourceSetAnalysis {
         ))
         .expect("JVM provider initialization"),
     );
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem(stem)],
         crate::frontend::PlatformProvider::jvm(platform),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

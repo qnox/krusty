@@ -1,0 +1,67 @@
+# Compatibility policy
+
+krusty compiles Kotlin as the reference kotlinc release compiles it, for each platform: the JVM,
+Kotlin/Native, Kotlin/Wasm (`wasm-js` and `wasm-wasi`). That platform's own kotlinc is the oracle. A
+program that kotlinc compiles behaves the same under krusty, including where kotlinc is wrong or
+where one platform's kotlinc behaves differently from the JVM's.
+
+Two kinds of difference are reproduced by default and can each be switched off.
+
+## Quirks
+
+Every behaviour of a reference release that the language rules do not settle is one named `Quirk` in
+`crates/krusty-core/src/kotlin_version/quirks.rs`. The entry records which releases have it and what
+kind of quirk it is. No other code compares versions or platforms to decide a behaviour; it asks the
+compilation's quirk profile.
+
+- **Output details** are metadata stamps, debug names and diagnostic wording. They are always
+  reproduced and no key changes them.
+- **Defects** are cases where kotlinc compiles a program wrongly: it rejects valid code, computes a
+  wrong value, or binds a call the language rules bind otherwise. `-Xfix-kotlinc-defects` fixes
+  them. The program then compiles as the release that fixed the defect does, or as the language
+  rules say when no release has fixed it yet.
+- **Platform behaviors** are cases where a Native or Wasm kotlinc, or that platform's standard
+  library, behaves differently from the JVM for the same program. Examples are the order in which
+  classes initialize, when an array literal reads its spreads, the magnitude of `String.compareTo`,
+  the exception a reversed `StringBuilder` range throws, and whether `as` to a suspend function type
+  checks for suspension. `-Xjvm-platform-behavior` gives the JVM's behaviour instead.
+
+Each key also takes a comma-separated list of quirk names
+(`-Xjvm-platform-behavior=StringCompareToAnswersOnlyTheSign`) to switch off only those quirks.
+Gradle builds set the same keys through `krusty.fixKotlincDefects` and `krusty.jvmPlatformBehavior`.
+
+## Checks a platform leaves out
+
+Some platform behaviors are checks that a platform's kotlinc does not make. An example is a call on
+a `null` that an unchecked cast let through: the JVM throws `NullPointerException`, and
+kotlinc-native's program crashes. krusty reproduces the platform by default, as for any other
+platform behavior, and gives the JVM's behaviour under the same key. krusty does not leave out a
+check to gain speed unless some kotlinc leaves it out too.
+
+The JVM's behaviour may be realized in two ways, chosen by who owns the process; the result never
+differs. An explicit compare and a branch works everywhere and is what krusty emits now. The
+fault-based form is the design for executables:
+
+- An executable krusty links lets the access fault and turns the fault into the exception, as
+  HotSpot and Go do. Each access that relies on this is recorded, and the signal handler raises the
+  exception only for a faulting instruction in that record. A fault anywhere else, such as in a C
+  library the program links (OpenSSL, glibc), is passed to the handler installed before krusty's, or
+  crashes as it would without krusty. The handler runs on its own signal stack and only redirects
+  the faulting thread to code that throws, so nothing is thrown from inside the signal.
+- A library krusty builds for another program to load does not own that program's signals, so it
+  checks explicitly with a compare and a branch.
+
+## How this is tested
+
+- Every defect and every platform behavior has a program in `tests/kotlinc_defects_e2e.rs`. The test
+  checks that each platform's kotlinc still behaves as the table says, that krusty reproduces it by
+  default, and that the key gives the JVM's or the fixed behaviour. A kotlinc release that changes
+  the behaviour fails this test, and the table's release range is updated with it.
+  `tests/wasm_kotlinc_defects.rs` does the same for Kotlin/Wasm in process.
+- The shared programs in `tests/box_regressions/` assert the JVM's behaviour. A program that meets a
+  platform behavior names the keys it needs on a `// JVM_PLATFORM_BEHAVIOR:` line, and each lane
+  compiles it with them. Each Native and Wasm lane also builds every owned program with its own
+  kotlinc and requires the same answer. A program that names a key is the exception: kotlinc has no
+  such key, so the e2e table answers for kotlinc's side of it instead.
+- A program that is about one platform's own behaviour, and not about a difference from the JVM, is
+  `PLATFORM-SPECIFIC` and says why.

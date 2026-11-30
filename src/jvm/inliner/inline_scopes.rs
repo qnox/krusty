@@ -72,6 +72,11 @@ fn scope_info(name: &str) -> Option<ScopeInfo> {
     })
 }
 
+/// The scope number a numbered name records.
+pub(crate) fn scope_number(name: &str) -> Option<i32> {
+    scope_info(name).map(|info| info.scope)
+}
+
 /// The call-site line a numbered marker's name records.
 pub(crate) fn call_site_line(name: &str) -> Option<i32> {
     scope_info(name)?.call_site_line

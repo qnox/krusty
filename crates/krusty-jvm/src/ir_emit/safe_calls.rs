@@ -21,7 +21,7 @@ impl Emitter<'_> {
                 return true;
             }
         }
-        if let IrExpr::When { branches } = node {
+        if let IrExpr::When { branches, .. } = node {
             if let [(Some(guard), null_result), (None, selector)] = branches.as_slice() {
                 let shared = matches!(self.safe_call_null_exits.get(&expression), Some((_, false)));
                 if self.ir.null_guards.contains(&expression) && !shared {
@@ -76,6 +76,11 @@ impl Emitter<'_> {
     /// outer guard's null path, which the outer guard binds. `block` is a safe call's block; this
     /// links its guard with the guard initializing its receiver temporary.
     pub(super) fn link_safe_call_chain(&mut self, block: u32, code: &mut CodeBuilder) {
+        if self.ir.safe_calls.contains(&block) {
+            if let IrExpr::Block { stmts, .. } = self.ir.expr(block) {
+                self.guard_receiver_declaration = stmts.first().copied();
+            }
+        }
         let guard_of = |emitter: &Self, block: u32| match emitter.ir.expr(block) {
             IrExpr::Block {
                 stmts,
@@ -110,7 +115,7 @@ impl Emitter<'_> {
         }
         // Both guards must take the guard layout, or the shared exit would never be bound.
         let guard_shaped = |emitter: &Self, guard: u32| match emitter.ir.expr(guard) {
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 matches!(branches.as_slice(), [(Some(_), _), (None, _)]).then(|| branches.clone())
             }
             _ => None,

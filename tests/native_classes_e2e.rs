@@ -96,13 +96,13 @@ fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
     features.apply_source_directives(source);
     let mut diags = DiagSink::new();
     let backend = CraneliftBackend::new(target).verified();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), platform),
-        &features,
+        &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     (
         artifacts,
         diags

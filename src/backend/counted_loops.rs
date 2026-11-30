@@ -495,6 +495,7 @@ impl Realizer<'_> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
+                    relational_operator: false,
                 }),
                 dispatch_receiver: None,
                 args,
@@ -514,7 +515,13 @@ impl Realizer<'_> {
                 vec![(Some(lhs), true_value), (None, rhs)]
             }
         };
-        let when = self.add_checked(IrExpr::When { branches }, Ty::Boolean);
+        let when = self.add_checked(
+            IrExpr::When {
+                branches,
+                origin: crate::ir::IrWhenOrigin::Synthesized,
+            },
+            Ty::Boolean,
+        );
         self.ir.short_circuits.insert(when, kind);
         when
     }

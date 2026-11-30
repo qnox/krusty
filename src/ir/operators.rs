@@ -148,6 +148,7 @@ impl super::IrExpr {
             arg,
             type_operand,
             erased: None,
+            klib: super::IrKlibChecks::default(),
         }
     }
 
@@ -215,6 +216,7 @@ mod cast_operator_tests {
             arg,
             type_operand,
             erased,
+            ..
         } = original.with_arg(7)
         else {
             panic!("a type operation stays a type operation");

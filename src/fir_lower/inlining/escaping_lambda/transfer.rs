@@ -21,13 +21,6 @@ pub(in super::super) struct EscapingLambdaPlan {
     functions: HashSet<crate::ir::FunId>,
 }
 
-impl EscapingLambdaPlan {
-    /// Whether no lambda escapes the expansion.
-    pub(in super::super) fn is_empty(&self) -> bool {
-        self.roots.is_empty() && self.functions.is_empty()
-    }
-}
-
 struct PlannedRoot {
     copy: ExprId,
     implementation: crate::ir::FunId,
@@ -177,8 +170,9 @@ pub(in super::super) struct EscapingLambdaCaller<'a> {
 /// The inline template whose escaping lambdas are specialized at one call.
 pub(in super::super) struct EscapingInlineTemplate<'a> {
     pub(in super::super) function: crate::ir::FunId,
-    pub(in super::super) owner: Option<crate::types::TypeName>,
-    pub(in super::super) source: crate::fir::SourceFileId,
+    /// The copied module declaration's owner and source file; `None` for a dependency template,
+    /// whose copies have no source lines of this compilation.
+    pub(in super::super) source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
     pub(in super::super) callee: crate::ir::IrInlineCallee,
     pub(in super::super) callee_source_name: &'a str,
 }
@@ -201,7 +195,6 @@ pub(in super::super) fn apply(
     } = caller;
     let EscapingInlineTemplate {
         function: inline_template_function,
-        owner: inline_template_owner,
         source: inline_template_source,
         callee: inline_callee,
         callee_source_name: inline_callee_source_name,
@@ -219,7 +212,6 @@ pub(in super::super) fn apply(
         caller_is_default,
         caller_source_name,
         inline_template_function,
-        inline_template_owner,
         inline_template_source,
         inline_callee,
         inline_callee_source_name,
@@ -306,8 +298,7 @@ struct Specialization<'a> {
     caller_is_default: bool,
     caller_source_name: &'a str,
     inline_template_function: crate::ir::FunId,
-    inline_template_owner: Option<crate::types::TypeName>,
-    inline_template_source: crate::fir::SourceFileId,
+    inline_template_source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
     inline_callee: crate::ir::IrInlineCallee,
     inline_callee_source_name: &'a str,
 }
@@ -870,12 +861,12 @@ fn specialized_lambda_function(
         // The implementation body is outside the inline template expression DAG. Record the same
         // declaration/source provenance on its copy so a regenerated class can distinguish its
         // declaration lines from the call-site lambda body spliced into it below.
-        ir.record_inline_copy_owner(
-            copy,
-            state.inline_template_function,
-            state.inline_template_owner,
-            state.inline_template_source,
-        );
+        match state.inline_template_source {
+            Some((owner, source)) => {
+                ir.record_inline_copy_owner(copy, state.inline_template_function, owner, source);
+            }
+            None => ir.mark_inline_copy(copy),
+        }
     }
     let mut shape = ir.functions[function as usize].clone();
     shape.body = Some(cloned_body);
@@ -1802,11 +1793,19 @@ fn lambda_implementations(ir: &crate::ir::IrFile, root: ExprId) -> Vec<(ExprId, 
         if !seen.insert(expression) {
             continue;
         }
-        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+        if let IrExpr::Lambda {
+            impl_fn, captures, ..
+        } = ir.expr(expression)
+        {
             implementations.push((expression, *impl_fn));
+            // A lambda's inline body is a copy of the lambda's own implementation body. The
+            // closures nested in it belong to that lambda, which plans them from its own body, so
+            // naming them here would claim them for the enclosing function as well.
+            pending.extend(captures.iter().copied());
+        } else {
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
         }
         enqueue_local_delegate_plan_bodies(ir, expression, &mut pending, &mut plans);
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     implementations
 }
@@ -1938,7 +1937,6 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         | IrCheckedOperation::RangeConstruction { .. }
         | IrCheckedOperation::RangeContains { .. }
         | IrCheckedOperation::ComparableRangeContains { .. }
-        | IrCheckedOperation::IllegalProgressionStep { .. }
         | IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
@@ -1957,7 +1955,9 @@ pub(in super::super) fn node_uses_binding(
     bindings: &HashMap<String, Ty>,
 ) -> bool {
     match expression {
-        IrExpr::TypeOp { type_operand, .. } => uses_binding(*type_operand, bindings),
+        IrExpr::TypeOp { type_operand, .. } => {
+            crate::inline_expansion::type_operation_reifies(*type_operand, bindings)
+        }
         IrExpr::KClassLiteral { classifier, .. } => {
             classifier.is_some_and(|ty| uses_binding(ty, bindings))
         }
