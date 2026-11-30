@@ -389,11 +389,10 @@ impl BodyLowering<'_> {
                                     ..
                                 },
                             ..
-                        }
-                        | Callee::External {
-                            relational_operator,
-                            ..
                         } => *relational_operator = true,
+                        Callee::External { operator, .. } => {
+                            *operator = Some(crate::ir::IrCallOperator::Relational);
+                        }
                         _ => {}
                     }
                 }
@@ -413,13 +412,11 @@ impl BodyLowering<'_> {
                 self.ir.set_logical_type(call, Ty::Boolean);
                 // kotlinc's `RangeContainsLowering` folds only the `contains` call an `in` wrote,
                 // never an explicit call of the same declaration.
-                self.ir.fir_origins.insert(
-                    call,
-                    crate::ir::IrNodeOrigin::Operator {
-                        cause: origin,
-                        operator: crate::ir::IrOperatorOrigin::In,
-                    },
-                );
+                if let IrExpr::Call { callee, .. } = &mut self.ir.exprs[call as usize] {
+                    if let Callee::External { operator, .. } = &mut **callee {
+                        *operator = Some(crate::ir::IrCallOperator::In);
+                    }
+                }
                 if *negated {
                     self.ir.add_negation(call)
                 } else {

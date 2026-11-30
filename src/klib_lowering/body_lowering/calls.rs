@@ -120,6 +120,10 @@ impl BodyLowering<'_> {
                 if let Some(primitive) = self.linker.common_primitive(&signature)? {
                     return self.primitive_call(primitive, access, ty);
                 }
+                if let Some(operation) = self.linker.called_range_construction(&signature)? {
+                    let call = self.dependency_call(callee, access, ty)?;
+                    return Ok(self.called_range_construction(call, operation));
+                }
                 return self.dependency_call(callee, access, ty);
             }
         };
@@ -346,6 +350,50 @@ impl BodyLowering<'_> {
                 )))
             }
         })
+    }
+
+    /// The range operator call `call` as the range construction checked FIR lowers a source
+    /// `start..end` to on a target that does not lay out the range class: the construction
+    /// realized by calling `declaration`. A call this lowering wrapped stays as it is.
+    fn called_range_construction(
+        &mut self,
+        call: ExprId,
+        operation: crate::fir::FirRangeOperation,
+    ) -> ExprId {
+        let IrExpr::Call {
+            callee,
+            dispatch_receiver: Some(start),
+            args,
+        } = self.ir.expr(call)
+        else {
+            return call;
+        };
+        let Callee::External {
+            target,
+            params,
+            ret,
+            extension_receiver_parameter: None,
+            ..
+        } = &**callee
+        else {
+            return call;
+        };
+        let (&[end], &[end_type]) = (args.as_slice(), params.as_slice()) else {
+            return call;
+        };
+        let (start, declaration, result) = (*start, *target, *ret);
+        let start_type = self.lowered_type(start);
+        self.ir.exprs[call as usize] =
+            IrExpr::Checked(Box::new(IrCheckedOperation::RangeConstruction {
+                operation,
+                start,
+                start_type,
+                end,
+                end_type,
+                result,
+                declaration: Some(declaration),
+            }));
+        call
     }
 
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
@@ -832,8 +880,22 @@ impl BodyLowering<'_> {
         access: Option<&KlibIrMemberAccess>,
     ) -> Lowered<ExprId> {
         let mut callee = linked.callee;
-        if let Callee::External { params, ret, .. } = &mut callee {
+        if let Callee::External {
+            params,
+            ret,
+            operator,
+            ..
+        } = &mut callee
+        {
             (*params, *ret) = (operands.params, operands.ret);
+            // The `contains` call an `in` or `!in` wrote keeps its serialized operator origin, as
+            // checked FIR lowering gives the source's.
+            if matches!(
+                access.and_then(|access| access.origin.as_deref()),
+                Some("IN" | "NOT_IN")
+            ) {
+                *operator = Some(crate::ir::IrCallOperator::In);
+            }
         }
         let suspend_result = match &callee {
             Callee::External { target, .. } if self.linker.is_suspend_callable(*target) => {

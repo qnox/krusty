@@ -759,6 +759,29 @@ impl<'a> KlibCalleeFacts<'a> {
         }))
     }
 
+    /// The range operator `identity` is, on a target that does not lay out the range class: body
+    /// lowering calls the declaration to build the range, and records the call as the range
+    /// construction it is, as checked FIR lowers a source `start..end` on that target.
+    pub(crate) fn called_range_construction(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<Option<crate::fir::FirRangeOperation>, super::decline::KlibBodyDeclineReason> {
+        Ok(self
+            .primitive(identity, bodies)?
+            .and_then(|primitive| match primitive.operation {
+                super::primitive_calls::CommonPrimitive::RangeConstruction(operation)
+                    if !primitive
+                        .ret
+                        .kotlin_class_internal()
+                        .is_some_and(|class| self.target_represents(class)) =>
+                {
+                    Some(operation)
+                }
+                _ => None,
+            }))
+    }
+
     /// The continuation intrinsic `identity` is, which body lowering realizes as the suspension
     /// point it stands for: no declaration of it is emitted or called.
     pub(crate) fn continuation_intrinsic(

@@ -165,6 +165,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The range operation a call of `callee` builds through its declaration, on a target that
+    /// does not lay out the range class. Template linkers keep the call's ordinary boundary.
+    fn called_range_construction(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<Option<crate::fir::FirRangeOperation>> {
+        Ok(None)
+    }
+
     /// The enum class whose implicit `values`, `valueOf` or `entries` getter a call of
     /// `callee` names, which the linker has materialized, and that member. Template linkers keep
     /// the call's ordinary declaration boundary.

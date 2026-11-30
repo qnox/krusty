@@ -36,7 +36,11 @@ pub(super) fn realize_coroutine_context(ir: &mut IrFile, e: ExprId, continuation
             dispatch_receiver: Some(context_receiver),
             args: Vec::new(),
         };
-        if let Some(cause) = ir.fir_origins.get(&read).map(|origin| origin.fir_origin()) {
+        if let Some(
+            krusty::ir::IrNodeOrigin::Fir(cause)
+            | krusty::ir::IrNodeOrigin::Synthetic { cause, .. },
+        ) = ir.fir_origins.get(&read).copied()
+        {
             ir.fir_origins.insert(
                 read,
                 krusty::ir::IrNodeOrigin::Synthetic {

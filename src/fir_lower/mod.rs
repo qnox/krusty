@@ -956,16 +956,13 @@ impl<'a> BodyLowering<'a> {
                 });
         }
         // A statement whose root is an expression that ends an inlined call (`d.code;`) keeps that
-        // provenance: the JVM still forgets the caller's line after the discarded root. A root that
-        // is an operator's convention call keeps its operator origin.
+        // provenance: the JVM still forgets the caller's line after the discarded root.
         if !matches!(
             self.ir.fir_origins.get(&root),
-            Some(
-                IrNodeOrigin::Synthetic {
-                    kind: crate::fir::SyntheticOriginKind::InlinedCall,
-                    ..
-                } | IrNodeOrigin::Operator { .. }
-            )
+            Some(IrNodeOrigin::Synthetic {
+                kind: crate::fir::SyntheticOriginKind::InlinedCall,
+                ..
+            })
         ) {
             self.ir.fir_origins.insert(root, IrNodeOrigin::Fir(cause));
         }

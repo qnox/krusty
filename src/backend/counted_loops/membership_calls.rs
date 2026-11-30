@@ -12,9 +12,7 @@
 
 use super::super::{BackendCallableFact, BackendClassifierSource, CheckedBackendCallables};
 use crate::fir::FirRangeOperation;
-use crate::ir::{
-    Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrNodeOrigin, IrOperatorOrigin,
-};
+use crate::ir::{Callee, ExprId, IrCallOperator, IrCheckedOperation, IrExpr, IrFile};
 use crate::libraries::ExternalCallableKind;
 use crate::types::{type_name, SemanticCallableOwner, Ty, TyKind};
 
@@ -55,17 +53,6 @@ pub(super) fn recognize(
     classifiers: &dyn BackendClassifierSource,
     expression: ExprId,
 ) -> Option<MembershipCall> {
-    // kotlinc's `RangeContainsLowering` keys on the `in` operator's statement origin: an explicit
-    // `(a..b).contains(x)` stays a call.
-    if !matches!(
-        ir.fir_origins.get(&expression),
-        Some(IrNodeOrigin::Operator {
-            operator: IrOperatorOrigin::In,
-            ..
-        })
-    ) {
-        return None;
-    }
     let IrExpr::Call {
         callee,
         dispatch_receiver,
@@ -74,9 +61,12 @@ pub(super) fn recognize(
     else {
         return None;
     };
+    // kotlinc's `RangeContainsLowering` keys on the `in` operator's statement origin: an explicit
+    // `(a..b).contains(x)` stays a call.
     let Callee::External {
         target,
         extension_receiver_parameter,
+        operator: Some(IrCallOperator::In),
         ..
     } = &**callee
     else {
@@ -254,13 +244,13 @@ fn contains_role(
     if fact.name != "contains" || fact.ret != Ty::Boolean {
         return None;
     }
-    match (fact.declaration_owner?, fact.kind, fact.source_receiver) {
-        (SemanticCallableOwner::Classifier(_), ExternalCallableKind::Member, None)
+    match (fact.declaration_owner?, fact.kind) {
+        (SemanticCallableOwner::Classifier(_), ExternalCallableKind::Member)
             if fact.params.len() == 1 =>
         {
             Some(ContainsRole::Closed)
         }
-        (SemanticCallableOwner::Package(package), ExternalCallableKind::Extension, Some(_)) => {
+        (SemanticCallableOwner::Package(package), ExternalCallableKind::Extension) => {
             let [receiver, value] = fact.params.as_slice() else {
                 return None;
             };
@@ -291,8 +281,8 @@ fn contains_role(
 /// `F.rangeTo(that: G)` over `Float` or `Double` (`FloatingPointRangeToHandler`). Only the stdlib
 /// declares in `kotlin.ranges`.
 fn range_builder(fact: &BackendCallableFact) -> Option<FirRangeOperation> {
-    let (Some(SemanticCallableOwner::Package(package)), ExternalCallableKind::Extension, Some(_)) =
-        (fact.declaration_owner, fact.kind, fact.source_receiver)
+    let (Some(SemanticCallableOwner::Package(package)), ExternalCallableKind::Extension) =
+        (fact.declaration_owner, fact.kind)
     else {
         return None;
     };

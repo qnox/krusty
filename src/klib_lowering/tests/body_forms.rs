@@ -1860,4 +1860,77 @@ fn stdlib_range_literal_negation_lowers_past_the_membership() {
                 .to_owned()
         )
     );
+    assert_unit_is_empty(&unit);
+}
+
+/// `Char.isSurrogate()` is `this in MIN_SURROGATE..MAX_SURROGATE`. The serialized `IN` origin
+/// marks its `contains` call as the operator's, so counted-loop realization compares the value
+/// with the bounds, as kotlinc's `RangeContainsLowering` does for a KLIB body, and builds no range.
+#[test]
+fn stdlib_range_literal_membership_is_a_bounds_comparison_after_realization() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let fact = frozen_function(
+        &libraries,
+        "kotlin/text",
+        "isSurrogate",
+        Some(Ty::Char),
+        &[],
+    );
+    let callable = fact.klib_body_callable().expect("signed");
+    // A target laying out `CharRange` itself, as Native and Wasm do: the range operator is the
+    // construction checked FIR lowers a source `a..b` to.
+    let represents_every_classifier = |_: crate::types::TypeName| true;
+    let checked = crate::resolve::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        [callable],
+        &[],
+    )
+    .expect("isSurrogate has checked call edges");
+    let members = super::sam_conversions::checked_member_declarations(&libraries, &checked);
+    let facts = KlibCalleeFacts::with_reference_declarations(
+        [callable],
+        members.iter().filter_map(|(target, declaration)| {
+            declaration
+                .klib_body_callable()
+                .map(|callable| (*target, callable))
+        }),
+    )
+    .with_checked_dependency_facts(&checked)
+    .with_target_classifiers(&represents_every_classifier);
+    let mut unit = DependencyBodyUnit::default();
+    let function = unit
+        .lower_function_with_intrinsics(
+            callable,
+            libraries.declaration_bodies(),
+            &facts,
+            libraries.intrinsic_facts(),
+        )
+        .unwrap_or_else(|decline| panic!("{decline}"));
+    let module = crate::backend::BackendModuleFacts::from_classifiers([], [])
+        .expect("no module classifiers");
+    let classifiers = crate::backend::CheckedBackendClassifiers::new(&module, &libraries);
+    let mut ir = unit.into_ir();
+    let callables = crate::backend::CheckedBackendCallables::freeze_with_class_declarations(
+        &ir,
+        &libraries,
+        &classifiers,
+    )
+    .expect("dependency facts of the body");
+    crate::backend::counted_loops::realize(
+        &mut ir,
+        &callables,
+        &classifiers,
+        crate::js::backend::COUNTED_LOOPS,
+    );
+    validated(&ir);
+    assert_eq!(
+        super::render(&ir, ir.functions[function as usize].body.expect("a body")),
+        "scope {scope {return@Some(0) when[Le(Char(55296): kotlin/Char, v0: kotlin/Char): \
+         Boolean -> Le(v0: kotlin/Char, Char(57343): kotlin/Char): Boolean, else -> \
+         Boolean(false): Boolean]: Boolean: Nothing}: Nothing}"
+    );
 }

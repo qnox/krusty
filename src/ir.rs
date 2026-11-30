@@ -35,30 +35,13 @@ pub enum IrNodeOrigin {
         cause: crate::fir::OriginId,
         kind: crate::fir::SyntheticOriginKind,
     },
-    /// The convention call a source operator desugars to, as kotlinc's `IrStatementOrigin` marks
-    /// it. Lowerings that kotlinc keys on the operator form read it; an explicit call of the same
-    /// declaration has a plain [`IrNodeOrigin::Fir`] origin.
-    Operator {
-        cause: crate::fir::OriginId,
-        operator: IrOperatorOrigin,
-    },
-}
-
-/// The source operator a convention call was written as.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IrOperatorOrigin {
-    /// `x in r` and `x !in r` (kotlinc's `IN` and `NOT_IN`): the `contains` call. The negation of
-    /// `!in` is a node of its own.
-    In,
 }
 
 impl IrNodeOrigin {
     /// The checked FIR origin this node was lowered from, or was generated for.
     pub fn fir_origin(self) -> crate::fir::OriginId {
         match self {
-            Self::Fir(origin)
-            | Self::Synthetic { cause: origin, .. }
-            | Self::Operator { cause: origin, .. } => origin,
+            Self::Fir(origin) | Self::Synthetic { cause: origin, .. } => origin,
         }
     }
 }
@@ -187,7 +170,7 @@ pub use bridges::{
     Bridge, BridgeAccessorRole, BridgeKind, BridgeParameter, BridgePropertyImplementation,
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
-pub use callee::{Callee, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
+pub use callee::{Callee, IrCallOperator, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};

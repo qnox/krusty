@@ -1220,6 +1220,20 @@ impl<'s> CallLinker for Linker<'_, 's> {
         })
     }
 
+    fn called_range_construction(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<crate::fir::FirRangeOperation>, KlibBodyDeclineReason> {
+        let bodies = self.sources.bodies;
+        match bodies.linked_origin(&self.active_module, signature) {
+            KlibCalleeOrigin::Exact(identity) => self
+                .sources
+                .callees
+                .called_range_construction(&identity, bodies),
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => Ok(None),
+        }
+    }
+
     fn intercepted_continuation(
         &self,
         signature: &KlibDeclarationSignature,
@@ -1892,7 +1906,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 },
                 receiver: intrinsic.receiver(),
                 params: intrinsic.params().to_vec(),
@@ -1957,7 +1971,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     defaults: Vec::new(),
                     extension_receiver_parameter: extension_receiver
                         .then_some(context_count as u32),
-                    relational_operator: false,
+                    operator: None,
                 },
                 receiver,
                 params: params.to_vec(),
@@ -2234,7 +2248,7 @@ impl<'s> Linker<'_, 's> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
-                relational_operator: false,
+                operator: None,
             },
             receiver,
             params: params.to_vec(),
