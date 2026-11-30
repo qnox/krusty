@@ -4,8 +4,8 @@ use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::{
-    call_argument_parameter_indices, generic_member_lambda_params, module_member_lambda_params,
-    ContextualCallShape, GenericMemberPlan,
+    call_argument_parameter_indices, generic_member_lambda_params, is_packed_vararg_argument,
+    module_member_lambda_params, packed_vararg_element, ContextualCallShape, GenericMemberPlan,
 };
 
 /// The source parameter layout of one expected function shape.
@@ -88,22 +88,20 @@ pub(super) fn module_member_lambda_shape(
         .into_iter()
         .map(|parameter| contextual.parameter_indices.get(parameter).copied())
         .collect::<Option<Vec<_>>>()?;
-    // A vararg is declared as the array, but each argument packed into it has the element type,
-    // which is the shape a lambda or callable reference there takes.
     let packed = indices
         .iter()
         .zip(args)
-        .map(|(&parameter, &argument)| {
-            member.call_sig.vararg_index == Some(parameter) && !is_spread(argument)
+        .enumerate()
+        .map(|(argument, (&parameter, &expr))| {
+            is_packed_vararg_argument(
+                member.call_sig.vararg_index,
+                parameter,
+                names,
+                argument,
+                is_spread(expr),
+            )
         })
         .collect::<Vec<_>>();
-    let element = |parameter: Ty, packed: bool| {
-        if packed {
-            parameter.array_read_elem().unwrap_or(parameter)
-        } else {
-            parameter
-        }
-    };
     Some(MemberLambdaShape {
         param_types: indices
             .iter()
@@ -133,7 +131,7 @@ pub(super) fn module_member_lambda_shape(
                             })
                     })
                     .or_else(|| member.params.get(parameter).copied())
-                    .map(|shape| element(shape, packed))
+                    .map(|shape| packed_vararg_element(shape, packed))
             })
             .collect(),
         signatures: indices
@@ -161,7 +159,7 @@ pub(super) fn module_member_lambda_shape(
                             .and_then(|signature| signature.params.get(parameter).copied())
                     })
                     .or_else(|| member.params.get(parameter).copied())
-                    .map(|shape| element(shape, packed));
+                    .map(|shape| packed_vararg_element(shape, packed));
                 match semantic.map(Ty::kind) {
                     Some(TyKind::Fun(signature)) => Some(signature),
                     _ => None,

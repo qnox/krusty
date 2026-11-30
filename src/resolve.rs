@@ -77,7 +77,7 @@ mod enum_entries_factory;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
-    named_whole_array_varargs,
+    is_packed_vararg_argument, named_whole_array_varargs, packed_vararg_element,
 };
 mod call_site_publication;
 mod constructor_delegation_cycles;
@@ -11275,15 +11275,15 @@ impl<'a> Checker<'a> {
                         // A vararg parameter is declared as the array, but each argument packed into it
                         // has the ELEMENT type, so `vararg x: (Int) -> Int` takes a reference as `(Int)
                         // -> Int`, as a lambda argument does below.
-                        let packed_vararg =
-                            sig.vararg_index == Some(pi) && !self.file.is_spread_arg(a);
-                        let packed_element = |parameter: Ty| {
-                            if packed_vararg {
-                                parameter.array_read_elem().unwrap_or(parameter)
-                            } else {
-                                parameter
-                            }
-                        };
+                        let packed_vararg = is_packed_vararg_argument(
+                            sig.vararg_index,
+                            pi,
+                            arg_names.as_deref(),
+                            i,
+                            self.file.is_spread_arg(a),
+                        );
+                        let packed_element =
+                            |parameter: Ty| packed_vararg_element(parameter, packed_vararg);
                         let generic_expected = sig.generic_sig.as_ref().and_then(|generic| {
                             let source = self.fed_source();
                             let expected_bindings =
