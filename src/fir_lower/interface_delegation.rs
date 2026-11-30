@@ -290,6 +290,20 @@ fn materialize_delegation(
                     function,
                     origin(overridden.declaration_owner, &overridden.platform),
                 );
+                // The forwarder carries the annotations of the declaration it overrides.
+                if let Some(overridden) = member
+                    .overridden
+                    .first()
+                    .filter(|overridden| !overridden.annotations.is_empty())
+                {
+                    let annotations = crate::ir::DeclarationAnnotations::from_resolved(
+                        overridden
+                            .annotations
+                            .iter()
+                            .map(|(application, retention)| (application, *retention)),
+                    );
+                    ir.function_annotations.insert(function, annotations);
+                }
                 // The forwarder's status is the shared override rule over the declarations it
                 // overrides, read from the published index.
                 let status = index.delegated_function_status(&member.overridden);

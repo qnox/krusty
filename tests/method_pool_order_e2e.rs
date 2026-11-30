@@ -871,3 +871,32 @@ fn a_mutable_list_iterator_delegation_joins_the_java_class_by_signature() {
         &["Walker"],
     );
 }
+
+/// kotlinc copies the annotations of the overridden declaration onto a delegation forwarder: the
+/// builtin `@IgnorableReturnValue` of `MutableCollection.add` and a source annotation alike.
+#[test]
+fn a_delegation_forwarder_carries_the_overridden_declarations_annotations() {
+    assert_identical_with_stdlib(
+        "DelegatedAnnotations",
+        r#"class Bag(source: MutableCollection<String>) : MutableCollection<String> by source
+"#,
+        &["Bag"],
+    );
+}
+
+/// kotlinc writes the annotations of a declaration on the bridge that forwards to it as well.
+#[test]
+fn a_bridge_carries_its_target_declarations_annotations() {
+    assert_identical_with_stdlib(
+        "BridgedAnnotation",
+        r#"@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker
+interface Source<T> { fun take(value: T): T }
+class Holder : Source<String> {
+    @Marker override fun take(value: String): String = value
+}
+"#,
+        &["Holder"],
+    );
+}

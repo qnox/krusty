@@ -28,7 +28,7 @@ pub enum ResolvedInterfaceDelegateSource {
 }
 
 /// One interface-delegation edge after semantic resolution.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedInterfaceDelegation {
     pub interface: ResolvedTy,
     pub source: ResolvedInterfaceDelegateSource,
@@ -73,7 +73,7 @@ pub struct ResolvedDelegatedCall {
     pub extension_receiver_parameter: Option<u32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedDelegatedFunction {
     pub name: Box<str>,
     /// Parameter identities owned by the generated forwarding declaration.
@@ -95,7 +95,7 @@ pub struct ResolvedDelegatedTypeParameter {
     pub bounds: Box<[ResolvedTy]>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedDelegatedFunctionDeclaration {
     pub target: ResolvedFunctionOverrideTarget,
     pub owner: TypeName,
@@ -128,6 +128,14 @@ pub struct ResolvedDelegatedFunctionDeclaration {
     pub declaration_owner: Option<TypeName>,
     /// How the overridden member is realized on its platform.
     pub platform: PlatformMember,
+    /// The declaration's annotations as typed applications. A delegation forwarder carries the
+    /// annotations of the declaration it forwards.
+    pub annotations: Box<
+        [(
+            crate::types::ResolvedAnnotation,
+            crate::types::AnnotationRetention,
+        )],
+    >,
 }
 
 /// The platform realization of a provider's declaration: its target name and its erased signature,
@@ -139,7 +147,7 @@ pub struct PlatformMember {
     pub result: crate::types::Ty,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ResolvedDelegatedMember {
     Function(ResolvedDelegatedFunction),
     Property(ResolvedDelegatedProperty),
