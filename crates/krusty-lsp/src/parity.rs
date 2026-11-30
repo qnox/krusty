@@ -265,7 +265,8 @@ pub fn plan_modules(
 
     let mut plans = Vec::new();
     // A Kotlin declaration is not its path. Each dependency file is read once per plan.
-    let mut kotlin_declarations: HashMap<PathBuf, KotlinDeclarations> = HashMap::new();
+    let mut kotlin_declarations: HashMap<PathBuf, krusty::source::KotlinTopLevelClassifiers> =
+        HashMap::new();
     for (index, module) in model.modules.iter().enumerate() {
         let (checked, java) = &owned[index];
         if checked.is_empty() {
@@ -450,17 +451,14 @@ fn reference_targets(checked: &[PathBuf]) -> ReferenceTargets {
 /// Named dependency sources first. Java also ranks a star-imported package ahead of the rest.
 ///
 /// The plan's file budget is shared. Path order drops a sibling the module actually calls.
-struct KotlinDeclarations {
-    package: Vec<String>,
-    names: Vec<String>,
-}
-
 fn rank_dependency_sources(
     paths: Vec<PathBuf>,
     targets: &ReferenceTargets,
     extension: &str,
     rank_packages: bool,
-    mut kotlin_declarations: Option<&mut HashMap<PathBuf, KotlinDeclarations>>,
+    mut kotlin_declarations: Option<
+        &mut HashMap<PathBuf, krusty::source::KotlinTopLevelClassifiers>,
+    >,
 ) -> RankedFiles {
     if targets.types.is_empty() && !(rank_packages && !targets.packages.is_empty()) {
         return unranked(paths);
@@ -533,11 +531,17 @@ fn rank_dependency_sources(
 fn kotlin_declares_target(
     path: &Path,
     targets: &ReferenceTargets,
-    cache: &mut HashMap<PathBuf, KotlinDeclarations>,
+    cache: &mut HashMap<PathBuf, krusty::source::KotlinTopLevelClassifiers>,
 ) -> bool {
-    let declared = cache
-        .entry(path.to_path_buf())
-        .or_insert_with(|| read_kotlin_declarations(path));
+    let declared = cache.entry(path.to_path_buf()).or_insert_with(|| {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return krusty::source::KotlinTopLevelClassifiers {
+                package: Vec::new(),
+                names: Vec::new(),
+            };
+        };
+        krusty::source::kotlin_top_level_classifiers(&text)
+    });
     targets.types.iter().any(|segments| {
         let Some((name, package)) = segments.split_last() else {
             return false;
@@ -545,98 +549,6 @@ fn kotlin_declares_target(
         declared.package.as_slice() == package
             && declared.names.iter().any(|declared| declared == name)
     })
-}
-
-fn read_kotlin_declarations(path: &Path) -> KotlinDeclarations {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return KotlinDeclarations {
-            package: Vec::new(),
-            names: Vec::new(),
-        };
-    };
-    kotlin_declarations(&text)
-}
-
-/// Top-level classifiers in one Kotlin file. The name is the declaration, not the file stem.
-fn kotlin_declarations(text: &str) -> KotlinDeclarations {
-    use krusty::token::TokenKind;
-    let mut diags = krusty::diag::DiagSink::new();
-    let tokens = krusty::lexer::lex(text, &mut diags);
-    let mut package = Vec::new();
-    let mut names = Vec::new();
-    let mut depth = 0i32;
-    let mut index = 0;
-    while index < tokens.len() {
-        match tokens[index].kind {
-            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
-            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => depth -= 1,
-            TokenKind::KwPackage if depth == 0 && package.is_empty() && names.is_empty() => {
-                index += 1;
-                while index < tokens.len() && tokens[index].kind == TokenKind::Ident {
-                    package.push(tokens[index].text(text).to_string());
-                    index += 1;
-                    if index < tokens.len() && tokens[index].kind == TokenKind::Dot {
-                        index += 1;
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
-            TokenKind::KwClass if depth == 0 => {
-                if let Some(name) = classifier_name(&tokens[index + 1..], text) {
-                    names.push(name);
-                }
-            }
-            TokenKind::Ident
-                if depth == 0
-                    && matches!(
-                        tokens[index].text(text),
-                        "object" | "interface" | "typealias"
-                    ) =>
-            {
-                if let Some(name) = classifier_name(&tokens[index + 1..], text) {
-                    names.push(name);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    names.sort();
-    names.dedup();
-    KotlinDeclarations { package, names }
-}
-
-fn classifier_name(tokens: &[krusty::token::Token], text: &str) -> Option<String> {
-    use krusty::token::TokenKind;
-    for token in tokens {
-        match token.kind {
-            TokenKind::Ident => {
-                let name = token.text(text);
-                if matches!(
-                    name,
-                    "data"
-                        | "value"
-                        | "annotation"
-                        | "enum"
-                        | "inner"
-                        | "sealed"
-                        | "abstract"
-                        | "open"
-                        | "expect"
-                        | "actual"
-                        | "companion"
-                ) {
-                    continue;
-                }
-                return Some(name.to_string());
-            }
-            TokenKind::KwClass | TokenKind::KwFun => continue,
-            _ => return None,
-        }
-    }
-    None
 }
 
 fn java_directory_matches(path: &Path, packages: &[Vec<String>]) -> bool {
