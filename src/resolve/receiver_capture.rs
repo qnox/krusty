@@ -73,6 +73,8 @@ impl Checker<'_> {
 
     fn capture_projected_arguments(&self, site: &CaptureSite, ty: Ty) -> Ty {
         match ty.kind() {
+            // A value typed by a capture selects its members through the bound the capture reads.
+            TyKind::Captured(_, bounds) => bounds.upper,
             TyKind::Nullable(inner) => Ty::nullable(self.capture_projected_arguments(site, inner)),
             TyKind::PlatformNullable(inner) => {
                 Ty::platform_nullable(self.capture_projected_arguments(site, inner))

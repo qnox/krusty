@@ -24568,7 +24568,20 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_getvalue_targets = delegate_getvalue_targets.into_entries();
     let delegate_setvalue_targets = delegate_setvalue_targets.into_entries();
     let delegate_provide_targets = delegate_provide_targets.into_entries();
-    let resolved_sam_conversions = resolved_sam_conversions.into_entries();
+    let resolved_sam_conversions = resolved_sam_conversions
+        .into_entries()
+        .into_iter()
+        .map(|(expression, mut conversion)| {
+            // The converted function declares its parameters, so a capture among them reads as its
+            // bound; see `Ty::approximate_lambda_captures`.
+            let signature = &mut conversion.signature;
+            for parameter in &mut signature.params {
+                *parameter = parameter.approximate_lambda_captures();
+            }
+            signature.ret = signature.ret.approximate_lambda_captures();
+            (expression, conversion)
+        })
+        .collect::<HashMap<_, _>>();
     if !capture_discovery && !fragment.publishes_annotation_metadata() {
         if let Some(syms) = syms.pass_one_symbols_mut() {
             publish_checked_primary_constructor_types(
@@ -24786,7 +24799,11 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     TypeInfo {
         expr_types: expr_types
             .into_iter()
-            .map(Ty::approximate_captures)
+            .enumerate()
+            .map(|(index, ty)| match file.expr(ExprId(index as u32)) {
+                Expr::Lambda { .. } => ty.approximate_lambda_captures(),
+                _ => ty.approximate_captures(),
+            })
             .collect(),
         callable_reference_types,
         reflective_callable_references,
@@ -38749,7 +38766,7 @@ impl<'a> Checker<'a> {
             Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
         ) && t.mentions_capture()
         {
-            self.set(e, t.approximate_captures())
+            self.set(e, t.approximate_result_captures())
         } else {
             t
         };

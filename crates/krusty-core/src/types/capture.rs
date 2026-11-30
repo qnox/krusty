@@ -18,6 +18,16 @@ enum Flow {
     Write,
 }
 
+/// Whether a projection of a capture is approximated with the capture inside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Projected {
+    Approximate,
+    Keep,
+    /// A type that declares the values it receives: what a projection or a function parameter
+    /// admits is read, as the type of the declaration that introduces them.
+    Declared,
+}
+
 impl Flow {
     fn flipped(self) -> Flow {
         match self {
@@ -36,7 +46,29 @@ impl Ty {
         if !self.mentions_capture() {
             return self;
         }
-        approximate(self, Flow::Read)
+        approximate(self, Flow::Read, Projected::Approximate)
+    }
+
+    /// The type of a lambda expression with its own parameters read: a lambda declares its
+    /// parameters, so a capture among them (a function type's parameter, or a SAM type's argument
+    /// that `in` projects) is read as its upper bound (`{ it.foo() }` for an `Action<in Cap>` has
+    /// an `it` of the bound's type), unlike a function value, which a consumer calls with a value
+    /// the capture admits.
+    pub fn approximate_lambda_captures(self) -> Ty {
+        if !self.mentions_capture() {
+            return self;
+        }
+        approximate(self, Flow::Read, Projected::Declared)
+    }
+
+    /// [`Self::approximate_captures`] for the result of a call that its consumer may still relate to
+    /// the capture. An argument already projected over a capture (`Action<in Cap>`) is as narrow
+    /// as the capture itself, so the result keeps it, and the consumer's own bound check decides.
+    pub fn approximate_result_captures(self) -> Ty {
+        if !self.mentions_capture() {
+            return self;
+        }
+        approximate(self, Flow::Read, Projected::Keep)
     }
 
     /// Whether a capture occurs anywhere in this type.
@@ -73,14 +105,14 @@ impl Ty {
     }
 }
 
-fn approximate(ty: Ty, flow: Flow) -> Ty {
+fn approximate(ty: Ty, flow: Flow, projected: Projected) -> Ty {
     if !ty.mentions_capture() {
         return ty;
     }
     match ty.kind() {
         TyKind::Captured(_, bounds) => match flow {
-            Flow::Read => approximate(bounds.upper, flow),
-            Flow::Write => approximate(bounds.lower, flow),
+            Flow::Read => approximate(bounds.upper, flow, projected),
+            Flow::Write => approximate(bounds.lower, flow, projected),
         },
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             classifier,
@@ -88,7 +120,7 @@ fn approximate(ty: Ty, flow: Flow) -> Ty {
                 .iter()
                 .map(|&argument| match argument.kind() {
                     TyKind::Captured(_, bounds) => bounds.projection,
-                    _ => approximate(argument, Flow::Read),
+                    _ => approximate(argument, Flow::Read, projected),
                 })
                 .collect::<Vec<_>>(),
         ),
@@ -96,25 +128,49 @@ fn approximate(ty: Ty, flow: Flow) -> Ty {
             signature
                 .params
                 .iter()
-                .map(|&parameter| approximate(parameter, flow.flipped()))
+                .map(|&parameter| {
+                    let flow = if projected == Projected::Declared {
+                        flow
+                    } else {
+                        flow.flipped()
+                    };
+                    approximate(parameter, flow, projected)
+                })
                 .collect(),
-            approximate(signature.ret, flow),
+            approximate(signature.ret, flow, projected),
             signature.context_count,
             signature.has_receiver,
             signature.suspend,
         ),
-        TyKind::Nullable(inner) => Ty::nullable(approximate(inner, flow)),
-        TyKind::PlatformNullable(inner) => Ty::platform_nullable(approximate(inner, flow)),
-        TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(approximate(inner, flow)),
-        TyKind::DefinitelyNotNull(inner) => approximate(inner, flow).definitely_non_null(),
-        TyKind::InProjection(inner) => Ty::in_projection(approximate(inner, Flow::Write)),
-        TyKind::OutProjection(inner) => Ty::out_projection(approximate(inner, Flow::Read)),
-        TyKind::StarProjection(inner) => Ty::star_projection(approximate(inner, Flow::Read)),
-        TyKind::RawProjection(inner) => Ty::raw_projection(approximate(inner, flow)),
+        TyKind::Nullable(inner) => Ty::nullable(approximate(inner, flow, projected)),
+        TyKind::PlatformNullable(inner) => {
+            Ty::platform_nullable(approximate(inner, flow, projected))
+        }
+        TyKind::MutabilityFlexible(inner) => {
+            Ty::mutability_flexible(approximate(inner, flow, projected))
+        }
+        TyKind::DefinitelyNotNull(inner) => {
+            approximate(inner, flow, projected).definitely_non_null()
+        }
+        TyKind::InProjection(inner) | TyKind::OutProjection(inner)
+            if projected == Projected::Keep && inner.is_captured() =>
+        {
+            ty
+        }
+        TyKind::InProjection(inner) => {
+            Ty::in_projection(approximate(inner, Flow::Write, projected))
+        }
+        TyKind::OutProjection(inner) => {
+            Ty::out_projection(approximate(inner, Flow::Read, projected))
+        }
+        TyKind::StarProjection(inner) => {
+            Ty::star_projection(approximate(inner, Flow::Read, projected))
+        }
+        TyKind::RawProjection(inner) => Ty::raw_projection(approximate(inner, flow, projected)),
         TyKind::Intersection(parts) => Ty::intersection(
             &parts
                 .iter()
-                .map(|&part| approximate(part, flow))
+                .map(|&part| approximate(part, flow, projected))
                 .collect::<Vec<_>>(),
         ),
         TyKind::Unit

@@ -365,6 +365,11 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     if sub == Ty::Nothing {
         return true;
     }
+    // A capture is a supertype of its lower bound and of nothing else: two captures of one
+    // projection made apart are unrelated types.
+    if let TyKind::Captured(_, bounds) = sup.kind() {
+        return bounds.lower != Ty::Nothing && assignable_inner(cx, oracle, sub, bounds.lower);
+    }
     // `T & Any` is the intersection of the parameter and `Any`: a source fits it only when it fits
     // the parameter itself and is non-null. A shared classifier bound is not that proof, since
     // `<T : CharSequence, S : T?>` does not make `T` a subtype of `S & Any`.
@@ -505,11 +510,6 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         return variable_bound_assignable(cx, oracle, sub, name.as_str(), bound, sup);
     }
 
-    // A capture is a subtype of its upper bound and a supertype of its lower bound, and of
-    // nothing else: two captures of one projection made apart are unrelated types.
-    if let TyKind::Captured(_, bounds) = sup.kind() {
-        return bounds.lower != Ty::Nothing && assignable_inner(cx, oracle, sub, bounds.lower);
-    }
     if let TyKind::Captured(_, bounds) = sub.kind() {
         return assignable_inner(cx, oracle, bounds.upper, sup);
     }
