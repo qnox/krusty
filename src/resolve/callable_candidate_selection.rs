@@ -93,6 +93,7 @@ impl Checker<'_> {
         let mut applicable = Vec::new();
         let mut sam_converted = crate::fx_hash::HashSet::default();
         let mut misfits = crate::fx_hash::HashSet::default();
+        let mut unreachable_results = crate::fx_hash::HashSet::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
             let constructor_constraints = candidate.take_constructor_call_constraints();
@@ -1440,6 +1441,9 @@ impl Checker<'_> {
             if !score.lambda_result_fits {
                 misfits.insert(index);
             }
+            if score.unreachable_result {
+                unreachable_results.insert(index);
+            }
             applicable.push((
                 score.rank,
                 generic,
@@ -1474,6 +1478,14 @@ impl Checker<'_> {
                 applicable.last().unwrap().5.ret.class,
                 applicable.last().unwrap().5.callable.ret,
             );
+        }
+        // A producer argument its parameter's class cannot be reached from makes the candidate
+        // a misfit, kept only when it is the sole kind: a lone one still reports the mismatch.
+        if applicable
+            .iter()
+            .any(|candidate| !unreachable_results.contains(&candidate.2))
+        {
+            applicable.retain(|candidate| !unreachable_results.contains(&candidate.2));
         }
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
