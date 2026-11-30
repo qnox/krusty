@@ -463,7 +463,15 @@ impl PackageInventory {
         trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
     ) {
         for (arena, function) in trees.all_functions() {
-            self.intrinsics.insert_ir(module, platform, arena, function);
+            // A file-private declaration names its package only through the file it is a
+            // top-level declaration of.
+            let signature = &function.base.symbol.signature;
+            let file_package = trees
+                .file_private_function(signature)
+                .and_then(|_| trees.top_level_file(signature))
+                .and_then(|file| trees.file_package(file));
+            self.intrinsics
+                .insert_ir(module, platform, arena, function, file_package);
         }
     }
 

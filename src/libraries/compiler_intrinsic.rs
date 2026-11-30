@@ -167,6 +167,17 @@ impl AtomicOperation {
     }
 }
 
+/// The one instruction a bodyless target-stdlib function stands for: the declaration's own
+/// operation, not a role of the call. Checked FIR and common IR keep the call an ordinary call;
+/// only the target emitter replaces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetOperation {
+    /// One scalar instruction over operands of the declaration's types.
+    Scalar(super::ScalarInstruction),
+    /// One reinterpretation of a scalar's bits as the equal-width scalar of the other class.
+    ReinterpretBits,
+}
+
 /// A source-declared callable whose implementation is supplied by the compiler after ordinary symbol
 /// and overload selection. Providers attach this to the exact declaration identity; lowering never
 /// grants intrinsic behavior from a coincidental source name.

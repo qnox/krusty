@@ -335,6 +335,16 @@ impl KlibIrModuleTrees {
         Ok(module)
     }
 
+    /// The same hand-built trees, every one a declaration of one serialized file in `package`.
+    #[cfg(test)]
+    pub(crate) fn with_file_package(mut self, package: &[&str]) -> Self {
+        self.packages = vec![package
+            .iter()
+            .map(|segment| (*segment).to_owned())
+            .collect()];
+        self
+    }
+
     fn index(&mut self) -> Result<(), KlibIrDecodeError> {
         for (tree_index, tree) in self.trees.iter().enumerate() {
             for (function_index, function) in tree.arena.functions.iter().enumerate() {

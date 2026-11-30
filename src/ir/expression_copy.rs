@@ -320,6 +320,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         fn_declared_spellings: _,
         fn_source_names: _,
         host_imports: _,
+        target_operations: _,
         class_declared_spellings: _,
         class_superclass_positions: _,
         prop_declared_spellings: _,
