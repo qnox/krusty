@@ -66,8 +66,7 @@ impl Checker<'_> {
             return;
         };
         let params = function
-            .params
-            .iter()
+            .contract_params()
             .map(|parameter| parameter.name.clone())
             .collect::<Vec<_>>();
         let decoded = description.decode(

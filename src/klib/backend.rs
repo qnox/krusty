@@ -36,6 +36,12 @@ pub struct KlibBackend {
     stamp: KlibStamp,
     native_target: Option<NativeKlibTarget>,
     annotations_in_metadata: bool,
+    /// The `unique_name` of each library the module was compiled against, which its manifest
+    /// records as `depends`.
+    dependencies: Vec<String>,
+    /// A library a program links must carry the module's complete executable IR; metadata alone
+    /// leaves its functions without bodies.
+    requires_executable_ir: bool,
 }
 
 /// One validated pairing of krusty's target model with Kotlin/Native's serialized identity.
@@ -83,7 +89,23 @@ impl KlibBackend {
             stamp,
             native_target: None,
             annotations_in_metadata: true,
+            dependencies: Vec::new(),
+            requires_executable_ir: false,
         }
+    }
+
+    /// Decline a module whose executable IR the writer cannot serialize completely, instead of
+    /// writing metadata a consumer cannot link: the library is for a program to link.
+    pub fn requiring_executable_ir(mut self) -> Self {
+        self.requires_executable_ir = true;
+        self
+    }
+
+    /// Record the libraries (by manifest `unique_name`) the module was compiled against, as the
+    /// manifest's `depends` lists them.
+    pub fn with_dependencies(mut self, dependencies: Vec<String>) -> Self {
+        self.dependencies = dependencies;
+        self
     }
 
     /// Bind Native library output to the exact target selected by executable emission.
@@ -369,6 +391,16 @@ impl KlibBackend {
             }),
             _ => None,
         };
+        if self.requires_executable_ir && state.main.is_none() {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                format!(
+                    "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
+                     one source file of top-level functions and classes"
+                ),
+            );
+            return DependencyExportSignatures::default();
+        }
         state.inline_functions.extend(inline_functions);
         state.fragments.push((package, fragment));
         package_exports.executables
@@ -383,16 +415,23 @@ impl KlibBackend {
             writer.add_fragment(&package, fragment);
         }
         let inline_ir = super::inline_ir::artifacts(&state.inline_functions, state.main.as_ref());
-        if !inline_ir.is_empty() {
-            // The serialized types use Kotlin built-ins. This is the standard module edge a full
-            // KLIB records; metadata-only libraries did not previously need one.
-            writer.set_property(
-                "depends",
-                match self.platform {
-                    KlibPlatform::Native => "stdlib",
-                    KlibPlatform::WasmJs | KlibPlatform::WasmWasi => "kotlin",
-                },
-            );
+        // The serialized inline-function types use Kotlin built-ins, so a library that carries
+        // them depends on the platform's built-ins module, the standard edge a full KLIB records.
+        let builtins = (!inline_ir.is_empty()).then_some(match self.platform {
+            KlibPlatform::Native => "stdlib",
+            KlibPlatform::WasmJs | KlibPlatform::WasmWasi => "kotlin",
+        });
+        let mut depends = Vec::new();
+        for name in builtins
+            .into_iter()
+            .chain(self.dependencies.iter().map(String::as_str))
+        {
+            if !depends.contains(&name) {
+                depends.push(name);
+            }
+        }
+        if !depends.is_empty() {
+            writer.set_property("depends", &depends.join(" "));
         }
         for (path, bytes) in inline_ir {
             writer.add_file(&path, bytes);
@@ -1043,7 +1082,7 @@ fn record_class_property_exports(
                             setter,
                             receiver: None,
                             context_parameters,
-                            delegate: None,
+                            delegate,
                         },
                     ) if context_parameters.is_empty()
                         && ir
@@ -1051,7 +1090,9 @@ fn record_class_property_exports(
                             .properties_of(name)
                             .nth(*index)
                             .is_some_and(|property| {
-                                property.getter == Some(*getter) && property.setter == *setter
+                                property.getter == Some(*getter)
+                                    && property.setter == *setter
+                                    && property.storage == *delegate
                             }) =>
                     {
                         Some((Some(*property), Some(*getter), *setter, false))
@@ -1427,8 +1468,9 @@ fn unsupported_class_construct(ir: &IrFile, class: &IrClass) -> Option<&'static 
 
 /// Block properties the writer can publish: an accessor-only property, whose accessors are
 /// receiver-less functions with bodies, or a stored one, whose declared accessors are the same and
-/// whose default accessors are exported as operations on its checked storage. The defining module
-/// initializes the owning class around each access.
+/// whose default accessors are exported as operations on its checked storage, or a delegated one,
+/// whose storage is its `$delegate` and whose accessors are declared functions with bodies. The
+/// defining module initializes the owning class around each access.
 fn companion_accessor_bodies(ir: &IrFile, property: &crate::ir::IrCompanionBlockProperty) -> bool {
     let declared_accessors_have_bodies = || {
         property
@@ -1446,11 +1488,7 @@ fn companion_accessor_bodies(ir: &IrFile, property: &crate::ir::IrCompanionBlock
                 && (!property.is_var || property.setter.is_some())
                 && declared_accessors_have_bodies()
         }
-        // A delegated property's storage is its delegate, whose accessors have no exported
-        // layout of their own yet.
-        Some(storage) => {
-            !ir.statics[storage as usize].property_delegate && declared_accessors_have_bodies()
-        }
+        Some(_) => declared_accessors_have_bodies(),
     }
 }
 

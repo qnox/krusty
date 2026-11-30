@@ -18,7 +18,7 @@ pub(super) fn box_vc_tail(
     prim_only: bool,
 ) {
     match &ir.exprs[id as usize] {
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             let rs: Vec<ExprId> = branches.iter().map(|(_, r)| *r).collect();
             for r in rs {
                 box_vc_tail(ir, r, under, rets, prim_only);

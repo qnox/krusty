@@ -572,6 +572,30 @@ impl KlibDeclarationBodies {
         references.into_iter().collect()
     }
 
+    /// The callable references of the constructors that run statements after delegating to another
+    /// constructor of their class, by the module serializing them. A call of such a constructor on
+    /// a class the target lays out expands from that body, so its references are bound ahead of
+    /// lowering as an inline body's are.
+    pub(super) fn constructor_body_references(&self) -> Vec<(String, KlibDeclarationSignature)> {
+        let mut references = HashSet::default();
+        for (module, &library) in &self.modules {
+            for (arena, function) in self.libraries[library].all_functions() {
+                let runs_statements = function.constructor
+                    && matches!(&function.body,
+                        Some(KlibIrBody::Block(statements)) if statements.len() > 1);
+                if !runs_statements {
+                    continue;
+                }
+                for symbol in arena.callable_symbols(function) {
+                    if let Some(signature) = declaration_signature(&symbol.signature) {
+                        references.insert((module.clone(), signature));
+                    }
+                }
+            }
+        }
+        references.into_iter().collect()
+    }
+
     /// The declaration a call in an ordinary body links to: the serialized origin, or for a
     /// member no library serializes, the real declaration it inherits through its declared
     /// supertypes. A call never links to a declaration that is neither.

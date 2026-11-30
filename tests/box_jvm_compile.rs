@@ -17,9 +17,27 @@ use krusty::conformance::split_modules;
 use super::box_byte_score;
 use super::box_reference_classes;
 use super::common;
+use krusty::features::Session;
 
 /// Time spent compiling single-source cases (ns, accumulated across all files and threads).
 pub(super) static T_EMIT: AtomicU64 = AtomicU64::new(0);
+
+/// A refused command line as the driver reports it: the messages and the exit status.
+#[derive(Debug)]
+pub(super) struct CommandLineRefusal {
+    pub messages: Vec<String>,
+    pub status: i32,
+}
+
+impl CommandLineRefusal {
+    /// A refusal the driver ends with exit status 1, as kotlinc's `COMPILATION_ERROR`.
+    fn exiting_1(messages: Vec<String>) -> Self {
+        Self {
+            messages,
+            status: 1,
+        }
+    }
+}
 
 /// Why krusty compiled a case to no classes.
 #[derive(Debug)]
@@ -28,8 +46,9 @@ pub(super) enum CompileFailure {
     /// rendered report of every diagnostic.
     Rejected { errors: Vec<String>, report: String },
     /// krusty refused the command line the case selects before reading a source: its messages, in
-    /// the order it reported them, as kotlinc's `error: <message>` lines.
-    CommandLineRefused(Vec<String>),
+    /// the order it reported them, as kotlinc's `error: <message>` lines, and the exit status the
+    /// driver ends with.
+    CommandLineRefused(CommandLineRefusal),
     /// The harness could not set up or finish the compilation: a command line krusty refuses, a
     /// `// MODULE:` shape it cannot split, javac refusing the case's Java, or a scratch write.
     Harness(String),
@@ -213,7 +232,7 @@ pub(super) fn unit_options<'a>(
     unit: impl IntoIterator<Item = &'a str>,
 ) -> Result<krusty_cli::cli::Options, String> {
     command_line(case, unit).map_err(|failure| match failure {
-        CompileFailure::CommandLineRefused(refusals) => refusals.join("\n"),
+        CompileFailure::CommandLineRefused(refusal) => refusal.messages.join("\n"),
         CompileFailure::Harness(reason) => reason,
         CompileFailure::Rejected { report, .. } => report,
     })
@@ -228,20 +247,21 @@ fn command_line<'a>(
     let configuration =
         krusty::conformance::unit_compiler_configuration(case, unit).map_err(harness)?;
     let mut options = krusty_cli::cli::parse(configuration.arguments.clone());
-    let refusals: Vec<&str> = options
+    let refusals: Vec<String> = options
         .argument_errors
         .iter()
         .chain(&options.errors)
-        .map(String::as_str)
+        .cloned()
         .collect();
     if !refusals.is_empty() {
-        return Err(CompileFailure::CommandLineRefused(
-            refusals.into_iter().map(str::to_string).collect(),
-        ));
+        return Err(CompileFailure::CommandLineRefused(CommandLineRefusal {
+            messages: refusals,
+            status: options.refusal_exit_status(),
+        }));
     }
     if !options.configuration_errors.is_empty() {
         return Err(CompileFailure::CommandLineRefused(
-            options.configuration_errors.clone(),
+            CommandLineRefusal::exiting_1(options.configuration_errors.clone()),
         ));
     }
     options.inline_scopes_numbers = configuration.inline_scopes_numbers;
@@ -259,7 +279,9 @@ fn command_line<'a>(
         let feature_settings = options.language_settings.feature_settings();
         options
             .override_language_versions(language_version, api_version, &feature_settings)
-            .map_err(|refusal| CompileFailure::CommandLineRefused(vec![refusal]))?;
+            .map_err(|refusal| {
+                CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(vec![refusal]))
+            })?;
     }
     Ok(options)
 }
@@ -311,7 +333,9 @@ fn compile_source(
     let mut options = command_line(src, [src])?;
     options.jdk_home = jdk_modules.and_then(jdk_home_of).map(Path::to_path_buf);
     options.check_jdk_release().map_err(|errors| {
-        CompileFailure::CommandLineRefused(errors.iter().map(ToString::to_string).collect())
+        CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(
+            errors.iter().map(ToString::to_string).collect(),
+        ))
     })?;
     // The stdlib is on krusty's classpath only for `// WITH_STDLIB` tests — the caller passes the
     // located jar (or `None`), exactly as a drop-in `kotlinc` user supplies `-classpath`.
@@ -330,20 +354,17 @@ fn compile_source(
     let platform = Box::new(jvm_libraries(&cp, &options));
     let inputs = [krusty::source::SourceInput::kotlin(src).with_file_stem(stem)];
     let stems = [stem.to_string()];
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         provider(platform)?,
-        &options.language_settings.features,
+        &Session::new(
+            options.language_settings.features.clone(),
+            box_reference_classes::MAIN_MODULE,
+        ),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = krusty::compiler::emit_analyzed(
-        analysis,
-        &stems,
-        &backend,
-        box_reference_classes::MAIN_MODULE,
-        &mut diags,
-    );
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     T_EMIT.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     emitted(
         outputs,
@@ -609,7 +630,9 @@ fn compile_blocks_mixed(
     let mut options = command_line(case, unit)?;
     options.jdk_home = jdk_modules.and_then(jdk_home_of).map(Path::to_path_buf);
     options.check_jdk_release().map_err(|errors| {
-        CompileFailure::CommandLineRefused(errors.iter().map(ToString::to_string).collect())
+        CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(
+            errors.iter().map(ToString::to_string).collect(),
+        ))
     })?;
     // A folded `dependsOn` chain is a multiplatform compilation even when the fixture does not
     // repeat the feature as a `// LANGUAGE:` directive. The common/platform source roles already
@@ -654,14 +677,14 @@ fn compile_blocks_mixed(
             .iter()
             .map(|(stem, content)| krusty::source::SourceInput::java(content).with_file_stem(stem)),
     );
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         provider(platform)?,
-        &options.language_settings.features,
+        &Session::new(options.language_settings.features.clone(), module),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, module, &mut diags);
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     emitted(outputs, module, &inputs, &stems, &diags)
 }
 

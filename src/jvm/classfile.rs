@@ -38,6 +38,8 @@ mod pool_layout;
 mod pool_noting;
 mod source_map_annotation;
 mod stack_maps;
+mod type_annotations;
+use type_annotations::write_annotation_attr;
 mod utf8_pool;
 mod version;
 
@@ -69,6 +71,7 @@ pub const ACC_STRICT: u16 = 0x0800;
 pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_ANNOTATION: u16 = 0x2000;
 pub const ACC_ENUM: u16 = 0x4000;
+pub use type_annotations::{TypeAnnotation, TypeAnnotationStep, TypeAnnotationTarget};
 pub use version::{ClassFileVersion, ACC_IDENTITY, MAJOR_JAVA8, PREVIEW_MINOR_VERSION};
 
 /// JVM verification type for StackMapTable entries (JVMS §4.7.4).
@@ -520,6 +523,8 @@ pub struct ClassWriter {
     class_deprecated: bool,
     /// `(name_index, desc_index)` of methods carrying a `Deprecated` attribute (from `@Deprecated`).
     deprecated_methods: crate::fx_hash::HashSet<(u16, u16)>,
+    /// Pre-encoded `RuntimeInvisibleTypeAnnotations` entries per `(name_index, desc_index)`.
+    type_annotations: crate::fx_hash::HashMap<(u16, u16), Vec<Vec<u8>>>,
     /// Candidate `InnerClasses` entries (the file's nested classes). `finish` emits only those whose
     /// `inner` is actually referenced as a class constant — kotlinc's rule.
     inner_class_candidates: Vec<std::rc::Rc<InnerClassSpec>>,
@@ -592,6 +597,7 @@ impl ClassWriter {
             bootstrap_methods: Vec::new(),
             class_deprecated: false,
             deprecated_methods: crate::fx_hash::HashSet::default(),
+            type_annotations: crate::fx_hash::HashMap::default(),
             inner_class_candidates: Vec::new(),
             inner_class_resolver: None,
             inner_class_table: inner_classes::InnerClassTable::default(),
@@ -1494,6 +1500,7 @@ impl ClassWriter {
                 An::Mp => method_parameters_attr_name = Some(self.cp.utf8("MethodParameters")),
             }
         }
+        let type_annotations_attr_name = self.type_annotations_attr_name();
         let method_invis_ann_name = invis_ann_name;
         let method_vis_ann_name = vis_ann_name;
         // The `Signature` attribute name: reuse the early field-Signature index when a field carries one
@@ -1662,7 +1669,8 @@ impl ClassWriter {
                 + f.const_value.is_some() as u16
                 + f.deprecated as u16
                 + (!f.visible_anns.is_empty()) as u16
-                + (!f.invisible_anns.is_empty()) as u16;
+                + (!f.invisible_anns.is_empty()) as u16
+                + self.has_type_annotations(f.name, f.desc) as u16;
             u2(&mut out, nattr);
             // `ConstantValue` first (kotlinc's field-attribute order on a `const val`).
             if let Some(cv) = f.const_value {
@@ -1681,6 +1689,7 @@ impl ClassWriter {
             }
             write_annotation_attr(&mut out, field_vis_ann_name, &f.visible_anns);
             write_annotation_attr(&mut out, field_invis_ann_name, &f.invisible_anns);
+            self.write_type_annotations(&mut out, type_annotations_attr_name, f.name, f.desc);
         }
         u2(&mut out, self.methods.len() as u16);
         for m in &self.methods {
@@ -1701,7 +1710,8 @@ impl ClassWriter {
             let rvpa_attr: u16 = u16::from(!m.visible_param_anns.is_empty());
             let ripa_attr: u16 = u16::from(!invisible_params.is_empty());
             let mp_attr: u16 = u16::from(!m.method_parameters.is_empty());
-            let ann_attr = mrva_attr + mria_attr + rvpa_attr + ripa_attr + mp_attr;
+            let rita_attr = u16::from(self.has_type_annotations(m.name, m.desc));
+            let ann_attr = mrva_attr + mria_attr + rvpa_attr + ripa_attr + rita_attr + mp_attr;
             let default_attr = u16::from(m.annotation_default.is_some());
             match &m.code {
                 None => u2(&mut out, sig_attr + dep_attr + ann_attr + default_attr), // abstract: optional Signature [+ Deprecated] [+ anns/default]
@@ -1833,6 +1843,7 @@ impl ClassWriter {
             if ripa_attr == 1 {
                 write_param_anns(&mut out, ripa_attr_name.unwrap(), &invisible_params);
             }
+            self.write_type_annotations(&mut out, type_annotations_attr_name, m.name, m.desc);
             // `MethodParameters` comes after every annotation attribute — kotlinc's order.
             if mp_attr == 1 {
                 u2(
@@ -1898,24 +1909,6 @@ fn u2(out: &mut Vec<u8>, v: u16) {
 fn u4(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_be_bytes());
 }
-/// Write a `Runtime[In]VisibleAnnotations` attribute: `name_index`, `length`, `num_annotations`, then
-/// the pre-encoded `annotation` structures. No-op when there are no annotations.
-fn write_annotation_attr(out: &mut Vec<u8>, name_index: Option<u16>, anns: &[Vec<u8>]) {
-    if anns.is_empty() {
-        return;
-    }
-    u2(
-        out,
-        name_index.expect("annotation attr name interned when a field carries annotations"),
-    );
-    let body_len = 2 + anns.iter().map(|a| a.len()).sum::<usize>();
-    u4(out, body_len as u32);
-    u2(out, anns.len() as u16);
-    for a in anns {
-        out.extend_from_slice(a);
-    }
-}
-
 // ---- CodeBuilder: opcode emission with automatic max_stack/max_locals tracking ----------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

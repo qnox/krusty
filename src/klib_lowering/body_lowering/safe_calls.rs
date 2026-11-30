@@ -137,6 +137,7 @@ impl BodyLowering<'_> {
         let selector = self.coercion(selector?, ty);
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir.whens.exhaustive.insert(guarded, ty);
         self.ir.set_logical_type(guarded, ty);
@@ -214,15 +215,45 @@ impl BodyLowering<'_> {
         actual: Ty,
         expected: Ty,
     ) -> Option<ExprId> {
+        let proof = NullProvenRead::field_read(self.arena, read)?;
+        if !self.null_proven.contains(&proof) {
+            return None;
+        }
+        self.definitely_non_null_view(lowered, actual, expected)
+    }
+
+    /// `lowered`, of a nullable type parameter's type `actual` (`T?`), as a value of the non-null
+    /// `expected`: the declaring compilation's smart cast to `T & Any`, which kotlinc does not
+    /// serialize. kotlinc writes the `IMPLICIT_CAST` of a smart cast to a concrete type (`s` of
+    /// `String?` passed as `Any`) but none to a type parameter's definitely-non-null form, as
+    /// `compareValues` passes its `b: T?` to `Comparable<Any>.compareTo` after `if (b == null)`.
+    pub(super) fn type_parameter_smart_cast(
+        &mut self,
+        lowered: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<ExprId> {
+        if !actual.is_nullable() || !actual.non_null().is_ty_param() {
+            return None;
+        }
+        self.definitely_non_null_view(lowered, actual, expected)
+    }
+
+    /// `lowered`, of the nullable `actual`, under the smart cast checked FIR lowering places to
+    /// its definitely-non-null form, as a value of the non-null `expected`. `None` when `expected`
+    /// is nullable or no supertype of that form.
+    fn definitely_non_null_view(
+        &mut self,
+        lowered: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<ExprId> {
         let non_null = actual.definitely_non_null();
         if expected.is_nullable() || non_null == actual {
             return None;
         }
         let proven = non_null.canonical_semantic();
-        let proof = NullProvenRead::field_read(self.arena, read)?;
-        if !self.null_proven.contains(&proof)
-            || !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven))
-        {
+        if !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven)) {
             return None;
         }
         let cast = self

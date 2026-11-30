@@ -60,6 +60,7 @@ impl CallSig {
                 .get(start..)
                 .unwrap_or_default()
                 .into(),
+            enhanced_params: self.enhanced_params.get(start..).unwrap_or_default().into(),
             result_enhancement: self.result_enhancement,
             required: self.required.saturating_sub(start),
             vararg: self.vararg,
@@ -98,6 +99,7 @@ impl CallSig {
             lambda_context_counts: selected(&self.lambda_context_counts, parameters),
             inline_modifiers: selected(&self.inline_modifiers, parameters),
             platform_nullable_params: selected(&self.platform_nullable_params, parameters).into(),
+            enhanced_params: selected(&self.enhanced_params, parameters).into(),
             result_enhancement: self.result_enhancement,
             required: crate::libraries::required_arity(parameters.len(), &param_defaults),
             param_defaults: param_defaults.into(),
