@@ -167,7 +167,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
             stmts.iter().for_each(|&s| f(s));
             value.iter().for_each(|&v| f(v));
         }
-        IrExpr::When { branches } => branches.iter().for_each(|(c, b)| {
+        IrExpr::When { branches, .. } => branches.iter().for_each(|(c, b)| {
             c.iter().for_each(|&c| f(c));
             f(*b);
         }),
@@ -188,7 +188,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         | IrExpr::RefGet { holder: arg, .. }
         | IrExpr::NewArray { size: arg, .. }
         | IrExpr::PrimitiveNeg { operand: arg, .. } => f(*arg),
-        IrExpr::StringConcat(parts) => parts.iter().for_each(|&p| f(p)),
+        IrExpr::StringConcat(parts, ..) => parts.iter().for_each(|&p| f(p)),
         IrExpr::PrimitiveBinOp { lhs, rhs, .. } | IrExpr::Equality { lhs, rhs, .. } => {
             f(*lhs);
             f(*rhs);
@@ -290,6 +290,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         | IrExpr::EnumAllocation { .. }
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::AbsentArgument { .. }
         | IrExpr::InlineFrameMarker => {}
@@ -326,6 +327,7 @@ pub fn expr_runs_no_code(ir: &IrFile, expr: ExprId) -> bool {
             | IrExpr::GetValue(_)
             | IrExpr::ForwardedSuperArgument { .. }
             | IrExpr::UnitInstance
+            | IrExpr::NoResult
     )
 }
 
@@ -334,7 +336,7 @@ pub fn expr_runs_no_code(ir: &IrFile, expr: ExprId) -> bool {
 /// independently teaching themselves how `Block` and `When` carry values.
 pub fn value_tails(exprs: &[IrExpr], expression: ExprId, out: &mut Vec<ExprId>) {
     match &exprs[expression as usize] {
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             for &(_, result) in branches {
                 value_tails(exprs, result, out);
             }
@@ -608,7 +610,7 @@ pub fn remap_forest_value_indices(
 /// body's and then each handler's. Any other expression selects none.
 pub fn selected_values(expr: &IrExpr) -> impl Iterator<Item = ExprId> + '_ {
     let (branches, body, catches): (&[_], _, &[_]) = match expr {
-        IrExpr::When { branches } => (branches, None, &[]),
+        IrExpr::When { branches, .. } => (branches, None, &[]),
         IrExpr::Try { body, catches, .. } => (&[], Some(*body), catches),
         _ => (&[], None, &[]),
     };

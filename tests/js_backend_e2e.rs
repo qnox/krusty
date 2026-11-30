@@ -156,7 +156,7 @@ fn ulong_backend_ir_uses_one_node_carrier() {
     let index = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
     let erased_read = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Intrinsic {
-            operation: IrIntrinsic::ArrayGet,
+            operation: IrIntrinsic::array_get(),
             ret: Ty::nullable(Ty::obj("kotlin/Any")),
         }),
         dispatch_receiver: Some(array),
@@ -183,7 +183,7 @@ fn ulong_backend_ir_uses_one_node_carrier() {
     let index = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
     let erased_read = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Intrinsic {
-            operation: IrIntrinsic::ArrayGet,
+            operation: IrIntrinsic::array_get(),
             ret: Ty::nullable(Ty::obj("kotlin/Any")),
         }),
         dispatch_receiver: Some(array),

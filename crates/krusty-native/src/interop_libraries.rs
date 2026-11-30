@@ -13,6 +13,7 @@ use crate::NativeTarget;
 use krusty::klib_libraries::{
     KlibLibraries, KlibLibrariesOpenError, KlibLibraryInput, KlibSignatureLink, OpenedKlibLibraries,
 };
+use std::path::{Path, PathBuf};
 
 /// The complete Native view of one selected set of KLIB inputs.
 ///
@@ -22,6 +23,22 @@ use krusty::klib_libraries::{
 pub struct NativeKlibInputs {
     libraries: KlibLibraries,
     imports: Vec<ImportLibrary>,
+    /// Each opened archive's path and its manifest's `unique_name`, read from the same snapshot.
+    modules: Vec<(PathBuf, String)>,
+}
+
+/// How a program compiled under `profile` links a signature several of its libraries declare: as
+/// kotlinc-native does, to the last library declaring it
+/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), or to the
+/// declaration each call was bound to.
+pub fn signature_link(
+    profile: krusty::kotlin_version::ReferenceProfile,
+) -> krusty::klib_libraries::KlibSignatureLink {
+    if profile.has(krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt) {
+        krusty::klib_libraries::KlibSignatureLink::LastLibrary
+    } else {
+        krusty::klib_libraries::KlibSignatureLink::DeclaringModule
+    }
 }
 
 impl NativeKlibInputs {
@@ -36,11 +53,28 @@ impl NativeKlibInputs {
             .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
         let imports = interop_link_libraries(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
+        let modules = opened
+            .input_modules()
+            .map(|(path, module)| (path.to_path_buf(), module.to_owned()))
+            .collect();
         let libraries = opened
             .linking_signatures(link)
             .into_libraries()
             .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
-        Ok(Self { libraries, imports })
+        Ok(Self {
+            libraries,
+            imports,
+            modules,
+        })
+    }
+
+    /// The module name (manifest `unique_name`) of the library opened from `path`, read from the
+    /// same archive generation the declarations came from.
+    pub fn module_name(&self, path: &Path) -> Option<&str> {
+        self.modules
+            .iter()
+            .find(|(opened, _)| opened == path)
+            .map(|(_, name)| name.as_str())
     }
 
     /// Transfer the common semantic provider and frozen Native linker inputs together.

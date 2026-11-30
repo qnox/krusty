@@ -88,16 +88,33 @@ impl<'a> InstanceStorageFrame<'a> {
         receiver: Ty,
         fields: &[super::super::same_library_class::LocalStoredField<'a>],
     ) -> Self {
-        Self::local(class, declaring, receiver, fields, Access::Initializer)
+        Self::local(
+            class,
+            declaring,
+            receiver,
+            fields,
+            Vec::new(),
+            Access::Initializer,
+        )
     }
 
+    /// A member body of a same-library file-local class, reading its receiver's `fields` and the
+    /// `properties` those fields back.
     pub(super) fn local_member(
         class: ClassId,
         declaring: &'a KlibIrSymbol,
         receiver: Ty,
         fields: &[super::super::same_library_class::LocalStoredField<'a>],
+        properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
     ) -> Self {
-        Self::local(class, declaring, receiver, fields, Access::Member)
+        Self::local(
+            class,
+            declaring,
+            receiver,
+            fields,
+            properties,
+            Access::Member,
+        )
     }
 
     fn local(
@@ -105,6 +122,7 @@ impl<'a> InstanceStorageFrame<'a> {
         declaring: &'a KlibIrSymbol,
         receiver: Ty,
         fields: &[super::super::same_library_class::LocalStoredField<'a>],
+        properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
         access: Access,
     ) -> Self {
         Self {
@@ -121,7 +139,7 @@ impl<'a> InstanceStorageFrame<'a> {
                     final_: field.final_,
                 })
                 .collect(),
-            properties: Vec::new(),
+            properties,
             access,
         }
     }

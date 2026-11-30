@@ -45,6 +45,7 @@ pub(super) fn return_guard(ir: &mut IrFile, condition: ExprId, value: bool) -> E
     // An `if` without an `else` is a `Unit` statement, as the checker types the source form.
     let guard = ir.add_expr(IrExpr::When {
         branches: vec![(Some(condition), branch)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.set_logical_type(guard, Ty::Unit);
     guard

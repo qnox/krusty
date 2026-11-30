@@ -31,11 +31,18 @@ use super::write::{KlibPlatform, KlibStamp, KlibWriter};
 pub const DECLINE_PREFIX: &str = "krusty: the KLIB writer does not support ";
 
 /// Writes a module as a KLIB.
+#[derive(Clone)]
 pub struct KlibBackend {
     platform: KlibPlatform,
     stamp: KlibStamp,
     native_target: Option<NativeKlibTarget>,
     annotations_in_metadata: bool,
+    /// The `unique_name` of each library the module was compiled against, which its manifest
+    /// records as `depends`.
+    dependencies: Vec<String>,
+    /// A library a program links must carry the module's complete executable IR; metadata alone
+    /// leaves its functions without bodies.
+    requires_executable_ir: bool,
 }
 
 /// One validated pairing of krusty's target model with Kotlin/Native's serialized identity.
@@ -83,7 +90,23 @@ impl KlibBackend {
             stamp,
             native_target: None,
             annotations_in_metadata: true,
+            dependencies: Vec::new(),
+            requires_executable_ir: false,
         }
+    }
+
+    /// Decline a module whose executable IR the writer cannot serialize completely, instead of
+    /// writing metadata a consumer cannot link: the library is for a program to link.
+    pub fn requiring_executable_ir(mut self) -> Self {
+        self.requires_executable_ir = true;
+        self
+    }
+
+    /// Record the libraries (by manifest `unique_name`) the module was compiled against, as the
+    /// manifest's `depends` lists them.
+    pub fn with_dependencies(mut self, dependencies: Vec<String>) -> Self {
+        self.dependencies = dependencies;
+        self
     }
 
     /// Bind Native library output to the exact target selected by executable emission.
@@ -346,6 +369,12 @@ impl KlibBackend {
             &package_exports.declarations,
             &facts,
         );
+        let properties = super::property_ir::package_properties(
+            ir,
+            &file_name,
+            &package_exports.declarations,
+            &facts,
+        );
         let top_level = inline_functions
             .iter()
             .filter(|function| function.dispatch_receiver.is_none())
@@ -356,19 +385,29 @@ impl KlibBackend {
         // independently valid prepared component without claiming that it is the module's
         // complete body graph.
         let complete = state.fragments.is_empty()
-            && ir.package_properties.is_empty()
             && ir.package_type_aliases.is_empty()
             && ir.package_functions.len() == top_level;
-        state.main = match (state.main.take(), complete, prepared_classes) {
-            (None, true, Some(classes)) => Some(super::inline_ir::MainFile {
+        state.main = match (state.main.take(), complete, prepared_classes, properties) {
+            (None, true, Some(classes), Some(properties)) => Some(super::inline_ir::MainFile {
                 package: segments
                     .iter()
                     .map(|segment| (*segment).to_owned())
                     .collect(),
                 classes,
+                properties,
             }),
             _ => None,
         };
+        if self.requires_executable_ir && state.main.is_none() {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                format!(
+                    "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
+                     one source file of top-level functions and classes"
+                ),
+            );
+            return DependencyExportSignatures::default();
+        }
         state.inline_functions.extend(inline_functions);
         state.fragments.push((package, fragment));
         package_exports.executables
@@ -383,16 +422,23 @@ impl KlibBackend {
             writer.add_fragment(&package, fragment);
         }
         let inline_ir = super::inline_ir::artifacts(&state.inline_functions, state.main.as_ref());
-        if !inline_ir.is_empty() {
-            // The serialized types use Kotlin built-ins. This is the standard module edge a full
-            // KLIB records; metadata-only libraries did not previously need one.
-            writer.set_property(
-                "depends",
-                match self.platform {
-                    KlibPlatform::Native => "stdlib",
-                    KlibPlatform::WasmJs | KlibPlatform::WasmWasi => "kotlin",
-                },
-            );
+        // The serialized inline-function types use Kotlin built-ins, so a library that carries
+        // them depends on the platform's built-ins module, the standard edge a full KLIB records.
+        let builtins = (!inline_ir.is_empty()).then_some(match self.platform {
+            KlibPlatform::Native => "stdlib",
+            KlibPlatform::WasmJs | KlibPlatform::WasmWasi => "kotlin",
+        });
+        let mut depends = Vec::new();
+        for name in builtins
+            .into_iter()
+            .chain(self.dependencies.iter().map(String::as_str))
+        {
+            if !depends.contains(&name) {
+                depends.push(name);
+            }
+        }
+        if !depends.is_empty() {
+            writer.set_property("depends", &depends.join(" "));
         }
         for (path, bytes) in inline_ir {
             writer.add_file(&path, bytes);
@@ -416,6 +462,12 @@ impl Backend for KlibBackend {
 
     fn compilation_target(&self) -> CompilationTarget {
         self.target()
+    }
+
+    // kotlinc serializes a call to a dependency's public inline function as a call: the program
+    // linking the library inlines that function's prepared copy, the one its link keeps.
+    fn expands_dependency_inline_calls(&self) -> bool {
+        false
     }
 
     fn lower_ir_file(

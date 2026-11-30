@@ -539,9 +539,6 @@ impl ProductionSignatureSemantics<'_> {
             );
             return Some(Ty::Error);
         }
-        if formals.is_empty() {
-            return Some(expansion);
-        }
         let fallback_star_bound = Ty::nullable(Ty::obj("kotlin/Any"));
         let arguments = reference
             .targs
@@ -581,6 +578,9 @@ impl ProductionSignatureSemantics<'_> {
                     false,
                 ),
             );
+        }
+        if formals.is_empty() {
+            return Some(expansion);
         }
         let bindings = formals
             .into_iter()

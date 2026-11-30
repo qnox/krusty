@@ -850,7 +850,10 @@ static KRef kt_reference_receiver(KRef self) {
 }
 
 kt_boolean kt_reference_equals(KRef self, KRef other) {
-    if (self == other) {
+    /* Kotlin/Native's `KFunctionImpl.equals` compares the declaration and asks the receiver even
+       for the reference itself, so a receiver whose `equals` answers false makes a reference
+       unequal to itself. The JVM's `FunctionReference.equals` answers identity first. */
+    if (self == other && !kt_library_quirk(KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER)) {
         return true;
     }
     if (other == NULL) {

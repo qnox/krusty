@@ -419,6 +419,7 @@ impl BodyLowering<'_, '_, '_> {
                 defaults,
                 extension_receiver_parameter,
                 substitutions,
+                ..
             } => {
                 let Some(realization) = self.file.callables.callable(*target) else {
                     return Err("an unresolvable dependency call".into());

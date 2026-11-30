@@ -95,6 +95,7 @@ impl ExtensionHandler {
         let element = match value {
             AtomicValue::Int => "Integer",
             AtomicValue::Long => "Long",
+            AtomicValue::Boolean => "Boolean",
             AtomicValue::Reference(_) => "Reference",
         };
         let suffix = if self == Self::Array { "Array" } else { "" };
@@ -200,6 +201,8 @@ pub(super) struct UpdaterOperation {
 pub(super) enum AtomicValue {
     Int,
     Long,
+    /// An `AtomicBoolean`'s value, stored as the `Int` 1 or 0, as kotlinc's transform stores it.
+    Boolean,
     /// An `AtomicRef<T>`'s value, of the type argument `T`.
     Reference(Ty),
 }
@@ -210,6 +213,7 @@ impl AtomicValue {
         match self {
             Self::Int => Ty::Int,
             Self::Long => Ty::Long,
+            Self::Boolean => Ty::Boolean,
             Self::Reference(value) => value,
         }
     }
@@ -220,6 +224,7 @@ impl AtomicValue {
     pub(super) fn storage(self) -> Ty {
         match self {
             Self::Int | Self::Long => self.ty(),
+            Self::Boolean => Ty::Int,
             Self::Reference(_) => Ty::nullable(Ty::obj("kotlin/Any")),
         }
     }
@@ -228,7 +233,7 @@ impl AtomicValue {
     /// are generic Java functions, whose value is a platform `Any`.
     fn updater_operand(self) -> Ty {
         match self {
-            Self::Int | Self::Long => self.ty(),
+            Self::Int | Self::Long | Self::Boolean => self.storage(),
             Self::Reference(_) => Ty::platform_nullable(Ty::obj("kotlin/Any")),
         }
     }
@@ -238,7 +243,7 @@ impl AtomicValue {
         type_name(&format!(
             "{FIELD_UPDATERS}/{}",
             match self {
-                Self::Int => "AtomicIntegerFieldUpdater",
+                Self::Int | Self::Boolean => "AtomicIntegerFieldUpdater",
                 Self::Long => "AtomicLongFieldUpdater",
                 Self::Reference(_) => "AtomicReferenceFieldUpdater",
             }
@@ -246,16 +251,44 @@ impl AtomicValue {
     }
 
     /// `value` as the field stores it: a reference atomic's value widened to the `Any?` it is
-    /// stored as, which boxes a primitive type argument.
+    /// stored as, which boxes a primitive type argument, and a Boolean's as
+    /// `if (value) 1 else 0`.
     pub(super) fn stored(self, ir: &mut IrFile, value: ExprId) -> ExprId {
-        if !self.is_reference() {
+        match self {
+            Self::Int | Self::Long => value,
+            Self::Boolean => {
+                if let IrExpr::Const(crate::ir::IrConst::Boolean(constant)) =
+                    ir.exprs[value as usize]
+                {
+                    return ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(constant.into())));
+                }
+                let one = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(1)));
+                let zero = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(0)));
+                let stored = ir.add_expr(IrExpr::When {
+                    branches: vec![(Some(value), one), (None, zero)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
+                });
+                ir.set_logical_type(stored, Ty::Int);
+                stored
+            }
+            Self::Reference(_) => ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::ImplicitCoercion,
+                value,
+                self.storage(),
+            )),
+        }
+    }
+
+    /// A Boolean atomic's stored `Int` `value` read as the Boolean it stands for, `value == 1`,
+    /// as kotlinc's transform reads it. Any other atomic's value is read as it is stored.
+    pub(super) fn boolean_read(self, ir: &mut IrFile, value: ExprId) -> ExprId {
+        if self != Self::Boolean {
             return value;
         }
-        ir.add_expr(IrExpr::type_op(
-            crate::ir::IrTypeOp::ImplicitCoercion,
-            value,
-            self.storage(),
-        ))
+        // The stored value is the `Int` a backend compares as that scalar.
+        ir.set_logical_type_if_absent(value, Ty::Int);
+        let one = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(1)));
+        ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Eq, value, one))
     }
 
     /// The part of an atomic extension's function names that names the value's representation.
@@ -263,13 +296,14 @@ impl AtomicValue {
         match self {
             Self::Int => "Int",
             Self::Long => "Long",
+            Self::Boolean => "Boolean",
             Self::Reference(_) => "Any",
         }
     }
 
     /// Whether the value is a number the arithmetic operations apply to.
     fn is_numeric(self) -> bool {
-        !self.is_reference()
+        matches!(self, Self::Int | Self::Long)
     }
 
     /// Whether this is an `AtomicRef<T>`, whose updater stores an erased `Any?`.
@@ -311,7 +345,7 @@ fn atomic_type(ty: Ty) -> Option<AtomicType> {
     } else if atomic("AtomicLong") {
         AtomicType::Lowered(AtomicValue::Long)
     } else if atomic("AtomicBoolean") {
-        AtomicType::Unsupported("an AtomicBoolean")
+        AtomicType::Lowered(AtomicValue::Boolean)
     } else if atomic("AtomicRef") {
         match ty.type_args() {
             [value] => AtomicType::Lowered(AtomicValue::Reference(*value)),
@@ -401,7 +435,7 @@ const REFERENCE_OPERATIONS: [(&str, usize); 5] = [
 fn new_updater_function(value: AtomicValue) -> RuntimeFunction {
     let updater = value.updater();
     let class = Ty::platform_nullable(Ty::obj("java/lang/Class"));
-    let classes = if value.is_numeric() { 1 } else { 2 };
+    let classes = if value.is_reference() { 2 } else { 1 };
     RuntimeFunction {
         declaration: RuntimeDeclaration::Static(updater),
         name: "newUpdater",
@@ -752,6 +786,10 @@ refusal: false,
                 continue;
             };
             let span = self.function_span(function);
+            if value == AtomicValue::Boolean {
+                self.reject(span, "an extension function of an AtomicBoolean");
+                continue;
+            }
             if !self.ir.inline_fns.contains(&function) {
                 self.reject(
                     span,
@@ -825,6 +863,7 @@ refusal: false,
     ) -> Option<BoundRuntimeFunction> {
         let owner = match function.declaration {
             RuntimeDeclaration::Package(owner)
+            | RuntimeDeclaration::PackageExtension(owner)
             | RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::Static(owner) => owner,
         };

@@ -126,10 +126,10 @@ mod tests {
         let mut features = crate::features::LangFeatures::new();
         features.enable("NestedTypeAliases");
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::source::SourceInput::kotlin(source)],
             crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &features,
+            &crate::features::Session::from(features.clone()),
             &mut diagnostics,
         );
         assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);

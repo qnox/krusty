@@ -94,7 +94,7 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         | IrExpr::KClassLiteral { value: None, .. }
         // An `invokedynamic` concatenation has no constructor to mark. The `StringBuilder` form
         // marks its own `new`; the first operand marks an indy concatenation.
-        | IrExpr::StringConcat(_) => false,
+        | IrExpr::StringConcat(..) => false,
         // An empty vararg marks nothing, and the call it is passed to marks its line at the
         // invoke: kotlinc builds an omitted vararg's array, and an empty factory's (`arrayOf()`),
         // without offsets. `emptyArray()` is a call of its own and marks its line.
@@ -177,7 +177,7 @@ pub(crate) fn is_copied_inline_line(ir: &IrFile, expression: ExprId) -> bool {
 /// starts. A block that stores operands first leaves the line to those operands and to the copied
 /// body: the frame marker carries the callee's line, and a positionless operand load must not
 /// take the caller's.
-fn inlined_call_marks_where_it_starts(ir: &IrFile, expression: ExprId) -> bool {
+pub(crate) fn inlined_call_marks_where_it_starts(ir: &IrFile, expression: ExprId) -> bool {
     match ir.expr(expression) {
         IrExpr::Block { stmts, value } => match stmts.first() {
             Some(&first) => matches!(ir.expr(first), IrExpr::InlineFrameMarker),

@@ -537,7 +537,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                     operand: classifier,
                 } => *classifier = ty(*classifier, names),
                 super::IrIntrinsic::Assert { .. }
-                | super::IrIntrinsic::ArrayGet
+                | super::IrIntrinsic::ArrayGet { .. }
                 | super::IrIntrinsic::ArraySet
                 | super::IrIntrinsic::ArraySize
                 | super::IrIntrinsic::StringGet
@@ -826,7 +826,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }
         | IrExpr::SetField { .. }
@@ -835,6 +835,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::MethodCall { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }

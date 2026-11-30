@@ -193,7 +193,7 @@ impl ReferencedDependencies {
             | IrExpr::Variable { .. }
             | IrExpr::PrimitiveBinOp { .. }
             | IrExpr::PrimitiveNeg { .. }
-            | IrExpr::StringConcat(_)
+            | IrExpr::StringConcat(..)
             // A backend-realized property access; before the handoff a dependency property
             // access is still an `ExternalPropertyRead`/`ExternalPropertyWrite` operation.
             | IrExpr::PropertyRead { .. }
@@ -223,6 +223,7 @@ impl ReferencedDependencies {
             | IrExpr::InlineFrameMarker
             | IrExpr::Lambda { .. }
             | IrExpr::UnitInstance
+            | IrExpr::NoResult
             | IrExpr::CurrentContinuation
             | IrExpr::AbsentArgument { .. }
             | IrExpr::InvokeFunction { .. }

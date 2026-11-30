@@ -808,6 +808,30 @@ pub(crate) fn callable_reference_expected_bindings(
     expected
 }
 
+/// Commit the equality `formal = fixed` that an expected result imposes, replacing whatever
+/// argument evidence bound `formal` before. The equality is accepted only when the complete
+/// substitution still satisfies every declared bound (`bound_admits`) and every argument the
+/// caller checks (`arguments_admit`, given the substitution): argument evidence is a bound on the
+/// variable, not its value, but a value the arguments cannot take is no solution. Ordinary calls
+/// and constructors share this commitment; each supplies only how its own arguments are admitted.
+pub(crate) fn commit_expected_result_equality(
+    signature: &GenericSig,
+    bindings: &mut GSigBinds,
+    formal: crate::types::TyParamName,
+    fixed: Ty,
+    bound_admits: impl FnMut(Ty, Ty) -> bool,
+    arguments_admit: impl FnOnce(&GSigBinds) -> bool,
+) -> bool {
+    let mut trial = bindings.clone();
+    trial.insert(formal, fixed);
+    if !generic_bindings_satisfy_bounds(signature, &trial, bound_admits) || !arguments_admit(&trial)
+    {
+        return false;
+    }
+    *bindings = trial;
+    true
+}
+
 /// Type variables fixed by an expected-result equality.
 ///
 /// An invariant return constructor imposes the ordinary equality. A provider-flexible variable at

@@ -685,6 +685,7 @@ fn materialize_member_extension_property(
             getter,
             setter,
             visibility: property.visibility,
+            setter_visibility: setter_visibility(index, property.declaration, property.visibility),
             type_params,
             return_value_status: Default::default(),
             accessor_annotations: ir
@@ -704,6 +705,8 @@ fn materialize_member_extension_property(
             receiver,
             ty: property.ty,
             context_parameters,
+            dispatched: member_property_modifiers(property.flags, interface)
+                .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
     Ok(())
@@ -1506,6 +1509,9 @@ fn materialize_member_property(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
+    let dispatched =
+        member_property_modifiers(property.flags, class_flags.has(DeclarationFlags::INTERFACE))
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: if property.flags.has(DeclarationFlags::CAPTURE_STORAGE) {
             crate::ir::IrPropertyOrigin::CaptureStorage
@@ -1533,6 +1539,7 @@ fn materialize_member_property(
         backing_field,
         is_var: property.flags.has(DeclarationFlags::MUTABLE),
         is_open: property.flags.has(DeclarationFlags::OPEN),
+        dispatched,
         modifiers: member_property_modifiers(
             property.flags,
             class_flags.has(DeclarationFlags::INTERFACE),

@@ -173,6 +173,9 @@ pub enum IrClassifierCallable {
     /// A `fun interface` constructor (`::Action`). Equality compares the interface class, so the
     /// carrier is not a lambda even when the reference is used as a function value.
     SamConstructor,
+    /// An array classifier's constructor (`::Array`, `::IntArray`). The classifier is the array
+    /// class the reference constructs.
+    ArrayConstructor,
 }
 
 /// A checked callable-reference value after common invocation lowering. `adapter` is an exact
@@ -214,6 +217,18 @@ impl IrCallableReference {
                 .is_some_and(|adaptation| adaptation.changes_invocation(self.declaration_result))
     }
 
+    /// Whether the reference names a constructor, a classifier's own or an array classifier's.
+    pub fn constructs(&self) -> bool {
+        matches!(
+            self.target,
+            IrCallableReferenceTarget::Constructor { .. }
+                | IrCallableReferenceTarget::Classifier {
+                    operation: IrClassifierCallable::ArrayConstructor,
+                    ..
+                }
+        )
+    }
+
     /// Whether the function type is suspend where the declaration is not.
     pub fn suspend_conversion(&self) -> bool {
         matches!(
@@ -226,7 +241,7 @@ impl IrCallableReference {
     /// kotlinc reports a vararg conversion only for a function; a constructor reference
     /// collecting its inputs into a vararg keeps the plain flag.
     pub fn adaptation_flags(&self) -> u8 {
-        let constructor = matches!(self.target, IrCallableReferenceTarget::Constructor { .. });
+        let constructor = self.constructs();
         let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
             let vararg_conversion = adaptation.vararg_conversion() && !constructor;

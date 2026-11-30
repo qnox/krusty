@@ -4,6 +4,7 @@
 //! The program's answer is first established on the JVM lane from the same declarations; the
 //! Native program checks it and fails with an uncaught exception when it differs.
 
+use std::path::Path;
 use std::process::{Command, Output};
 
 use super::common;
@@ -518,5 +519,248 @@ fn expect_and_actual_outside_a_multiplatform_project_are_reported() {
         )
     );
     assert!(!scratch.join("plain.kexe").exists());
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A library module and the program that uses it, as one portable `// MODULE:` program.
+const LIBRARY_PROGRAM: &str = include_str!("box_regressions/nativeProducedLibrary.kt");
+
+/// The library module's source and the consumer's, which prints nothing and fails when `box()`
+/// does not answer `OK`.
+fn library_program_sources() -> (String, String) {
+    let modules = krusty::conformance::split_modules(LIBRARY_PROGRAM)
+        .expect("the library program is a valid // MODULE: graph");
+    let [library, user] = modules.as_slice() else {
+        panic!("the library program is a library and its user");
+    };
+    let text = |module: &krusty::conformance::ModuleBlock| {
+        module
+            .files
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<String>()
+    };
+    (
+        text(library),
+        format!(
+            "{}\nfun main() {{\n    val result = box()\n    if (result != \"OK\") throw \
+             IllegalStateException(result)\n}}\n",
+            text(user)
+        ),
+    )
+}
+
+/// `-produce library` writes the module as a KLIB, the packed `.klib` or with `-nopack` the same
+/// entries as a directory, and `-library` takes either into a program that runs.
+#[test]
+fn a_library_is_produced_packed_or_unpacked_and_a_program_runs_against_it() {
+    if !native_compiler_available() {
+        return;
+    }
+    let (library_source, user_source) = library_program_sources();
+    // kotlinc-native builds and runs the same whole program first.
+    let Some(oracle) = common::kotlin_native_multimodule_outcome(LIBRARY_PROGRAM) else {
+        return;
+    };
+    assert_eq!(
+        oracle,
+        common::NativeModulesOutcome::Answer("OK".to_string())
+    );
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let library = scratch.join("lib.kt");
+    let user = scratch.join("main.kt");
+    std::fs::write(&library, library_source).expect("write lib.kt");
+    std::fs::write(&user, user_source).expect("write main.kt");
+
+    let produce = |extra: &[&str], output: &str| {
+        let produced = Command::new(common::krusty_binary())
+            .args([
+                "kotlinc-native",
+                "-p",
+                "library",
+                "-module-name",
+                "greeting",
+            ])
+            .args(extra)
+            .arg("-o")
+            .arg(scratch.join(output))
+            .arg(&library)
+            .output()
+            .expect("run krusty kotlinc-native -p library");
+        assert_eq!(
+            completed(produced),
+            (Some(0), String::new(), String::new()),
+            "the library compiles silently"
+        );
+    };
+    produce(&[], "packed");
+    produce(&["-nopack"], "unpacked");
+    let packed = scratch.join("packed.klib");
+    let unpacked = scratch.join("unpacked");
+    assert!(packed.is_file(), "a packed library is the .klib file");
+    assert!(unpacked.is_dir(), "an unpacked library is the directory");
+    assert!(unpacked.join("default/manifest").is_file());
+
+    for (name, library) in [("packed", &packed), ("unpacked", &unpacked)] {
+        let manifest = krusty::klib::KlibArchive::open(library)
+            .expect("the produced library opens")
+            .manifest()
+            .expect("the produced library has a manifest");
+        assert_eq!(
+            manifest.unique_name(),
+            Some("greeting"),
+            "{name} library's module"
+        );
+        let app = scratch.join(format!("{name}-app"));
+        let compiled = Command::new(common::krusty_binary())
+            .args(["kotlinc-native", "-l"])
+            .arg(library)
+            .arg("-o")
+            .arg(&app)
+            .arg(&user)
+            .output()
+            .expect("run krusty kotlinc-native against the library");
+        assert_eq!(
+            completed(compiled),
+            (Some(0), String::new(), String::new()),
+            "the program compiles against the {name} library"
+        );
+        let run = common::run_freshly_written(&mut Command::new(app.with_extension("kexe")))
+            .expect("run the Native program");
+        assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    }
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A library compiled against another records it in its manifest's `depends`, so a consumer
+/// resolves the chain.
+#[test]
+fn a_library_records_the_libraries_it_compiled_against() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let base = scratch.join("base.kt");
+    let top = scratch.join("top.kt");
+    std::fs::write(&base, "package base\n\nfun one(): Int = 1\n").expect("write base.kt");
+    std::fs::write(
+        &top,
+        "package top\n\nimport base.one\n\nfun two(): Int = one() + 1\n",
+    )
+    .expect("write top.kt");
+    let produce = |args: &[&std::ffi::OsStr]| {
+        let produced = Command::new(common::krusty_binary())
+            .args(["kotlinc-native", "-p", "library"])
+            .args(args)
+            .output()
+            .expect("run krusty kotlinc-native -p library");
+        assert_eq!(
+            completed(produced),
+            (Some(0), String::new(), String::new()),
+            "the library compiles silently"
+        );
+    };
+    let base_klib = scratch.join("base.klib");
+    produce(&[
+        "-module-name".as_ref(),
+        "base".as_ref(),
+        "-o".as_ref(),
+        scratch.join("base").as_os_str(),
+        base.as_os_str(),
+    ]);
+    produce(&[
+        "-module-name".as_ref(),
+        "top".as_ref(),
+        "-l".as_ref(),
+        base_klib.as_os_str(),
+        "-o".as_ref(),
+        scratch.join("top").as_os_str(),
+        top.as_os_str(),
+    ]);
+    let manifest = krusty::klib::KlibArchive::open(&scratch.join("top.klib"))
+        .expect("the produced library opens")
+        .manifest()
+        .expect("the produced library has a manifest");
+    assert_eq!(manifest.depends(), vec!["stdlib", "base"]);
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A library the KLIB writer cannot serialize completely is refused: published as metadata alone,
+/// its functions would have no bodies for a program to link.
+#[test]
+fn a_library_without_complete_executable_ir_is_refused() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let first = scratch.join("first.kt");
+    let second = scratch.join("second.kt");
+    std::fs::write(&first, "fun one(): Int = 1\n").expect("write first.kt");
+    std::fs::write(&second, "fun two(): Int = 2\n").expect("write second.kt");
+    let produced = Command::new(common::krusty_binary())
+        .args(["kotlinc-native", "-p", "library", "-o"])
+        .arg(scratch.join("two"))
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .expect("run krusty kotlinc-native -p library");
+    assert_eq!(
+        completed(produced),
+        (
+            Some(1),
+            String::new(),
+            format!(
+                "{}:1:1: error: krusty: the KLIB writer does not support a library whose complete \
+                 executable IR it cannot serialize: one source file of top-level functions and \
+                 classes\nfun two(): Int = 2\n^\n",
+                second.display()
+            )
+        )
+    );
+    assert!(!scratch.join("two.klib").exists());
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A library rebuilt at the same unpacked output replaces the previous one whole; a directory that
+/// is not a library is left alone.
+#[test]
+fn an_unpacked_library_replaces_the_previous_one_whole() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let source = scratch.join("lib.kt");
+    std::fs::write(&source, "fun one(): Int = 1\n").expect("write lib.kt");
+    let produce = |output: &Path| {
+        let produced = Command::new(common::krusty_binary())
+            .args(["kotlinc-native", "-p", "library", "-nopack", "-o"])
+            .arg(output)
+            .arg(&source)
+            .output()
+            .expect("run krusty kotlinc-native -p library");
+        completed(produced)
+    };
+    let library = scratch.join("lib");
+    assert_eq!(produce(&library), (Some(0), String::new(), String::new()));
+    let stale = library.join("default/stale-fragment");
+    std::fs::write(&stale, b"left by an earlier build").expect("write a stale entry");
+    assert_eq!(produce(&library), (Some(0), String::new(), String::new()));
+    assert!(!stale.exists(), "the previous library is replaced whole");
+
+    let unrelated = scratch.join("unrelated");
+    std::fs::create_dir(&unrelated).expect("create a directory");
+    std::fs::write(unrelated.join("keep"), b"not a library").expect("write a file");
+    assert_eq!(
+        produce(&unrelated),
+        (
+            Some(1),
+            String::new(),
+            format!(
+                "error: cannot write {}: a directory that is not a library is already there\n",
+                unrelated.display()
+            )
+        )
+    );
+    assert!(unrelated.join("keep").is_file());
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }

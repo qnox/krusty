@@ -147,3 +147,36 @@ pub(super) fn emit(
         );
     }
 }
+
+/// The child-serializer cache's methods, except the accessor a primary's marker constructor defers.
+pub(super) fn emit_serialization_cache_methods(
+    ir: &IrFile,
+    class: &IrClass,
+    fq_name: &str,
+    facade: &str,
+    env: &EmitEnv,
+    cw: &mut ClassWriter,
+) {
+    let deferred = deferred_cache_accessor(ir, class);
+    for &fid in class
+        .methods
+        .iter()
+        .filter(|fid| ir.serialization_cache_methods.contains(fid) && Some(**fid) != deferred)
+    {
+        let f = &ir.functions[fid as usize];
+        if f.body.is_some() {
+            emit_method(
+                ir,
+                fid,
+                MethodSlot {
+                    static_owner: StaticOwner::Class(class.fq_name),
+                    instance: !f.is_static,
+                },
+                fq_name,
+                facade,
+                cw,
+                env,
+            );
+        }
+    }
+}

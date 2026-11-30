@@ -167,13 +167,16 @@ fn ordinary_and_value_companion_properties_publish_the_official_accessor_identit
     .unwrap();
     let mut diags = DiagSink::new();
     let inputs = [krusty::source::SourceInput::kotlin(SOURCE).with_file_stem("Properties")];
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_source_in_environment(SOURCE),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_source_in_environment(SOURCE),
+            "companion_properties",
+        ),
         &mut diags,
     );
     let backend = ObserveExports {
@@ -183,13 +186,8 @@ fn ordinary_and_value_companion_properties_publish_the_official_accessor_identit
         ),
         expected: expected.clone(),
     };
-    let entries = krusty::compiler::emit_analyzed(
-        analysis,
-        &["Properties".into()],
-        &backend,
-        "companion_properties",
-        &mut diags,
-    );
+    let entries =
+        krusty::compiler::emit_analyzed(analysis, &["Properties".into()], &backend, &mut diags);
     assert_eq!(
         diags
             .diags

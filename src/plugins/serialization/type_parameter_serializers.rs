@@ -134,6 +134,7 @@ impl<'a> TypeParameterSerializers<'a> {
             array_type: Ty::obj_args("kotlin/Array", &[class_ty(KSERIALIZER_FQ)]),
             spreads: vec![false; elements.len()],
             elements,
+            spreads_read_when_filled: Default::default(),
         });
         let returned = ir.add_expr(IrExpr::Return(Some(array)));
         let body = ir.add_expr(IrExpr::Block {

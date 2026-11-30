@@ -140,6 +140,7 @@ impl BodyLowering<'_> {
         let mismatch = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(negated)));
         let result = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(matches), matched), (None, mismatch)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir.set_logical_type(matched, Ty::Boolean);
         self.ir.set_logical_type(result, Ty::Boolean);

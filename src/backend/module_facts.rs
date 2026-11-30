@@ -276,6 +276,9 @@ pub struct BackendModuleFacts {
     source_declarations: HashMap<TypeName, SourceDeclaration>,
     /// Each source's checked file-annotation applications, for sources that declare any.
     file_annotations: HashMap<crate::fir::SourceFileId, Box<[crate::types::ResolvedAnnotation]>>,
+    /// The sources that declare a top-level property marked `@EagerInitialization`, in source
+    /// order: the program's start initializes each of them.
+    eager_initialization_files: Box<[crate::fir::SourceFileId]>,
     /// The dispatch shape of every named class, for a target that numbers slots itself.
     classes: super::class_tables::module_classes::ModuleClasses,
     /// The superclass and instance functions of every named source classifier, whichever file
@@ -646,6 +649,7 @@ impl BackendModuleFacts {
                 .filter(|(_, applications)| !applications.is_empty())
                 .map(|(source, applications)| (source, Box::from(applications)))
                 .collect(),
+            eager_initialization_files: eager_initialization_files(index),
             classes: Default::default(),
             source_class_members,
             source_member_annotations,
@@ -699,6 +703,7 @@ impl BackendModuleFacts {
             inherited_defaults: HashMap::default(),
             source_declarations: HashMap::default(),
             file_annotations: HashMap::default(),
+            eager_initialization_files: Box::default(),
             classes: Default::default(),
             source_class_members: HashMap::default(),
             source_member_annotations: Default::default(),
@@ -837,6 +842,12 @@ impl BackendModuleFacts {
             .map(|(dependency, implementors)| (*dependency, &implementors[..]))
     }
 
+    /// The sources whose top-level properties include one marked `@EagerInitialization`, in
+    /// source order.
+    pub fn eager_initialization_files(&self) -> &[crate::fir::SourceFileId] {
+        &self.eager_initialization_files
+    }
+
     /// `source`'s checked file-annotation applications, empty when it declares none.
     pub fn file_annotations(
         &self,
@@ -846,6 +857,37 @@ impl BackendModuleFacts {
             .get(&source)
             .map_or(&[], |applications| &applications[..])
     }
+}
+
+/// The sources that declare a top-level property marked `@EagerInitialization`, in source order.
+/// A member or local property carrying it does not make its file initialize at program start.
+fn eager_initialization_files(
+    index: &crate::fir::ResolvedModuleIndex,
+) -> Box<[crate::fir::SourceFileId]> {
+    // Kotlin/Native declares its own annotation of the name beside the common one.
+    let eager = [
+        crate::types::wk::eager_initialization(),
+        crate::types::wk::native_eager_initialization(),
+    ];
+    index
+        .declaring_sources()
+        .into_iter()
+        .filter(|source| {
+            index
+                .declarations_in_source(*source)
+                .iter()
+                .any(|declaration| {
+                    index.property_for_declaration(*declaration).is_some()
+                        && index
+                            .declaration_header(*declaration)
+                            .is_some_and(|header| header.owner.is_none())
+                        && index
+                            .declaration_annotations(*declaration)
+                            .iter()
+                            .any(|annotation| eager.contains(annotation))
+                })
+        })
+        .collect()
 }
 
 /// An instantiable source class that stands behind a dependency classifier, and its file.
@@ -1014,6 +1056,7 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
         Some(crate::types::ClassifierDeclarationFacts {
             kind: fact.kind.into(),
             is_abstract: fact.is_abstract || is_sealed,
+            is_sealed,
             own_type_parameter_count: fact.own_type_parameter_count,
             companion,
             qualified_name,
@@ -1407,10 +1450,10 @@ mod tests {
 
     fn classifier_name_snapshot(source: &str) -> BackendModuleFacts {
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Ownership")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1656,10 +1699,10 @@ mod tests {
             }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Audit")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1687,10 +1730,10 @@ mod tests {
             class Outer { object Inner }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Nested")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1717,10 +1760,10 @@ mod tests {
             class Outer { companion object Named }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Companion")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);

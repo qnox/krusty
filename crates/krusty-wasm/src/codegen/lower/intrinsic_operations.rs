@@ -76,11 +76,13 @@ impl Body<'_> {
         args: &[u32],
     ) -> Result<(), Unsupported> {
         match operation {
-            IrIntrinsic::ArrayGet => {
+            IrIntrinsic::ArrayGet {
+                element_null_is_class_cast,
+            } => {
                 let (Some(receiver), [index]) = (receiver, args) else {
                     return Err("an array read with malformed operands".into());
                 };
-                self.array_get(receiver, *index)
+                self.array_get(receiver, *index, element_null_is_class_cast.wasm)
             }
             IrIntrinsic::ArraySet => {
                 let (Some(receiver), [index, value]) = (receiver, args) else {
@@ -170,6 +172,12 @@ impl Body<'_> {
                 };
                 self.generated_array_to_string(*value, ty)
             }
+            IrIntrinsic::Ieee754Equals { operand } => {
+                let (None, [left, right]) = (receiver, args) else {
+                    return Err("a malformed IEEE floating-point equality".into());
+                };
+                self.ieee_equality(operand, *left, *right)
+            }
             other => Err(format!("a call to the intrinsic {other:?}")),
         }
     }
@@ -244,5 +252,6 @@ impl Body<'_> {
     }
 }
 
+mod floating_equality;
 #[cfg(test)]
 mod tests;

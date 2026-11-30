@@ -437,6 +437,7 @@ fn property_write(
             receiver,
             ty,
             context_parameters,
+            dispatched: _,
         } => {
             if context_arguments.len() != context_parameters.len() || setter.is_none() {
                 return Err(target);

@@ -202,6 +202,8 @@ struct AdapterSite {
 struct OwnInvokeParameters {
     bound: bool,
     spill_outer_receiver: bool,
+    /// The adapter is an array classifier's constructor, which builds the array itself.
+    builds_array: bool,
     checks: Vec<Option<krusty::ir::IrParameterCheck>>,
 }
 
@@ -211,10 +213,7 @@ impl OwnInvokeParameters {
         signature: &krusty::types::FnSig,
     ) -> Result<Self, FunctionReferenceRealizationTarget> {
         let bound = reference.bound_receiver.is_some();
-        let constructor = matches!(
-            reference.target,
-            krusty::ir::IrCallableReferenceTarget::Constructor { .. }
-        );
+        let constructor = reference.constructs();
         // The declared parameter each invoke parameter reaches: the one at its own position for a
         // plain constructor reference, the one an adapted argument takes it for, and the enclosing
         // instance slot of an unbound inner constructor for the leading invoke parameter.
@@ -280,6 +279,13 @@ impl OwnInvokeParameters {
         Ok(Self {
             bound,
             spill_outer_receiver: constructor && bound,
+            builds_array: matches!(
+                reference.target,
+                krusty::ir::IrCallableReferenceTarget::Classifier {
+                    operation: krusty::ir::IrClassifierCallable::ArrayConstructor,
+                    ..
+                }
+            ),
             checks,
         })
     }
@@ -385,6 +391,7 @@ fn realize_adapter_reference(
     }
     let adaptation_flags = i32::from(reference.adaptation_flags());
     let adapted = reference.is_adapted();
+    let constructor = reference.constructs();
     let capture_fields = local_capture_fields(ir, &reference).unwrap_or_else(|| {
         (0..reference.captures.len() - bound_contexts)
             .map(|index| format!("$captured${index}"))
@@ -481,6 +488,9 @@ fn realize_adapter_reference(
             krusty::ir::IrClassifierCallable::EnumValueOf => {
                 (Some(classifier), "valueOf".to_string(), false, None)
             }
+            krusty::ir::IrClassifierCallable::ArrayConstructor => {
+                (Some(classifier), "<init>".to_string(), false, None)
+            }
             krusty::ir::IrClassifierCallable::SamConstructor => {
                 // The runtime carrier stores only the interface `Class`. A capture or a bound
                 // receiver has no slot on `FunInterfaceConstructorReference`.
@@ -549,10 +559,14 @@ fn realize_adapter_reference(
         // reference. A local function is reflected by the signature it was lifted to instead.
         declared
     } else {
-        (
-            reference.declaration_parameters.into_vec(),
-            reference.declaration_result,
-        )
+        // A constructor is reflected by its `<init>` descriptor, which returns `V` whatever
+        // class it constructs.
+        let result = if constructor {
+            Ty::Unit
+        } else {
+            reference.declaration_result
+        };
+        (reference.declaration_parameters.into_vec(), result)
     };
     // A projection left in that signature is not a JVM value type: the carrier's physical
     // reflection descriptor uses its readable upper bound. This is representation of an
@@ -707,6 +721,7 @@ fn carrier_expression(
             array_type,
             spreads: vec![false; elements.len()],
             elements,
+            spreads_read_when_filled: Default::default(),
         });
         ir.set_logical_type(array, array_type);
         // kotlinc's constructor takes the field captures first, then the context array.
@@ -838,6 +853,7 @@ fn realize_own_invoke(
     let OwnInvokeParameters {
         bound,
         spill_outer_receiver,
+        builds_array,
         checks,
     } = parameters;
     let internal = ir.classes[class as usize].fq_name;
@@ -946,7 +962,7 @@ fn realize_own_invoke(
             let any = Ty::nullable(Ty::obj("kotlin/Any"));
             let element = ir.add_expr(IrExpr::Call {
                 callee: Box::new(krusty::ir::Callee::Intrinsic {
-                    operation: krusty::ir::IrIntrinsic::ArrayGet,
+                    operation: krusty::ir::IrIntrinsic::array_get(),
                     ret: any,
                 }),
                 dispatch_receiver: Some(array),
@@ -1006,6 +1022,8 @@ fn realize_own_invoke(
                 IrExpr::New { .. } => true,
                 // An array factory's adapter builds the array itself: its first instruction.
                 IrExpr::Vararg { .. } => true,
+                // The array constructor's loop starts at its zero index, the first instruction.
+                IrExpr::Const(_) => builds_array,
                 // The return marks the line after its value, which an inlined body made the line
                 // mapper forget: kotlinc restores the reference's line there.
                 IrExpr::Return(_) => true,
