@@ -63,23 +63,8 @@ fn fused_fun_interface_references_compare_by_their_delegate() {
     );
 }
 
-// A conversion written in an inline function is not fused: that class is the inline function's,
-// regenerated at its call sites, which the JVM does not yet write like kotlinc.
-const INLINE_PROGRAM: &str = r#"
-fun interface Combine {
-    fun accept(i: Int, s: String): String
-}
-
-fun repeatText(count: Int, text: String): String = text.repeat(count)
-
-inline fun make() = Combine(::repeatText)
-
-fun box(): String {
-    val combine = make()
-    if (combine.accept(2, "O") != "OO") return "fail: ${combine.accept(2, "O")}"
-    return "OK"
-}
-"#;
+const INLINE_PROGRAM: &str =
+    include_str!("box_regressions/funInterfaceReferenceInInlineFunction.kt");
 
 #[test]
 fn a_fun_interface_reference_in_an_inline_function_compiles() {
