@@ -1,4 +1,4 @@
-//! Wasm and Native realizations of a class's `Int`, `Long` and reference atomics.
+//! Wasm and Native realizations of a class's `Int`, `Long`, `Boolean` and reference atomics.
 //!
 //! Wasm atomicfu stores the value in an ordinary field and updates it with a plain
 //! read-modify-write, which is what its runtime does (`AtomicInt.incrementAndGet` is `++value`).
@@ -122,7 +122,7 @@ impl Lowering<'_> {
                 // The runtime compares a reference by identity, `value === expect`.
                 let op = match self.operation.value {
                     AtomicValue::Reference(_) => IrBinOp::RefEq,
-                    AtomicValue::Int | AtomicValue::Long => IrBinOp::Eq,
+                    AtomicValue::Int | AtomicValue::Long | AtomicValue::Boolean => IrBinOp::Eq,
                 };
                 let equal = self
                     .ir
@@ -136,6 +136,7 @@ impl Lowering<'_> {
                 let no = self.bool(false);
                 let decision = self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(equal), then_branch), (None, no)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 self.ir.set_logical_type(decision, Ty::Boolean);
                 decision
@@ -232,6 +233,7 @@ impl Lowering<'_> {
     /// A value the field held, as the atomic's own type: a reference narrowed to its type
     /// argument, unboxing a primitive one.
     fn loaded(&mut self, value: u32) -> u32 {
+        let value = self.operation.value.boolean_read(self.ir, value);
         self.coerced(value, self.operation.value.ty())
     }
 
@@ -302,7 +304,9 @@ impl Lowering<'_> {
         self.ir.add_expr(match value {
             AtomicValue::Int => IrExpr::Const(IrConst::Int(i32::from(sign))),
             AtomicValue::Long => IrExpr::Const(IrConst::Long(i64::from(sign))),
-            AtomicValue::Reference(_) => unreachable!("a reference atomic has no arithmetic"),
+            AtomicValue::Boolean | AtomicValue::Reference(_) => {
+                unreachable!("only a number atomic has arithmetic")
+            }
         })
     }
 

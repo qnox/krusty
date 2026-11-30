@@ -87,7 +87,7 @@ pub(super) fn when_has_non_direct_suspending_branch(
     let Some(when) = value_when(ir, expression) else {
         return false;
     };
-    let IrExpr::When { branches } = &ir.exprs[when as usize] else {
+    let IrExpr::When { branches, .. } = &ir.exprs[when as usize] else {
         return false;
     };
     branches.iter().any(|(_, branch)| {
@@ -133,7 +133,7 @@ pub fn expr_calls_suspend(ir: &IrFile, e: ExprId, suspend_set: &HashSet<u32>) ->
 /// Whether `e` is an `if`/`when` EXPRESSION at least one of whose CONDITIONS calls a suspension — the
 /// pure guard for the arms that route to [`hoist_when_cond_suspensions`].
 pub(super) fn when_cond_suspends(ir: &IrFile, e: ExprId, suspend_set: &HashSet<u32>) -> bool {
-    matches!(&ir.exprs[e as usize], IrExpr::When { branches }
+    matches!(&ir.exprs[e as usize], IrExpr::When { branches, .. }
         if branches.iter().any(|(c, _)| c.is_some_and(|c| expr_calls_suspend(ir, c, suspend_set))))
 }
 

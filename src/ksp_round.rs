@@ -38,7 +38,7 @@ use type_model::{class_type, modifiers, qualified_name, TypeParameterIds, TypePa
 
 /// The round a processor reads from `analysis`, whose files are at `paths` (one per source, in the
 /// analysis's order), for the module `module_name`. `analysis` collects every file's signatures and checks no body
-/// (`analyze_source_set_prefix_with_features(sources, 0, sources.len(), …)`). A declaration the
+/// (`analyze_source_set_prefix_in(sources, 0, sources.len(), …)`). A declaration the
 /// round cannot name, such as an annotation that did not resolve, is refused by what it is and
 /// where.
 pub fn ksp_round(
@@ -475,8 +475,8 @@ fn super_types(signature: &FrontendClassSig, scope: &TypeParameterScope) -> Opti
 mod tests {
     use super::*;
     use crate::diag::DiagSink;
-    use crate::features::LangFeatures;
-    use crate::frontend::{analyze_source_set_prefix_with_features, PlatformProvider, SourceInput};
+    use crate::features::Session;
+    use crate::frontend::{analyze_source_set_prefix_in, PlatformProvider, SourceInput};
     use crate::libraries::EmptySymbolSource;
     use krusty_plugin_api::ksp::{
         KspFunction, KspFunctionKind, KspParameter, KspProperty, KspTypeArgument,
@@ -489,12 +489,12 @@ mod tests {
             .map(|(_, text)| SourceInput::kotlin(text))
             .collect();
         let mut diagnostics = DiagSink::new();
-        let analysis = analyze_source_set_prefix_with_features(
+        let analysis = analyze_source_set_prefix_in(
             &inputs,
             0,
             inputs.len(),
             PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         let paths: Vec<_> = sources.iter().map(|(path, _)| path.to_string()).collect();

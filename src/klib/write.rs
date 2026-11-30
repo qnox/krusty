@@ -240,54 +240,73 @@ impl KlibWriter {
 
     /// Write the library as a directory tree rooted at `root` (the unpacked shape).
     pub fn write_directory(&self, root: &Path) -> io::Result<()> {
-        for directory in &self.directories {
-            std::fs::create_dir_all(root.join(directory))?;
-        }
-        for (entry, bytes) in self.entries() {
-            let path = root.join(&entry);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, &bytes)?;
-        }
-        Ok(())
+        write_entries_directory(&self.directories, &self.entries(), root)
     }
 
     /// Write the library packed into the `.klib` archive at `path`: every directory, then every
     /// file, in path order.
     pub fn write_archive(&self, path: &Path) -> io::Result<()> {
-        let file = std::fs::File::create(path)?;
-        let mut archive = zip::ZipWriter::new(file);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        let entries = self.entries();
-        let mut directories = std::collections::BTreeSet::new();
-        for directory in self.directories.iter().map(String::as_str).chain(
-            entries
-                .iter()
-                .filter_map(|(entry, _)| Some(entry.rsplit_once('/')?.0)),
-        ) {
-            let mut prefix = String::new();
-            for segment in directory.split('/') {
-                prefix.push_str(segment);
-                prefix.push('/');
-                directories.insert(prefix.clone());
-            }
-        }
-        for directory in directories {
-            archive
-                .add_directory(directory, options)
-                .map_err(io::Error::other)?;
-        }
-        for (entry, bytes) in entries {
-            archive
-                .start_file(entry, options)
-                .map_err(io::Error::other)?;
-            io::Write::write_all(&mut archive, &bytes)?;
-        }
-        archive.finish().map_err(io::Error::other)?;
-        Ok(())
+        write_entries_archive(&self.directories, &self.entries(), path)
     }
+}
+
+/// Write library-relative `entries` as a directory tree rooted at `root`, `directories` kept even
+/// when empty: the unpacked shape of a library whose entries a backend already produced.
+pub fn write_entries_directory(
+    directories: &[String],
+    entries: &[(String, Vec<u8>)],
+    root: &Path,
+) -> io::Result<()> {
+    for directory in directories {
+        std::fs::create_dir_all(root.join(directory))?;
+    }
+    for (entry, bytes) in entries {
+        let path = root.join(entry);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, bytes)?;
+    }
+    Ok(())
+}
+
+/// Write library-relative `entries` packed into the `.klib` archive at `path`: every directory,
+/// then every file, in the order given.
+pub fn write_entries_archive(
+    directories: &[String],
+    entries: &[(String, Vec<u8>)],
+    path: &Path,
+) -> io::Result<()> {
+    let file = std::fs::File::create(path)?;
+    let mut archive = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut parents = std::collections::BTreeSet::new();
+    for directory in directories.iter().map(String::as_str).chain(
+        entries
+            .iter()
+            .filter_map(|(entry, _)| Some(entry.rsplit_once('/')?.0)),
+    ) {
+        let mut prefix = String::new();
+        for segment in directory.split('/') {
+            prefix.push_str(segment);
+            prefix.push('/');
+            parents.insert(prefix.clone());
+        }
+    }
+    for directory in parents {
+        archive
+            .add_directory(directory, options)
+            .map_err(io::Error::other)?;
+    }
+    for (entry, bytes) in entries {
+        archive
+            .start_file(entry, options)
+            .map_err(io::Error::other)?;
+        io::Write::write_all(&mut archive, bytes)?;
+    }
+    archive.finish().map_err(io::Error::other)?;
+    Ok(())
 }
 
 /// Append `text` escaped as `java.util.Properties.store` writes a key (`key`) or a value: the

@@ -543,6 +543,7 @@ fn materialize_delegation(
                             getter,
                             setter,
                             visibility: crate::types::Visibility::Public,
+                            setter_visibility: crate::types::Visibility::Public,
                             type_params,
                             return_value_status,
                             accessor_annotations: Default::default(),
@@ -732,6 +733,7 @@ fn delegated_call(
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
+                relational_operator: false,
             },
             (0..semantic_parameters.len())
                 .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))

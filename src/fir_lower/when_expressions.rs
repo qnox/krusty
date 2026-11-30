@@ -195,6 +195,7 @@ impl BodyLowering<'_> {
         };
         let when = self.ir.add_expr(IrExpr::When {
             branches: lowered_branches,
+            origin: crate::ir::IrWhenOrigin::When,
         });
         // fir2ir gives a `when` without branches no `IrWhen` at all, only the block holding its
         // subject, so it has no `when` line of its own.

@@ -408,7 +408,10 @@ fn synthesize_to_string(
         parts.push(ir.add_expr(IrExpr::Const(crate::ir::IrConst::String(prefix.into()))));
     }
     parts.push(ir.add_expr(IrExpr::Const(crate::ir::IrConst::String(")".into()))));
-    let value = ir.add_expr(IrExpr::StringConcat(parts));
+    let value = ir.add_expr(IrExpr::StringConcat(
+        parts,
+        crate::ir::IrConcatForm::Template,
+    ));
     let returned = ir.add_expr(IrExpr::Return(Some(value)));
     ir.functions[function as usize].body = Some(ir.add_expr(IrExpr::Block {
         stmts: vec![returned],
@@ -524,6 +527,7 @@ fn field_hash(class: ClassId, field: &DataField, ir: &mut IrFile) -> ExprId {
     );
     let combined = ir.add_expr(IrExpr::When {
         branches: vec![(Some(is_null), zero), (None, hash)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.set_logical_type(combined, Ty::Int);
     combined

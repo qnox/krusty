@@ -1500,6 +1500,9 @@ pub struct LiftingSite {
     pub owner: String,
     pub container: String,
     pub path: Vec<LiftingStep>,
+    /// Whether a function's parameter default writes the callable: kotlinc moves a default into
+    /// the function's `$default` stub, which lifts after the function's own body.
+    pub in_parameter_default: bool,
 }
 
 /// A local delegated property's place in the callables and references kotlinc generates for it:

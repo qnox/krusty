@@ -53,7 +53,7 @@ const span = (q: { since: string | null; fixedIn: string | null }) =>
               return (
                 <li class="quirk" id={`kotlin-${release.version}-${q.name}`}>
                   <h3><code>{q.name}</code></h3>
-                  <p class="quirk-facts"><span>{kind.label}</span><span>{span(q)}</span></p>
+                  <p class="quirk-facts"><span>{kind.label}</span><span>{span(q)}</span>{q.platforms.length > 0 && <span>{q.platforms.join(", ")}</span>}</p>
                   <p set:html={docHtml(q.doc)} />
                   <p class="quirk-key">{kind.key ? <>Switch it off: <code>{kind.key(q.name)}</code>, or <code>-P{kind.gradle}={q.name}</code> in Gradle</> : <span class="na">Always reproduced: no key changes it.</span>}</p>
                 </li>

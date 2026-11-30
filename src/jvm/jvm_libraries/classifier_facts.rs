@@ -585,6 +585,7 @@ impl crate::types::ClassifierFactSource for JvmLibraries {
         Some(crate::types::ClassifierDeclarationFacts {
             kind: shape.kind.into(),
             is_abstract: shape.inheritance.is_abstract || !shape.sealed_subclasses.is_empty(),
+            is_sealed: !shape.sealed_subclasses.is_empty(),
             own_type_parameter_count: shape.own_type_parameter_count,
             companion: shape
                 .companion_object

@@ -494,6 +494,12 @@ pub(crate) fn publish_stable_declaration_metadata(
             suppressions.optional_declaration_usage,
         );
     }
+    publish_compile_time_constants(index, table);
+    plugin_declared_classes::publish_plugin_class_records(index, table);
+}
+
+/// Publish every source `const val` payload the table has folded to its stable declaration.
+pub(crate) fn publish_compile_time_constants(index: &mut ResolvedModuleIndex, table: &SymbolTable) {
     for property in table.source_props.values() {
         let (Some(declaration), Some(constant)) = (
             property.stable_declaration,
@@ -515,7 +521,6 @@ pub(crate) fn publish_stable_declaration_metadata(
             index.publish_compile_time_constant(declaration, constant.clone());
         }
     }
-    plugin_declared_classes::publish_plugin_class_records(index, table);
 }
 
 /// The spelling of a type reached through a typealias application, as if the alias had been

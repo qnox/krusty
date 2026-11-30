@@ -257,7 +257,11 @@ pub enum FirIntrinsic {
     ArrayGet,
     ArraySet,
     StringGet,
-    StringPlus,
+    /// `String.plus`, the member or the `String?` extension; `operator` when the source spelled it
+    /// `+` rather than calling `plus`.
+    StringPlus {
+        operator: bool,
+    },
     NullableAnyToString,
     PrimitiveCompare {
         operand: ResolvedTy,
