@@ -3993,22 +3993,14 @@ pub(crate) fn finalized_streamed_signature_index(
                 .flags
                 .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
     }) {
-        let Some((parameters, result, receiver)) = stable_members.property(stub.id) else {
-            emit_publication_diagnostics!(stub.id);
-            failed.push(stub.id);
-            continue;
-        };
-        let Some(result) = semantics.complete_postponed_variables(result) else {
-            emit_publication_diagnostics!(stub.id);
-            failed.push(stub.id);
-            continue;
-        };
-        if receiver.is_some()
-            || !parameters.is_empty()
-            || index
-                .publish_signature(stub.id, parameters, result)
-                .is_err()
-        {
+        let published = stable_members
+            .property(stub.id)
+            .filter(|(parameters, _, receiver)| receiver.is_none() && parameters.is_empty())
+            .and_then(|(parameters, result, _)| {
+                let result = semantics.complete_postponed_variables(result)?;
+                index.publish_signature(stub.id, parameters, result).ok()
+            });
+        if published.is_none() {
             emit_publication_diagnostics!(stub.id);
             failed.push(stub.id);
             continue;

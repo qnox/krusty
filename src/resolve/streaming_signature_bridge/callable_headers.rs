@@ -134,7 +134,7 @@ pub(super) fn publish(
                                     name.as_str(),
                                     signature_parameter_flags(
                                         signature,
-                                        &header_parameters,
+                                        header_parameters,
                                         ordinal,
                                     ),
                                 )
