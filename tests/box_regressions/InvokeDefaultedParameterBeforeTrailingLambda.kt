@@ -21,17 +21,25 @@ class Value {
     operator fun invoke(prefix: String = "p", block: () -> String = { "d" }): String = prefix + block()
 }
 
+class Overloaded {
+    operator fun invoke(block: () -> String): String = "a" + block()
+    operator fun invoke(n: Int = 0, block: () -> String): String = "b$n" + block()
+}
+
 val value = Value()
+val overloaded = Overloaded()
 
 fun viaCompanion() = Builder { add("O") }
 fun viaCompanionNamed() = Builder("n") { add("K") }
 fun viaValue() = value { "!" }
 fun viaValueDefaults() = value()
+fun viaOverloaded() = overloaded { "x" }
 
 fun box(): String {
     if (viaCompanion() != "default:O") return "FAIL companion: " + viaCompanion()
     if (viaCompanionNamed() != "n:K") return "FAIL named: " + viaCompanionNamed()
     if (viaValue() != "p!") return "FAIL value: " + viaValue()
     if (viaValueDefaults() != "pd") return "FAIL defaults: " + viaValueDefaults()
+    if (viaOverloaded() != "ax") return "FAIL overloaded: " + viaOverloaded()
     return "OK"
 }
