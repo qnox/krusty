@@ -915,20 +915,15 @@ impl<'t> ConstructorExpansionTarget<'t> {
 
 /// The one decision every caller of a dependency constructor shares, the source template, both
 /// dependency prewalks and the body unit's linker: the constructor is expanded at its callers when
-/// the target expands inline bodies in IR, lays the constructor's class out itself, the compiler
-/// does not supply the constructor's whole behavior, and the constructor delegates within its
-/// class and then runs statements of its own ([`delegation_within_class`]). kotlinc runs those
+/// the target expands inline bodies in IR, lays the constructor's class out itself, and the
+/// constructor delegates within its class and then runs statements of its own ([`delegation_within_class`]). kotlinc runs those
 /// statements; the target builds only the instance the delegation names.
 pub(super) fn expanded_constructor<'a, 'b>(
     selected: KlibBodyCallable<'a>,
     bodies: &'b KlibDeclarationBodies,
     target: ConstructorExpansionTarget<'_>,
 ) -> Result<Option<DelegationWithinClass<'a, 'b>>, KlibBodyDeclineReason> {
-    if target.inlining != crate::ir::SameModuleInlining::ExpandInIr
-        || selected
-            .compiler_intrinsic()
-            .is_some_and(crate::libraries::CompilerIntrinsic::replaces_its_body)
-    {
+    if target.inlining != crate::ir::SameModuleInlining::ExpandInIr {
         return Ok(None);
     }
     Ok(delegation_within_class(selected, bodies)?
