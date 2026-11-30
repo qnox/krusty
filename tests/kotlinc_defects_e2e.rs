@@ -413,7 +413,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
-        | Quirk::ReturnValueCheckerHasNoDefaultMode => None,
+        | Quirk::ReturnValueCheckerHasNoDefaultMode
+        | Quirk::ConstantGotoNotThreadedToComparison => None,
     }
 }
 
