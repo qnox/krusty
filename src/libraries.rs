@@ -1332,7 +1332,14 @@ pub fn map_call_args<T: Copy>(
         }
     }
 
+    // kotlinc names every unfilled required parameter beside an unknown argument name. Other
+    // structural rejections leave the call's parameters unmatched, so they report nothing more.
+    let unknown_names_only = !errors.is_empty()
+        && errors
+            .iter()
+            .all(|error| matches!(error, CallArgMappingError::NoParameterNamed { .. }));
     if errors.is_empty()
+        || unknown_names_only
         || (recovery_argument.is_some()
             && errors
                 .iter()
