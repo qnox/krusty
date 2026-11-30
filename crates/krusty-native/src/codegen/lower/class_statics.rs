@@ -164,12 +164,9 @@ impl FileLowering<'_> {
     }
 
     /// Define the entries another file of the module calls for a step of initializing a class of
-    /// this one: its own statics, and its companion. Each runs this file's initializer first, as
-    /// every entry into the file does.
-    pub(super) fn define_class_activation_entries(
-        &mut self,
-        file_init: FuncId,
-    ) -> Result<(), Unsupported> {
+    /// this one: its own statics, and its companion. Initializing a class does not initialize its
+    /// file: an access to a top-level property of the file does that itself.
+    pub(super) fn define_class_activation_entries(&mut self) -> Result<(), Unsupported> {
         if self.unit_kind != krusty::backend::CheckedIrUnitKind::Source {
             return Ok(());
         }
@@ -206,11 +203,6 @@ impl FileLowering<'_> {
                     .declare_function(&symbol, Linkage::Hidden, &signature)
                     .map_err(|error| declined!("declaring `{symbol}` ({error})"))?;
                 self.emit_function(function, signature, Ty::Unit, &symbol, &mut |body, _| {
-                    let init = body.func_ref(file_init);
-                    body.emit_call(init, &[])?;
-                    if body.terminated {
-                        return Ok(());
-                    }
                     let target = body.func_ref(target);
                     body.emit_call(target, &[])?;
                     Ok(())
@@ -302,17 +294,32 @@ impl BodyLowering<'_, '_, '_> {
         self.activate_class(class, |triggers| &triggers.on_constructor_entry)
     }
 
-    /// Initialize the class that owns static `index`, before that static is read or written.
+    /// Initialize what owns static `index`, before that static is read or written: the class
+    /// that declares it, or else its file, whose initialization is first triggered by an access
+    /// to one of its top-level properties wherever the access is written.
     pub(super) fn initialize_static_owner(&mut self, index: u32) -> Result<(), Unsupported> {
         match self.file.class_statics.plan.access_activation(index) {
             Some(class) => self.activate_class(class, |triggers| &triggers.on_static_use),
-            None => Ok(()),
+            None => self.initialize_own_file(),
         }
     }
 
+    /// Run this file's initialization, which does nothing once it has run.
+    pub(super) fn initialize_own_file(&mut self) -> Result<(), Unsupported> {
+        let init = self.file.file_init.ok_or_else(|| {
+            "a top-level access before its file's initializer is declared".to_string()
+        })?;
+        let init = self.func_ref(init);
+        self.emit_call(init, &[])?;
+        Ok(())
+    }
+
     /// A block function or accessor is a static member of its class: entering one initializes
-    /// the class.
+    /// the class. Entering a top-level function initializes its file, however it was reached.
     pub(super) fn enter_block_function(&mut self, function: FunId) -> Result<(), Unsupported> {
+        if self.file.file_initialization.function_initializes(function) {
+            self.initialize_own_file()?;
+        }
         match self
             .file
             .class_statics

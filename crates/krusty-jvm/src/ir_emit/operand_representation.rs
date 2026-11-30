@@ -15,6 +15,18 @@ pub(super) enum ErasedResult {
     /// A suspension point's erased `Object` result, which kotlinc coerces only for a consumer
     /// that needs a narrower type (see [`Emitter::erased_suspension_point`]).
     Suspension,
+    /// A same-module inline suspend function's expansion that yields a suspension point's result:
+    /// the callee's JVM result is `Object`, so kotlinc's inliner hands that erased result to the
+    /// consumer, which narrows it only if it needs a narrower type. `result` is the copied body's
+    /// coercion of the point to the callee's declared result.
+    CopiedSuspension { result: krusty::ir::ExprId },
+    /// A block of no statements whose value is a generic call's erased result under its coercion
+    /// (a lambda body `{ id(x) }`): kotlinc's block yields that value unmaterialized, so the
+    /// block's consumer narrows it. `result` is that coercion and `slot` the call's.
+    BlockValue {
+        result: krusty::ir::ExprId,
+        slot: Ty,
+    },
 }
 
 /// How a reference value reaches a consumer's reference type.
@@ -47,13 +59,13 @@ impl Emitter<'_> {
                 IrExpr::InvokeFunction { ret, .. } if *ret != Ty::Nothing
             );
         if keep_erased_invoke {
-            self.erased_invocations.insert(value);
+            self.erased_results.insert(value);
         }
         // Any other value reaches the slot as a declaration's initializer does,
         // in the slot an erased result leaves.
         let source = if keep_erased_invoke {
             self.emit_value(value, code);
-            self.erased_invocations.remove(&value);
+            self.erased_results.remove(&value);
             self.value_ty(value)
         } else {
             self.emit_consumed_operand(value, code)
@@ -113,7 +125,7 @@ impl Emitter<'_> {
         // and then back to `Comparable` for a function that returns the bound itself.
         let source = if matches!(
             self.erased_reference_result(expression),
-            Some(ErasedResult::Suspension)
+            Some(ErasedResult::Suspension | ErasedResult::CopiedSuspension { .. })
         ) || matches!(
             self.erased_reference_result(expression),
             Some(ErasedResult::Coerced { call, slot })
@@ -208,6 +220,7 @@ impl Emitter<'_> {
             array_type,
             elements,
             spreads,
+            ..
         } = self.ir.expr(expression).clone()
         {
             if let Some(physical) = super::vararg::emit_consumed_reference_copy(
@@ -229,12 +242,24 @@ impl Emitter<'_> {
                 self.emit_erased_suspension(expression, code);
                 Ty::obj("java/lang/Object")
             }
+            Some(ErasedResult::CopiedSuspension { result }) => {
+                self.erased_results.insert(result);
+                self.emit_value(expression, code);
+                self.erased_results.remove(&result);
+                Ty::obj("java/lang/Object")
+            }
+            Some(ErasedResult::BlockValue { result, slot }) => {
+                self.erased_results.insert(result);
+                self.emit_value(expression, code);
+                self.erased_results.remove(&result);
+                slot
+            }
             Some(ErasedResult::Invocation) => {
                 // Scoped to this one emission: a copy of the node emitted elsewhere (a `finally`
                 // body) narrows as usual.
-                self.erased_invocations.insert(expression);
+                self.erased_results.insert(expression);
                 self.emit_value(expression, code);
-                self.erased_invocations.remove(&expression);
+                self.erased_results.remove(&expression);
                 Ty::obj("java/lang/Object")
             }
             None => {
@@ -295,7 +320,24 @@ impl Emitter<'_> {
         {
             return Some(ErasedResult::Suspension);
         }
+        if let Some(result) = self.copied_suspension_result(expression).filter(|_| {
+            ir_ty_to_jvm(&value).is_reference()
+                && !self.is_value_class_ty(&value)
+                && narrows(Ty::obj("java/lang/Object"), value)
+        }) {
+            return Some(ErasedResult::CopiedSuspension { result });
+        }
         match self.ir.expr(expression) {
+            IrExpr::Block {
+                stmts,
+                value: Some(result),
+            } if stmts.is_empty() => match self.erased_reference_result(*result) {
+                Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
+                    result: *result,
+                    slot,
+                }),
+                _ => None,
+            },
             krusty::ir::IrExpr::TypeOp {
                 op: krusty::ir::IrTypeOp::ImplicitCoercion,
                 arg,
@@ -361,6 +403,38 @@ impl Emitter<'_> {
                 (!matches!(*ret, Ty::Unit | Ty::Nothing)
                     && narrows(Ty::obj("java/lang/Object"), *ret))
                 .then_some(ErasedResult::Invocation)
+            }
+            _ => None,
+        }
+    }
+
+    /// The copied body's coercion of a suspension point to the callee's declared result, when
+    /// `expression` is a same-module inline function's expansion whose value is that coercion.
+    /// Only a suspend callee's body can yield a suspension point; its JVM result is `Object`.
+    fn copied_suspension_result(
+        &self,
+        expression: krusty::ir::ExprId,
+    ) -> Option<krusty::ir::ExprId> {
+        if !self.opens_same_module_function_frame(expression) {
+            return None;
+        }
+        let mut value = expression;
+        while let IrExpr::Block {
+            value: Some(inner), ..
+        } = self.ir.expr(value)
+        {
+            value = *inner;
+        }
+        match self.ir.expr(value) {
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if ir_ty_to_jvm(type_operand).is_reference()
+                && self.erased_suspension_point(*arg).is_some() =>
+            {
+                Some(value)
             }
             _ => None,
         }
@@ -713,12 +787,7 @@ impl Emitter<'_> {
         if !from.is_reference() || !to.is_reference() || from_descriptor == to_descriptor {
             return ReferenceCoercion::Unchanged;
         }
-        // Between arrays of the same dimension count, an `Object` element needs no cast.
-        let dimensions = |descriptor: &str| descriptor.bytes().take_while(|&b| b == b'[').count();
-        if dimensions(&from_descriptor) > 0
-            && dimensions(&from_descriptor) == dimensions(&to_descriptor)
-            && to_descriptor[dimensions(&to_descriptor)..] == *"Ljava/lang/Object;"
-        {
+        if is_array_widening_to_object_elements(&from_descriptor, &to_descriptor) {
             return ReferenceCoercion::Unchanged;
         }
         let internal = krusty::jvm::names::instanceof_internal_name(to);
@@ -833,4 +902,13 @@ impl Emitter<'_> {
 /// against its bound instead.
 fn declared_generic_shape(declared: Ty) -> bool {
     !declared.non_null().is_ty_param() && krusty::types::ty_mentions_any_param(declared)
+}
+
+/// Between arrays of the same dimension count, an `Object` element needs no cast: the value
+/// already is an array of references, as kotlinc's `StackValue.coerce` leaves it.
+pub(super) fn is_array_widening_to_object_elements(from: &str, to: &str) -> bool {
+    let dimensions = |descriptor: &str| descriptor.bytes().take_while(|&b| b == b'[').count();
+    dimensions(from) > 0
+        && dimensions(from) == dimensions(to)
+        && to[dimensions(to)..] == *"Ljava/lang/Object;"
 }

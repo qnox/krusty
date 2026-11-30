@@ -818,6 +818,7 @@ mod tests {
                             },
                             PropertySet {
                                 overloads: vec![PropertyInfo {
+                                    stores_backing_field: false,
                                     return_value_status: None,
                                     name: name.clone(),
                                     kind: PropKind::Member,

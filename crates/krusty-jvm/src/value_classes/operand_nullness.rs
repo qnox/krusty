@@ -7,8 +7,8 @@ use krusty::ir::{Callee, ExprId, IrExpr, ValueClassAdapter};
 use krusty::types::{Ty, TyKind};
 
 impl super::ReprCtx<'_> {
-    /// A selected call is non-null when its checked declaration returns a non-null type, or when
-    /// the lowering recorded it as a value-class construction.
+    /// A selected call, or a read of a static, is non-null when its declaration is non-null, or
+    /// when the lowering recorded the call as a value-class construction.
     pub(super) fn operand_nonnull(&self, id: ExprId) -> bool {
         operand_nonnull(
             self.exprs,
@@ -17,10 +17,9 @@ impl super::ReprCtx<'_> {
             self.slots,
             &|construction| self.types.is_value_construction(construction),
             id,
-        ) || matches!(
-            self.types.declared_result(id, self.under).map(Ty::kind),
-            Some(TyKind::Obj(..))
-        )
+        ) || self
+            .types
+            .declared_non_null(id, &self.exprs[id as usize], self.under)
     }
 }
 

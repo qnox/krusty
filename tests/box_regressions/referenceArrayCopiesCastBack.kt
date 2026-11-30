@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: NullCastToNonNullTypeIsClassCast
 // A reference array's copy is built as an `Array<Any?>` and cast back to the receiver's
 // `Array<T>`; the copy and an explicit array cast both keep the array's own object.
 fun <T> Array<T>.twice(): Array<T> = copyOf(size * 2).let { it as Array<T> }

@@ -107,16 +107,15 @@ fn compile_java_parameters(
         krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
             .expect("JVM provider initialization"),
     );
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         common::with_native_plugins(krusty::compilation_target::CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
     let backend = krusty_jvm::JvmBackend::new(classpath).with_java_parameters(true);
-    let outputs =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diagnostics);
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     (!diagnostics.has_errors()).then(|| {
         outputs
             .into_iter()

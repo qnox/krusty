@@ -170,8 +170,11 @@ impl Emitter<'_> {
 
     /// A spliced inline call that takes an inlined lambda and branches. kotlinc's inliner moves the
     /// stack prefix into locals around such a call; one without a lambda argument (`Any?.hashCode()`)
-    /// keeps the prefix on the stack through its branches. A closure's template is not such a call:
-    /// evaluating the closure is `invokedynamic`, and the template runs in the closure method.
+    /// keeps the prefix on the stack through its branches. Only a lambda the callee invokes is
+    /// inlined into the caller's frame: one it hands to an object it constructs
+    /// (`Delegates.vetoable`'s `onChange`) runs in the regenerated object's method. A closure's
+    /// template is not such a call either: evaluating the closure is `invokedynamic`, and the
+    /// template runs in the closure method.
     fn splices_branching_inline(&self, e: u32) -> bool {
         match self.ir.expr(e) {
             IrExpr::Lambda { captures, .. } => {
@@ -179,17 +182,14 @@ impl Emitter<'_> {
                     .iter()
                     .any(|&capture| self.splices_branching_inline(capture));
             }
-            IrExpr::Call { callee, args, .. } => {
-                let takes_inlined_lambda = args.iter().any(|&a| {
-                    matches!(
-                        self.ir.expr(a),
-                        IrExpr::Lambda {
-                            inline_body: Some(_),
-                            ..
-                        }
-                    )
-                });
-                if takes_inlined_lambda && self.splice_branches(callee, args) {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver,
+                args,
+            } => {
+                let invoked =
+                    self.lambdas_invoked_in_frame(callee, dispatch_receiver.is_some(), args);
+                if !invoked.is_empty() && self.splice_branches(callee, &invoked) {
                     return true;
                 }
             }
@@ -224,6 +224,51 @@ impl Emitter<'_> {
                         ins.iter()
                             .any(|i| !matches!(i, krusty::jvm::inline::Insn::Plain { .. }))
                     }))
+    }
+
+    /// The inlined literal lambdas among `args` that `callee`'s body runs in the caller's frame. A
+    /// body the classpath cannot place them in keeps every literal there.
+    fn lambdas_invoked_in_frame(&self, callee: &Callee, receiver: bool, args: &[u32]) -> Vec<u32> {
+        let positions: Vec<usize> = (0..args.len())
+            .filter(|&at| {
+                matches!(
+                    self.ir.expr(args[at]),
+                    IrExpr::Lambda {
+                        inline_body: Some(_),
+                        ..
+                    }
+                )
+            })
+            .collect();
+        let placements = match callee {
+            Callee::Static {
+                owner,
+                name,
+                descriptor,
+                inline,
+            } if inline.can_inline() && !positions.is_empty() => {
+                let owner = owner.render();
+                crate::inline_lambda_placement::InlineBody {
+                    owner: &owner,
+                    name,
+                    descriptor,
+                    receiver,
+                }
+                .placements(self.bodies, &positions)
+                .ok()
+            }
+            _ => None,
+        };
+        positions
+            .iter()
+            .enumerate()
+            .filter(|&(lambda, _)| {
+                placements.as_ref().is_none_or(|placements| {
+                    placements[lambda] == krusty::ir::InlineLambdaPlacement::Invoked
+                })
+            })
+            .map(|(_, &at)| args[at])
+            .collect()
     }
 
     fn inlined_lambda_branches(&self, args: &[u32]) -> bool {

@@ -381,19 +381,26 @@ impl NativePlugins {
 
     /// Whether an enabled plugin [passes the default mask of a transformed library
     /// entry](IrPlugin::passes_transformed_entry_defaults).
-    pub fn passes_transformed_entry_defaults(&self, entry: &super::TransformedEntry<'_>) -> bool {
-        !self.enabled.is_empty() && self.host("").passes_transformed_entry_defaults(entry)
+    pub fn passes_transformed_entry_defaults(
+        &self,
+        module_name: &str,
+        entry: &super::TransformedEntry<'_>,
+    ) -> bool {
+        !self.enabled.is_empty()
+            && self
+                .host(module_name)
+                .passes_transformed_entry_defaults(entry)
     }
 
-    /// The runtime functions the enabled plugins may call. The module name only mangles a plugin's
-    /// output, so it plays no part in what a plugin requires.
+    /// The runtime functions the enabled plugins of module `module_name` may call.
     pub fn runtime_requirements(
         &self,
+        module_name: &str,
     ) -> Vec<crate::plugins::runtime_declarations::RuntimeRequirement> {
         if self.is_empty() {
             return Vec::new();
         }
-        self.host("").runtime_requirements()
+        self.host(module_name).runtime_requirements()
     }
 
     /// Build this compilation's plugin host. `module_name` reaches plugins whose output is

@@ -470,10 +470,22 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
     }
 }
 
+/// Where kotlinc writes the no-argument constructor an all-default primary constructor gets: before
+/// the lambdas it lifts for the class, after the local functions. `None` when no lambda follows, so
+/// the constructor ends the class's members.
+pub(super) fn default_constructor_slot(
+    ir: &IrFile,
+    lifted: &[SourceOrderedMember],
+) -> Option<usize> {
+    lifted.iter().position(|member| {
+        matches!(member, SourceOrderedMember::Function(function) if is_lifted_lambda(ir, *function))
+    })
+}
+
 /// Whether a lifted function implements a lambda, rather than a local function or a local delegated
 /// property's accessor (which, like a lambda, has no source name of its own). A lambda a compiler
 /// plugin generates is one too, though no source lambda gives it an origin.
-fn is_lifted_lambda(ir: &IrFile, function: u32) -> bool {
+pub(super) fn is_lifted_lambda(ir: &IrFile, function: u32) -> bool {
     ir.lambda_origins.contains_key(&function)
         || ir.lifted_functions.get(&function).is_some_and(|(_, site)| {
             site.path.last().is_some_and(|step| {
@@ -569,6 +581,14 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
     lambdas.sort_by(|left, right| {
         body_rank(left)
             .cmp(&body_rank(right))
+            // A parameter default moves into the function's `$default` stub, lifted after the
+            // function's own body.
+            .then_with(|| {
+                site(left)
+                    .1
+                    .in_parameter_default
+                    .cmp(&site(right).1.in_parameter_default)
+            })
             .then_with(|| popup_body_order(&site(left).1.path, &site(right).1.path))
     });
     for (slot, function) in slots

@@ -380,7 +380,9 @@ pub fn lower_file(
         accessors: HashMap::default(),
         dependency_bridges: 0,
         statics: Vec::new(),
+        file_init: None,
         class_statics: class_statics::FileClassStatics::plan(ir)?,
+        file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
         lambdas: HashMap::default(),
         local_delegate_helpers: HashMap::default(),
         reference_identities: HashMap::default(),
@@ -414,6 +416,11 @@ pub fn lower_file(
     lowering.declare_functions()?;
     lowering.declare_classes()?;
     lowering.declare_statics()?;
+    let file_init_linkage = match unit_kind {
+        krusty::backend::CheckedIrUnitKind::Source => Linkage::Hidden,
+        krusty::backend::CheckedIrUnitKind::DependencySupport => Linkage::Local,
+    };
+    lowering.declare_file_init(source, file_init_linkage)?;
     lowering.declare_class_initializers()?;
     lowering.declare_lambdas()?;
     lowering.declare_local_delegate_helpers()?;
@@ -425,11 +432,7 @@ pub fn lower_file(
     lowering.define_classes()?;
     let statics_init = lowering.define_statics_init()?;
     lowering.define_class_initializers()?;
-    let file_init_linkage = match unit_kind {
-        krusty::backend::CheckedIrUnitKind::Source => Linkage::Hidden,
-        krusty::backend::CheckedIrUnitKind::DependencySupport => Linkage::Local,
-    };
-    let file_init = lowering.define_file_init(source, statics_init, file_init_linkage)?;
+    let file_init = lowering.define_file_init(source, statics_init)?;
     let selected = match unit_kind {
         krusty::backend::CheckedIrUnitKind::Source => entry.and_then(|entry| entry.selected(ir)),
         krusty::backend::CheckedIrUnitKind::DependencySupport => None,
@@ -452,7 +455,7 @@ pub fn lower_file(
     lowering.define_property_entry_points(file_init)?;
     lowering.define_value_box_entry_points()?;
     lowering.define_extension_entries(file_init)?;
-    lowering.define_class_activation_entries(file_init)?;
+    lowering.define_class_activation_entries()?;
     let defines_entry = selected.is_some();
     let abi = match unit_kind {
         krusty::backend::CheckedIrUnitKind::Source => {
@@ -624,8 +627,13 @@ struct FileLowering<'a> {
     dependency_bridges: usize,
     /// The global slot of each top-level property, parallel to `ir.statics`.
     statics: Vec<DataId>,
+    /// `kt_fileinit_<source>`, declared before any body so a body that touches one of the file's
+    /// top-level properties can run the file's initialization first.
+    file_init: Option<FuncId>,
     /// Which statics wait for their class, and each class's emitted initializer.
     class_statics: class_statics::FileClassStatics,
+    /// Which accesses initialize this file, and whether the program's start does.
+    file_initialization: krusty::backend::file_initialization::FileInitializationPlan,
     /// The emitted pieces of each lambda, by the expression that creates it.
     lambdas: HashMap<u32, functions::LambdaItems>,
     /// Native-local accessor helper per checked local-delegate plan and accessor side.
@@ -1414,6 +1422,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     self.statement(value)?;
                 }
             }
+            IrExpr::Return(Some(value)) if matches!(self.file.ir.expr(value), IrExpr::NoResult) => {
+                // The body ends on a `Nothing` read, so no result exists; the return completes
+                // with the zero of the function's own result carrier.
+                let completion = match self.result {
+                    Carrier::Void => None,
+                    _ => Some(self.zero_of(self.result_type)),
+                };
+                self.run_finallys_for_return()?;
+                if !self.terminated {
+                    match completion {
+                        Some(zero) => self.builder.ins().return_(&[zero]),
+                        None => self.builder.ins().return_(&[]),
+                    };
+                }
+                self.terminate();
+            }
             IrExpr::Return(value) => {
                 match (value, self.result) {
                     (Some(value), Carrier::Void) => {
@@ -1561,7 +1585,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // debug-local table yet, so it consumes the marker exactly as the JavaScript backend
             // does instead of rejecting an otherwise ordinary inline expansion.
             IrExpr::InlineFrameMarker => {}
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 self.when(&branches, None)?;
             }
             IrExpr::While {
@@ -1975,7 +1999,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     None => Ok(None),
                 }
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 let result = self.checked_type(id);
                 self.when(&branches, result)
             }
@@ -1989,6 +2013,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 arg,
                 type_operand,
                 erased,
+                klib,
             } => {
                 if matches!(
                     op,
@@ -2011,13 +2036,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         type_operand,
                         erased,
                         self.file.ir.declaration_result_coercions.contains(&id),
+                        klib.native.function_interface,
                     )
                 }
             }
             operation @ IrExpr::PrimitiveBinOp { .. } => self.primitive_binary(id, operation),
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs),
             IrExpr::PrimitiveNeg { operand, ty } => self.negate(operand, ty),
-            IrExpr::StringConcat(parts) => self.concat(&parts),
+            IrExpr::StringConcat(parts, ..) => self.concat(&parts),
             IrExpr::BottomValue {
                 producer,
                 completion,
@@ -2086,7 +2112,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 array_type,
                 spreads,
                 elements,
-            } => self.vararg(array_type, &spreads, &elements),
+                spreads_read_when_filled,
+            } => self.vararg(
+                array_type,
+                &spreads,
+                &elements,
+                spreads_read_when_filled.native,
+            ),
             IrExpr::Lambda { .. } | IrExpr::CallableReference(_) => self.lambda(id),
             IrExpr::InvokeFunction {
                 func,
@@ -2418,11 +2450,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 } = &**checked_op =>
             {
                 self.range_construction(*operation, *start, *start_type, *end, *end_type, *result)
-            }
-            IrExpr::Checked(ref checked_op)
-                if let IrCheckedOperation::IllegalProgressionStep { step } = &**checked_op =>
-            {
-                self.illegal_progression_step(*step)
             }
             IrExpr::LateinitCheck { operand, name } => self.lateinit_check(operand, &name),
             IrExpr::Throw { operand } => self.throw(operand),

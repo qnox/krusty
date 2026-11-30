@@ -111,7 +111,7 @@ fn initializer_parts(ir: &IrFile, initializer: FunId) -> (Vec<ExprId>, Vec<ExprI
     let [when] = statements(ir, body(ir, initializer))[..] else {
         panic!("the initializer is one guarded build");
     };
-    let IrExpr::When { branches } = ir.expr(when) else {
+    let IrExpr::When { branches, .. } = ir.expr(when) else {
         panic!("the build is guarded by the flag");
     };
     let [(Some(_), guarded)] = branches[..] else {
@@ -390,7 +390,7 @@ fn values_and_value_of_build_the_enum_first() {
     let IrExpr::Return(Some(selected)) = ir.expr(statements[1]) else {
         panic!("valueOf answers the selected constant");
     };
-    let IrExpr::When { branches } = ir.expr(*selected) else {
+    let IrExpr::When { branches, .. } = ir.expr(*selected) else {
         panic!("a comparison per constant");
     };
     let compared: Vec<String> = branches

@@ -172,6 +172,56 @@ impl CompactSelectedResultPublication {
         self
     }
 
+    /// The abbreviations the written type arguments `written` carry (one per formal, in order) at
+    /// each place the declaration's result mentions that formal. A mention below a nullable, a
+    /// function type or a projection is not reachable by argument indices and is left out.
+    pub(super) fn written_type_argument_abbreviations(
+        &self,
+        written: &[Option<crate::fir::ResolvedTypeAbbreviation>],
+    ) -> Vec<crate::fir::ResolvedTypeAbbreviation> {
+        fn mentions(
+            ty: Ty,
+            formal: crate::types::TyParamName,
+            path: &mut Vec<u32>,
+            out: &mut Vec<(Box<[u32]>, bool)>,
+        ) {
+            let is_formal = |ty: Ty| matches!(ty.kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal);
+            match ty.kind() {
+                _ if is_formal(ty) => out.push((path.as_slice().into(), false)),
+                TyKind::Nullable(inner) if is_formal(inner) => {
+                    out.push((path.as_slice().into(), true));
+                }
+                TyKind::Obj(_, arguments) => {
+                    for (index, argument) in arguments.iter().enumerate() {
+                        path.push(index as u32);
+                        mentions(*argument, formal, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(signature) = &self.signature else {
+            return Vec::new();
+        };
+        let mut abbreviations = Vec::new();
+        for (formal, written) in signature.formals.iter().zip(written) {
+            let Some(written) = written else {
+                continue;
+            };
+            let mut found = Vec::new();
+            mentions(self.declared, *formal, &mut Vec::new(), &mut found);
+            for (argument_path, marked_nullable) in found {
+                abbreviations.push(crate::fir::ResolvedTypeAbbreviation {
+                    argument_path,
+                    marked_nullable: written.marked_nullable || marked_nullable,
+                    ..written.clone()
+                });
+            }
+        }
+        abbreviations
+    }
+
     /// The selection with the typealias application its source declaration's published signature
     /// spells the result through, when the candidate itself carried none.
     pub(super) fn with_result_alias(

@@ -8,12 +8,19 @@
 /// One file's language-feature decisions.
 #[derive(Default)]
 pub struct FileLanguagePolicy {
+    /// What this file's compilation reproduces of kotlinc: its reference release and the quirks of
+    /// it the compilation fixes.
+    pub reference: crate::kotlin_version::ReferenceProfile,
     /// `+CallableReferencesToContextual`: a reference to a declaration with context parameters
     /// selects those arguments from the reference site and exposes only the value parameters.
     pub callable_references_to_contextual: bool,
     /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
     /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
     pub references_to_synthetic_java_properties: bool,
+    /// `+ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty`: an access that
+    /// resolves to a Java field behind a hiding Kotlin property is accepted. Without it (every
+    /// released language version) kotlinc reports it as `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY`.
+    pub proper_field_access_behind_kotlin_property: bool,
     /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
     /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
     pub assertions: Option<crate::types::AssertionCompilation>,

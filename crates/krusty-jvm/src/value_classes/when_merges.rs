@@ -23,7 +23,7 @@ pub(super) fn erase_when_merges(ir: &mut IrFile, under: &Under) {
         .enumerate()
         .filter_map(|(id, expression)| {
             let id = ExprId::try_from(id).expect("too many expressions");
-            let IrExpr::When { branches } = expression else {
+            let IrExpr::When { branches, .. } = expression else {
                 return None;
             };
             if !branches.iter().any(|(condition, _)| condition.is_none())

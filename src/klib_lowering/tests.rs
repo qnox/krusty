@@ -174,6 +174,7 @@ fn frozen_in_namespaces(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -259,6 +260,7 @@ fn frozen_floating_hash_code(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -378,6 +380,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             array_type,
             spreads,
             elements,
+            ..
         } => format!(
             "vararg<{}>[{}]",
             type_name_of(*array_type),
@@ -390,7 +393,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             let branches = branches
                 .iter()
                 .map(|(condition, result)| {
@@ -568,7 +571,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 .unwrap_or_default(),
             type_name_of(*result)
         ),
-        IrExpr::StringConcat(parts) => format!(
+        IrExpr::StringConcat(parts, _) => format!(
             "concat[{}]",
             parts
                 .iter()

@@ -700,7 +700,15 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
                 // The checked initializer decides it; a hoisted companion property keeps it too.
                 has_constant: property.has_constant_initializer,
                 is_const: false,
-                modifiers: property.modifiers,
+                modifiers: crate::ir::IrPropertyModifiers {
+                    getter_inline: property
+                        .getter
+                        .is_some_and(|getter| ir.inline_fns.contains(&getter)),
+                    setter_inline: property
+                        .setter
+                        .is_some_and(|setter| ir.inline_fns.contains(&setter)),
+                    ..property.modifiers
+                },
                 setter_visibility: property.setter_visibility,
                 tparam: match property.ty.kind() {
                     TyKind::TyParam(name, _) => Some(name),
@@ -834,8 +842,14 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
             visibility: ext.visibility,
             has_constant: false,
             is_const: false,
-            modifiers: ext.modifiers,
-            setter_visibility: ext.visibility,
+            modifiers: crate::ir::IrPropertyModifiers {
+                getter_inline: ir.inline_fns.contains(&ext.getter),
+                setter_inline: ext
+                    .setter
+                    .is_some_and(|setter| ir.inline_fns.contains(&setter)),
+                ..ext.modifiers
+            },
+            setter_visibility: ext.setter_visibility,
             tparam: None,
             receiver: Some(ext.receiver),
             type_params: ext.type_params.clone(),
@@ -1141,11 +1155,16 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         // precedence: the consumer must reject constructions the declaration forbids.
         // A sealed class's is protected, and an `internal constructor` keeps its own visibility.
         primary_ctor_flags: primary_constructor_flags(
-            match ir.ctor_visibilities.get(&c.fq_name_id()).copied() {
-                Some(declared @ (Visibility::Protected | Visibility::Private)) => declared,
-                _ if c.is_sealed => Visibility::Protected,
+            match ir
+                .ctor_visibilities
+                .get(&c.fq_name_id())
+                .copied()
+                .unwrap_or(Visibility::Public)
+                .constructor_of(c.is_sealed)
+            {
+                declared @ (Visibility::Protected | Visibility::Private) => declared,
                 _ if c.is_singleton() || c.is_enum => Visibility::Private,
-                declared => declared.unwrap_or(Visibility::Public),
+                declared => declared,
             },
             ir.ctor_return_value_statuses
                 .get(&c.fq_name_id())

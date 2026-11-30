@@ -5,7 +5,10 @@
 # run's box reports, the `summary` artifacts of the recent nightly `oss corpus` runs and the coverage
 # baseline. Each finished corpus run triggers this workflow, and the schedule rebuilds the page every
 # night even when the corpus run does not finish. The shields.io badge endpoints
-# (krustythecompiler.dev/badges/) are packaged from the same CI run.
+# (krustythecompiler.dev/badges/) are packaged from the same CI run. The compatibility page
+# (krustythecompiler.dev/compatibility/) renders docs/COMPATIBILITY.md and lists the quirks of every
+# supported Kotlin release, read from the quirk table and the kotlin-versions manifest at build
+# time, so a change to either republishes it.
 # One-time setup: Settings -> Pages -> Source: "GitHub Actions", Custom domain: krustythecompiler.dev.
 name: pages
 
@@ -15,6 +18,10 @@ on:
     paths:
       - "site/**"
       - ".github/workflows/pages.yml"
+      # The compatibility page is built from these.
+      - "docs/COMPATIBILITY.md"
+      - "crates/krusty-core/src/kotlin_version/quirks.rs"
+      - "kotlin-versions"
       # The badge endpoints are packaged by these scripts.
       - "scripts/package-release-badges.sh"
       - "scripts/conformance-badge.sh"

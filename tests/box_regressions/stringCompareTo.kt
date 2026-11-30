@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: StringCompareToAnswersOnlyTheSign
 // The order of two strings, read through `String.compareTo` and through `Comparable<String>`,
 // and of the other builtin classes' values read through `Comparable`.
 

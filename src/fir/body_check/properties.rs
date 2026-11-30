@@ -1000,6 +1000,11 @@ impl BodyFirChecker<'_> {
         expression: ExprId,
         receiver: Option<ExprId>,
     ) -> Result<Option<FirExprKind>, BodyCheckFailure> {
+        // kotlinc reads `A::p.name` as the declaration's name: the reference is never created.
+        if let Some(name) = self.info.generated_class_names.name_reads.get(&expression) {
+            let name = crate::kt_string::KtString::from(&**name);
+            return Ok(Some(FirExprKind::Constant(FirConstant::String(name))));
+        }
         let selected = self.info.expr_lowers.get(&expression).cloned();
         let resolved_member = self.info.resolved_member(expression).cloned();
         self.source_property_read_selected(expression, receiver, selected, resolved_member)

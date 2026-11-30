@@ -34,14 +34,11 @@ pub(super) fn call_argument_parameter_indices_result(
     // syntactically and partial types deliberately contain several identical `None` entries for
     // postponed lambdas; indices make the inversion unambiguous for every call origin.
     let arguments = (0..argument_count).collect::<Vec<_>>();
-    let slots = map_call_args(
+    let slots = crate::libraries::map_call_sig_args(
         &arguments,
         names,
-        &sig.param_names,
         parameter_count,
-        sig.required,
-        &sig.param_defaults,
-        sig.vararg_index,
+        sig,
         trailing_lambda,
     )?;
     let indices = arguments

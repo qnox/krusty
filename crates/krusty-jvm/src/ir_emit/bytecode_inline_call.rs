@@ -1081,19 +1081,18 @@ impl Emitter<'_> {
         // A call inside code copied from a same-module inline function is mapped under the
         // outermost expansion's call, as kotlinc's inliner remaps the nested call site when the
         // enclosing body is inlined; the mark above is only that copy's own mapped line.
-        let call_line = self
+        let outermost_call_line = self
             .ir
             .inline_copy_provenance(call_expression)
             .and_then(|frames| frames.iter().rev().find_map(|frame| frame.call_line))
-            .and_then(|line| u16::try_from(line).ok())
-            .or(caller_line)
-            .unwrap_or(1);
+            .and_then(|line| u16::try_from(line).ok());
+        let call_line = outermost_call_line.or(caller_line).unwrap_or(1);
         let claimable = self.claimable_lines();
         let bodies = self.bodies;
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
-            scopes.call_site_line = caller_line.map_or(-1, i32::from);
+            scopes.call_site_line = outermost_call_line.or(caller_line).map_or(-1, i32::from);
             scopes
         });
         let mut lines = CallLines {
@@ -1512,7 +1511,11 @@ impl Emitter<'_> {
         let (slot, local) = self.slots[value];
         let category = Category::of_descriptor(&type_descriptor(local));
         let checkcast = (category == Category::Reference
-            && !krusty::jvm::names::same_type_descriptor(local, parameter))
+            && !krusty::jvm::names::same_type_descriptor(local, parameter)
+            && !super::operand_representation::is_array_widening_to_object_elements(
+                &type_descriptor(local),
+                &type_descriptor(parameter),
+            ))
         .then(|| checkcast_internal(parameter))
         .flatten();
         Binding::CallerLocal {
@@ -1548,7 +1551,14 @@ impl Emitter<'_> {
         index: usize,
         code: &mut CodeBuilder,
     ) {
-        let expression = args[index];
+        // A smart cast on an argument is kotlinc's implicit cast: the argument is materialized at
+        // the parameter's own slot, which writes the only `checkcast` and none for an `Object` one.
+        // The leading receivers keep theirs, as for an ordinary call.
+        let expression = if index < leading_non_argument_operands {
+            args[index]
+        } else {
+            self.slot_operand(args[index])
+        };
         self.emit_value(expression, code);
         let source = self.value_ty(expression);
         match index.checked_sub(leading_non_argument_operands) {
@@ -1575,6 +1585,10 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let shapes = stack_shapes(inlined).expect("an inlined body's stack was already followed");
+        let enclosing_frames = self
+            .ir
+            .inline_copy_provenance(placement.call_expression)
+            .map_or(0, <[_]>::len);
         let baseline = code.stack_height();
         let labels: Vec<Label> = (0..inlined.label_count())
             .map(|_| code.new_label())
@@ -1726,7 +1740,16 @@ impl Emitter<'_> {
             ) else {
                 continue;
             };
-            code.add_local_entry(start, Some(length), local.slot, &local.name, &local.desc);
+            // A call inside another expansion's copy is inlined once more for each enclosing
+            // expansion; kotlinc suffixes its values with one more `$iv` per level.
+            // Numbered scopes carry their declaration-site names already, so only the suffix
+            // scheme gains the extra levels, and its exemption is the one `prepare` makes.
+            let name = if self.inline_scopes.is_some() || local.name.starts_with("$i$f$") {
+                local.name.clone()
+            } else {
+                format!("{}{}", local.name, "$iv".repeat(enclosing_frames))
+            };
+            code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
         }
     }
 

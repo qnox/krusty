@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: SuspendFunctionCastChecksSuspendInterface
 // WITH_STDLIB
 
 fun interface PlainSam {

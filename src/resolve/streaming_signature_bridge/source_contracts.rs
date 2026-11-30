@@ -88,16 +88,8 @@ pub(crate) fn extract_source_contract_candidates(
                 source,
                 callee,
                 name: function.name.clone(),
-                params: function
-                    .params
-                    .iter()
-                    .map(|parameter| parameter.name.clone())
-                    .collect(),
-                param_types: function
-                    .params
-                    .iter()
-                    .map(|parameter| parameter.ty.clone())
-                    .collect(),
+                params: function.contract_params().map(|p| p.name.clone()).collect(),
+                param_types: function.contract_params().map(|p| p.ty.clone()).collect(),
                 receiver: function.receiver.clone(),
                 description,
             })
