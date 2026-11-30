@@ -3,9 +3,11 @@
 //! list it, so a `Duration`-typed property left the plugin's `serialize-body` placeholder and the
 //! whole file was rejected as "not yet supported by the IR backend".
 //!
-//! PLATFORM-SPECIFIC: krusty's serialization plugin builds JVM runtime calls against the ABI of
-//! `kotlinx-serialization-core-jvm`, and no box lane provides a serialization runtime KLIB, so
-//! these programs run here and not from `tests/box_regressions/`.
+//! PLATFORM-SPECIFIC (for now): kotlinx.serialization ships Native and Wasm runtimes, but no box
+//! lane provisions or links one, and the Native backend rejects a call into a non-stdlib KLIB
+//! (`Json.encodeToString` is "not supported by the native backend yet"). Until those lanes can
+//! compile against the runtime KLIB, these programs run through the JVM differential here instead
+//! of from `tests/box_regressions/`; they move there once every lane can run them.
 
 use super::serialization_test_support::both_compilers_box;
 
