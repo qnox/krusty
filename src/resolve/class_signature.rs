@@ -973,3 +973,13 @@ impl ClassSig {
 /// Per-name overload lists (declaration order within a name). One `Vec` per name keeps the common
 /// single-overload case cheap while letting member overloading resolve by argument types.
 pub type MethodMap = HashMap<String, Vec<Signature>>;
+
+/// Whether a member property declared with `flags` in a classifier that is (or is not) an
+/// `interface` stores a backing field of its own.
+pub(super) fn stored_in(interface: bool, flags: crate::fir::DeclarationFlags) -> bool {
+    use crate::fir::DeclarationFlags;
+    crate::fir::property_stores_field(
+        DeclarationFlags::default().with(DeclarationFlags::INTERFACE, interface),
+        flags,
+    )
+}

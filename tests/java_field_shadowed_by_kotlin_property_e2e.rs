@@ -126,6 +126,18 @@ fn an_inherited_protected_field_read_and_written_without_a_receiver_is_reported(
     );
 }
 
+#[test]
+fn a_primary_constructor_property_shadows_the_field() {
+    assert_clash(
+        &[BASE],
+        "class Derived(private val a: String) : BaseJava()\n\
+         \n\
+         fun read(d: Derived): String = d.a\n",
+        "val a: String",
+        &[(3, 34)],
+    );
+}
+
 /// A Kotlin property with no backing field does not clash with the Java field.
 #[test]
 fn a_property_without_a_backing_field_does_not_shadow_the_field() {
