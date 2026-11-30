@@ -1,13 +1,9 @@
-//! Source property identities published from finalized signatures.
-//!
-//! One loop owns this. Signature finalization calls it where source property shapes are due, and
-//! on any earlier return, so a `const val` whose signature already finalized still has the identity
-//! its folded payload is stored on.
-
 use crate::fir::{
-    DeclarationId, DeclarationKind, ResolvedModuleIndex, ResolvedTy, StreamedHeaderModule,
+    DeclarationFlags, DeclarationId, DeclarationKind, ResolvedModuleIndex, ResolvedTy,
+    StreamedHeaderModule,
 };
 use crate::fx_hash::HashMap;
+use crate::types::ContextParameterKind;
 
 pub(super) fn publish_source_property_shapes(
     headers: &StreamedHeaderModule,
@@ -17,19 +13,13 @@ pub(super) fn publish_source_property_shapes(
 ) {
     for stub in headers.stubs.iter().filter(|stub| {
         stub.kind == DeclarationKind::Property
-            && !stub
-                .flags
-                .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
+            && !stub.flags.has(DeclarationFlags::COMPILER_GENERATED)
     }) {
         if index.signature(stub.id).is_none() {
             continue;
         }
-        let declaration = headers
-            .syntax
-            .declaration(stub.id)
-            .expect("a property stub must retain its compact header");
+        let declaration = headers.syntax.declaration(stub.id).expect("compact header");
         let crate::fir::HeaderDeclarationKind::Property {
-            receiver: _,
             context_parameters,
             mutable,
             setter_parameter_name,
@@ -47,23 +37,19 @@ pub(super) fn publish_source_property_shapes(
             u32::try_from(
                 context_parameters
                     .iter()
-                    .filter(|parameter| {
-                        parameter.context_kind == crate::types::ContextParameterKind::Named
-                    })
+                    .filter(|parameter| parameter.context_kind == ContextParameterKind::Named)
                     .count(),
             )
             .expect("too many named property context parameters"),
             resolved_receivers.get(&stub.id).copied(),
             mutable,
         );
+        let names = &headers.lookup_names;
         index.publish_property_parameter_identities(
             property,
             context_parameters.iter().map(|parameter| {
                 (
-                    headers
-                        .lookup_names
-                        .get(parameter.name)
-                        .expect("a property context parameter retains its source spelling"),
+                    names.get(parameter.name).expect("parameter spelling"),
                     parameter.context_kind,
                 )
             }),

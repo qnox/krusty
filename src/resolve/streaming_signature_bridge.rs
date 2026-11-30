@@ -3828,8 +3828,6 @@ pub(crate) fn finalized_streamed_signature_index(
             publication_diagnostics = recorded.len();
         }};
     }
-    // Set at the source property-shape publication below. An earlier return publishes those
-    // shapes itself; a failure after that publication must not publish them again.
     let mut source_property_shapes_published = false;
     macro_rules! stop_with_failure {
         ($declaration:expr) => {{
@@ -3845,9 +3843,6 @@ pub(crate) fn finalized_streamed_signature_index(
             failed.push(declaration);
             failed.sort_by_key(|declaration| declaration.raw());
             failed.dedup();
-            // The source property-shape loop is later in this function. A return here still
-            // publishes the shapes whose signatures already finalized. The flag is set at that
-            // later site, so a failure after it does not publish them again.
             if !source_property_shapes_published {
                 property_shapes::publish_source_property_shapes(
                     headers,
