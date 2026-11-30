@@ -94,12 +94,11 @@ fn native_applicability_uses_native_directives_not_jvm_mutes() {
 /// Why an applicable case cannot yet be constructed by this runner.
 fn harness_limitation(src: &str) -> Option<&'static str> {
     // JVM/JS runner switches (`KJS_WITH_FULL_RUNTIME`, `JVM_DEFAULT_MODE`, `LAMBDAS`, …) do not
-    // configure a Native compilation. These two options do change this target's semantics, but the
+    // configure a Native compilation. This option does change this target's semantics, but the
     // missing option model is our failure and therefore stays in the denominator.
     if src
         .lines()
         .any(|line| line.starts_with("// FREE_COMPILER_ARGS:") && line.contains("genericSafeCasts"))
-        || krusty::conformance::directive(src, "PROPERTY_LAZY_INITIALIZATION")
     {
         return Some("Native compiler options are not modeled by the harness");
     }
