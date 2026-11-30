@@ -5066,42 +5066,18 @@ pub(crate) fn finalized_streamed_signature_index(
     // stable callable/property identities published above. Close it only now; lowering will consume
     // the finished plan without reopening this symbol source.
     for (declaration, source_file, classifier, delegations) in deferred_interface_delegations {
-        let delegations = delegations
-            .into_iter()
-            .map(|(interface, delegate_source)| {
-                super::interface_delegation::resolve_interface_delegation(
-                    table,
-                    &index,
-                    source_file,
-                    classifier,
-                    interface,
-                    delegate_source,
-                )
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(delegations) = delegations else {
+        if let Err(reason) = super::interface_delegation::publish_forwarding_surface(
+            table,
+            &mut index,
+            (declaration, source_file, classifier),
+            delegations,
+        ) {
             crate::trace_compiler!(
                 "fir",
-                "signature finalization declined {declaration:?}: interface-delegation closure did not resolve",
+                "signature finalization declined {declaration:?}: {reason}",
             );
             stop_with_failure!(declaration);
-        };
-        index.publish_interface_delegations(declaration, delegations);
-        let Some(inherited) =
-            super::inherited_superclass_members::resolve_inherited_superclass_members(
-                table,
-                &index,
-                source_file,
-                classifier,
-            )
-        else {
-            crate::trace_compiler!(
-                "fir",
-                "signature finalization declined {declaration:?}: inherited superclass members did not resolve",
-            );
-            stop_with_failure!(declaration);
-        };
-        index.publish_inherited_superclass_members(declaration, inherited);
+        }
     }
     emit_publication_diagnostics!();
     let resolved_contracts = match resolved_contracts {

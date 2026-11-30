@@ -1000,6 +1000,40 @@ fn delegation_members(
     Some(members.into_boxed_slice())
 }
 
+/// Close the forwarding surface of one classifier once its callable identities are published: its
+/// interface delegations, then the superclass members it inherits as interface implementations.
+pub(super) fn publish_forwarding_surface(
+    table: &SymbolTable,
+    index: &mut ResolvedModuleIndex,
+    (declaration, source_file, classifier): (crate::fir::DeclarationId, u32, TypeName),
+    delegations: Vec<(Ty, ResolvedInterfaceDelegateSource)>,
+) -> Result<(), &'static str> {
+    let delegations = delegations
+        .into_iter()
+        .map(|(interface, delegate_source)| {
+            resolve_interface_delegation(
+                table,
+                index,
+                source_file,
+                classifier,
+                interface,
+                delegate_source,
+            )
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("interface-delegation closure did not resolve")?;
+    index.publish_interface_delegations(declaration, delegations);
+    let inherited = super::inherited_superclass_members::resolve_inherited_superclass_members(
+        table,
+        index,
+        source_file,
+        classifier,
+    )
+    .ok_or("inherited superclass members did not resolve")?;
+    index.publish_inherited_superclass_members(declaration, inherited);
+    Ok(())
+}
+
 pub(super) fn resolve_interface_delegation(
     table: &SymbolTable,
     index: &ResolvedModuleIndex,
