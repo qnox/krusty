@@ -1072,6 +1072,7 @@ fn publish_one_copy(
     rename_regenerated_classes(ir, copy_id, &regenerated, &spec, &site);
     retarget_copied_property_calls(ir, copy_id, source, source_name, &clones)?;
     finalize_construction_signature(ir, copy_id, &spec, source_name)?;
+    synchronize_copy_constructions(ir, copy_id);
     if let Some(record) = ir.specialized_anonymous_classes.get_mut(&copy_id) {
         record.method_clones = clones;
     }
@@ -1159,6 +1160,30 @@ fn finalize_construction_signature(
         *parameters = declared;
     }
     Ok(())
+}
+
+/// Every construction of the copy selects the constructor the copy declares, not only the one the
+/// copy was made for. A construction copied into another expansion's body keeps the parameter types
+/// that expansion substituted, while the copy's constructor keeps the declaration's erased types.
+fn synchronize_copy_constructions(ir: &mut crate::ir::IrFile, copy_id: ClassId) {
+    let name = ir.classes[copy_id as usize].fq_name_id();
+    let declared = ir.classes[copy_id as usize]
+        .ctor_args
+        .iter()
+        .map(|argument| argument.ty)
+        .collect::<Vec<_>>();
+    for expression in &mut ir.exprs {
+        if let IrExpr::New {
+            internal,
+            ctor_params: Some(parameters),
+            ..
+        } = expression
+        {
+            if *internal == name && parameters.len() == declared.len() {
+                parameters.clone_from(&declared);
+            }
+        }
+    }
 }
 
 fn specialization_descends_from(

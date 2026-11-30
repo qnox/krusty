@@ -394,3 +394,61 @@ fn a_lambda_parameter_captured_by_a_nested_lambda_is_not_consumed() {
     assert_eq!(uses.invocations, [invocation]);
     assert!(uses.forwards.is_empty());
 }
+
+#[test]
+fn every_construction_of_a_copy_selects_the_constructor_the_copy_declares() {
+    let formal = Ty::fun(vec![Ty::ty_param("T", Ty::obj("kotlin/Any"))], Ty::Unit);
+    let substituted = Ty::fun(vec![Ty::ty_param("U", Ty::obj("kotlin/Any"))], Ty::Unit);
+    let mut ir = crate::ir::IrFile::default();
+    let name = crate::types::type_name("specialized-anon#7");
+    let mut copy = crate::ir::IrClass::synthetic(name);
+    copy.is_anonymous_object = true;
+    copy.ctor_args.push(crate::ir::IrCtorArg {
+        name: None,
+        context_kind: crate::types::ContextParameterKind::None,
+        ty: formal,
+        declared_ty: None,
+        is_field: true,
+        field_index: Some(0),
+        has_default: false,
+        is_vararg: false,
+        type_param: None,
+        check: None,
+        anonymous_super_forward: None,
+        capture: None,
+        provenance: crate::ir::IrCtorParameterProvenance::Capture,
+        capture_identity: None,
+    });
+    let copy_id = ir.add_class(copy);
+    let construct = |ir: &mut crate::ir::IrFile, internal, parameters| {
+        ir.add_expr(IrExpr::New {
+            internal,
+            args: vec![0],
+            ctor_params: parameters,
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        })
+    };
+    // A construction copied into another expansion's body kept the types that expansion
+    // substituted; one that names no parameter types and another class are left alone.
+    let copied = construct(&mut ir, name, Some(vec![substituted]));
+    let bare = construct(&mut ir, name, None);
+    let other = construct(
+        &mut ir,
+        crate::types::type_name("sample/Other"),
+        Some(vec![substituted]),
+    );
+
+    synchronize_copy_constructions(&mut ir, copy_id);
+
+    let parameters = |expression: ExprId| match ir.expr(expression) {
+        IrExpr::New { ctor_params, .. } => ctor_params.clone(),
+        _ => unreachable!("only constructions are built"),
+    };
+    assert_eq!(parameters(copied), Some(vec![formal]));
+    assert_eq!(parameters(bare), None);
+    assert_eq!(parameters(other), Some(vec![substituted]));
+}
