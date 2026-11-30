@@ -35,6 +35,7 @@ use crate::{
 
 mod deadline;
 mod java_stub_memo;
+pub(crate) use java_stub_memo::stub_java_beside_kotlin;
 
 use java_stub_memo::JavaStubMemo;
 
@@ -1309,7 +1310,12 @@ pub fn run_analysis_worker<R: BufRead, W: Write>(
             .collect::<Vec<_>>();
         let language = WireLanguage::settings(request.language.as_ref())?;
         let classpath = prepared.for_request(request.classpath.as_deref());
-        let stub_overlay_set = java_stubs.install(&classpath, &request.java_sources);
+        let stub_overlay_set = java_stubs.install(
+            &classpath,
+            &request.java_sources,
+            &inputs,
+            &language.features,
+        );
         let platform = JvmLibraries::new(classpath.clone());
         let source_set = compiler_analysis::analyze_source_inputs_prefix_with_features(
             &inputs,
@@ -1509,7 +1515,12 @@ fn render_dump_request(
         .unwrap_or(sources.len())
         .max(result_count)
         .min(sources.len());
-    let stub_overlay_set = java_stubs.install(&classpath, &request.analysis.java_sources);
+    let stub_overlay_set = java_stubs.install(
+        &classpath,
+        &request.analysis.java_sources,
+        &inputs,
+        &language.features,
+    );
     let platform = JvmLibraries::new(classpath.clone());
     let analysis = compiler_analysis::analyze_source_inputs_prefix_with_features(
         &inputs,
