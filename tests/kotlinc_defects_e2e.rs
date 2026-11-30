@@ -132,6 +132,10 @@ const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAll
 /// delta recording its evaluation.
 const ATOMIC_ADD_AND_GET: &str = include_str!("kotlinc_defects/nativeAtomicAddAndGet.kt");
 
+/// `WasmLambdaRunInitializesItsFile`: a lambda of a class declared in a file with a top-level
+/// property runs, and the file's initializers run with it.
+const LAMBDA_RUN_IN_A_FILE: &str = include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt");
+
 /// `ArrayLiteralReadsSpreadsWhenFilled`: a later operand of an array literal writes to the array an
 /// earlier operand spreads.
 const SPREAD_CHANGED_BY_A_LATER_OPERAND: &str =
@@ -330,6 +334,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
+            wasm: None,
+        }),
+        Quirk::WasmLambdaRunInitializesItsFile => Some(Defect {
+            fixed_on: &[],
+            source: LAMBDA_RUN_IN_A_FILE,
+            java: &[],
+            with_defect: Outcome::Answer("S;built;initialized;lambda;called;".to_string()),
+            fixed: Outcome::Answer("S;built;lambda;called;".to_string()),
             wasm: None,
         }),
         Quirk::ArrayLiteralReadsSpreadsWhenFilled => Some(Defect {
@@ -595,17 +607,34 @@ fn compilation_target(platform: KotlincPlatform) -> CompilationTarget {
 
 fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outcome> {
     let work = common::scratch_dir().expect("allocate the Kotlin/Wasm fixture");
-    let path = work.join("box.kt");
-    std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
-        .expect("write the Kotlin/Wasm fixture");
+    let paths = if source.contains("// FILE:") {
+        // A program of several files: each is its own source file, and the entry joins them.
+        let (units, _) = krusty::conformance::split_files(source).expect("split the fixture");
+        let mut paths = Vec::new();
+        for (name, text) in &units {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).expect("write the Kotlin/Wasm fixture");
+            paths.push(path);
+        }
+        let entry = work.join("entry.kt");
+        std::fs::write(&entry, "fun main() { print(box()) }\n")
+            .expect("write the Kotlin/Wasm entry");
+        paths.push(entry);
+        paths
+    } else {
+        let path = work.join("box.kt");
+        std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
+            .expect("write the Kotlin/Wasm fixture");
+        vec![path]
+    };
     let arguments = language_arguments(source);
     let run = if arguments.is_empty() {
-        crate::reference_wasm_program::run_wasm_reference_program(target, &work, &[path])
+        crate::reference_wasm_program::run_wasm_reference_program(target, &work, &paths)
     } else {
         crate::reference_wasm_program::run_wasm_reference_program_with(
             target,
             &work,
-            &[path],
+            &paths,
             &arguments,
         )
     };

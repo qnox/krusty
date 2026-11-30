@@ -327,6 +327,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm before 2.5 initializes a file when a lambda declared in it runs, as well as on
+    /// the first access to one of its top-level properties or functions (KT-91167): a program that
+    /// only constructs the file's classes and calls a lambda of one of them runs the file's
+    /// top-level initializers at that call. Kotlin 2.5 and the JVM and Native initialize a file only
+    /// on top-level access. A backend quirk, which only the Wasm backend tests.
+    WasmLambdaRunInitializesItsFile {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
     /// `get(int)`) gets the builtin's entry under the Kotlin name, delegating to the renamed
