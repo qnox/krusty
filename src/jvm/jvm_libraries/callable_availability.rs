@@ -38,7 +38,11 @@ impl JvmLibraries {
         &self,
         property: &crate::jvm::metadata::MetaProp,
     ) -> bool {
-        self.deprecated_hidden_at_api(property.deprecated_hidden, property.hidden_since)
+        self.hides_callable(
+            property.deprecated_hidden,
+            property.hidden_since,
+            property.since_kotlin,
+        )
     }
 
     pub(super) fn constructor_hidden_at_api(
