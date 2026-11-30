@@ -30076,26 +30076,15 @@ impl<'a> Checker<'a> {
             reporting_candidates,
             label,
         } = site;
-        let omitted = !delegates_to_this && keyword == Span::new(0, 0);
-        if !omitted && self.note_supertype_initialization_without_primary(class, secondary) {
+        if self.note_supertype_initialization_without_primary(class) {
             return;
         }
         let delegating = delegates_to_this.then_some(secondary);
         let selected = match self.select_source_constructor(scope, arguments, &candidates, true) {
-            SourceConstructorSelection::NoMatch { .. }
-            | SourceConstructorSelection::Ambiguous { .. }
-                if omitted =>
-            {
-                self.report_omitted_superclass_failure(class, secondary, span);
-                return;
-            }
             SourceConstructorSelection::Selected {
                 candidate_index,
                 resolved: selected,
             } => {
-                if omitted && self.note_supertype_initialization_without_primary(class, secondary) {
-                    return;
-                }
                 if Self::selected_constructor_is_delegating(
                     &candidates,
                     candidate_index,

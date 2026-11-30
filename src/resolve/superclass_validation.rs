@@ -205,9 +205,18 @@ impl Checker<'_> {
     }
 
     /// A secondary `this` or `super` call on a class whose header already invoked a constructor
-    /// without declaring a primary. That diagnostic is emitted when the header is collected. A
-    /// zero-argument secondary also conflicts with the error constructor that header introduces.
-    pub(super) fn note_supertype_initialization_without_primary(
+    /// without declaring a primary. That diagnostic is emitted when the header is collected, before
+    /// the unresolved supertype. Kotlinc does not also diagnose the delegation.
+    pub(super) fn note_supertype_initialization_without_primary(&mut self, class: DeclId) -> bool {
+        let Decl::Class(classifier) = self.file.decl(class) else {
+            return false;
+        };
+        header_constructor_call_without_primary(self.file, classifier).is_some()
+    }
+
+    /// An omitted superclass call selected the error constructor an illegal header introduces.
+    /// That conflict replaces the delegation, so the caller does not record one.
+    pub(super) fn omitted_superclass_selects_error_constructor(
         &mut self,
         class: DeclId,
         secondary: usize,
