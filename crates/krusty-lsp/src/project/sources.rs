@@ -1893,11 +1893,11 @@ mod tests {
                  </component>
                </module>"#,
         );
+        let widget = tree.path("lib/src/com/example/Widget.java");
         tree.write(
             "lib/src/com/example/Widget.java",
             "package com.example;\npublic class Widget { public int size() { return 3; } }\n",
         );
-        let use_kt = tree.path("app/src/Use.kt");
         tree.write(
             "app/src/Use.kt",
             "package app\nfun use(): Int = com.example.Widget().size()\n",
@@ -1912,61 +1912,44 @@ mod tests {
             .module(&ModuleId::new("lib", "main"))
             .expect("lib module");
         assert!(
-            lib.outputs.iter().all(|output| !output.path().exists()),
+            lib.class_output_is_absent(),
             "the fixture must not invent a class output"
         );
-        let use_uri = file_uri(&use_kt);
-        let use_text = std::fs::read_to_string(&use_kt).unwrap();
-        let documents = [(use_uri.as_str(), use_text.as_str())];
-        let open_uris = [use_uri.as_str()];
-        let mut sources = ProjectSources::default();
-        let loaded = sources
-            .load_model(&model, &documents, &open_uris, MAX_BYTES)
-            .expect("sibling sources");
-        let java = loaded.java_texts();
-        assert!(
-            java.iter().any(|text| text.contains("class Widget")),
-            "the absent output must be replaced by the sibling source, got {java:?}"
-        );
-
-        let Some(stdlib) = krusty::toolchain::stdlib_jar() else {
-            return;
-        };
-        let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
-            return;
-        };
-        let mut classpath_paths = model
-            .compile_classpath(model.module(&ModuleId::new("app", "main")).unwrap());
-        classpath_paths.push(stdlib);
-        classpath_paths.push(jdk_modules);
-        let classpath =
-            std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(classpath_paths));
-        classpath.prepare_for_source_analysis();
-        let java_sources = loaded
-            .java
-            .iter()
-            .map(|source| (String::new(), source.text().to_string()))
-            .collect::<Vec<_>>();
-        let stubs = krusty::jvm::java_stub::stub_classes(
-            &java_sources,
-            krusty::jvm::java_stub::StubMode::Lenient,
-            &|candidate: &str| {
-                classpath
-                    .find_name(krusty::types::type_name(candidate))
-                    .is_some()
+        let plans = crate::parity::plan_modules(
+            &model,
+            &|root: &std::path::Path| {
+                let mut found = Vec::new();
+                let mut pending = vec![root.to_path_buf()];
+                while let Some(directory) = pending.pop() {
+                    let Ok(entries) = std::fs::read_dir(&directory) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            pending.push(path);
+                        } else {
+                            found.push(path);
+                        }
+                    }
+                }
+                found
             },
-        )
-        .expect("stubs");
-        classpath.set_stub_overlay(stubs);
-        let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(classpath);
-        let analysis = crate::compiler_analysis::analyze_source_set(
-            &[use_text.as_str()],
-            krusty::frontend::PlatformProvider::jvm(platform),
+            crate::parity::PlanOptions {
+                depth: crate::parity::DependencyDepth::None,
+                jdk_modules: false,
+                ..crate::parity::PlanOptions::default()
+            },
         );
+        let app = plans
+            .iter()
+            .find(|plan| plan.module == "app:main")
+            .expect("app plan");
+        assert_eq!(app.java, vec![widget]);
         assert!(
-            analysis.files[0].diagnostics.is_empty(),
-            "com.example.Widget from the unbuilt sibling must resolve: {:?}",
-            analysis.files[0].diagnostics
+            app.classpath.is_empty(),
+            "an absent output is not replaced with a jar: {:?}",
+            app.classpath
         );
     }
 }

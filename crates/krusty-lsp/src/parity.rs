@@ -698,6 +698,43 @@ mod tests {
     }
 
     #[test]
+    fn depth_none_drops_dependency_sources_and_depth_all_walks_the_closure() {
+        let model = model(vec![
+            module("app", vec![SourceRoot::source("/repo/app/src")], &["mid"]),
+            module("mid", vec![SourceRoot::source("/repo/mid/src")], &["deep"]),
+            module("deep", vec![SourceRoot::source("/repo/deep/src")], &[]),
+        ]);
+        let listed = files(&[
+            ("/repo/app/src", &["/repo/app/src/A.kt"]),
+            ("/repo/mid/src", &["/repo/mid/src/M.kt"]),
+            ("/repo/deep/src", &["/repo/deep/src/D.kt"]),
+        ]);
+        let plan_with = |depth| {
+            plan_modules(
+                &model,
+                &listed,
+                PlanOptions {
+                    depth,
+                    ..PlanOptions::default()
+                },
+            )
+            .into_iter()
+            .find(|plan| plan.module == "app")
+            .unwrap()
+        };
+        // None used to leave `inferred` empty. A direct JPS dependency with no class-output
+        // directory is now inlined, because there is no jar to compile against. `mid` has no
+        // output directory, so None includes its source. None still does not walk the closure:
+        // `deep` stays out until All. Direct still sees only `mid`.
+        assert_eq!(
+            plan_with(DependencyDepth::None).inferred,
+            vec![PathBuf::from("/repo/mid/src/M.kt")]
+        );
+        assert_eq!(plan_with(DependencyDepth::Direct).inferred.len(), 1);
+        assert_eq!(plan_with(DependencyDepth::All).inferred.len(), 2);
+    }
+
+    #[test]
     fn depth_none_keeps_an_unbuilt_jps_sibling_and_drops_a_built_one() {
         let built_output = crate::project::TempTree::new("jps-built-output");
         let classes = built_output.directory("out");
