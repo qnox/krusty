@@ -111,6 +111,12 @@ pub(super) fn java_accessor_role(
     })
 }
 
+/// The setter a getter pairs with, absent for a getter that is no bean accessor: a record
+/// component's accessor `name()` declares a read-only property even beside a `setName` method.
+pub(super) fn paired_setter_name(getter: &str) -> Option<String> {
+    accessor_property_name(getter).map(|_| setter_name_for_getter(getter))
+}
+
 /// The setter paired with the getter `getter`: `set` plus the getter's spelling without its
 /// accessor prefix. `isOpen` pairs with `setOpen`, `getIsOpen` with `setIsOpen`, and `getURLPath`
 /// with `setURLPath`.
@@ -323,6 +329,13 @@ mod tests {
         assert_eq!(setter_name_for_getter("isOpen"), "setOpen");
         assert_eq!(setter_name_for_getter("getIsOpen"), "setIsOpen");
         assert_eq!(setter_name_for_getter("getURLPath"), "setURLPath");
+    }
+
+    #[test]
+    fn a_record_component_accessor_has_no_paired_setter() {
+        assert_eq!(paired_setter_name("getUrl").as_deref(), Some("setUrl"));
+        assert_eq!(paired_setter_name("Name"), None);
+        assert_eq!(paired_setter_name("name"), None);
     }
 
     #[test]

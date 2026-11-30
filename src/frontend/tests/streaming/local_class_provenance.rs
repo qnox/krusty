@@ -2,16 +2,17 @@ use super::*;
 use crate::enclosing_declarations::EnclosingDeclaration::{
     self, InstanceInitializer, StaticInitializer,
 };
+use crate::features::Session;
 
 #[test]
 fn source_set_records_anonymous_source_provenance_without_a_backend_name() {
     let source = "fun build(): Any = object {}";
     let inputs = [SourceInput::kotlin(source).with_file_stem("Widget")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -53,10 +54,10 @@ fn anonymous_member_ownership_keeps_the_exact_enclosing_executable() {
         include_str!("../../../../tests/fixtures/captured_field_storage/anonymousLantern.kt");
     let inputs = [SourceInput::kotlin(source).with_file_stem("Lantern")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -85,10 +86,10 @@ fn stable_nested_classifier_provenance_keeps_exact_anonymous_ownership() {
     let source = "fun build(): Any = object { inner class Nested }";
     let inputs = [SourceInput::kotlin(source).with_file_stem("Widget")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -155,10 +156,10 @@ fn an_initializer_object_records_the_instance_or_static_initialization_it_runs_i
                   val top = object {}\n";
     let inputs = [SourceInput::kotlin(source).with_file_stem("Widget")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 

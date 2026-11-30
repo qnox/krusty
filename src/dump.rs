@@ -227,8 +227,7 @@ mod tests {
     use super::*;
     use crate::diag::{DiagSink, Severity, Span};
     use crate::frontend::{
-        analyze_source_set_with_features, parse_source_with_detected_features, SourceInput,
-        SourceSetAnalysis,
+        analyze_source_set_in, parse_source_with_detected_features, SourceInput, SourceSetAnalysis,
     };
     use crate::libraries::EmptySymbolSource;
 
@@ -250,10 +249,10 @@ mod tests {
     }
 
     fn checked(source: &str, diags: &mut DiagSink) -> SourceSetAnalysis {
-        analyze_source_set_with_features(
+        analyze_source_set_in(
             &[SourceInput::kotlin(source)],
             crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &crate::features::LangFeatures::default(),
+            &crate::features::Session::default(),
             diags,
         )
     }

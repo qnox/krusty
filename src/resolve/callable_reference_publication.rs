@@ -199,6 +199,25 @@ pub(super) fn lacks_reference_realization(selected: &crate::libraries::FunctionI
 }
 
 impl Checker<'_> {
+    /// Only a property the use site can see is referenced: a private field is not a candidate
+    /// beside the accessor-backed property of the same name.
+    pub(super) fn visible_member_property_ref(
+        &self,
+        receiver: Ty,
+        name: &str,
+        selected: Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    ) -> Option<crate::symbol_resolver::ResolvedPropertyRef> {
+        self.resolver()
+            .member_property_reference_where(receiver, name, selected?, |property| {
+                self.receiver_property_accessible(
+                    property.visibility,
+                    property.owner,
+                    receiver,
+                    property.getter.external_identity,
+                )
+            })
+    }
+
     pub(super) fn record_callable_property_ref(
         &mut self,
         expression: ExprId,
@@ -219,7 +238,7 @@ impl Checker<'_> {
             property.setter_visibility,
         );
         if property.extension_facade.is_none() {
-            if let Some(shadowing) = self
+            let shadowing = self
                 .resolver()
                 .select_member_property_applicable_where(receiver, &property.name, |candidate| {
                     (candidate.context_count == 0).then(|| {
@@ -234,11 +253,8 @@ impl Checker<'_> {
                         )
                     })
                 })
-                .and_then(|selected| selected.shadowing_kotlin_property)
-            {
-                let span = self.member_name_span(expression, &property.name);
-                self.report_java_field_shadowed(&property.name, shadowing, span);
-            }
+                .and_then(|selected| selected.shadowing_kotlin_property);
+            self.report_shadowed_member(shadowing, &property.name, expression);
         }
         if property.context_count > 0 && !self.file.language.callable_references_to_contextual {
             return Some(

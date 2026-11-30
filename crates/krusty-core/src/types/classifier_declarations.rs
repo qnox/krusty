@@ -134,6 +134,8 @@ pub struct ClassifierDeclarationFacts {
     pub kind: ClassifierDeclarationKind,
     /// `abstract` or `sealed`: no instance has exactly this class. An interface is always abstract.
     pub is_abstract: bool,
+    /// `sealed`: the classifier's direct subclasses are the declared ones.
+    pub is_sealed: bool,
     /// Type parameters the classifier declares itself, not the ones it captures lexically.
     pub own_type_parameter_count: usize,
     /// The companion object: the name of the static field holding it and its classifier. A source

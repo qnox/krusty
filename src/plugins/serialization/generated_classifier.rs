@@ -297,10 +297,10 @@ mod tests {
 
         let source = "package header_names\nclass `Owner$Literal`";
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source)],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);

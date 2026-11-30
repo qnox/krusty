@@ -93,6 +93,7 @@ impl EnumWhenLowering {
             let absent = ir.add_expr(IrExpr::Const(IrConst::Int(-1)));
             let when = ir.add_expr(IrExpr::When {
                 branches: vec![(Some(is_null), absent), (None, mapped)],
+                origin: krusty::ir::IrWhenOrigin::Synthesized,
             });
             ir.whens.exhaustive.insert(when, Ty::Int);
             when
@@ -119,7 +120,7 @@ impl EnumWhenLowering {
         when: ExprId,
         provider: &mut OrdinalProvider,
     ) {
-        let IrExpr::When { branches } = ir.expr(when) else {
+        let IrExpr::When { branches, .. } = ir.expr(when) else {
             return;
         };
         for (condition, result) in branches.clone() {

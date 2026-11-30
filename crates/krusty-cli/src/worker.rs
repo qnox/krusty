@@ -381,8 +381,10 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
             }
             "--jvm_target" => {
                 let value = value_of(index, flag)?;
+                // `buildKotlinOptions` spells release 8 as kotlinc's `1.8`; javac takes `8`.
+                let kotlin_target = if value == "8" { "1.8" } else { value.as_str() };
                 unit.kotlinc_args.push("-jvm-target".to_string());
-                unit.kotlinc_args.push(value.clone());
+                unit.kotlinc_args.push(kotlin_target.to_string());
                 unit.java.jvm_target = Some(value);
                 index += 2;
             }
@@ -482,12 +484,16 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
                 index += 2;
             }
             "--warn" => {
+                // The JPS builder's `buildKotlinOptions`/`buildJavaOptions`: `off` is `-nowarn`,
+                // `report` is both compilers' default, and anything else is refused here.
                 let value = value_of(index, flag)?;
-                if value == "off" {
-                    unit.kotlinc_args.push("-nowarn".to_string());
-                    warn_off = true;
-                } else {
-                    return Err(Refusal::Unsupported(format!("{flag} {value}")));
+                match value.as_str() {
+                    "off" => {
+                        unit.kotlinc_args.push("-nowarn".to_string());
+                        warn_off = true;
+                    }
+                    "report" => {}
+                    _ => return Err(Refusal::Unsupported(format!("{flag} {value}"))),
                 }
                 index += 2;
             }
@@ -793,6 +799,7 @@ impl WorkerSetup {
     pub fn from_startup(arguments: &[String]) -> Result<Self, String> {
         let mut setup = Self::default();
         let mut builder = Vec::new();
+        let mut worker_inputs = Vec::new();
         let mut arguments = arguments.iter();
         while let Some(argument) = arguments.next() {
             let mut value = || {
@@ -805,11 +812,14 @@ impl WorkerSetup {
                 "--persistent_worker" => {}
                 "--kotlinc-arg" => setup.kotlinc_args.push(value()?),
                 "--jps-builder" => builder.push(value()?),
+                "--worker-input" => worker_inputs.push(value()?),
                 other => return Err(format!("unknown worker startup argument `{other}`")),
             }
         }
         if !builder.is_empty() {
-            setup.handoff = Some(Handoff::new(builder)?);
+            setup.handoff = Some(Handoff::new(builder, worker_inputs)?);
+        } else if !worker_inputs.is_empty() {
+            return Err("--worker-input needs --jps-builder".to_string());
         }
         Ok(setup)
     }
@@ -1265,6 +1275,47 @@ mod tests {
                 "B.java"
             ])
         );
+        assert!(unit.inert.is_empty(), "{:?}", unit.inert);
+    }
+
+    /// The builder's `--jvm_target 8` is kotlinc's `-jvm-target 1.8`, as `buildKotlinOptions`
+    /// spells it; javac keeps `8`.
+    #[test]
+    fn jvm_target_8_is_kotlinc_1_8() {
+        let unit = translate(&args(&[
+            "--jvm_target",
+            "8",
+            "--srcs",
+            "A.kt",
+            "--out",
+            "o.jar",
+        ]))
+        .expect("must translate");
+        assert_eq!(unit.java.jvm_target, Some("8".to_string()));
+        assert_eq!(
+            unit.compiler_arguments(),
+            args(&["-d", "o.jar", "-jvm-target", "1.8", "A.kt"])
+        );
+    }
+
+    /// `--warn report` is the JPS builder's spelling of the compilers' default: it adds no kotlinc
+    /// argument and keeps javac's warnings.
+    #[test]
+    fn warn_report_keeps_the_default_warnings() {
+        let unit = translate(&args(&[
+            "--warn",
+            "report",
+            "--srcs",
+            "B.java",
+            "A.kt",
+            "--out",
+            "o.jar",
+            "--java-count",
+            "1",
+        ]))
+        .expect("must translate");
+        assert!(unit.kotlinc_args.is_empty(), "{:?}", unit.kotlinc_args);
+        assert!(!unit.java.no_warn);
         assert!(unit.inert.is_empty(), "{:?}", unit.inert);
     }
 
@@ -2029,6 +2080,8 @@ mod tests {
             "java",
             "--jps-builder",
             "builder.jar",
+            "--worker-input",
+            "krusty.bin",
             "--persistent_worker",
         ]))
         .unwrap();
@@ -2036,7 +2089,9 @@ mod tests {
             setup,
             WorkerSetup {
                 kotlinc_args: args(&["-no-stdlib"]),
-                handoff: Some(Handoff::new(args(&["java", "builder.jar"])).unwrap()),
+                handoff: Some(
+                    Handoff::new(args(&["java", "builder.jar"]), args(&["krusty.bin"])).unwrap()
+                ),
             }
         );
         assert_eq!(
@@ -2046,6 +2101,10 @@ mod tests {
         assert_eq!(
             WorkerSetup::from_startup(&args(&["--jps-builder"])),
             Err("--jps-builder needs a value".to_string())
+        );
+        assert_eq!(
+            WorkerSetup::from_startup(&args(&["--worker-input", "krusty.bin"])),
+            Err("--worker-input needs --jps-builder".to_string())
         );
         assert_eq!(
             WorkerSetup::from_startup(&args(&["--srcs"])),
@@ -2086,11 +2145,14 @@ mod tests {
         let setup = WorkerSetup {
             kotlinc_args: Vec::new(),
             handoff: Some(
-                Handoff::new(args(&[
-                    "sh",
-                    "-c",
-                    r"cat >/dev/null; printf '\012\010\000\022\006built\n'",
-                ]))
+                Handoff::new(
+                    args(&[
+                        "sh",
+                        "-c",
+                        r"cat >/dev/null; printf '\012\010\000\022\006built\n'",
+                    ]),
+                    Vec::new(),
+                )
                 .unwrap(),
             ),
         };

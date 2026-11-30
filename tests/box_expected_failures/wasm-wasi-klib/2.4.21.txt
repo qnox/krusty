@@ -52,7 +52,6 @@ basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 basics/unchecked_cast7.kt
 basics/unchecked_cast9.kt
-binaryOp/eqNullableDoubles.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
 boxing/boxing11.kt
@@ -387,17 +386,7 @@ function/sum.kt
 functions/bigArity/subclass.kt
 functions/kt1199.kt
 ieee754/equalsNaN_properIeeeComparisons.kt
-ieee754/equalsNullableDouble_properIeeeComparisons.kt
-ieee754/equalsNullableFloat_properIeeeComparisons.kt
 ieee754/inline.kt
-ieee754/nullableDoubleEquals.kt
-ieee754/nullableDoubleEqualsLV13.kt
-ieee754/nullableDoubleNotEquals.kt
-ieee754/nullableFloatEquals.kt
-ieee754/nullableFloatNotEquals.kt
-ieee754/whenNullableSmartCast.kt
-ieee754/when_properIeeeComparisons.kt
-increment/nullable.kt
 inference/builderInferenceLeakingVariable.kt
 inference/integerLiteralTypeInLamdaReturnType.kt
 inference/overrideDefaultProperty.kt

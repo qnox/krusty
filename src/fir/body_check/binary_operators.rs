@@ -124,8 +124,14 @@ impl BodyFirChecker<'_> {
         rhs: ExprId,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         debug_assert!(matches!(source_operation, BinOp::Eq | BinOp::Ne));
-        let lhs_ty = equality_operand_type(self.info.semantic_ty(lhs));
-        let rhs_ty = equality_operand_type(self.info.semantic_ty(rhs));
+        // The checker records an operand's type before a smart cast where the equality uses it.
+        let [lhs_ty, rhs_ty] = self
+            .info
+            .equality_operand_types
+            .get(&expression)
+            .copied()
+            .unwrap_or_else(|| [lhs, rhs].map(|operand| self.info.semantic_ty(operand)))
+            .map(equality_operand_type);
         crate::trace_compiler!(
             "fir",
             "checked equality expression={expression:?} lhs={lhs_ty:?} rhs={rhs_ty:?}"

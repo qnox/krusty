@@ -22,11 +22,12 @@ pub(super) fn record(
 ) {
     let aggregate = match &exprs[id as usize] {
         IrExpr::InvokeFunction { args, .. } => Some((args.clone(), Vec::new(), None, false)),
-        IrExpr::StringConcat(args) => Some((args.clone(), Vec::new(), None, true)),
+        IrExpr::StringConcat(args, ..) => Some((args.clone(), Vec::new(), None, true)),
         IrExpr::Vararg {
             array_type,
             elements,
             spreads,
+            ..
         } => Some((elements.clone(), spreads.clone(), Some(*array_type), false)),
         _ => None,
     };

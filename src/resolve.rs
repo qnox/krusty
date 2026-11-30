@@ -271,6 +271,7 @@ use inner_constructor_calls::BoundInnerConstruction;
 mod import_diagnostics;
 mod inspection_analysis;
 pub(crate) use import_diagnostics::{check_import_deprecations, check_module_import_paths};
+mod equality_bounds;
 mod integer_constants;
 mod interface_delegate_calls;
 mod interface_delegation;
@@ -495,8 +496,8 @@ use capture_storage::{
     anonymous_descendant_writes_name, local_class_capture_expressions, AnonymousSuperReadProvenance,
 };
 use collection_literals::{default_factory, standard_factory};
-use constant_evaluation::source_literal_constant;
 pub(crate) use constant_evaluation::{checked_constant_expression, CheckedConstantExpression};
+use constant_evaluation::{reference_name_reads, source_literal_constant};
 pub(crate) use context_capture::{selected_context_values, SelectedContextSources};
 use context_sensitive_resolution::{expected_nested_classifier, parameterized_class_literal_type};
 use delegated_properties::{
@@ -508,7 +509,8 @@ pub(crate) use dependency_body_call_edges::{
 pub(crate) use dependency_platform::DependencyPlatform;
 use extension_reference_selection::ExtensionReferenceChoice;
 pub(crate) use finalized_projection::{
-    project_finalized_signatures, publish_declared_spellings, publish_stable_declaration_metadata,
+    project_finalized_signatures, publish_compile_time_constants, publish_declared_spellings,
+    publish_stable_declaration_metadata,
 };
 pub use for_loop_iteration::{IterationPlans, LoopMemberProperty};
 pub(crate) use inspection_analysis::{
@@ -1376,9 +1378,13 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
+    /// The bound a type-parameter receiver's member is dispatched through. See `bound_receiver_view`.
+    pub(crate) selected_bound_receivers: HashMap<ExprId, Ty>,
     /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
     /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
     pub(crate) unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
+    /// The operand types an equality is classified by, where one differs from its checked type.
+    pub(crate) equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     /// Context-selected conversion of a folded integer constant expression to its declaration or
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
     /// carries this boundary explicitly so lowering never repeats constant-expression inference.
@@ -8419,16 +8425,8 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 let receiver_diag_mark = self.diags.diags.len();
-                let mut rt = self.expr(scope, receiver);
-                if let Some(view) = self.receiver_intersection_view(scope, receiver) {
-                    rt = view;
-                }
-                if let Some(projected) = self
-                    .flow_intersection_member_receiver(scope, receiver, &name)
-                    .or_else(|| self.type_parameter_member_receiver(scope, rt, &name))
-                {
-                    rt = self.project_receiver_view(receiver, projected);
-                }
+                let rt = self.expr(scope, receiver);
+                let rt = self.member_call_receiver_view(scope, receiver, rt, &name);
                 let receiver_callables = if rt != Ty::Error {
                     self.stable_receiver_callables(rt, &name)
                 } else {
@@ -10543,6 +10541,7 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|(depth, _)| *depth);
                 let mut implicit_property_function = None;
+                let mut implicit_property_invoke_receiver = None;
                 let this_member_shaping = (implicit_member_lambda_enabled
                     && source_member_depth != Some(0))
                 .then(|| {
@@ -10601,6 +10600,8 @@ impl<'a> Checker<'a> {
                             Ok(Some(property)) => {
                                 let value = property.ty().non_null();
                                 implicit_property_function = value.is_fun().then_some(value);
+                                implicit_property_invoke_receiver =
+                                    (!value.is_fun()).then_some(receiver);
                                 return None;
                             }
                             Ok(None) => {}
@@ -10633,13 +10634,29 @@ impl<'a> Checker<'a> {
                 let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
                     .filter(|_| this_member_shaping.is_none())
                     .map(|(_, shape)| shape);
-                let this_member_ext_lambda_plan =
-                    this_member_shaping.as_ref().and_then(|shaping| {
+                // The receiver whose invoke-operator property answered the sweep plans that invoke,
+                // so its parameter types shape the lambdas; an ambiguity there left none.
+                let implicit_property_invoke_plan = implicit_property_invoke_receiver
+                    .filter(|_| source_member_depth.is_none() && toplevel_lambda_shape.is_none())
+                    .and_then(|receiver| {
+                        let arguments = invoke_selection::InvokeArguments {
+                            expressions: args,
+                            partial_types: this_member_partial.as_deref().unwrap_or_default(),
+                        };
+                        let result = CallResultConstraint::direct(expected);
+                        self.plan_property_invoke(scope, call, receiver, &fname, arguments, result)
+                    });
+                let this_member_ext_lambda_plan = this_member_shaping
+                    .as_ref()
+                    .and_then(|shaping| {
                         shaping
                             .extension
                             .as_ref()
                             .filter(|shape| shape.param_types.is_some())
-                    });
+                    })
+                    .or(implicit_property_invoke_plan
+                        .as_ref()
+                        .map(|plan| &plan.invoke.lambda_shape));
                 // A receiver whose extension shapes the call supplies the call's selected lambda
                 // shape; its provider expectations stand only where no extension answers.
                 let implicit_provider_member_lambda_pts = this_member_shaping
@@ -14294,11 +14311,10 @@ impl<'a> Checker<'a> {
             self.unnarrowed_explicit_property_receiver(scope, access, receiver_ty, &name, true)
         {
             receiver_ty = declared;
-        } else if let Some(projected) = self
-            .flow_intersection_property_receiver(scope, receiver, &name, true)
-            .or_else(|| self.type_parameter_member_receiver(scope, receiver_ty, &name))
+        } else if let Some(view) =
+            self.property_receiver_view(scope, receiver, receiver_ty, &name, true)
         {
-            receiver_ty = self.project_receiver_view(receiver, projected);
+            receiver_ty = view;
         } else if let Some(projected) =
             self.nominal_intersection_property_receiver(receiver_ty, &name, true)
         {
@@ -15748,10 +15764,10 @@ fun after(): Int = 2
             .iter()
             .map(|source| crate::frontend::SourceInput::kotlin(source))
             .collect::<Vec<_>>();
-        let analysis = crate::frontend::analyze_source_set_with_features_and_prepare_retained(
+        let analysis = crate::frontend::analyze_source_set_in_and_prepare_retained(
             &inputs,
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &LangFeatures::new(),
+            &crate::features::Session::default(),
             prepare_symbols,
             &mut diagnostics,
         );
@@ -18501,10 +18517,10 @@ fun box(): String {
              class Base : Foo3 {\n\
                  fun read(): String = \"OK\".prop\n\
              }";
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::source::SourceInput::kotlin(source).with_file_stem("Diamond")],
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert_no_diags(&diagnostics);
@@ -20219,10 +20235,10 @@ fun box(): String {
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let inputs = [crate::frontend::SourceInput::kotlin(source)];
-        let mut analysis = crate::frontend::analyze_source_set_with_features(
+        let mut analysis = crate::frontend::analyze_source_set_in(
             &inputs,
             jvm_platform(Box::new(platform)),
-            &LangFeatures::from_source(source),
+            &crate::features::Session::from(LangFeatures::from_source(source)),
             &mut diagnostics,
         );
         let index = analysis
@@ -20693,7 +20709,7 @@ fun use() {
             applied_common_supertype(&checker.fed_source(), &checker, Ty::obj("A"), Ty::obj("B")),
             Some(Ty::obj_args(
                 "Base",
-                &[Ty::out_projection(Ty::nullable(Ty::obj("kotlin/Any")))]
+                &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))]
             ))
         );
         assert_no_diags(&probe_diagnostics);
@@ -22429,10 +22445,10 @@ fun use(counter: Counter) {
                       }";
         let mut diagnostics = DiagSink::new();
         let inputs = [crate::frontend::SourceInput::kotlin(source)];
-        let mut analysis = crate::frontend::analyze_source_set_with_features_and_prepare_retained(
+        let mut analysis = crate::frontend::analyze_source_set_in_and_prepare_retained(
             &inputs,
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &LangFeatures::new(),
+            &crate::features::Session::default(),
             |_, symbols| {
                 // Keep interface search active when superclass metadata is external.
                 symbols
@@ -23458,7 +23474,9 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
         selected_value_smartcasts: HashMap::default(),
+        selected_bound_receivers: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
+        equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
         deferred_constructor_failures: HashMap::default(),
         selected_function_value_conversions: HashMap::default(),
@@ -24488,7 +24506,9 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         equality_bound_parameters,
         selected_generic_calls,
         selected_value_smartcasts,
+        selected_bound_receivers,
         unnarrowed_dispatch_calls,
+        equality_operand_types,
         selected_numeric_conversions,
         selected_function_value_conversions,
         narrowed_this_member,
@@ -24761,10 +24781,10 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_sam_conversions.keys().collect::<Vec<_>>(),
         resolved_constructors.keys().collect::<Vec<_>>(),
     );
-    let converted = HashSet::from_iter(selected_function_value_conversions.keys().copied());
     let naming = crate::frontend::ResolvedNamingFacts {
-        converted,
+        converted: HashSet::from_iter(selected_function_value_conversions.keys().copied()),
         contract_descriptions,
+        name_reads: reference_name_reads(file, fragment, &expr_lowers),
     };
     let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
     TypeInfo {
@@ -24807,7 +24827,9 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         checked_local_supertypes,
         selected_generic_calls,
         selected_value_smartcasts,
+        selected_bound_receivers,
         unnarrowed_dispatch_calls,
+        equality_operand_types,
         selected_numeric_conversions,
         selected_function_value_conversions,
         generated_class_names,
@@ -25585,7 +25607,9 @@ struct Checker<'a> {
     inferred_expression_intersections:
         HashMap<ExprId, intersection_inference::InferredIntersection>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
+    selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
+    equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
     /// A qualified call's inapplicable nested-constructor rung, kept while its later rungs select.
     deferred_constructor_failures:
@@ -26764,7 +26788,7 @@ impl<'a> Checker<'a> {
             receiver,
             unbound,
             expected,
-            self.file.reference,
+            self.file.language.reference,
             self,
         ) {
             ExtensionReferenceChoice::Selected(selected) => {
@@ -27471,7 +27495,7 @@ impl<'a> Checker<'a> {
             if callable_reference_selection::select_adapted_instance_candidate(
                 callable_reference_selection::ReferenceSource {
                     source: &source,
-                    profile: self.file.reference,
+                    profile: self.file.language.reference,
                 },
                 &candidates,
                 self.file.language.callable_references_to_contextual,
@@ -28067,23 +28091,10 @@ impl<'a> Checker<'a> {
                 .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
             {
                 Some(Symbol::Member(facets)) => CallableRefCandidates {
-                    // Only a property the use site can see is referenced: a private field is not a
-                    // candidate beside the accessor-backed property of the same name.
-                    property: facets.property_ref.clone().and_then(|selected| {
-                        self.resolver().member_property_reference_where(
-                            recv,
-                            name,
-                            selected,
-                            |property| {
-                                self.receiver_property_accessible(
-                                    property.visibility,
-                                    property.owner,
-                                    recv,
-                                    property.getter.external_identity,
-                                )
-                            },
-                        )
-                    }),
+                    property: self.typed_body_local_property_ref(
+                        recv,
+                        self.visible_member_property_ref(recv, name, facets.property_ref.clone()),
+                    ),
                     method: facets.method_ref.clone(),
                     overloads: facets.overloads.clone(),
                     inaccessible_extensions: facets.inaccessible_extensions.clone(),
@@ -28134,7 +28145,7 @@ impl<'a> Checker<'a> {
             callable_reference_selection::select_adapted_instance_candidate(
                 callable_reference_selection::ReferenceSource {
                     source: &source,
-                    profile: self.file.reference,
+                    profile: self.file.language.reference,
                 },
                 overloads,
                 self.file.language.callable_references_to_contextual,
@@ -32314,39 +32325,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// Compiler-known equality bound selected by the receiver's semantic `equals` declaration.
-    /// The closest declaration wins; inherited bounds remain available when an override omits the
-    /// annotation because the bound is part of the overridden parameter contract.
-    fn equality_bound_for_receiver(&self, receiver: Ty) -> Option<Ty> {
-        receiver.non_null().obj_internal()?;
-        // Current-module and dependency classifiers share the federated semantic provider. Walk
-        // that one hierarchy so an inherited bound survives module boundaries without reopening a
-        // parser-era class signature.
-        let source = self.fed_source();
-        let mut pending = vec![receiver.non_null()];
-        let mut visited = crate::fx_hash::HashSet::default();
-        while let Some(current) = pending.pop() {
-            let Some(classifier) = current.obj_internal() else {
-                continue;
-            };
-            if !visited.insert(classifier) {
-                continue;
-            }
-            let callables =
-                crate::symbol_resolver::declared_member_callables(&source, current, "equals");
-            if let Some(bound) = callables
-                .functions()
-                .iter()
-                .filter(|function| function.semantic_params().len() == 1)
-                .find_map(|function| function.callable.equality_bound)
-            {
-                return Some(bound);
-            }
-            pending.extend(crate::symbol_resolver::direct_supertypes(&source, current));
-        }
-        None
-    }
-
     fn equality_bound_narrowing(
         &self,
         scope: &CheckerScope<'_>,
@@ -32391,8 +32369,9 @@ impl<'a> Checker<'a> {
                         self.null_branch_narrowings(scope, operand, &mut out, declined);
                     }
                 } else if matches!(op, BinOp::Eq | BinOp::RefEq) != for_else {
-                    // `x?.p == v` holds only when every `?.` held, as long as `v` cannot be null:
-                    // the safe-call chain's receivers are non-null where the equality is known.
+                    // `x == v` holds only when `x` equals a value that cannot be null, so `x` is
+                    // non-null where the equality is known; for a safe-call chain (`x?.p == v`) that
+                    // proves every `?.` receiver non-null.
                     let never_null = |expression: ExprId| {
                         self.expr_types
                             .get(expression.0 as usize)
@@ -32402,13 +32381,11 @@ impl<'a> Checker<'a> {
                                     && !ty.upper_bound_admits_null()
                             })
                     };
-                    let safe_call = match (self.file.expr(lhs), self.file.expr(rhs)) {
-                        (Expr::SafeCall { .. }, _) if never_null(rhs) => Some(lhs),
-                        (_, Expr::SafeCall { .. }) if never_null(lhs) => Some(rhs),
-                        _ => None,
-                    };
-                    if let Some(safe_call) = safe_call {
-                        self.null_check_narrowings(scope, safe_call, &mut out, declined);
+                    if never_null(rhs) {
+                        self.null_check_narrowings(scope, lhs, &mut out, declined);
+                    }
+                    if never_null(lhs) {
+                        self.null_check_narrowings(scope, rhs, &mut out, declined);
                     }
                     // When equality is known to hold, the compiler-known bound on either selected
                     // `equals` receiver proves the opposite stable operand has that classifier.
@@ -36495,7 +36472,7 @@ impl<'a> Checker<'a> {
         if let Some(property) = self.checked_body_local_property(receiver, name) {
             return Some((
                 property.owner,
-                property.ty,
+                self.checked_local_property_read_type(receiver, property),
                 property.mutable,
                 property.mutable.then_some(property.visibility),
                 property.stable_declaration,
@@ -38877,113 +38854,6 @@ impl<'a> Checker<'a> {
         Some(types)
     }
 
-    /// Argument types for `receiver(args)` — the invoke-operator convention. A lambda argument is
-    /// CONTEXTUAL: `b { it + 1 }` on a `class Box { operator fun invoke(f: (Int) -> Int) }` types `it`
-    /// from the operator's parameter. Typing the arguments with no expectation left `it` as the erased
-    /// upper bound and reported "operator cannot be applied to 'Any' and 'Int'" before the operator was
-    /// ever consulted, so the expectation has to be supplied here, not after selection. A FUNCTION-VALUE
-    /// receiver supplies its own parameters the same way — it goes through the identical convention.
-    /// Only the arity-free lookup is available: this runs BEFORE the arguments are typed, so there are
-    /// no argument types yet to select an overload with.
-    fn object_invoke_operator_parameter_shape(
-        &self,
-        receiver_ty: Ty,
-        arity: usize,
-    ) -> Option<Vec<Ty>> {
-        let source = self.fed_source();
-        let mut parameter_shapes = Vec::new();
-        for shape in crate::symbol_resolver::members_in_hierarchy(
-            &source,
-            receiver_ty,
-            CALLABLE_INVOKE_OPERATOR,
-        )
-        .functions()
-        .iter()
-        .filter(|function| function.flags.operator)
-        .filter_map(|function| {
-            function
-                .semantic_params()
-                .get(function.context_count..)
-                .filter(|parameters| parameters.len() == arity)
-                .map(|parameters| parameters.to_vec())
-        }) {
-            if !parameter_shapes.contains(&shape) {
-                parameter_shapes.push(shape);
-            }
-        }
-        match parameter_shapes.as_slice() {
-            [parameters] => Some(parameters.clone()),
-            _ => None,
-        }
-    }
-
-    fn invoke_operator_arg_tys(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        receiver_ty: Ty,
-        args: &[ExprId],
-    ) -> Vec<Ty> {
-        let receiver_ty = self.declared_function_semantic_type(receiver_ty);
-        // A callable OBJECT's generic `invoke` parameter must be shaped from the semantic candidate,
-        // not from the receiver's erased method signature. In particular `invoke<T>(() -> T): T`
-        // keeps `T` postponed while the lambda body is checked: `{ return value }` then has result
-        // `Nothing`, making the selected call itself diverge. Erasing the expectation to `() -> Any`
-        // before checking the lambda both loses that inference and produces a false missing-return
-        // diagnostic in the enclosing function.
-        if !receiver_ty.non_null().is_fun()
-            && args
-                .iter()
-                .any(|argument| matches!(self.file.expr(*argument), Expr::Lambda { .. }))
-        {
-            return self
-                .provider_member_lambda_arg_kinds(
-                    scope,
-                    call,
-                    self.value_member_family(receiver_ty, CALLABLE_INVOKE_OPERATOR),
-                    CALLABLE_INVOKE_OPERATOR,
-                    args,
-                    &[],
-                )
-                .iter()
-                .map(CallArgKind::ty)
-                .collect();
-        }
-        let params = match receiver_ty.kind() {
-            TyKind::Fun(signature) if signature.has_receiver => {
-                // An extension-function value has two source invocation forms. `block(value)`
-                // supplies the receiver as its first explicit argument, while `block()` inside a
-                // matching receiver scope obtains it implicitly. Prefer the complete explicit
-                // shape when its arity matches; otherwise remove the receiver only after proving
-                // that the scope supplies it. The former is what lets `block(factory())`
-                // contextually infer `factory()` from the receiver type.
-                (signature.params.len() == args.len())
-                    .then(|| signature.params.clone())
-                    .or_else(|| {
-                        Self::receiver_function_parts(signature).and_then(|parts| {
-                            self.receiver_function_implicit_receiver(
-                                scope,
-                                parts.receiver,
-                                parts.values.len(),
-                                args.len(),
-                            )
-                            .map(|_| parts.values.to_vec())
-                        })
-                    })
-            }
-            TyKind::Fun(signature) => Some(signature.params.clone()),
-            _ => self.object_invoke_operator_parameter_shape(receiver_ty, args.len()),
-        }
-        .filter(|params| params.len() == args.len());
-        let Some(params) = params else {
-            return self.arg_tys(scope, args);
-        };
-        args.iter()
-            .zip(params)
-            .map(|(&a, param)| self.expr_result(scope, a, Some(param), true))
-            .collect()
-    }
-
     /// Exact function signature of a value expression. Callable references retain this separately
     /// from their nominal reflection type, and locals copy it when they bind the reference.
     fn expression_function_type(
@@ -40070,7 +39940,7 @@ impl<'a> Checker<'a> {
                 if t == Ty::Null {
                     return self.set(e, Ty::Nothing);
                 }
-                let narrowed = t.not_null_operator_result(self.file.reference);
+                let narrowed = t.not_null_operator_result(self.file.language.reference);
                 // A successful assertion proves the same stable access path non-null for the rest
                 // of this lexical flow (`x!!.let { use(x) }`, and later statements). Reassignments
                 // invalidate the fact through the ordinary scope machinery; temporaries and
@@ -43017,20 +42887,20 @@ impl<'a> Checker<'a> {
                     && (self.unbound_contextual_result_signature(rhs).is_some()
                         || contains_bottom_evidence(provisional))
                 {
-                    // Generic construction participates bidirectionally in equality even without the
-                    // optional context-sensitive-name feature: `known == Box(null)` supplies the only
-                    // solution for `Box<T : Any>`. Probe first so this branch is selected from the
-                    // resolved generic signature, then commit the left operand's type as the result
-                    // expectation. Bare enum entries and nested classifier names remain gated by the
-                    // language feature because they never acquire a generic call signature here.
+                    // Generic construction is bidirectional in equality without the context-sensitive
+                    // name feature (`known == Box(null)` solves `Box<T : Any>`): probe the generic
+                    // signature, then commit the left operand's type as the result expectation. Bare
+                    // enum entries and nested classifier names stay gated by that feature.
                     self.expr_expected(scope, rhs, lt)
                 } else {
                     provisional
                 }
             };
-            // A bottom-typed operand affects reachability, not the selected operator's result type.
-            // Kotlin still types `nothingValue == null` as `Boolean`; body-flow analysis separately
-            // records whether evaluating the operand can complete.
+            if equality {
+                self.record_unnarrowed_equality_operands(scope, e, [(lhs, lt), (rhs, rt)]);
+            }
+            // A bottom-typed operand affects reachability, not the operator's result type: Kotlin
+            // types `nothingValue == null` as `Boolean`, and body flow records the completion.
             // Unsigned arithmetic is declared by the unsigned classifiers themselves. Select that
             // ordinary member before applying any representation-level numeric shortcut: metadata
             // distinguishes `UByte.plus(UInt): UInt`, `ULong.plus(UInt): ULong`, and the other mixed
@@ -43564,11 +43434,10 @@ impl<'a> Checker<'a> {
                 self.unnarrowed_explicit_property_receiver(scope, (e, receiver), rt, &name, false)
             {
                 rt = declared;
-            } else if let Some(projected) = self
-                .flow_intersection_property_receiver(scope, receiver, &name, false)
-                .or_else(|| self.type_parameter_member_receiver(scope, rt, &name))
+            } else if let Some(view) =
+                self.property_receiver_view(scope, receiver, rt, &name, false)
             {
-                rt = self.project_receiver_view(receiver, projected);
+                rt = view;
             } else if let Some(projected) =
                 self.nominal_intersection_property_receiver(rt, &name, false)
             {
@@ -43797,33 +43666,13 @@ impl<'a> Checker<'a> {
                             self.apply_condition_exclusions(scope, lhs, truth);
                         }
                     }
-                    // A function whose contract has `returns() implies <cond>`: the conclusion
-                    // holds for the rest of the block. Uniform for stdlib preconditions
-                    // (`require(x is T)`, `requireNotNull(x)` — contracts deserialized from
-                    // `@Metadata`) and same-module source functions alike.
-                    if let Expr::Call { .. } = self.file.expr(ie) {
-                        if let Some(contract) = self.contract_for_call(ie) {
-                            for effect in &contract.effects {
-                                if let crate::contracts::Effect::ConditionalReturns {
-                                    returns: crate::contracts::ReturnsValue::Any,
-                                    conclusion,
-                                } = effect
-                                {
-                                    let mut casts = Vec::new();
-                                    let mut declined = Vec::new();
-                                    self.conclusion_narrowings(
-                                        scope,
-                                        ie,
-                                        conclusion,
-                                        &mut casts,
-                                        &mut declined,
-                                    );
-                                    let compound =
-                                        matches!(conclusion, crate::contracts::Condition::And(..));
-                                    self.apply_narrowings(scope, &casts, &declined, compound);
-                                }
-                            }
-                        }
+                    self.apply_returns_contract_narrowings(scope, ie);
+                }
+                // `val x = requireNotNull(y)`: the call's contract holds after its initializer
+                // completes, exactly as for the same call written as a statement.
+                if let Stmt::Local { init, .. } = self.file.stmt(*s).clone() {
+                    if !self.stmt_diverges(*s) {
+                        self.apply_returns_contract_narrowings(scope, init);
                     }
                 }
                 if signature_default_cutoff
@@ -44581,7 +44430,7 @@ impl<'a> Checker<'a> {
                         callable_reference_selection::select_adapted_instance_candidate(
                             callable_reference_selection::ReferenceSource {
                                 source: &source,
-                                profile: self.file.reference,
+                                profile: self.file.language.reference,
                             },
                             &candidates,
                             self.file.language.callable_references_to_contextual,
@@ -44889,7 +44738,7 @@ impl<'a> Checker<'a> {
                     callable_reference_selection::select_adapted_instance_candidate(
                         callable_reference_selection::ReferenceSource {
                             source: &source,
-                            profile: self.file.reference,
+                            profile: self.file.language.reference,
                         },
                         &receiver_candidates.overloads,
                         self.file.language.callable_references_to_contextual,

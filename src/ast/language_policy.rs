@@ -8,6 +8,9 @@
 /// One file's language-feature decisions.
 #[derive(Default)]
 pub struct FileLanguagePolicy {
+    /// What this file's compilation reproduces of kotlinc: its reference release and the quirks of
+    /// it the compilation fixes.
+    pub reference: crate::kotlin_version::ReferenceProfile,
     /// `+CallableReferencesToContextual`: a reference to a declaration with context parameters
     /// selects those arguments from the reference site and exposes only the value parameters.
     pub callable_references_to_contextual: bool,

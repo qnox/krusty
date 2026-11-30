@@ -1,7 +1,7 @@
 use super::*;
 use crate::fir::{
     FirCallArgument, FirConversionKind, FirExprKind, FirProgressionClass, FirProgressionSource,
-    FirRangeCounterKind, FirRuntimeFunction, FirStatementKind,
+    FirRangeCounterKind, FirRuntimeConstruction, FirRuntimeFunction, FirStatementKind,
 };
 use crate::libraries::CompilerIntrinsic;
 use crate::resolve::ResolvedCall;
@@ -306,6 +306,7 @@ impl BodyFirChecker<'_> {
             nested: Box::new(nested),
             step,
             last_element: self.progression_last_element(checked, source)?,
+            failure: self.progression_step_failure(source)?,
         })))
     }
 
@@ -352,6 +353,7 @@ impl BodyFirChecker<'_> {
                     nested: Box::new(nested),
                     step,
                     last_element: self.progression_last_element(checked, source)?,
+                    failure: self.progression_step_failure(source)?,
                 }),
                 None => None,
             },
@@ -582,6 +584,22 @@ impl BodyFirChecker<'_> {
             function: function.function,
             parameters: function.parameters.clone(),
             result: function.result,
+        })
+    }
+
+    fn progression_step_failure(
+        &self,
+        source: ExprId,
+    ) -> Result<FirRuntimeConstruction, BodyCheckFailure> {
+        let span = self.file.expr_span(source);
+        let failure = self
+            .info
+            .progression_step_failure()
+            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
+        Ok(FirRuntimeConstruction {
+            classifier: failure.classifier,
+            constructor: failure.constructor,
+            parameters: failure.parameters.clone(),
         })
     }
 

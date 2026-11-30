@@ -8,15 +8,11 @@
 //! answer is read from the body the emitter splices, before lowering starts.
 
 use crate::default_call_operands::DefaultCallOperands;
+use crate::inline_lambda_placement::InlineBody;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{for_each_child, Callee, ExprId, InlineLambdaPlacement, IrExpr, IrFile};
 use krusty::jvm::classpath::Classpath;
-use krusty::jvm::inline::MethodBodies;
-use krusty::jvm::inliner::{lambda_placements, Binding, Parameter, Parameters};
-use krusty::jvm::method_node::{Category, MethodNode};
 use krusty::libraries::InlineKind;
-
-const ACC_STATIC: u16 = 0x0008;
 
 /// Record in [`IrFile::suspend_lambda_placements`] where each suspend literal an emitted inline call
 /// binds to an inline parameter runs. A call that is no suspension cannot invoke a suspend lambda,
@@ -51,7 +47,19 @@ pub(crate) fn record(
         let placements = if !super::is_suspension_point(ir, call, &suspend_set) {
             vec![InlineLambdaPlacement::Retained; lambdas.len()]
         } else if let Some(body) = spliced_body(ir, call, default_call_operands) {
-            body.placements(classpath, &lambdas)?
+            InlineBody {
+                owner: &body.owner,
+                name: &body.name,
+                descriptor: &body.descriptor,
+                receiver: body.receiver,
+            }
+            .placements(classpath, &lambdas)
+            .map_err(|reason| {
+                format!(
+                    "where {}.{}{} places its suspend lambdas: {reason}",
+                    body.owner, body.name, body.descriptor
+                )
+            })?
         } else {
             vec![InlineLambdaPlacement::Invoked; lambdas.len()]
         };
@@ -115,35 +123,6 @@ fn spliced_body(
     })
 }
 
-impl SplicedBody {
-    /// Where the body places the call's arguments at `lambdas`.
-    fn placements(
-        &self,
-        classpath: &Classpath,
-        lambdas: &[usize],
-    ) -> Result<Vec<InlineLambdaPlacement>, String> {
-        let Self {
-            owner,
-            name,
-            descriptor,
-            receiver,
-        } = self;
-        let unavailable = |reason: String| {
-            format!("where {owner}.{name}{descriptor} places its suspend lambdas: {reason}")
-        };
-        let body = classpath
-            .method_code(owner, name, descriptor)
-            .ok_or_else(|| unavailable("the body is not on the classpath".to_string()))?;
-        let access = if *receiver { 0 } else { ACC_STATIC };
-        let node = MethodNode::read(access, name, descriptor, &body)
-            .map_err(|error| unavailable(format!("{error:?}")))?;
-        let parameters = bound_parameters(descriptor, *receiver, lambdas)
-            .ok_or_else(|| unavailable("a malformed descriptor".to_string()))?;
-        let bodies: &dyn MethodBodies = classpath;
-        lambda_placements(&node, &parameters, lambdas.len(), &bodies).map_err(unavailable)
-    }
-}
-
 /// Every call an emitted root reaches, each once, in arena order. A lambda's spliced body is
 /// reached through the lambda, as the emitter reaches it.
 fn emitted_calls(ir: &IrFile) -> Vec<ExprId> {
@@ -161,37 +140,6 @@ fn emitted_calls(ir: &IrFile) -> Vec<ExprId> {
     }
     calls.sort_unstable();
     calls
-}
-
-/// The callee's parameters, `this` first when it has one, with the argument at each of `lambdas`
-/// bound to its inline lambda.
-fn bound_parameters(descriptor: &str, receiver: bool, lambdas: &[usize]) -> Option<Parameters> {
-    let arguments = krusty::jvm::bytecode_passes::descriptors::argument_types(descriptor)?;
-    let receiver = receiver.then_some(Parameter {
-        category: Category::Reference,
-        binding: Binding::Temporary,
-    });
-    let parameters = receiver
-        .into_iter()
-        .chain(
-            arguments
-                .iter()
-                .enumerate()
-                .map(|(position, argument)| Parameter {
-                    category: Category::of_descriptor(argument),
-                    binding: match lambdas.iter().position(|&lambda| lambda == position) {
-                        Some(lambda) => Binding::Lambda(lambda),
-                        None => Binding::Temporary,
-                    },
-                }),
-        )
-        .collect();
-    Some(Parameters {
-        parameters,
-        captured: Vec::new(),
-        capture_owners: Vec::new(),
-        non_inline_suspend: Vec::new(),
-    })
 }
 
 /// Where the body of the suspend literal `lambda` runs, as [`record`] decided from the emitted

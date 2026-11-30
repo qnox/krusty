@@ -248,6 +248,17 @@ impl TestTarget {
             Self::WasmWasi => crate::compilation_target::CompilationTarget::WasmWasi,
         }
     }
+
+    /// The kotlinc this lane's reference programs come from.
+    pub fn kotlinc_platform(self) -> crate::kotlin_version::KotlincPlatform {
+        use crate::kotlin_version::KotlincPlatform;
+        match self {
+            Self::Jvm => KotlincPlatform::Jvm,
+            Self::Native => KotlincPlatform::Native,
+            Self::WasmJs => KotlincPlatform::WasmJs,
+            Self::WasmWasi => KotlincPlatform::WasmWasi,
+        }
+    }
 }
 
 /// The `helpers` package source Kotlin's codegen runner injects for `// WITH_COROUTINES`.

@@ -64,7 +64,7 @@ mod synthetic_properties;
 mod type_safe_builtin_overrides;
 pub mod unsigned_intrinsics;
 use static_properties::StaticAccessor;
-use synthetic_properties::{accessor_property_name, setter_name_for_getter, AccessorInventory};
+use synthetic_properties::{accessor_property_name, paired_setter_name, AccessorInventory};
 
 use super::mapped_builtin_declarations::MappedBuiltinMember;
 use crate::language_version::LanguageVersion;
@@ -3186,12 +3186,12 @@ impl JvmLibraries {
                         .map(|signature| signature.ret)
                         .unwrap_or_else(|| function.ret.apply(getter.ret));
                     getter.ret = ty;
-                    let setter_name = setter_name_for_getter(getter_name);
-                    let setter = self
-                        .member_functions_with_renames(recv, &setter_name, function_renames)
-                        .overloads
-                        .into_iter()
-                        .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()));
+                    let setter = paired_setter_name(getter_name).and_then(|setter_name| {
+                        self.member_functions_with_renames(recv, &setter_name, function_renames)
+                            .overloads
+                            .into_iter()
+                            .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()))
+                    });
                     let setter_visibility = setter
                         .as_ref()
                         .map_or(visibility, |setter| setter.visibility);
@@ -4032,14 +4032,13 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
                     continue;
                 }
                 getter.ret = ty;
-                let setter_name = setter_name_for_getter(getter_name);
-                let setter_callables =
-                    crate::symbol_resolver::members_in_hierarchy(source, receiver, &setter_name);
-                let setter = setter_callables
-                    .functions()
-                    .iter()
-                    .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()))
-                    .cloned();
+                let setter = paired_setter_name(getter_name).and_then(|setter_name| {
+                    crate::symbol_resolver::members_in_hierarchy(source, receiver, &setter_name)
+                        .functions()
+                        .iter()
+                        .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()))
+                        .cloned()
+                });
                 let getter_declaration = function.stable_declaration;
                 let setter_declaration =
                     setter.as_ref().and_then(|setter| setter.stable_declaration);

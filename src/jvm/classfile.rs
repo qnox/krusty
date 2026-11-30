@@ -36,6 +36,7 @@ mod method_parameters;
 mod method_rewrite;
 mod pool_layout;
 mod pool_noting;
+mod record_attribute;
 mod source_map_annotation;
 mod stack_maps;
 mod utf8_pool;
@@ -431,16 +432,6 @@ struct MethodInfo {
     method_parameters: Vec<(u16, u16)>,
 }
 
-/// One component of the `Record` attribute: its `name` and `desc` UTF8 constant indices, an optional
-/// generic `Signature`, and the encoded annotations the component itself carries.
-struct RecordComponentInfo {
-    name: u16,
-    desc: u16,
-    signature: Option<u16>,
-    visible_anns: Vec<Vec<u8>>,
-    invisible_anns: Vec<Vec<u8>>,
-}
-
 struct FieldInfo {
     access: u16,
     name: u16,
@@ -544,7 +535,7 @@ pub struct ClassWriter {
     /// Entries for the `PermittedSubclasses` attribute.
     permitted_subclasses: Vec<String>,
     /// Components of the `Record` attribute, in declaration order.
-    record_components: Vec<RecordComponentInfo>,
+    record_components: Vec<record_attribute::RecordComponentInfo>,
     /// Class-file version to emit (default v52, no preview marking; set via
     /// [`ClassWriter::set_major`] and [`ClassWriter::set_preview`]).
     version: ClassFileVersion,
@@ -660,29 +651,6 @@ impl ClassWriter {
         value_classes: Rc<crate::jvm::bytecode_passes::redundant_boxing::ValueClassDescriptors>,
     ) {
         self.value_classes = value_classes;
-    }
-
-    /// Append a component to the class's `Record` attribute. `visible_anns`/`invisible_anns` are
-    /// encoded `annotation` structures for the component's own `RuntimeVisibleAnnotations` and
-    /// `RuntimeInvisibleAnnotations`.
-    pub fn add_record_component(
-        &mut self,
-        name: &str,
-        desc: &str,
-        signature: Option<&str>,
-        visible_anns: Vec<Vec<u8>>,
-        invisible_anns: Vec<Vec<u8>>,
-    ) {
-        let name = self.cp.utf8(name);
-        let desc = self.cp.utf8(desc);
-        let signature = signature.map(|signature| self.cp.utf8(signature));
-        self.record_components.push(RecordComponentInfo {
-            name,
-            desc,
-            signature,
-            visible_anns,
-            invisible_anns,
-        });
     }
 
     /// Set the `PermittedSubclasses` entries in emission order.
@@ -1677,47 +1645,7 @@ impl ClassWriter {
             }
             (name, body)
         });
-        let record_attr = (!self.record_components.is_empty()).then(|| {
-            let name = self.cp.utf8("Record");
-            let signature_name = self.cp.utf8("Signature");
-            let rva_name = self.cp.utf8("RuntimeVisibleAnnotations");
-            let ria_name = self.cp.utf8("RuntimeInvisibleAnnotations");
-            let mut body = Vec::new();
-            u2(&mut body, self.record_components.len() as u16);
-            for component in &self.record_components {
-                u2(&mut body, component.name);
-                u2(&mut body, component.desc);
-                u2(
-                    &mut body,
-                    component.signature.is_some() as u16
-                        + !component.visible_anns.is_empty() as u16
-                        + !component.invisible_anns.is_empty() as u16,
-                );
-                if let Some(signature) = component.signature {
-                    u2(&mut body, signature_name);
-                    u4(&mut body, 2);
-                    u2(&mut body, signature);
-                }
-                for (attribute, annotations) in [
-                    (rva_name, &component.visible_anns),
-                    (ria_name, &component.invisible_anns),
-                ] {
-                    if annotations.is_empty() {
-                        continue;
-                    }
-                    u2(&mut body, attribute);
-                    u4(
-                        &mut body,
-                        2 + annotations.iter().map(Vec::len).sum::<usize>() as u32,
-                    );
-                    u2(&mut body, annotations.len() as u16);
-                    for annotation in annotations {
-                        body.extend_from_slice(annotation);
-                    }
-                }
-            }
-            (name, body)
-        });
+        let record_attr = self.record_attribute();
         let mut out = Vec::new();
         u4(&mut out, 0xCAFEBABE);
         u2(&mut out, self.version.minor());

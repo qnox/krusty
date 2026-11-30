@@ -84,6 +84,7 @@ mod references;
 mod reified_call_tests;
 mod returns;
 mod safe_index;
+mod string_plus;
 #[cfg(test)]
 mod test_support;
 mod try_expressions;
