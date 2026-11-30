@@ -1486,7 +1486,7 @@ fn realize_expressions(
                     **callee = Callee::Intrinsic {
                         operation: match intrinsic {
                             krusty::libraries::CompilerIntrinsic::ArrayGet => {
-                                krusty::ir::IrIntrinsic::ArrayGet
+                                krusty::ir::IrIntrinsic::array_get()
                             }
                             krusty::libraries::CompilerIntrinsic::ArraySet => {
                                 krusty::ir::IrIntrinsic::ArraySet

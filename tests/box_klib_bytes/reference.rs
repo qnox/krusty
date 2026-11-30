@@ -132,13 +132,13 @@ fn decode_artifact_key(key: &str) -> Result<(String, String), String> {
     ))
 }
 
-struct Toolchain {
-    compiler: PathBuf,
-    stdlib: PathBuf,
-    test_library: Option<PathBuf>,
-    identity: String,
+pub(super) struct Toolchain {
+    pub(super) compiler: PathBuf,
+    pub(super) stdlib: PathBuf,
+    pub(super) test_library: Option<PathBuf>,
+    pub(super) identity: String,
 }
-fn toolchain(target: TestTarget) -> Result<Toolchain, String> {
+pub(super) fn toolchain(target: TestTarget) -> Result<Toolchain, String> {
     let lib = krusty::toolchain::kotlinc_lib_dir().ok_or("no selected kotlinc distribution")?;
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(target.compilation_target())
         .ok_or("no target stdlib KLIB")?;
@@ -382,7 +382,7 @@ pub(super) fn module_blocks(
 
 /// Source languages are identified from original FILE declarations, before a `.kt` suffix is
 /// removed. The execution plan and cache key still retain the complete fixture, including scripts.
-fn reference_units(
+pub(super) fn reference_units(
     source: &str,
     units: &[ModuleUnit],
     target: TestTarget,

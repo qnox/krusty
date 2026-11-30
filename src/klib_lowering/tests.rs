@@ -380,6 +380,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             array_type,
             spreads,
             elements,
+            ..
         } => format!(
             "vararg<{}>[{}]",
             type_name_of(*array_type),

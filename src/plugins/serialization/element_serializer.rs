@@ -957,6 +957,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 array_type: Ty::obj_args("kotlin/Array", &[class_ty(KSERIALIZER_FQ)]),
                 spreads: vec![false; elements.len()],
                 elements,
+                spreads_read_when_filled: Default::default(),
             });
             build_contextual_property_serializer(ir, classifier, fallback, arguments)
         }

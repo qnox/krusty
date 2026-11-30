@@ -709,9 +709,11 @@ impl DependencyBodyUnit {
     }
 
     /// Consume the closed dependency-body unit after its roots and all reachable callees have
-    /// lowered successfully.
+    /// lowered successfully, with what each KLIB platform checks recorded on its operations.
     pub fn into_ir(self) -> IrFile {
-        self.ir
+        let mut ir = self.ir;
+        ir.record_klib_checks();
+        ir
     }
 
     /// Whether `identity` is a member of a class this unit installed with all of its members.

@@ -869,11 +869,13 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                 crate::ir::IrIntrinsic::EnumName => {
                     format!("{}.name", emit_expr(ir, dispatch_receiver.unwrap(), inst))
                 }
-                crate::ir::IrIntrinsic::StringGet | crate::ir::IrIntrinsic::ArrayGet => format!(
-                    "{}[{}]",
-                    emit_expr(ir, dispatch_receiver.unwrap(), inst),
-                    emit_expr(ir, args[0], inst)
-                ),
+                crate::ir::IrIntrinsic::StringGet | crate::ir::IrIntrinsic::ArrayGet { .. } => {
+                    format!(
+                        "{}[{}]",
+                        emit_expr(ir, dispatch_receiver.unwrap(), inst),
+                        emit_expr(ir, args[0], inst)
+                    )
+                }
                 crate::ir::IrIntrinsic::ArraySet => format!(
                     "({}[{}] = {})",
                     emit_expr(ir, dispatch_receiver.unwrap(), inst),

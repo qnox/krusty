@@ -848,7 +848,7 @@ impl BodyLowering<'_> {
                     crate::fir::FirInlineIterationTraversal::Array => {
                         self.ir.add_expr(IrExpr::Call {
                             callee: Box::new(Callee::Intrinsic {
-                                operation: crate::ir::IrIntrinsic::ArrayGet,
+                                operation: crate::ir::IrIntrinsic::array_get(),
                                 ret: element_ty.get(),
                             }),
                             dispatch_receiver: Some(receiver),

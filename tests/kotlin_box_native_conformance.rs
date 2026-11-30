@@ -1403,3 +1403,10 @@ fn native_links_a_library_s_public_inline_members_from_its_klib() {
         "nativePublicInlineMemberNonLocalReturn",
     );
 }
+
+/// kotlinc-native's own program is the lane's oracle for every owned box regression: its answer
+/// reaches the lane verbatim, as does its rejection of a program.
+#[test]
+fn the_kotlinc_native_program_answers_for_an_owned_regression() {
+    super::box_klib_bytes::assert_reference_program_answers(TestTarget::Native);
+}

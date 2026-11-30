@@ -135,7 +135,7 @@ impl ReprCtx<'_> {
                 callee: call_callee,
                 ..
             } if let Callee::Intrinsic {
-                operation: krusty::ir::IrIntrinsic::ArrayGet,
+                operation: krusty::ir::IrIntrinsic::ArrayGet { .. },
                 ..
             } = &**call_callee =>
             {

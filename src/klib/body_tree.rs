@@ -668,6 +668,7 @@ impl Translation<'_, '_> {
                 array_type,
                 spreads,
                 elements,
+                ..
             } => self.array_factory(*array_type, spreads, elements),
             IrExpr::Try {
                 body,
@@ -1129,7 +1130,9 @@ impl Translation<'_, '_> {
             }
             Callee::Intrinsic {
                 operation:
-                    operation @ (IrIntrinsic::ArrayGet | IrIntrinsic::ArraySet | IrIntrinsic::ArraySize),
+                    operation @ (IrIntrinsic::ArrayGet { .. }
+                    | IrIntrinsic::ArraySet
+                    | IrIntrinsic::ArraySize),
                 ret,
             } => {
                 let array = self.operand_type(dispatch_receiver?)?;
@@ -1164,6 +1167,7 @@ impl Translation<'_, '_> {
                     array_type,
                     spreads,
                     elements,
+                    ..
                 } if vararg == Some(index) => self.vararg(*array_type, spreads, elements)?,
                 _ => self.expr(*argument)?,
             };

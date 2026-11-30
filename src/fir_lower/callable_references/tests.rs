@@ -465,6 +465,7 @@ fn extension_vararg_reference_packs_the_declaration_array() {
             array_type,
             elements,
             spreads,
+            ..
         } => Some((*array_type, elements.len(), spreads.clone())),
         _ => None,
     });
