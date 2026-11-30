@@ -87,3 +87,20 @@ fn an_expected_type_that_fixes_nothing_leaves_the_nested_variable_open() {
         1,
     );
 }
+
+#[test]
+fn nested_open_variables_are_reported_in_statement_and_loop_positions() {
+    assert_same(
+        "other_positions",
+        "fun <R> one(x: R): R = x\n\
+         fun <T> select(vararg x: T): T = x[0]\n\
+         fun f(c: Boolean) {\n\
+         \x20   select(mutableSetOf(), mutableSetOf())\n\
+         \x20   while (c) {\n\
+         \x20       one(mutableSetOf<Int>())\n\
+         \x20       one(mutableSetOf())\n\
+         \x20   }\n\
+         }\n",
+        5,
+    );
+}

@@ -210,6 +210,23 @@ impl Checker<'_> {
         reported || nested
     }
 
+    /// Report the open formals of an initializer's call. An initializer with a declared type has
+    /// its own variable fixed or reported by the assignment, so only the calls it passes as
+    /// arguments are reported here; the answer is whether the initializer itself stays uninferred.
+    pub(super) fn report_initializer_open_formals(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        init: ExprId,
+        declared: bool,
+    ) -> bool {
+        if declared {
+            self.report_nested_call_open_formals(scope, init);
+            false
+        } else {
+            self.report_unbound_call_result_type_parameter(scope, init)
+        }
+    }
+
     /// Whether the callee of `call` carries an error other than an unresolved reference. A call
     /// that resolved but failed to apply (a missing argument, say) completes no inference, so its
     /// arguments' variables are not reported beside the callee's own error. An unresolved callee

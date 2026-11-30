@@ -450,10 +450,9 @@ impl Checker<'_> {
                     None => c.expr(scope, init),
                 }
             });
-            if p.declared_ty().is_some() {
-                self.report_nested_call_open_formals(scope, init);
-            } else {
-                self.report_unbound_call_result_type_parameter(scope, init);
+            let declared_type = p.declared_ty().is_some();
+            self.report_initializer_open_formals(scope, init, declared_type);
+            if !declared_type {
                 if let Some(declaration) = stable_property {
                     self.record_inferred_property_publication(
                         declaration,
