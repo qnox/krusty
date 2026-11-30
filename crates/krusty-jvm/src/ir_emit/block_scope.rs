@@ -211,6 +211,7 @@ impl Emitter<'_> {
         self.link_safe_call_chain(block, code);
         let copied_caller = self.copied_function_caller(block, code);
         let enclosing_operands = self.enter_external_operand_scope(block);
+        self.reserve_receivers_read_twice(stmts, value);
         let enclosing_statement_line = self.statement_line;
         let saved = self.open_slot_scope();
         self.block_depth += 1;
@@ -1594,6 +1595,7 @@ impl Emitter<'_> {
         close_statement_lambda: bool,
         code: &mut CodeBuilder,
     ) -> EmittedBlock {
+        self.reserve_receivers_read_twice(&stmts, value);
         let enclosing_statement_line = self.statement_line;
         self.block_depth += 1;
         let mut dead = false;

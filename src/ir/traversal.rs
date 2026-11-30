@@ -314,6 +314,23 @@ pub fn read_values(ir: &IrFile, root: ExprId) -> crate::fx_hash::HashSet<u32> {
     read
 }
 
+/// How many times the trees under `roots` read `value`.
+pub fn count_value_reads(
+    ir: &IrFile,
+    roots: impl IntoIterator<Item = ExprId>,
+    value: u32,
+) -> usize {
+    let mut pending: Vec<ExprId> = roots.into_iter().collect();
+    let mut reads = 0;
+    while let Some(expression) = pending.pop() {
+        if matches!(ir.expr(expression), IrExpr::GetValue(read) if *read == value) {
+            reads += 1;
+        }
+        for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    reads
+}
+
 /// Whether evaluating `expr` can run NO code at all — a literal or a local read. Strictly conservative:
 /// anything that touches a type (a static read, an enum entry, a singleton) can trigger that type's
 /// initializer, which is arbitrary user code, so it is NOT in this set. Used where a value the source
