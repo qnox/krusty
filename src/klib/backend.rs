@@ -524,8 +524,8 @@ impl KlibBackend {
 pub struct KlibModule {
     fragments: Vec<(String, Vec<u8>)>,
     inline_functions: Vec<super::inline_ir::PreparedFunction>,
-    /// The module's source files in compilation order, while every declaration of each is
-    /// written; `None` once one is not.
+    /// The module's source files in compilation order (the finished library lists them sorted by
+    /// name), while every declaration of each is written; `None` once one is not.
     ordinary: Option<Vec<super::inline_ir::MainFile>>,
     /// What the module's files publish for the calls between them.
     module_functions: super::body_tree::ModuleFunctions,
