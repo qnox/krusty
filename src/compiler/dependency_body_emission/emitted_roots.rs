@@ -551,6 +551,13 @@ pub(super) fn declarations(
                 walk_declared_instances(platform, bodies, &facts, class, &mut state)?;
             }
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            // A local class's superclass delegation links its constructor in the delegation role,
+            // which the closure decides as the unit's linker does.
+            for delegation in &emitted.superclass_delegations {
+                facts
+                    .check_superclass_delegation(delegation, bodies)
+                    .map_err(|reason| format!("an invalid superclass delegation: {reason:?}"))?;
+            }
             read_values(platform, bodies, &facts, &emitted.objects, &mut state)?;
             // A `super` call runs the interface body it names without dispatch, so the unit
             // emits that body as a callable entry even where no class inherits it.

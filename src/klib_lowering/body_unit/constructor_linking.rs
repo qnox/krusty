@@ -117,21 +117,16 @@ impl<'s> Linker<'_, 's> {
         role: ConstructorRole,
     ) -> Result<Option<FunId>, KlibBodyDeclineReason> {
         use super::super::class_initialization::{
-            expanded_constructor, ConstructorExpansionTarget,
+            linked_constructor_expansion, ConstructorExpansionTarget,
         };
         let callees = self.sources.callees;
         let represents = |classifier| callees.target_represents(classifier);
         let target = ConstructorExpansionTarget::dependency_unit(&represents);
-        let Some(delegation) = expanded_constructor(selected, self.sources.bodies, target)? else {
+        let Some(delegation) =
+            linked_constructor_expansion(selected, self.sources.bodies, target, role)?
+        else {
             return Ok(None);
         };
-        if role == ConstructorRole::Delegation {
-            // A subclass instance another constructor allocated cannot run an expansion that
-            // builds its own instance, and the target's constructor would skip the statements.
-            return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-                "a subclass delegation to a target-laid-out constructor that runs statements of its own",
-            ));
-        }
         if let Some(&declared) = self.functions.get(identity) {
             return Ok(Some(declared));
         }

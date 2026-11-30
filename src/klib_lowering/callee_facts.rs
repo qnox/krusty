@@ -460,6 +460,26 @@ impl<'a> KlibCalleeFacts<'a> {
         )
     }
 
+    /// Declines, as the body unit's linker does, when a local class delegates to the constructor
+    /// `identity` of a class the target lays out whose callers run its own statements.
+    pub(crate) fn check_superclass_delegation(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<(), super::decline::KlibBodyDeclineReason> {
+        let Some(selected) = self.selected_constructor(identity)? else {
+            return Ok(());
+        };
+        let represents = |classifier| self.target_represents(classifier);
+        super::class_initialization::linked_constructor_expansion(
+            selected,
+            bodies,
+            super::class_initialization::ConstructorExpansionTarget::dependency_unit(&represents),
+            super::body_lowering::ConstructorRole::Delegation,
+        )
+        .map(|_| ())
+    }
+
     /// The library objects the initialization of the class `identity` constructs reads as values.
     pub(crate) fn constructor_initialization_objects(
         &self,
