@@ -63,6 +63,7 @@ impl JvmLibraries {
         getter.ret = ty;
         getter.enhanced_result.marks = marks;
         Some(PropertyInfo {
+            stores_backing_field: false,
             return_value_status: function.flags.return_value_status,
             name: name.to_string(),
             kind: PropKind::Member,
