@@ -185,8 +185,9 @@ impl Checker<'_> {
                     call_sig,
                     class_name,
                 } = *mapping;
+                let site = self.call_mapping_site(call, args);
                 if !self.report_constructor_too_many_arguments(
-                    call,
+                    &site,
                     args,
                     &failure,
                     &class_name,
