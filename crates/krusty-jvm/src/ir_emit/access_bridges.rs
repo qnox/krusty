@@ -995,6 +995,7 @@ pub(super) fn private_member_accessor_access(
     let name = format!("access${}", function.name);
     if function.is_static {
         return PropertyAccess::Accessor {
+            is_private: false,
             owner,
             name,
             descriptor: method_descriptor(&parameters, result),
