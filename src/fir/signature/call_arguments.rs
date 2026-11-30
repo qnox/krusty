@@ -76,15 +76,17 @@ impl<'a> SigCallArgumentProbe<'a> {
     }
 
     /// A callable reference has a natural type, so a call whose candidates disagree on its
-    /// function type leaves it unshaped and selection picks the overload accepting it, as does an
-    /// argument that is already typed outside a contextual call. A lambda has no natural type, and
-    /// a contextual call keeps its probe's defaulted formals, so either still needs a shape.
-    pub fn unshaped(arguments: &[Self]) -> Option<Box<[Option<ResolvedTy>]>> {
-        let needs_shape = |argument: &Self| match argument {
-            Self::PostponedLambda { .. } => true,
-            Self::Typed(argument) => argument.contextual_call,
-            Self::PostponedCallableReference { .. } => false,
-        };
-        (!arguments.iter().any(needs_shape)).then(|| vec![None; arguments.len()].into_boxed_slice())
+    /// function type leaves it unshaped and selection picks the overload accepting it, and the
+    /// arguments beside it (`flatMapTo(LinkedHashSet(), Bar::list)`) stay as typed as the call left
+    /// them. A lambda has no natural type and still needs a shape: `failure` reports its call.
+    pub fn unshaped<E>(
+        arguments: &[Self],
+        failure: impl FnOnce() -> E,
+    ) -> Result<Box<[Option<ResolvedTy>]>, E> {
+        let lambda = |argument: &Self| matches!(argument, Self::PostponedLambda { .. });
+        match arguments.iter().any(lambda) {
+            true => Err(failure()),
+            false => Ok(vec![None; arguments.len()].into_boxed_slice()),
+        }
     }
 }
