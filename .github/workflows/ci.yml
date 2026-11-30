@@ -1184,11 +1184,14 @@ jobs:
           node-version: '22'
       - name: run wasm box conformance ${{ matrix.version }}
         if: startsWith(matrix.target, 'wasm-')
-        # Each case also compiles kotlinc's KLIB reference when no recording exists. A cold
-        # 2.4.21 wasm-js row took 825 s on a 4-vCPU GitHub-class runner; at the slowest pool's up
-        # to 2.4x that is about 1,980 s, and this budget keeps a quarter on top of that.
+        # Each case also compiles kotlinc's KLIB reference when no recording exists, and each
+        # owned regression links and runs kotlinc-wasm's own program as its oracle when no answer
+        # is recorded. Only a master push records them, so a pull request that adds or changes
+        # owned programs runs them cold. A cold 2.4.21 wasm-wasi row with every owned oracle took
+        # about 2,550 s on the slowest pool (8,319 of 8,465 cases at 2,460 s), and this budget
+        # keeps a quarter on top of that.
         env:
-          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "2500"
+          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "3200"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_WASM_JS_BYTE_REPORT: ${{ github.workspace }}/wasm-js-byte-equality.txt
           KRUSTY_WASM_WASI_BYTE_REPORT: ${{ github.workspace }}/wasm-wasi-byte-equality.txt
