@@ -516,9 +516,6 @@ fn emit_analyzed_into<B: Backend>(
             target_emission::emit_file(raw_source, file, emission, diags, artifacts);
         }
     }
-    // A phase after the per-file sort can still record a diagnostic. kotlinc lists a file by
-    // source position, so order once more after every phase has reported.
-    diags.sort_source_order();
     assert!(
         default_arguments.is_empty(),
         "Pass 2 must consume every checked signature default"
