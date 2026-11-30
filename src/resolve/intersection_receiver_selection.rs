@@ -11,6 +11,10 @@ enum IntersectionOverride {
     Specific {
         bound: Ty,
         member: Box<crate::libraries::FunctionInfo>,
+        /// The other constituents' results kotlinc types as a captured projection
+        /// (`MutableList<*>.get`'s `*`): the override's result is its most specific result
+        /// intersected with these.
+        captured: Vec<Ty>,
     },
     Intersected(Vec<Ty>),
 }
@@ -19,10 +23,12 @@ enum IntersectionOverride {
 /// member's: the override's most specific result, or the intersection of its results, of which
 /// the selected member's result stays the committed type.
 pub(super) enum IntersectionMemberResult {
-    /// The overriding constituent `bound` declares `member`, whose result is the override's.
+    /// The overriding constituent `bound` declares `member`, whose result is the override's,
+    /// intersected with the `captured` projections the other constituents return.
     Result {
         bound: Ty,
         member: Box<crate::libraries::FunctionInfo>,
+        captured: Vec<Ty>,
     },
     Intersection {
         selected: Ty,
@@ -109,13 +115,17 @@ impl Checker<'_> {
     ) -> IndexedGetThroughIntersection {
         let bounds = self.explicit_receiver_intersection(scope, receiver);
         match self.intersection_member_result(&bounds, &selected, None) {
-            Some(IntersectionMemberResult::Result { bound, member }) => {
+            Some(IntersectionMemberResult::Result {
+                bound,
+                member,
+                captured,
+            }) => {
                 let receiver = self.project_receiver_view(receiver, bound);
                 IndexedGetThroughIntersection {
                     ret: member.callable.ret,
+                    intersection: (!captured.is_empty()).then_some((member.callable.ret, captured)),
                     selected: *member,
                     receiver,
-                    intersection: None,
                 }
             }
             Some(IntersectionMemberResult::Intersection {
@@ -181,7 +191,11 @@ impl Checker<'_> {
             .filter(|(_, members)| !members.is_empty())
             .collect::<Vec<_>>();
         match self.intersection_override(&families)? {
-            IntersectionOverride::Specific { bound, member } => {
+            IntersectionOverride::Specific {
+                bound,
+                member,
+                captured,
+            } => {
                 let result = member.callable.ret;
                 // kotlinc completes a call that must satisfy a proper expected type apart from
                 // the builder's variables, so the override's result no longer carries them.
@@ -190,8 +204,18 @@ impl Checker<'_> {
                 {
                     return None;
                 }
-                (result != selected.callable.ret)
-                    .then_some(IntersectionMemberResult::Result { bound, member })
+                if result != selected.callable.ret {
+                    Some(IntersectionMemberResult::Result {
+                        bound,
+                        member,
+                        captured,
+                    })
+                } else {
+                    (!captured.is_empty()).then(|| IntersectionMemberResult::Intersection {
+                        selected: result,
+                        results: captured,
+                    })
+                }
             }
             IntersectionOverride::Intersected(results) => results
                 .contains(&selected.callable.ret)
@@ -244,6 +268,7 @@ impl Checker<'_> {
     ) {
         let mut parts = vec![selected];
         parts.extend(results.into_iter().filter(|result| *result != selected));
+        self.intersection_override_calls.insert(call);
         self.inferred_expression_intersections.insert(
             call,
             super::intersection_inference::InferredIntersection {
@@ -523,6 +548,14 @@ impl Checker<'_> {
             [(bound, member)] => IntersectionOverride::Specific {
                 bound: *bound,
                 member: Box::new((*member).clone()),
+                captured: single
+                    .iter()
+                    .filter(|(other, candidate)| {
+                        candidate.callable.ret != member.callable.ret
+                            && self.returns_captured_projection(*other, candidate)
+                    })
+                    .map(|(_, candidate)| candidate.callable.ret)
+                    .collect(),
             },
             _ => {
                 let mut results = Vec::with_capacity(single.len());
@@ -534,6 +567,56 @@ impl Checker<'_> {
                 IntersectionOverride::Intersected(results)
             }
         })
+    }
+
+    /// Whether `member`, called through the constituent `bound`, returns its declaring
+    /// classifier's type parameter at an argument `bound` projects: `MutableList<*>.get`, whose
+    /// result kotlinc types as the captured `*`, not its approximation `Any?`.
+    fn returns_captured_projection(
+        &self,
+        bound: Ty,
+        member: &crate::libraries::FunctionInfo,
+    ) -> bool {
+        let Some(declared) = member.callable.declared_ret else {
+            return false;
+        };
+        let TyKind::TyParam(parameter, _) = declared.non_null().kind() else {
+            return false;
+        };
+        let Some(crate::types::SemanticCallableOwner::Classifier(owner)) =
+            member.callable.declaration_owner
+        else {
+            return false;
+        };
+        let source = self.fed_source();
+        let Some(classifier) = crate::symbol_source::SymbolSource::classifier(&source, owner)
+        else {
+            return false;
+        };
+        let Some(ordinal) = classifier
+            .type_params()
+            .iter()
+            .position(|declared| declared.as_str() == parameter.as_str())
+        else {
+            return false;
+        };
+        let declaring = Ty::obj_args_name(
+            owner,
+            &classifier
+                .type_params()
+                .iter()
+                .map(|parameter| Ty::ty_param(parameter, Ty::nullable(Ty::obj("kotlin/Any"))))
+                .collect::<Vec<_>>(),
+        );
+        let applied = crate::symbol_resolver::ReceiverMro::new(&source, bound)
+            .binding_receiver(&source, declaring);
+        matches!(
+            applied.map(|applied| applied.non_null().kind()),
+            Some(TyKind::Obj(_, arguments)) if arguments.get(ordinal).is_some_and(|argument| matches!(
+                argument.kind(),
+                TyKind::StarProjection(_) | TyKind::OutProjection(_)
+            ))
+        )
     }
 
     /// Select the concrete receiver view for a synthetic intersection property. Equivalent fake

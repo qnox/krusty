@@ -284,12 +284,19 @@ impl Checker<'_> {
         let mut result_intersection = None;
         let mut member = match flow_result {
             Some(IntersectionMemberResult::Result {
-                member: overriding, ..
-            }) => self.resolver().commit_selected_member_function_result(
-                member_receiver,
-                selected,
-                overriding.callable.ret,
-            ),
+                member: overriding,
+                captured,
+                ..
+            }) => {
+                if !captured.is_empty() {
+                    result_intersection = Some((overriding.callable.ret, captured));
+                }
+                self.resolver().commit_selected_member_function_result(
+                    member_receiver,
+                    selected,
+                    overriding.callable.ret,
+                )
+            }
             Some(IntersectionMemberResult::Intersection {
                 selected: committed,
                 results,

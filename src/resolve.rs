@@ -1374,6 +1374,11 @@ pub struct TypeInfo {
     /// substitutions, intersection bounds, and reified declaration identities cannot come from
     /// different overload winners.
     selected_generic_calls: HashMap<ExprId, intersection_inference::SelectedGenericCall>,
+    /// Calls kotlinc types at the intersection of an intersection override's results
+    /// (`list[1]` on a `List<String>` smart cast to `MutableList<*>`). The checked type stays the
+    /// selected member's result, which a consumer requiring it casts to; a string concatenation
+    /// appends the value at the intersection, uncast, as kotlinc does.
+    pub(crate) intersection_override_results: crate::fx_hash::HashSet<ExprId>,
     /// Exact flow projection selected at a committed value boundary whose declared storage type
     /// does not satisfy the target. This includes call arguments, interface delegates, receivers,
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
@@ -23462,6 +23467,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         contextual_constructor_signatures: HashMap::default(),
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
+        intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
@@ -24545,8 +24551,14 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         failed_local_declaration_bindings,
         checked_operator_equals_relations,
         lambda_body_results,
+        inferred_expression_intersections,
+        intersection_override_calls,
         ..
     } = c;
+    let intersection_override_results = intersection_override_calls
+        .into_iter()
+        .filter(|call| inferred_expression_intersections.contains_key(call))
+        .collect();
     let expr_lowers = expr_lowers.into_entries();
     let stmt_lowers = stmt_lowers.into_entries();
     let resolved_calls = resolved_calls.into_entries();
@@ -24814,6 +24826,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         inferred_declaration_publications,
         checked_local_supertypes,
         selected_generic_calls,
+        intersection_override_results,
         selected_value_smartcasts,
         selected_bound_receivers,
         unnarrowed_dispatch_calls,
@@ -25594,6 +25607,9 @@ struct Checker<'a> {
     /// lexical intersection narrowing; checked FIR later carries only the selected concrete view.
     inferred_expression_intersections:
         HashMap<ExprId, intersection_inference::InferredIntersection>,
+    /// Calls whose result is the intersection of an intersection override's results. See
+    /// [`TypeInfo::intersection_override_results`].
+    intersection_override_calls: crate::fx_hash::HashSet<ExprId>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,

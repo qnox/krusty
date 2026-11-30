@@ -788,13 +788,14 @@ impl BodyFirChecker<'_> {
             | FirCallTarget::Classifier { .. }
             | FirCallTarget::Super { .. } => None,
         };
-        let arguments = self.call_arguments_with_context(
+        let checked_arguments = self.call_arguments_with_context(
             expression,
             arguments,
             &parameters,
             extension.context_args.iter().map(Option::as_ref),
             ArgumentVararg::of_source_parameters(extension.vararg_index),
         )?;
+        let arguments = self.string_plus_arguments(&target, arguments, checked_arguments);
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver,
@@ -2084,23 +2085,10 @@ impl BodyFirChecker<'_> {
                     )
                 })
             };
-            return Ok(FirExprKind::Call(FirCall {
-                target: FirCallTarget::Intrinsic {
-                    operation,
-                    receiver: Some(resolved(selected.receiver)?),
-                    parameters: selected
-                        .member
-                        .params
-                        .iter()
-                        .copied()
-                        .map(resolved)
-                        .collect::<Result<Vec<_>, _>>()?
-                        .into_boxed_slice(),
-                    result: resolved(selected.ret)?,
-                },
-                dispatch_receiver: Some(receiver),
-                extension_receiver: None,
-                parameter_types: selected
+            let target = FirCallTarget::Intrinsic {
+                operation,
+                receiver: Some(resolved(selected.receiver)?),
+                parameters: selected
                     .member
                     .params
                     .iter()
@@ -2108,17 +2096,33 @@ impl BodyFirChecker<'_> {
                     .map(resolved)
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
-                arguments: self.call_arguments_with_context(
-                    expression,
-                    arguments,
-                    &selected.member.params,
-                    selected.context_args.iter().map(Option::as_ref),
-                    self.declared_argument_vararg(
-                        self.file.expr_span(expression),
-                        selected.member.call_sig.vararg_index,
-                        selected.context_args.len(),
-                    )?,
+                result: resolved(selected.ret)?,
+            };
+            let parameter_types = selected
+                .member
+                .params
+                .iter()
+                .copied()
+                .map(resolved)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice();
+            let checked_arguments = self.call_arguments_with_context(
+                expression,
+                arguments,
+                &selected.member.params,
+                selected.context_args.iter().map(Option::as_ref),
+                self.declared_argument_vararg(
+                    self.file.expr_span(expression),
+                    selected.member.call_sig.vararg_index,
+                    selected.context_args.len(),
                 )?,
+            )?;
+            return Ok(FirExprKind::Call(FirCall {
+                arguments: self.string_plus_arguments(&target, arguments, checked_arguments),
+                target,
+                dispatch_receiver: Some(receiver),
+                extension_receiver: None,
+                parameter_types,
                 substitutions: Box::new([]),
             }));
         }
