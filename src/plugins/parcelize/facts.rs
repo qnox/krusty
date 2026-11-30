@@ -164,9 +164,6 @@ fn parcelized_class(
     if !class.superclass.matches("kotlin/Any") {
         return Err("a parcelized class with a superclass");
     }
-    if class.companion_class.is_some() {
-        return Err("a parcelized class with a companion object");
-    }
     if !class
         .interfaces
         .iter()

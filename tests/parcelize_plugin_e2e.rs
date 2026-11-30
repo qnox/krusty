@@ -360,6 +360,47 @@ fn a_runtime_type_annotation_is_refused_at_its_property() {
     );
 }
 
+const WITH_COMPANION: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Counter(val label: String, val count: Int) : Parcelable {
+    companion object {
+        val start = 5
+        fun of(label: String) = Counter(label, start)
+    }
+}
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    Counter.of("clicks").writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val back = Counter::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Counter>
+    val counter = back.createFromParcel(parcel)
+    if (counter.label != "clicks" || counter.count != 5) return "round trip"
+    return "OK"
+}
+"#;
+
+/// A parcelized class with a companion object matches kotlinc byte for byte and reads back what it
+/// wrote: `CREATOR` and the companion's `Companion` field and statics coexist in the class.
+#[test]
+fn a_parcelized_class_with_a_companion_matches_kotlinc_and_round_trips() {
+    let fixture = PluginFixture::new("parcelize-companion");
+    let sources = [("Counter.kt", WITH_COMPANION)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 const TAGGED: &str = r#"package demo
 
 import android.os.Parcelable
@@ -382,6 +423,7 @@ fn field_names(class: &[u8]) -> Vec<String> {
 /// Every class krusty writes for `TAGGED` with the Parcelize plugin of `release`'s distribution,
 /// under that release's language settings.
 fn krusty_classes(
+    source: &str,
     release: krusty::kotlin_version::KotlinVersion,
     lib: &std::path::Path,
     classpath: &[PathBuf],
@@ -423,7 +465,7 @@ fn krusty_classes(
     let cp = common::cached_classpath(&jars, Some(common::jdk_modules().as_path()));
     let platform =
         Box::new(krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"));
-    let inputs = [krusty::source::SourceInput::kotlin(TAGGED).with_file_stem("Tagged")];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Tagged")];
     let stems = ["Tagged".to_string()];
     let mut diags = krusty::diag::DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
@@ -442,7 +484,17 @@ fn krusty_classes(
         .with_metadata_version(None)
         .with_class_major(None);
     let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
-    assert!(!diags.has_errors(), "krusty compiles the source");
+    assert!(
+        !diags.has_errors(),
+        "krusty compiles the source: {:?}",
+        diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic
+                .message(krusty::diag::DiagnosticNames::Rendered)
+                .into_owned())
+            .collect::<Vec<_>>()
+    );
     outputs
         .into_iter()
         .map(|(path, bytes)| (path.trim_end_matches(".class").to_string(), bytes))
@@ -452,6 +504,7 @@ fn krusty_classes(
 /// `Tagged`'s field table as kotlinc `release` writes it and as krusty writes it under that
 /// release's language settings.
 fn creator_field_tables(
+    source: &str,
     release: krusty::kotlin_version::KotlinVersion,
 ) -> (Vec<String>, Vec<String>) {
     let name = release.to_string();
@@ -459,7 +512,7 @@ fn creator_field_tables(
         .unwrap_or_else(|| panic!("kotlinc {name} is provisioned"));
     let scratch = common::scratch_dir().expect("a scratch directory");
     let main = scratch.join("Tagged.kt");
-    std::fs::write(&main, TAGGED).expect("write the source");
+    std::fs::write(&main, source).expect("write the source");
     let out = scratch.join("kotlinc");
     let classpath = android_classpath();
     let joined = classpath
@@ -482,7 +535,7 @@ fn creator_field_tables(
     let reference =
         field_names(&std::fs::read(out.join("demo/Tagged.class")).expect("Tagged.class"));
 
-    let files = krusty_classes(release, &lib, &classpath);
+    let files = krusty_classes(source, release, &lib, &classpath);
     let (_, class) = files
         .iter()
         .find(|(name, _)| name == "demo/Tagged")
@@ -495,10 +548,46 @@ fn creator_field_tables(
 #[test]
 fn creator_leads_the_field_table_from_2_5_and_trails_it_before() {
     let (reference, krusty) =
-        creator_field_tables(krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
+        creator_field_tables(TAGGED, krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
     assert_eq!(krusty, reference);
     assert_eq!(reference.first().map(String::as_str), Some("CREATOR"));
-    let (reference, krusty) = creator_field_tables(krusty::kotlin_version::KotlinVersion::V2_4_21);
+    let (reference, krusty) =
+        creator_field_tables(TAGGED, krusty::kotlin_version::KotlinVersion::V2_4_21);
     assert_eq!(krusty, reference);
     assert_eq!(reference.last().map(String::as_str), Some("CREATOR"));
+}
+
+const TAGGED_WITH_COMPANION: &str = r#"package demo
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Tagged(val label: String, val count: Int) : Parcelable {
+    companion object {
+        val shared = 1
+    }
+}
+"#;
+
+/// A parcelized class with a companion object keeps `CREATOR` first on the 2.5 program-order field
+/// table, ahead of the `Companion` field that stands where the `companion object` is written, and
+/// keeps the earlier layout before 2.5.
+#[test]
+fn creator_stays_first_beside_the_companion_field_from_2_5() {
+    for release in [
+        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_4_21,
+    ] {
+        let (reference, krusty) = creator_field_tables(TAGGED_WITH_COMPANION, release);
+        assert_eq!(krusty, reference, "{release}");
+    }
+    let (reference, _) = creator_field_tables(
+        TAGGED_WITH_COMPANION,
+        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+    );
+    assert_eq!(
+        reference,
+        ["CREATOR", "label", "count", "Companion", "shared"]
+    );
 }
