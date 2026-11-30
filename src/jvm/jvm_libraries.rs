@@ -1573,10 +1573,9 @@ impl JvmLibraries {
                     member.generic_sig = self.publish_java_member_generic_signature(
                         m.signature.as_deref(),
                         &class_bounds,
-                        m.parameter_nullability
-                            .get(constructor_enclosing_prefix..)
-                            .unwrap_or_default(),
+                        m.parameter_nullability_after(constructor_enclosing_prefix),
                         m.return_nullability,
+                        &m.type_argument_nullability_after(constructor_enclosing_prefix),
                         (uses_java_type_semantics && m.name == "<init>").then_some((
                             ci.signature.as_deref(),
                             internal_name,
@@ -3041,6 +3040,7 @@ impl JvmLibraries {
                         field_ty,
                         field.access,
                         field.nullability,
+                        &field.type_argument_nullability,
                     ))
                 };
                 let visibility = super::classreader::visibility_of_access(field.access);
