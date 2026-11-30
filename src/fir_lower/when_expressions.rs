@@ -174,6 +174,7 @@ impl BodyLowering<'_> {
                         substitutions: Vec::new(),
                         defaults: Vec::new(),
                         extension_receiver_parameter: None,
+                        relational_operator: false,
                     }),
                     dispatch_receiver: None,
                     args: vec![read],

@@ -229,6 +229,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Output,
+        platforms: [],
     }
     /// A class's static state initializes with its `companion object` first: the companion is
     /// constructed, then every `companion { }` block property of the class is stored, then the
@@ -238,6 +239,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Output,
+        platforms: [],
     }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
@@ -245,6 +247,7 @@ quirks! {
         since: None,
         fixed_in: Some(KotlinVersion::new(2, 5, 0)),
         kind: Output,
+        platforms: [],
     }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
