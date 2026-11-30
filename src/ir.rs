@@ -294,6 +294,18 @@ pub struct IrCheckedSubstitution {
     pub additional_bounds: Vec<Ty>,
 }
 
+impl IrCheckedSubstitution {
+    /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
+    /// parameter of a dependency function: a call rewritten to another generic dependency function
+    /// that declares its parameters in the same order.
+    pub fn rebound_to(mut self, callable: ExternalCallableId) -> Self {
+        if let crate::fir::FirTypeParameterRef::External { ordinal, .. } = self.parameter {
+            self.parameter = crate::fir::FirTypeParameterRef::External { callable, ordinal };
+        }
+        self
+    }
+}
+
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
 /// distinguishes the primary constructor (`0`) from secondary constructors (`1..`). Delegation is
 /// retained as an already-selected checked operation; no later phase may repeat constructor lookup
