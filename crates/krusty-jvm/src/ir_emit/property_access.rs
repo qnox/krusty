@@ -686,9 +686,6 @@ impl Emitter<'_> {
     }
 }
 
-/// Whether a realized property accessor consumes the receiver as an operand. An instance accessor
-/// always does. A static one does only when its provider/declaration recorded the physical carrier
-/// parameter explicitly; an ordinary `@JvmStatic` accessor consumes no receiver.
 /// The instruction that invokes a selected property accessor.
 #[derive(Clone, Copy)]
 pub(super) enum AccessorInvoke {
@@ -719,6 +716,9 @@ impl AccessorInvoke {
     }
 }
 
+/// Whether a realized property accessor consumes the receiver as an operand. An instance accessor
+/// always does. A static one does only when its provider/declaration recorded the physical carrier
+/// parameter explicitly; an ordinary `@JvmStatic` accessor consumes no receiver.
 pub(super) fn accessor_takes_receiver(access: &krusty::jvm::inline::PropertyAccess) -> bool {
     use krusty::jvm::inline::PropertyAccess;
     match access {
