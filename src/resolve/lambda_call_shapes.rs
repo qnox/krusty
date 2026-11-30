@@ -762,16 +762,18 @@ impl Checker<'_> {
             .enumerate()
             .map(|(argument, &parameter)| {
                 let declared = semantic.params.get(parameter).copied()?;
-                let packed_element = overload.call_sig.vararg_index == Some(parameter)
-                    && !whole_array_varargs.get(argument).copied().unwrap_or(false)
-                    && !args
+                let whole_array = whole_array_varargs.get(argument).copied().unwrap_or(false)
+                    || args
                         .get(argument)
                         .is_some_and(|argument| self.file.is_spread_arg(*argument));
-                Some(if packed_element {
-                    declared.array_read_elem().unwrap_or(declared)
-                } else {
-                    declared
-                })
+                let packed = is_packed_vararg_argument(
+                    overload.call_sig.vararg_index,
+                    parameter,
+                    None,
+                    argument,
+                    whole_array,
+                );
+                Some(packed_vararg_element(declared, packed))
             })
             .collect::<Option<Vec<_>>>()?;
         shape.generic_formals = semantic.formals.clone();

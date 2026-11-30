@@ -61,7 +61,23 @@ pub(super) struct WrittenCallArguments<'a> {
     pub(super) args: &'a [crate::ast::ExprId],
     pub(super) names: Option<&'a [Option<String>]>,
     pub(super) trailing_lambda: bool,
-    pub(super) is_spread: &'a dyn Fn(crate::ast::ExprId) -> bool,
+    pub(super) file: &'a crate::ast::File,
+}
+
+impl<'a> super::Checker<'a> {
+    pub(super) fn written_call_arguments<'b>(
+        &'b self,
+        args: &'b [crate::ast::ExprId],
+        names: Option<&'b [Option<String>]>,
+        trailing_lambda: bool,
+    ) -> WrittenCallArguments<'b> {
+        WrittenCallArguments {
+            args,
+            names,
+            trailing_lambda,
+            file: self.file,
+        }
+    }
 }
 
 pub(super) fn module_member_lambda_shape(
@@ -75,7 +91,7 @@ pub(super) fn module_member_lambda_shape(
         args,
         names,
         trailing_lambda,
-        is_spread,
+        file,
     } = written;
     let visible_indices = call_argument_parameter_indices(
         args.len(),
@@ -98,7 +114,7 @@ pub(super) fn module_member_lambda_shape(
                 parameter,
                 names,
                 argument,
-                is_spread(expr),
+                file.is_spread_arg(expr),
             )
         })
         .collect::<Vec<_>>();

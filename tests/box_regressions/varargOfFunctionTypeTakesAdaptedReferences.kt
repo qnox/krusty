@@ -1,8 +1,10 @@
 // Each argument packed into a `vararg` of function type has the element's function type, so a
 // callable reference adapts to it (a constructor's defaulted parameter is omitted) and a lambda
 // takes its parameter types from it, whether the vararg is declared by a member or a top-level
-// function, and when a later parameter has a default.
+// function or a dependency's, behind a typealias, and when a later parameter has a default.
 class Services(val name: String)
+
+typealias Constructor<T> = (Services) -> T
 
 abstract class Suppressor(val services: Services) {
     abstract fun describe(): String
@@ -18,10 +20,10 @@ class White(services: Services) : Suppressor(services) {
 }
 
 class Builder {
-    val constructors = mutableListOf<(Services) -> Suppressor>()
+    val constructors = mutableListOf<Constructor<Suppressor>>()
 
-    fun use(vararg suppressors: (Services) -> Suppressor, insertAtFirst: Boolean = false) {
-        for (s in suppressors) if (insertAtFirst) constructors.add(0, s) else constructors.add(s)
+    fun use(vararg suppressors: Constructor<Suppressor>, insertAtFirst: Boolean = false) {
+        if (insertAtFirst) constructors.addAll(0, suppressors.asList()) else constructors += suppressors
     }
 }
 
@@ -41,5 +43,8 @@ fun box(): String {
 
     val folded = applyAll(::scale, { it + 1 }, ::scale)
     if (folded != 6) return "top-level: $folded"
+
+    val ordered = listOf("ccc", "a", "bb").sortedWith(compareBy<String>({ it.length }, String::length))
+    if (ordered != listOf("a", "bb", "ccc")) return "dependency: $ordered"
     return "OK"
 }

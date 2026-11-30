@@ -527,7 +527,6 @@ use integer_constants::{
 use lambda_expectation::{
     functional_argument_expectation, module_member_lambda_shape, shaped_argument_inlining,
     written_inline_modifier, FunctionalArgumentExpectation, MemberLambdaShape,
-    WrittenCallArguments,
 };
 pub use lambda_returns::ReturnTarget;
 use lambda_returns::{call_implicit_lambda_label, LambdaResultConstraint, LambdaReturnScopes};
@@ -11272,9 +11271,6 @@ impl<'a> Checker<'a> {
                         // semantic function type as their expected shape. The callable-reference
                         // resolver owns default/vararg/suspend adaptation for every declaration
                         // source; argument checking must not run a top-level-only selector first.
-                        // A vararg parameter is declared as the array, but each argument packed into it
-                        // has the ELEMENT type, so `vararg x: (Int) -> Int` takes a reference as `(Int)
-                        // -> Int`, as a lambda argument does below.
                         let packed_vararg = is_packed_vararg_argument(
                             sig.vararg_index,
                             pi,
@@ -11430,7 +11426,8 @@ impl<'a> Checker<'a> {
                         // is inlined into the caller, so it may capture a mutable local (like the stdlib
                         // `repeat`/`forEach`). This also covers zero-parameter lambdas (`() -> Unit`),
                         // whose `lambda_param_types[i]` is empty.
-                        let declared_parameter = self.declared_lambda_parameter(sig, pi, a);
+                        let declared_parameter =
+                            self.declared_lambda_parameter(sig, pi, (i, a), arg_names.as_deref());
                         self.fix_declared_lambda_inputs(
                             sig,
                             a,
@@ -11462,13 +11459,7 @@ impl<'a> Checker<'a> {
                         // which takes the element itself for a final vararg, and unwrapping the
                         // shared value would leave that one with nothing to unwrap.
                         let lambda_parameter = semantic_parameter.map(|parameter| {
-                            let packed =
-                                sig.vararg_index == Some(pi) && !self.file.is_spread_arg(a);
-                            let parameter = if packed {
-                                parameter.array_read_elem().unwrap_or(parameter)
-                            } else {
-                                parameter
-                            };
+                            let parameter = packed_vararg_element(parameter, packed_vararg);
                             // A written function classifier (`Function1<Any?, *>`) is the same
                             // function shape as its `(Any?) -> Any?` spelling.
                             self.lambda_parameter_shape(scope, parameter)
@@ -11682,11 +11673,7 @@ impl<'a> Checker<'a> {
                                 return checked;
                             }
                             if let Some(parameter) = semantic_parameter {
-                                let named = arg_names
-                                    .as_deref()
-                                    .and_then(|names| names.get(i))
-                                    .is_some_and(Option::is_some);
-                                let expected = if sig.vararg_index == Some(pi) && !named {
+                                let expected = if packed_vararg {
                                     parameter.array_read_elem().unwrap_or(Ty::Error)
                                 } else {
                                     parameter
@@ -39056,12 +39043,7 @@ impl<'a> Checker<'a> {
                 member,
                 generic_member,
                 &contextual,
-                WrittenCallArguments {
-                    args,
-                    names: arg_names,
-                    trailing_lambda,
-                    is_spread: &|argument| self.file.is_spread_arg(argument),
-                },
+                self.written_call_arguments(args, arg_names, trailing_lambda),
             )
         });
         // A member normally supplies the call's lambda shape. A member that needs lambda-to-SAM

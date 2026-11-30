@@ -57,7 +57,7 @@ impl Checker<'_> {
                         args,
                         names: arg_names.as_deref(),
                         trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
-                        is_spread: &|argument| self.file.is_spread_arg(argument),
+                        file: self.file,
                     },
                 )
                 .map(|shape| (depth, shape))
