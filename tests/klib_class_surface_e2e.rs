@@ -15,6 +15,7 @@ use krusty::klib::KlibArchive;
 use krusty::metadata::semantic::{parse_package_fragment_checked, KotlinPackage, KotlinType};
 
 use crate::common;
+use krusty::features::Session;
 
 #[test]
 fn literal_dollar_headers_preserve_the_complete_klib_class_inventory() {
@@ -124,13 +125,13 @@ fn written_packages_with_native_stdlib(
         .map(|(stem, source)| krusty::source::SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        features,
+        &Session::from(features.clone()),
         &mut diags,
     );
     let (messages, fragments) = written_fragments(analysis, &stems, diags);
@@ -201,13 +202,15 @@ fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
     .expect("open the Native stdlib KLIB");
     let inputs = [krusty::source::SourceInput::kotlin(library_source).with_file_stem("Probe")];
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_source_in_environment(library_source),
+        &Session::from(krusty::features::LangFeatures::from_source_in_environment(
+            library_source,
+        )),
         &mut diags,
     );
     let stems = ["Probe".to_owned()];
@@ -380,13 +383,13 @@ fn official_inline_expansions(
     .expect("open the official producer and Native stdlib");
     let source = krusty::source::SourceInput::kotlin(consumer).with_file_stem("Consumer");
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &[source],
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
 

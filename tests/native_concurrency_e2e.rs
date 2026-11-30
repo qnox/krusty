@@ -69,10 +69,10 @@ fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
     let mut features = krusty::features::LangFeatures::from_environment();
     features.apply_source_directives(source);
     let backend = CraneliftBackend::new(target).verified();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), platform),
-        &features,
+        &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
     let artifacts = krusty::compiler::emit_analyzed(

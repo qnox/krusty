@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::Session;
 
 struct ExistingLibrary;
 
@@ -450,10 +451,10 @@ fn current_module_property_wins_over_an_equivalent_dependency_property() {
         "val shadowedProperty = \"OK\"\nfun box(): String = shadowedProperty",
     )];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -515,12 +516,12 @@ fn checked_prefix_reports_cross_file_conflicting_overloads_and_candidates() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &inputs,
         1,
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -569,12 +570,12 @@ fn conflicting_top_level_bodies_use_their_own_declared_return_types() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         inputs.len(),
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -609,12 +610,12 @@ fn backend_names_and_erasure_do_not_change_frontend_overload_identity() {
             .collect::<Vec<_>>();
         inputs.extend(imported.iter().map(|source| SourceInput::kotlin(source)));
         let mut diagnostics = DiagSink::new();
-        analyze_source_set_prefix_with_features(
+        analyze_source_set_prefix_in(
             &inputs,
             inputs.len(),
             inputs.len(),
             crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         diagnostics
@@ -653,12 +654,12 @@ fn inferred_conflict_displays_its_inferred_result_as_kotlinc_does() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         inputs.len(),
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -704,12 +705,12 @@ fn mixed_private_public_conflicts_retain_visible_representatives_in_either_order
         let inputs = [SourceInput::kotlin(&source)];
         let mut diagnostics = DiagSink::new();
 
-        analyze_source_set_prefix_with_features(
+        analyze_source_set_prefix_in(
             &inputs,
             inputs.len(),
             inputs.len(),
             crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
 
@@ -753,12 +754,12 @@ fn conflicting_overload_diagnostics_sort_candidate_displays_stably() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -796,12 +797,12 @@ fn conflict_recovery_uses_alias_and_qualified_scopes() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -842,12 +843,12 @@ fn conflicting_overload_diagnostics_are_deterministic_and_bounded() {
         .collect::<Vec<_>>();
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -888,12 +889,12 @@ fn member_conflicting_overload_diagnostics_are_bounded() {
     let inputs = [SourceInput::kotlin(&source)];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -925,12 +926,12 @@ fn exhausted_conflict_display_budget_preserves_qualified_call_diagnostics() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -954,12 +955,12 @@ fn unrelated_inferred_return_arity_diagnostic_keeps_return_type() {
     )];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         inputs.len(),
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -979,12 +980,12 @@ fn cross_file_private_top_level_function_conflicts_with_public_but_does_not_esca
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1016,12 +1017,12 @@ fn cross_file_private_top_level_callable_reference_reports_visibility() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         inputs.len(),
         inputs.len(),
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1044,12 +1045,12 @@ fn unavailable_context_of_the_only_mapped_candidate_is_reported() {
                       fun use(): Int = choose(value = 1)";
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &[SourceInput::kotlin(source)],
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1077,10 +1078,10 @@ fn script_members_see_each_other_in_either_order() {
     ] {
         let mut diags = DiagSink::new();
         let inputs = [SourceInput::kotlin_script(source).with_file_stem("order")];
-        analyze_source_set_with_features(
+        analyze_source_set_in(
             &inputs,
             crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diags,
         );
         assert_eq!(emitted(&diags), [], "{source}");
@@ -1105,10 +1106,10 @@ fn script_declarations_do_not_enter_module_scope() {
         SourceInput::kotlin_script("class ScriptClass\nval instance = ScriptClass()")
             .with_file_stem("second"),
     ];
-    analyze_source_set_with_features(
+    analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
 
@@ -1127,10 +1128,10 @@ fn script_declarations_do_not_enter_module_scope() {
 fn script_analysis_rejects_jumps_without_an_enclosing_loop() {
     let mut diags = DiagSink::new();
     let inputs = [SourceInput::kotlin_script("return\nbreak\ncontinue").with_file_stem("jumps")];
-    analyze_source_set_with_features(
+    analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
 
@@ -1165,7 +1166,7 @@ fn emitted(diags: &DiagSink) -> Vec<(u32, u32, &str)> {
 fn dependency_symbols_keep_compiled_declarations_and_add_missing_overloads() {
     let features = LangFeatures::new();
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
             &[
                 SourceInput::kotlin(
                     "package feature\n\
@@ -1193,7 +1194,7 @@ fn dependency_symbols_keep_compiled_declarations_and_add_missing_overloads() {
             1,
             1,
             crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-            &features,
+            &Session::from(features.clone()),
             &mut diagnostics,
         );
     let stable = analysis
@@ -1260,12 +1261,12 @@ fn dependency_callables_use_compiled_shapes_and_add_source_overloads() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1294,12 +1295,12 @@ fn declaration_only_sources_hide_internal_classifiers() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1341,12 +1342,12 @@ fn declaration_only_extension_calls_resolve_and_type() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1368,12 +1369,12 @@ fn modifier_prefixed_local_functions_parse_in_bodies() {
              }",
     )];
     let mut diagnostics = DiagSink::new();
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1390,12 +1391,12 @@ fn local_suspend_functions_reach_semantic_analysis() {
              }",
     )];
     let mut diagnostics = DiagSink::new();
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1416,12 +1417,12 @@ fn declaration_only_source_exposes_qualified_nested_enum_entry() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1443,12 +1444,12 @@ fn declaration_only_source_hides_public_nested_enum_of_internal_class() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1476,12 +1477,12 @@ fn declaration_only_source_hides_public_enum_below_internal_nested_class() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1508,12 +1509,12 @@ fn declaration_only_internal_class_shadows_public_platform_type() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1549,12 +1550,12 @@ fn declaration_only_internal_nested_class_shadows_public_platform_path() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1610,12 +1611,12 @@ fn declaration_only_internal_ancestor_shadows_absent_platform_descendant() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     let hidden = crate::types::type_name("fixture/Outer$Hidden$Context");
@@ -1683,12 +1684,12 @@ fn declaration_only_public_ancestors_allow_absent_platform_descendant() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     let visible = crate::types::type_name("fixture/Outer$Hidden$Context");
@@ -1705,12 +1706,12 @@ fn declaration_only_internal_class_shadows_platform_associated_property() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     let collision = crate::types::type_name("fixture/CollisionEnum");
@@ -1747,12 +1748,12 @@ fn inferred_friend_sources_expose_internal_classifiers() {
     ];
     let mut diagnostics = DiagSink::new();
 
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &inputs,
         1,
         2,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1763,7 +1764,7 @@ fn inferred_friend_sources_expose_internal_classifiers() {
 fn dependency_symbols_expose_inherited_nested_classifier_to_subclass() {
     let features = LangFeatures::new();
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &[
             SourceInput::kotlin(
                 "package consumer\n\
@@ -1778,7 +1779,7 @@ fn dependency_symbols_expose_inherited_nested_classifier_to_subclass() {
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &features,
+        &Session::from(features.clone()),
         &mut diagnostics,
     );
 
@@ -1801,7 +1802,7 @@ fn dependency_symbols_expose_inherited_nested_classifier_to_subclass() {
 #[test]
 fn dependency_symbols_preserve_protected_classifier_for_subclass_only() {
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &[
             SourceInput::kotlin(
                 "package consumer\n\
@@ -1825,7 +1826,7 @@ fn dependency_symbols_preserve_protected_classifier_for_subclass_only() {
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1839,7 +1840,7 @@ fn dependency_symbols_preserve_protected_classifier_for_subclass_only() {
 #[test]
 fn dependency_symbols_do_not_globally_expose_protected_classifier() {
     let mut diagnostics = DiagSink::new();
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &[
             SourceInput::kotlin(
                 "package consumer\n\
@@ -1854,7 +1855,7 @@ fn dependency_symbols_do_not_globally_expose_protected_classifier() {
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1872,7 +1873,7 @@ fn dependency_symbols_do_not_globally_expose_protected_classifier() {
 fn dependency_symbols_do_not_expose_nested_classifier_outside_subclass() {
     let features = LangFeatures::new();
     let mut diagnostics = DiagSink::new();
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &[
             SourceInput::kotlin(
                 "package consumer\n\
@@ -1887,7 +1888,7 @@ fn dependency_symbols_do_not_expose_nested_classifier_outside_subclass() {
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &features,
+        &Session::from(features.clone()),
         &mut diagnostics,
     );
 
@@ -1918,12 +1919,12 @@ fn dependency_symbols_add_a_source_property_missing_from_the_public_api() {
         ),
     ];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_prefix_with_features(
+    let analysis = analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &features,
+        &Session::from(features.clone()),
         &mut diagnostics,
     );
     assert!(
@@ -1941,10 +1942,10 @@ fn source_set_analysis_applies_multiplatform_actualization() {
                       fun box(): String = value()";
     let inputs = [SourceInput::kotlin(source)];
     let mut diags = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     assert!(!diags.has_errors(), "{:?}", diags.diags);
@@ -1970,10 +1971,10 @@ fn frontend_keeps_nullability_distinct_overloads_after_actualization() {
         .with_file_stem("Platform"),
     ];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -1997,10 +1998,10 @@ fn preexisting_warning_does_not_mark_a_source_as_unparseable() {
         file: 0,
     });
     let inputs = [SourceInput::kotlin("fun value(): Int = 1")];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     assert!(analysis.types[0].is_some());
@@ -2062,10 +2063,10 @@ fn invalid_dependency_metadata_is_one_terminal_frontend_diagnostic() {
         "fun use(value: shadow.Chosen?): shadow.Chosen? = value",
     )];
     let mut diagnostics = DiagSink::new();
-    analyze_source_set_with_features(
+    analyze_source_set_in(
         &input,
         crate::frontend::PlatformProvider::jvm(Box::new(platform)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -2097,12 +2098,12 @@ fn preinferred_local_enum_keeps_its_semantic_owner() {
          }",
     )];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_prefix_with_features_trimmed(
+    let analysis = analyze_source_set_prefix_in_trimmed(
         &inputs,
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert_eq!(diagnostics.diags.len(), 3, "{:?}", diagnostics.diags);
@@ -2180,12 +2181,12 @@ fn preinferred_local_enum_keeps_its_semantic_owner() {
 /// An editor analysis of `source` as the one checked file: every diagnostic it reports.
 fn editor_diagnostics(source: &str) -> Vec<(u32, u32, String)> {
     let mut diagnostics = DiagSink::new();
-    analyze_source_set_prefix_with_features(
+    analyze_source_set_prefix_in(
         &[SourceInput::kotlin(source)],
         1,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(ExistingLibrary)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     emitted(&diagnostics)

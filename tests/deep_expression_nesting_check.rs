@@ -30,10 +30,12 @@ fn compile(src: &str) -> (Vec<String>, bool) {
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
             .expect("JVM provider initialization"),
     );
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &krusty::features::LangFeatures::from_source_in_environment(src),
+        &krusty::features::Session::from(
+            krusty::features::LangFeatures::from_source_in_environment(src),
+        ),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut d,
     );

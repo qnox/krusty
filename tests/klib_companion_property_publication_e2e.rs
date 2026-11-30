@@ -167,13 +167,15 @@ fn ordinary_and_value_companion_properties_publish_the_official_accessor_identit
     .unwrap();
     let mut diags = DiagSink::new();
     let inputs = [krusty::source::SourceInput::kotlin(SOURCE).with_file_stem("Properties")];
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_source_in_environment(SOURCE),
+        &krusty::features::Session::from(
+            krusty::features::LangFeatures::from_source_in_environment(SOURCE),
+        ),
         &mut diags,
     );
     let backend = ObserveExports {

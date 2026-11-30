@@ -17,6 +17,7 @@ use krusty::conformance::split_modules;
 use super::box_byte_score;
 use super::box_reference_classes;
 use super::common;
+use krusty::features::Session;
 
 /// Time spent compiling single-source cases (ns, accumulated across all files and threads).
 pub(super) static T_EMIT: AtomicU64 = AtomicU64::new(0);
@@ -330,10 +331,10 @@ fn compile_source(
     let platform = Box::new(jvm_libraries(&cp, &options));
     let inputs = [krusty::source::SourceInput::kotlin(src).with_file_stem(stem)];
     let stems = [stem.to_string()];
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         provider(platform)?,
-        &options.language_settings.features,
+        &Session::from(options.language_settings.features.clone()),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
@@ -654,10 +655,10 @@ fn compile_blocks_mixed(
             .iter()
             .map(|(stem, content)| krusty::source::SourceInput::java(content).with_file_stem(stem)),
     );
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         provider(platform)?,
-        &options.language_settings.features,
+        &Session::from(options.language_settings.features.clone()),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);

@@ -12,10 +12,10 @@ fun make(): A {
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("LocalAliasHeader")];
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &crate::features::Session::default(),
         &mut diagnostics,
     );
 

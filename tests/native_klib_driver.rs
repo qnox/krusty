@@ -59,13 +59,13 @@ pub fn compile(
         features.apply_source_directives(source);
     }
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries),
         ),
-        &features,
+        &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
     assert!(!diags.has_errors(), "{module}: {:?}", diags.diags);

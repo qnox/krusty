@@ -86,13 +86,13 @@ fn write_library(work: &Path, source: &str) -> PathBuf {
     let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Library")];
     let features = krusty::features::LangFeatures::from_source_in_environment(source);
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &features,
+        &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
     let backend = KlibBackend::new(

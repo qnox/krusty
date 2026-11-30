@@ -816,13 +816,13 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
         .map(|((_, text), stem)| krusty::source::SourceInput::kotlin(text).with_file_stem(stem))
         .collect::<Vec<_>>();
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     let backend = CraneliftBackend::new(target)

@@ -24,13 +24,13 @@ fn production_analysis(
         paths.push(jdk);
     }
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
-    crate::frontend::analyze_source_set_with_features_and_prepare(
+    crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
                 .expect("JVM provider initialization"),
         )),
-        &crate::features::LangFeatures::new(),
+        &crate::features::Session::default(),
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         diagnostics,
     )

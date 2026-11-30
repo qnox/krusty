@@ -4,6 +4,7 @@ use krusty::compilation_target::CompilationTarget;
 use std::path::PathBuf;
 
 use krusty::diag::DiagSink;
+use krusty::features::Session;
 use krusty::source::SourceInput;
 
 pub(crate) mod compiler_diagnostics;
@@ -139,10 +140,10 @@ pub(crate) fn compile_inputs(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
             .expect("JVM provider initialization"),
     );
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         inputs,
         super::with_native_plugins(CompilationTarget::Jvm, platform),
-        &language_settings.features,
+        &Session::from(language_settings.features.clone()),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, stems, symbols),
         &mut diags,
     );
@@ -196,10 +197,10 @@ pub fn source_set_diagnostics(sources: &[(&str, &str)], common: usize) -> Vec<St
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
     );
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         super::with_native_plugins(CompilationTarget::Jvm, platform),
-        &features,
+        &Session::from(features.clone()),
         |_, _| {},
         &mut diags,
     );

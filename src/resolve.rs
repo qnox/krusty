@@ -15753,10 +15753,10 @@ fun after(): Int = 2
             .iter()
             .map(|source| crate::frontend::SourceInput::kotlin(source))
             .collect::<Vec<_>>();
-        let analysis = crate::frontend::analyze_source_set_with_features_and_prepare_retained(
+        let analysis = crate::frontend::analyze_source_set_in_and_prepare_retained(
             &inputs,
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &LangFeatures::new(),
+            &crate::features::Session::default(),
             prepare_symbols,
             &mut diagnostics,
         );
@@ -18505,10 +18505,10 @@ fun box(): String {
              class Base : Foo3 {\n\
                  fun read(): String = \"OK\".prop\n\
              }";
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::source::SourceInput::kotlin(source).with_file_stem("Diamond")],
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert_no_diags(&diagnostics);
@@ -20223,10 +20223,10 @@ fun box(): String {
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let inputs = [crate::frontend::SourceInput::kotlin(source)];
-        let mut analysis = crate::frontend::analyze_source_set_with_features(
+        let mut analysis = crate::frontend::analyze_source_set_in(
             &inputs,
             jvm_platform(Box::new(platform)),
-            &LangFeatures::from_source(source),
+            &crate::features::Session::from(LangFeatures::from_source(source)),
             &mut diagnostics,
         );
         let index = analysis
@@ -22433,10 +22433,10 @@ fun use(counter: Counter) {
                       }";
         let mut diagnostics = DiagSink::new();
         let inputs = [crate::frontend::SourceInput::kotlin(source)];
-        let mut analysis = crate::frontend::analyze_source_set_with_features_and_prepare_retained(
+        let mut analysis = crate::frontend::analyze_source_set_in_and_prepare_retained(
             &inputs,
             jvm_platform(Box::new(crate::libraries::EmptySymbolSource)),
-            &LangFeatures::new(),
+            &crate::features::Session::default(),
             |_, symbols| {
                 // Keep interface search active when superclass metadata is external.
                 symbols

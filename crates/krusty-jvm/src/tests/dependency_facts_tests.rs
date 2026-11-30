@@ -11,7 +11,7 @@ use krusty::backend::{
 };
 use krusty::compiler::emit_analyzed;
 use krusty::diag::DiagSink;
-use krusty::features::LangFeatures;
+use krusty::features::Session;
 use krusty::fir::{ExternalCallableId, ExternalPropertyId};
 use krusty::jvm::classpath::Classpath;
 use krusty::libraries::ExternalCallableKind;
@@ -375,13 +375,13 @@ fn analyze(
 ) -> krusty::frontend::SourceSetAnalysis {
     let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
     let stems = [stem.to_string()];
-    krusty::frontend::analyze_source_set_with_features_and_prepare(
+    krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         diagnostics,
     )
@@ -400,13 +400,13 @@ fn analyze_many(
         .iter()
         .map(|(_, stem)| (*stem).to_string())
         .collect::<Vec<_>>();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         diagnostics,
     );

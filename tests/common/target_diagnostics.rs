@@ -51,10 +51,10 @@ pub fn front_end_diagnostic_records_with_provider(
 ) -> Vec<krusty::diag::Diagnostic> {
     let inputs = [krusty::source::SourceInput::kotlin(src)];
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         provider,
-        features,
+        &krusty::features::Session::from(features.clone()),
         |_, _| {},
         &mut diags,
     );

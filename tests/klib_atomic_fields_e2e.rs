@@ -209,13 +209,13 @@ fn lowered(consumer: &str) -> Option<AtomicFieldProbe> {
     )])
     .expect("open the Native stdlib KLIB");
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &[krusty::source::SourceInput::kotlin(consumer).with_file_stem("Consumer")],
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     let probe = AtomicFieldProbe {
