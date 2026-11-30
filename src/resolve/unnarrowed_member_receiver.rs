@@ -164,19 +164,23 @@ impl Checker<'_> {
     /// The type of the operand of a cast. A cast takes its operand as `Any?`, so kotlinc casts a
     /// smart-cast stable value from the value itself, not from its smart-cast view: after
     /// `list !is MutableList<*>` returns, `list as MutableList<String>` reads `list` again for the
-    /// cast instead of keeping the null check's operand.
+    /// cast instead of keeping the null check's operand. A safe cast keeps the smart-cast view: it
+    /// stores that view in its temporary and tests the temporary.
     pub(super) fn type_operator_operand(
         &mut self,
         scope: &CheckerScope<'_>,
         operand: ExprId,
+        safe: bool,
     ) -> Ty {
         let actual = self.expr(scope, operand);
-        self.record_unnarrowed_argument(
-            scope,
-            operand,
-            actual,
-            Ty::nullable(Ty::obj("kotlin/Any")),
-        );
+        if !safe {
+            self.record_unnarrowed_argument(
+                scope,
+                operand,
+                actual,
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            );
+        }
         actual
     }
 
