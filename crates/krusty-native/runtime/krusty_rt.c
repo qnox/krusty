@@ -1441,18 +1441,34 @@ KRef kt_string_builder_insert(KRef self, kt_int index, KRef value) {
     }
     kt_int length = 0;
     const char *bytes = kt_text_of(text, &length);
-    kt_string_builder_reserve(self, length);
+    /* An index between the halves of a surrogate pair splits the character's four bytes into the
+       three-byte form of each half, around the text. */
+    kt_string_builder_reserve(self, length + 2);
     bytes = kt_text_of(text, &length);
     kt_boolean split = 0;
     kt_int at = kt_string_offset(self, index, &split);
     KStringBuilder *builder = (KStringBuilder *)self;
     char *storage = kt_bytes_of((KByteArray *)builder->storage);
-    /* The tail moves up from its end, as the two ranges may overlap. */
-    for (kt_int i = builder->byte_length - at; i > 0; i--) {
-        storage[at + length + i - 1] = storage[at + i - 1];
+    kt_int old_tail = at + (split ? 4 : 0);
+    kt_int new_tail = at + (split ? 3 : 0) + length + (split ? 3 : 0);
+    uint32_t rest = 0;
+    if (split) {
+        kt_int width = 0;
+        rest = kt_code_point_at(storage, at, &width) - 0x10000u;
     }
-    memcpy(storage + at, bytes, (size_t)length);
-    builder->byte_length += length;
+    /* The tail moves from its end, as the two ranges may overlap. */
+    for (kt_int i = builder->byte_length - old_tail; i > 0; i--) {
+        storage[new_tail + i - 1] = storage[old_tail + i - 1];
+    }
+    kt_int head = at;
+    if (split) {
+        head += kt_render_char((kt_char)(0xD800u + (rest >> 10)), storage + head);
+    }
+    memcpy(storage + head, bytes, (size_t)length);
+    if (split) {
+        kt_render_char((kt_char)(0xDC00u + (rest & 0x3FFu)), storage + head + length);
+    }
+    builder->byte_length += new_tail - old_tail;
     return self;
 }
 

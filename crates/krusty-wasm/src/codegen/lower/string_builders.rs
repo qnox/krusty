@@ -239,20 +239,28 @@ impl Body<'_> {
                 self.append_range(declared, *value, *start, *end)?;
             }
             (Member::Insert, [index, value]) => {
-                // The index lies within `0..=length`, or `insert` throws before it renders the
-                // value.
+                // Both operands are evaluated, in order, before `insert` checks its index, which
+                // lies within `0..=length` or throws before the value is rendered.
                 let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
+                let carried = super::carrier(fact.params[1])?
+                    .ok_or("a StringBuilder insertion of a value with no carrier")?;
+                let inserted = self.local(carried);
                 self.code.local_set(builder);
                 self.value(*index, Ty::Int)?;
+                self.code.local_set(offset);
+                self.value(*value, fact.params[1])?;
                 self.code
-                    .local_tee(offset)
+                    .local_set(inserted)
+                    .local_get(offset)
                     .local_get(builder)
                     .call(length)
                     .i32_const(1)
                     .op(ADD32);
                 self.throw_unless_index_below()?;
-                self.code.local_get(builder).local_get(offset);
-                self.value(*value, fact.params[1])?;
+                self.code
+                    .local_get(builder)
+                    .local_get(offset)
+                    .local_get(inserted);
                 self.stacked_string_of(fact.params[1])?;
                 self.code.call(insert_string);
             }

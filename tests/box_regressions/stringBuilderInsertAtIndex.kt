@@ -1,4 +1,11 @@
 // WITH_STDLIB
+var evaluated = 0
+
+fun next(): Char {
+    evaluated++
+    return 'x'
+}
+
 fun box(): String {
     val sb = StringBuilder("ace")
     sb.insert(1, 'b').insert(3, "d")
@@ -6,9 +13,15 @@ fun box(): String {
     sb.insert(0, 12).insert(sb.length, '!')
     if (sb.toString() != "12abcde!") return "fail ends: $sb"
     try {
-        sb.insert(99, 'x')
+        sb.insert(99, next())
         return "fail range"
     } catch (e: IndexOutOfBoundsException) {
     }
+    val pair = StringBuilder("\uD83D\uDE00")
+    pair.insert(1, 'X')
+    if (pair.length != 3 || pair[0].code != 0xD83D || pair[1] != 'X' || pair[2].code != 0xDE00) {
+        return "fail between surrogate halves"
+    }
+    if (evaluated != 1) return "fail value not evaluated before the index check"
     return "OK"
 }
