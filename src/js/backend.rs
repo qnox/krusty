@@ -86,13 +86,8 @@ mod tests {
             &crate::features::Session::from(features.clone()),
             &mut diags,
         );
-        let outputs = crate::compiler::emit_analyzed(
-            analysis,
-            &stems,
-            &super::JsBackend::new(),
-            "main",
-            &mut diags,
-        );
+        let outputs =
+            crate::compiler::emit_analyzed(analysis, &stems, &super::JsBackend::new(), &mut diags);
         (outputs, diags)
     }
 

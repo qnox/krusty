@@ -822,15 +822,17 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            &consumer.name,
+        ),
         &mut diags,
     );
     let backend = CraneliftBackend::new(target)
         .with_entry(Entry::Box)
         .with_entry_module(consumer.name.clone())
         .verified();
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &consumer.name, &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
     let outcome = NativeLane {
         target: Some(target),

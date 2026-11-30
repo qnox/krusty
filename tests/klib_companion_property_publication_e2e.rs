@@ -173,8 +173,9 @@ fn ordinary_and_value_companion_properties_publish_the_official_accessor_identit
             CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::from(
+        &krusty::features::Session::new(
             krusty::features::LangFeatures::from_source_in_environment(SOURCE),
+            "companion_properties",
         ),
         &mut diags,
     );
@@ -185,13 +186,8 @@ fn ordinary_and_value_companion_properties_publish_the_official_accessor_identit
         ),
         expected: expected.clone(),
     };
-    let entries = krusty::compiler::emit_analyzed(
-        analysis,
-        &["Properties".into()],
-        &backend,
-        "companion_properties",
-        &mut diags,
-    );
+    let entries =
+        krusty::compiler::emit_analyzed(analysis, &["Properties".into()], &backend, &mut diags);
     assert_eq!(
         diags
             .diags

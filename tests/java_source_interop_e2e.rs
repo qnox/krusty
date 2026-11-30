@@ -396,7 +396,6 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
     assert!(

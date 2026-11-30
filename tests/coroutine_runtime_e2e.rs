@@ -148,7 +148,7 @@ fn handoff(
         common_ir_coroutines,
         seen: std::rc::Rc::clone(&seen),
     };
-    krusty::compiler::emit_analyzed(analysis, &stems, &probe, "main", &mut diags);
+    krusty::compiler::emit_analyzed(analysis, &stems, &probe, &mut diags);
     assert_eq!(
         diags
             .diags

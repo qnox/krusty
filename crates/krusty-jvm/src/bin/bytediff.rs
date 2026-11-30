@@ -40,7 +40,6 @@ fn krusty_compile(src: &str, stem: &str, cp: &Rc<Classpath>) -> Option<Vec<(Stri
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(cp.clone()),
-        "main",
         &mut d,
     )
     .into_iter()

@@ -664,7 +664,10 @@ fn assert_official_dependency_sources_produced_with(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "consumer",
+        ),
         &mut diags,
     );
     let target = krusty_native::NativeTarget::host().expect("host Native target");
@@ -677,7 +680,7 @@ fn assert_official_dependency_sources_produced_with(
         .collect::<Vec<_>>();
     let artifacts = match purpose {
         DependencyConsumer::Native | DependencyConsumer::SourceClassifierCollision => {
-            krusty::compiler::emit_analyzed(analysis, &stems, &backend, "consumer", &mut diags)
+            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
         DependencyConsumer::ConstructorIdentity | DependencyConsumer::InitializationLayout => {
             krusty::compiler::emit_analyzed(
@@ -691,7 +694,6 @@ fn assert_official_dependency_sources_produced_with(
                         DependencyConsumer::InitializationLayout
                     ),
                 },
-                "consumer",
                 &mut diags,
             )
         }

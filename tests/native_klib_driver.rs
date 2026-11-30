@@ -65,7 +65,7 @@ pub fn compile(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries),
         ),
-        &krusty::features::Session::from(features.clone()),
+        &krusty::features::Session::new(features.clone(), module),
         &mut diags,
     );
     assert!(!diags.has_errors(), "{module}: {:?}", diags.diags);
@@ -87,7 +87,7 @@ pub fn compile(
         // ordinary per-file initialization trampolines for all selected fixture exports.
         None => backend.with_entry_module(format!("{module}.C-program-entry")),
     };
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, module, &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags
             .diags

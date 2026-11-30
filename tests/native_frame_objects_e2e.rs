@@ -36,11 +36,11 @@ fn native_object(source: &str, stem: &str) -> Option<Vec<u8>> {
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         platform,
-        &krusty::features::Session::from(features.clone()),
+        &krusty::features::Session::new(features.clone(), stem),
         &mut diags,
     );
     let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &[stem.to_string()], &backend, stem, &mut diags);
+        krusty::compiler::emit_analyzed(analysis, &[stem.to_string()], &backend, &mut diags);
     let messages = diags
         .diags
         .into_iter()

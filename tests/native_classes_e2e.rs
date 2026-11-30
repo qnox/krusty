@@ -102,7 +102,7 @@ fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
         &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     (
         artifacts,
         diags

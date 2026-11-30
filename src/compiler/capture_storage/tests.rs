@@ -558,7 +558,7 @@ fn completed_source(source: &str) -> IrFile {
         &mut diagnostics,
     );
     let backend = RecordedSource::default();
-    crate::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diagnostics);
+    crate::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     let mut files = backend.0.into_inner();
     assert_eq!(files.len(), 1);

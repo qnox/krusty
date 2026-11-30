@@ -92,7 +92,7 @@ fn write_library(work: &Path, source: &str) -> PathBuf {
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::from(features.clone()),
+        &krusty::features::Session::new(features.clone(), "lib"),
         &mut diags,
     );
     let backend = KlibBackend::new(
@@ -104,13 +104,8 @@ fn write_library(work: &Path, source: &str) -> PathBuf {
         krusty_native::Os::Linux,
     ))
     .expect("the official consumer fixture targets Kotlin/Native linux_x64");
-    let entries = krusty::compiler::emit_analyzed(
-        analysis,
-        &["Library".to_owned()],
-        &backend,
-        "lib",
-        &mut diags,
-    );
+    let entries =
+        krusty::compiler::emit_analyzed(analysis, &["Library".to_owned()], &backend, &mut diags);
     assert_eq!(
         diags
             .diags

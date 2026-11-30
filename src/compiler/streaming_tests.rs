@@ -118,7 +118,6 @@ fn unattributed_signature_failure_reports_one_deterministic_internal_error() {
         empty_signature_recovery_analysis(),
         &[],
         &RecoveryMustNotLowerBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -151,7 +150,6 @@ fn attributed_signature_failure_is_not_duplicated_by_recovery() {
         empty_signature_recovery_analysis(),
         &[],
         &RecoveryMustNotLowerBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -312,7 +310,6 @@ fn pass_two_publishes_backend_neutral_shared_anonymous_class_capture() {
         analysis,
         &stems,
         &SharedClassCaptureBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -345,7 +342,6 @@ fn pass_two_publishes_complete_package_declarations_into_common_ir() {
         analysis,
         &stems,
         &PackageDeclarationBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -471,7 +467,7 @@ fn postponed_builder_receiver_is_read_through_the_anonymous_capture_identity() {
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
@@ -495,7 +491,7 @@ fn generic_context_property_header_uses_its_stable_type_parameter() {
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
@@ -518,7 +514,7 @@ fn typealiased_fun_interface_constructor_reference_uses_stable_expansion() {
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
@@ -544,7 +540,7 @@ fn pass_two_publishes_deferred_generic_local_classifier_before_common_lowering()
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
@@ -578,7 +574,7 @@ fn deeply_nested_enum_entry_inner_receiver_reaches_common_lowering() {
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }

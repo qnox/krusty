@@ -189,11 +189,10 @@ fn a_real_interop_klib_publishes_and_calls_its_exact_direct_c_target() {
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &Session::from(krusty::features::LangFeatures::from_environment()),
+        &Session::new(krusty::features::LangFeatures::from_environment(), "direct"),
         &mut diags,
     );
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, "direct", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags
             .diags
@@ -260,11 +259,13 @@ fn an_authenticated_direct_c_pointer_declines_its_nullable_boxed_carrier_exactly
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &Session::from(krusty::features::LangFeatures::from_environment()),
+        &Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "pointer",
+        ),
         &mut diags,
     );
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, "pointer", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert!(artifacts.is_empty(), "a declined file must emit no object");
     assert_eq!(diags.diags.len(), 1, "one selected call declines once");
     assert_eq!(
@@ -432,11 +433,10 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &Session::from(krusty::features::LangFeatures::from_environment()),
+        &Session::new(krusty::features::LangFeatures::from_environment(), "shared"),
         &mut diags,
     );
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, "shared", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags.render_all(
             &[("sharedCall.kt", SHARED_SOURCE)],

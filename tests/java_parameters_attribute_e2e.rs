@@ -115,8 +115,7 @@ fn compile_java_parameters(
         &mut diagnostics,
     );
     let backend = krusty_jvm::JvmBackend::new(classpath).with_java_parameters(true);
-    let outputs =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diagnostics);
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     (!diagnostics.has_errors()).then(|| {
         outputs
             .into_iter()

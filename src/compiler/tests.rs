@@ -269,7 +269,6 @@ fn a_backend_refuses_a_source_set_analyzed_for_another_target() {
         analysis,
         &["V".to_string()],
         &RecordingBackend,
-        "module",
         &mut diagnostics,
     );
 
@@ -717,13 +716,7 @@ fn production_stream_keeps_explicit_backing_field_storage_distinct() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -828,13 +821,7 @@ fn production_emission_requires_and_consumes_finalized_pass_one() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert_eq!(outputs[0].0, "Main.out");
@@ -862,7 +849,6 @@ fn production_stream_checks_file_annotations_before_common_lowering() {
         analysis,
         &stems,
         &FileAnnotationRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -897,7 +883,6 @@ fn production_stream_attaches_checked_member_and_parameter_annotations_by_stable
         analysis,
         &stems,
         &MemberAnnotationRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -928,7 +913,6 @@ fn production_stream_checks_metadata_for_a_classifier_without_a_body() {
         analysis,
         &stems,
         &BodylessClassAnnotationRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -979,7 +963,6 @@ fn production_stream_materializes_enum_entry_private_member_calls() {
         analysis,
         &stems,
         &EnumEntryCallRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -1033,13 +1016,7 @@ fn production_stream_lowers_anonymous_member_capture_of_extension_receiver() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -1074,13 +1051,7 @@ fn production_stream_lowers_nested_local_extension_receiver_captures() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -1139,13 +1110,7 @@ fn production_stream_lowers_structural_receiver_captures_through_class_storage()
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -1179,13 +1144,7 @@ fn production_stream_lowers_extension_property_receiver_in_context_function() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -1203,13 +1162,7 @@ fn production_emission_never_lowers_without_finalized_signatures() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(outputs.is_empty());
     assert_eq!(
@@ -1252,7 +1205,6 @@ fn production_stream_preserves_cross_file_calls_by_stable_module_identity() {
         analysis,
         &stems,
         &ModuleCallRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -1297,7 +1249,7 @@ fn compiler_orchestrates_frontend_then_backend() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert!(!diags.has_errors(), "{:?}", diags.diags);
     assert_eq!(outputs.len(), 2);
@@ -1316,7 +1268,7 @@ fn compiler_does_not_lower_after_frontend_error() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(
         emitted_diagnostics(&diags),
@@ -1341,7 +1293,7 @@ fn oversized_conflicting_overload_signature_still_blocks_lowering() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(
         emitted_diagnostics(&diags),
@@ -1363,7 +1315,7 @@ fn same_file_private_and_public_signature_conflict_blocks_lowering() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(
         emitted_diagnostics(&diags),
@@ -1395,7 +1347,7 @@ fn cross_file_private_context_function_cannot_reach_lowering() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(
         emitted_diagnostics(&diags),
@@ -1416,7 +1368,7 @@ fn compiler_lowers_a_kotlin_script_as_its_class() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(emitted_diagnostics(&diags), []);
     assert_eq!(
@@ -1438,7 +1390,7 @@ fn streamed_emission_rejects_misaligned_source_metadata() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &[], &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &[], &RecordingBackend, &mut diags);
 
     assert!(outputs.is_empty());
     assert_eq!(

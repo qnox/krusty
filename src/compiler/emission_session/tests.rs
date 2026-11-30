@@ -54,7 +54,12 @@ impl Backend for RecordingTarget {
     }
 }
 
-fn analysis(source: &str, stem: &str, diags: &mut DiagSink) -> StreamingSourceSetAnalysis {
+fn analysis(
+    source: &str,
+    stem: &str,
+    module_name: &str,
+    diags: &mut DiagSink,
+) -> StreamingSourceSetAnalysis {
     let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
     crate::frontend::analyze_source_set_in(
         &inputs,
@@ -62,7 +67,7 @@ fn analysis(source: &str, stem: &str, diags: &mut DiagSink) -> StreamingSourceSe
             CompilationTarget::Native,
             Box::new(EmptySymbolSource),
         ),
-        &Session::default(),
+        &Session::new(crate::features::LangFeatures::new(), module_name),
         diags,
     )
     .into()
@@ -113,11 +118,11 @@ fn emit_two_modules(backend: &RecordingTarget) {
             analysis(
                 "package demo\nfun answer(value: Int): Int = value",
                 "Lib",
+                "lib",
                 &mut lib_diags,
             ),
             &["Lib".to_string()],
             &metadata(),
-            "lib",
             &mut lib_diags,
         )
         .expect("lib emits");
@@ -131,11 +136,11 @@ fn emit_two_modules(backend: &RecordingTarget) {
             analysis(
                 "package demo\nfun box(): String = \"OK\"",
                 "App",
+                "app",
                 &mut app_diags,
             ),
             &["App".to_string()],
             &metadata(),
-            "app",
             &mut app_diags,
         )
         .expect("app emits");

@@ -63,20 +63,18 @@ fn a_super_call_in_a_library_anonymous_class_or_initializer_runs_the_interface_d
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "consumer",
+        ),
         &mut diags,
     );
     let target = krusty_native::NativeTarget::host().expect("host Native target");
     let backend = krusty_native::CraneliftBackend::new(target)
         .with_entry(krusty_native::Entry::Box)
         .verified();
-    let artifacts = krusty::compiler::emit_analyzed(
-        analysis,
-        &["Consumer".to_owned()],
-        &backend,
-        "consumer",
-        &mut diags,
-    );
+    let artifacts =
+        krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &backend, &mut diags);
     assert_eq!(
         diags
             .diags

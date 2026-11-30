@@ -78,7 +78,6 @@ fn checked_production_function_body(source: &str, function_name: &str) -> FirBod
     crate::compiler::lower_analyzed_observing(
         analysis,
         &["DelegateFir".to_string()],
-        "main",
         &mut observer,
         &mut diagnostics,
     );

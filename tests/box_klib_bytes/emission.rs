@@ -55,8 +55,7 @@ pub(super) fn compile(
             &krusty::features::Session::new(module_features, &unit.name),
             &mut diags,
         );
-        let artifacts =
-            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &unit.name, &mut diags);
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
         if diags.has_errors() {
             return Err(diags
                 .diags

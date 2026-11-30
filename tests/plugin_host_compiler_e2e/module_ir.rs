@@ -517,7 +517,7 @@ fn krusty_ir_at(
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diags,
     );
-    let module = krusty::plugin_ir::plugin_module_ir(analysis, &stems, paths, "main", &mut diags);
+    let module = krusty::plugin_ir::plugin_module_ir(analysis, &stems, paths, &mut diags);
     (module, diags)
 }
 
