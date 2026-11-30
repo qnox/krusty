@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import org.apache.maven.RepositoryUtils;
 import org.apache.maven.artifact.repository.ArtifactRepository;
 import org.apache.maven.bridge.MavenRepositorySystem;
@@ -196,6 +197,21 @@ public final class MavenResolverClient {
             MavenExecutionRequest request = new DefaultMavenExecutionRequest();
             populator.populateFromSettings(request, settings);
             populator.populateDefaults(request);
+            // The CLI copies JVM properties onto the request. This embedder does not, so a JDK
+            // profile sees no java.version and Maven drops the transitive jars. A five-component
+            // Ubuntu version (21.0.13.0.3) is also rejected once the property is present.
+            Properties systemProperties = request.getSystemProperties();
+            if (systemProperties == null) {
+                systemProperties = new Properties();
+                request.setSystemProperties(systemProperties);
+            }
+            if (systemProperties.getProperty("java.version") == null) {
+                systemProperties.putAll(System.getProperties());
+            }
+            String parseable = parseableJavaVersion(systemProperties.getProperty("java.version"));
+            if (parseable != null) {
+                systemProperties.setProperty("java.version", parseable);
+            }
             RepositorySystemSession session = factory.newRepositorySession(request);
             List<RemoteRepository> repositories = system.newResolutionRepositories(
                 session, RepositoryUtils.toRepos(request.getRemoteRepositories())

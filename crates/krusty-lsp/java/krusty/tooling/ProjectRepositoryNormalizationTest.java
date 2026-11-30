@@ -67,6 +67,11 @@ public final class ProjectRepositoryNormalizationTest {
         MavenResolverClient.MavenRuntime runtime =
             MavenResolverClient.open(settings.toFile(), null);
         try {
+            String javaVersion = runtime.session.getSystemProperties().get("java.version");
+            expect(
+                javaVersion != null && javaVersion.split("\\.", -1).length <= 4,
+                "the session carries a java.version Maven can parse, saw " + javaVersion
+            );
             expect(
                 local.toFile().getCanonicalFile().equals(
                     runtime.session.getLocalRepository().getBasedir().getCanonicalFile()
