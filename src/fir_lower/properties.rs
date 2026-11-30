@@ -1776,8 +1776,9 @@ fn add_abstract_accessor_function(
 
 /// What Kotlin metadata records about how a member property is declared.
 /// Whether an access to a member property of `class` dispatches on its receiver's class: the
-/// declaration is open, abstract or an override, or an interface declares it. A value class's
-/// properties are final, whatever it implements.
+/// declaration is open or abstract, or an interface declares it. `OPEN` already holds for an
+/// `override` not marked `final`, so a `final override` is called directly, as Kotlin's modality
+/// says. A value class's properties are final, whatever it implements.
 pub(super) fn member_property_dispatches(
     owner: &crate::ir::IrClass,
     flags: crate::fir::DeclarationFlags,
@@ -1785,8 +1786,7 @@ pub(super) fn member_property_dispatches(
     !owner.is_value
         && (owner.is_interface
             || flags.has(DeclarationFlags::OPEN)
-            || flags.has(DeclarationFlags::ABSTRACT)
-            || flags.has(DeclarationFlags::OVERRIDE))
+            || flags.has(DeclarationFlags::ABSTRACT))
 }
 
 pub(super) fn member_property_modifiers(
