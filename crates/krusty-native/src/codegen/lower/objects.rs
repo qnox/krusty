@@ -2332,8 +2332,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return constructed;
         }
         if let Some(constructed) =
-            // A construction a phase synthesized records only the declaration's own parameters,
-            // which name the constructor it selected.
+            // A construction a phase synthesized from the declaration may record only the
+            // declaration's own parameters, which name the constructor it selected.
             self.unsigned_array_carrier_construction(internal, args, selected.or(declared))
         {
             return constructed;
@@ -2961,8 +2961,9 @@ impl BodyLowering<'_, '_, '_> {
     }
 }
 
-/// The constructor parameter types a construction records: those of the selected constructor
-/// (absent for a synthesized one) and those of the declaration's own constructor.
+/// The constructor parameter types a construction records: those of the selected constructor at
+/// the call site and those of the declaration's own constructor. A construction a phase
+/// synthesized may record only one of them (`krusty::ir::IrExpr::New`).
 #[derive(Clone, Copy)]
 pub(super) struct ConstructorParams<'a> {
     pub(super) selected: Option<&'a [Ty]>,

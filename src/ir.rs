@@ -621,8 +621,10 @@ pub enum IrExpr {
         /// The selected constructor declaration's own parameter types, operand for operand with
         /// `args` (an inner class's outer instance and the leading context parameters included),
         /// before any call-site substitution: `Holder<T>(T)` called as `Holder(Money(7))` keeps
-        /// `T` here while `ctor_params` says `Money`. `None` for a construction a phase
-        /// synthesized without a checked declaration, which carries only its `ctor_params`.
+        /// `T` here while `ctor_params` says `Money`. A construction a phase synthesized may carry
+        /// only one of the two: only `ctor_params` when the phase has no checked declaration, or
+        /// only these when it names the constructor from its declaration (a suspend lambda's
+        /// state machine).
         declared_params: Option<Box<[Ty]>>,
         ctor_desc: Option<Box<str>>,
         /// Exact dependency constructor declaration awaiting target realization. Mutually exclusive
