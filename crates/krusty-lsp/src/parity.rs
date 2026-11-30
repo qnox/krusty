@@ -264,8 +264,8 @@ pub fn plan_modules(
         .collect();
 
     let mut plans = Vec::new();
-    // A Kotlin declaration is not its path. Each dependency file is read once per plan.
-    let mut kotlin_declarations: HashMap<PathBuf, krusty::source::KotlinTopLevelClassifiers> =
+    // A Kotlin declaration is not its path. Each dependency file is inventoried once per plan.
+    let mut kotlin_declarations: HashMap<PathBuf, (Vec<String>, Vec<krusty::types::TypeName>)> =
         HashMap::new();
     for (index, module) in model.modules.iter().enumerate() {
         let (checked, java) = &owned[index];
@@ -304,16 +304,18 @@ pub fn plan_modules(
         let inferred_total = inferred.len();
         let dependency_total = dependency_java.len();
         let budget = options.max_inferred_files;
+        let features = language_features(&module.kotlinc_args);
         let (ranked_java, ranked_kotlin) = if inferred_total + dependency_total > budget {
             let targets = reference_targets(&checked);
             (
-                rank_dependency_sources(dependency_java, &targets, "java", true, None),
+                rank_dependency_sources(dependency_java, &targets, "java", true, None, &features),
                 rank_dependency_sources(
                     inferred,
                     &targets,
                     "kt",
                     false,
                     Some(&mut kotlin_declarations),
+                    &features,
                 ),
             )
         } else {
@@ -355,7 +357,7 @@ pub fn plan_modules(
                 .cloned()
                 .chain(jdk.clone())
                 .collect(),
-            language_features: language_features(&module.kotlinc_args),
+            language_features: features,
             truncated,
         });
     }
@@ -408,6 +410,8 @@ fn keep_ranked(
 struct ReferenceTargets {
     /// Package segments plus the simple name, with no extension.
     types: Vec<Vec<String>>,
+    /// The same names as `types`, joined with `/` so they compare to a `TypeName` path.
+    type_paths: Vec<String>,
     packages: Vec<Vec<String>>,
 }
 
@@ -443,9 +447,14 @@ fn reference_targets(checked: &[PathBuf]) -> ReferenceTargets {
     }
     types.sort();
     types.dedup();
+    let type_paths = types.iter().map(|segments| segments.join("/")).collect();
     packages.sort();
     packages.dedup();
-    ReferenceTargets { types, packages }
+    ReferenceTargets {
+        types,
+        type_paths,
+        packages,
+    }
 }
 
 /// Named dependency sources first. Java also ranks a star-imported package ahead of the rest.
@@ -457,8 +466,9 @@ fn rank_dependency_sources(
     extension: &str,
     rank_packages: bool,
     mut kotlin_declarations: Option<
-        &mut HashMap<PathBuf, krusty::source::KotlinTopLevelClassifiers>,
+        &mut HashMap<PathBuf, (Vec<String>, Vec<krusty::types::TypeName>)>,
     >,
+    features: &[String],
 ) -> RankedFiles {
     if targets.types.is_empty() && !(rank_packages && !targets.packages.is_empty()) {
         return unranked(paths);
@@ -481,7 +491,7 @@ fn rank_dependency_sources(
     let mut rank = vec![2u8; paths.len()];
     if let Some(cache) = kotlin_declarations.as_mut() {
         for (index, path) in paths.iter().enumerate() {
-            if kotlin_declares_target(path, targets, cache) {
+            if kotlin_declares_target(path, targets, cache, features) {
                 rank[index] = 0;
             }
         }
@@ -531,24 +541,55 @@ fn rank_dependency_sources(
 fn kotlin_declares_target(
     path: &Path,
     targets: &ReferenceTargets,
-    cache: &mut HashMap<PathBuf, krusty::source::KotlinTopLevelClassifiers>,
+    cache: &mut HashMap<PathBuf, (Vec<String>, Vec<krusty::types::TypeName>)>,
+    features: &[String],
 ) -> bool {
-    let declared = cache.entry(path.to_path_buf()).or_insert_with(|| {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return krusty::source::KotlinTopLevelClassifiers {
-                package: Vec::new(),
-                names: Vec::new(),
-            };
-        };
-        krusty::source::kotlin_top_level_classifiers(&text)
-    });
-    targets.types.iter().any(|segments| {
-        let Some((name, package)) = segments.split_last() else {
-            return false;
-        };
-        declared.package.as_slice() == package
-            && declared.names.iter().any(|declared| declared == name)
-    })
+    let declared = cache
+        .entry(path.to_path_buf())
+        .or_insert_with(|| (features.to_vec(), published_classifiers(path, features)));
+    if declared.0.as_slice() != features {
+        *declared = (features.to_vec(), published_classifiers(path, features));
+    }
+    declared
+        .1
+        .iter()
+        .any(|name| targets.type_paths.iter().any(|path| name.matches(path)))
+}
+
+/// Classifiers the header inventory publishes for one dependency file.
+///
+/// A parse error publishes none of that file's classifiers. A top-level `Widget::class` is not
+/// a declaration of `Widget`.
+fn published_classifiers(path: &Path, features: &[String]) -> Vec<krusty::types::TypeName> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let kind = if path.extension().and_then(|extension| extension.to_str()) == Some("kts") {
+        SourceKind::KotlinScript
+    } else {
+        SourceKind::Kotlin
+    };
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("File");
+    let input = SourceInput::new(kind, &text).with_file_stem(stem);
+    let mut enabled = LangFeatures::new();
+    for feature in features {
+        enabled.enable(feature);
+    }
+    let mut diagnostics = krusty::diag::DiagSink::new();
+    let module = krusty::fir::stream_file_stub_inventory(
+        std::slice::from_ref(&input),
+        &enabled,
+        &mut diagnostics,
+        |_, _, _| {},
+    );
+    module
+        .source_classifiers()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn java_directory_matches(path: &Path, packages: &[Vec<String>]) -> bool {
@@ -1428,6 +1469,49 @@ mod tests {
         tree.write(
             "lib/src/com/example/Widget.kt",
             "package com.example\nobject Other\n",
+        );
+        let mut app = module(
+            "app",
+            vec![SourceRoot::source(tree.path("app/src"))],
+            &["lib"],
+        );
+        app.base_directory = tree.path("app");
+        let mut lib = module("lib", vec![SourceRoot::source(tree.path("lib/src"))], &[]);
+        lib.base_directory = tree.path("lib");
+        let model = model(vec![app, lib]);
+        let plans = plan_modules(
+            &model,
+            &list_tree,
+            PlanOptions {
+                max_inferred_files: 1,
+                jdk_modules: false,
+                ..PlanOptions::default()
+            },
+        );
+        let app = plans.iter().find(|plan| plan.module == "app").unwrap();
+        assert_eq!(app.inferred, vec![declared]);
+        assert!(app.truncated);
+        let report = run_plan(app);
+        assert_eq!(diagnostic_lines(&report), Vec::<String>::new());
+    }
+
+    /// `Widget::class` is a reference, not a declaration. The budget keeps the file that declares
+    /// the object. A token scan of `Widget::class` followed by `fun` would keep `Aaa.kt` instead.
+    #[test]
+    fn a_class_literal_does_not_outrank_the_file_that_declares_the_type() {
+        let tree = crate::project::TempTree::new("parity-class-literal");
+        let declared = tree.path("lib/src/com/example/Widget.kt");
+        tree.write(
+            "app/src/Use.kt",
+            "package app\nimport com.example.Widget\nfun mention(widget: Widget) {}\n",
+        );
+        tree.write(
+            "lib/src/com/example/Aaa.kt",
+            "package com.example\nval ref = Widget::class\nfun unused() = 1\n",
+        );
+        tree.write(
+            "lib/src/com/example/Widget.kt",
+            "package com.example\nobject Widget\n",
         );
         let mut app = module(
             "app",

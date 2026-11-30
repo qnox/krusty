@@ -269,6 +269,11 @@ mod tests {
             if path.ends_with("worker.rs") || path.ends_with("parity.rs") {
                 allowed.push("frontend");
             }
+            // Ranking a sibling Kotlin file uses the header inventory's published classifiers.
+            // That is the one reader of a Kotlin header; the scanner does not keep its own.
+            if path.ends_with("parity.rs") {
+                allowed.push("fir");
+            }
             assert_allowed_external_crate_modules_in_file(&path, &allowed);
         }
     }
