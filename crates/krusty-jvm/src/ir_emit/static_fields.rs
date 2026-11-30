@@ -639,7 +639,16 @@ pub(super) fn owner_statics<'ir>(
         .map(|(index, property)| (index as u32, property))
         .filter(|&(index, _)| !ir.static_leads_owner_declarations(index))
         .collect();
-    owner_statics.sort_by_key(|(index, property)| (property.line, property.source_order, *index));
+    // Block properties are the class's own statics, declared before the statics its companion
+    // object hoists onto it.
+    owner_statics.sort_by_key(|(index, property)| {
+        (
+            !ir.companion_blocks.is_storage(*index),
+            property.line,
+            property.source_order,
+            *index,
+        )
+    });
     owner_statics
 }
 
