@@ -30420,11 +30420,27 @@ impl<'a> Checker<'a> {
             class_name,
             label,
         } = site;
-        let selected = match self.select_source_constructor(scope, arguments, &candidates) {
+        // A constructor never delegates to itself, so selection leaves the delegating constructor
+        // out; a failure is still reported against every constructor `this(...)` could name.
+        let selectable = candidates
+            .iter()
+            .filter(|candidate| {
+                !matches!(
+                    candidate.target,
+                    ResolvedCtorDelegationTarget::ThisSecondary { index, .. } if index == secondary
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let selected = match self.select_source_constructor(scope, arguments, &selectable) {
             SourceConstructorSelection::Selected {
                 resolved: selected, ..
             } => *selected,
-            SourceConstructorSelection::NoMatch { rejected, .. } => {
+            SourceConstructorSelection::NoMatch { .. } => {
+                let rejected = match self.select_source_constructor(scope, arguments, &candidates) {
+                    SourceConstructorSelection::NoMatch { rejected, .. } => rejected,
+                    _ => Vec::new(),
+                };
                 self.report_delegation_failure(
                     scope,
                     constructor_delegation_failure::DelegationFailureSite {
