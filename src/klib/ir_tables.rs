@@ -11,6 +11,7 @@ use crate::types::{Ty, TyKind, TypeName};
 
 pub(super) const FUNCTION_SYMBOL: u64 = 0;
 pub(super) const CONSTRUCTOR_SYMBOL: u64 = 1;
+pub(super) const ENUM_ENTRY_SYMBOL: u64 = 2;
 pub(super) const FIELD_SYMBOL: u64 = 3;
 pub(super) const VALUE_PARAMETER_SYMBOL: u64 = 4;
 pub(super) const RETURNABLE_BLOCK_SYMBOL: u64 = 5;
@@ -151,6 +152,12 @@ impl IrTables {
         let signature = KlibPublicIdSignature::classifier(classifier);
         let slot = self.public_signature(&signature);
         symbol(slot, CLASS_SYMBOL)
+    }
+
+    pub(super) fn enum_entry_symbol(&mut self, classifier: TypeName, name: &str) -> u64 {
+        let signature = KlibPublicIdSignature::enum_entry(classifier, name);
+        let slot = self.public_signature(&signature);
+        symbol(slot, ENUM_ENTRY_SYMBOL)
     }
 
     pub(super) fn public_signature(&mut self, signature: &KlibPublicIdSignature) -> u32 {
