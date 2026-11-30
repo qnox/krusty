@@ -2,7 +2,7 @@
 
 use crate::libraries::{FunctionInfo, GenericSig};
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TyKind, TypeName};
 
 /// A declaration as kotlinc's declaration comparison reads it at a call of `arguments` value
 /// arguments: its receiver and value parameters over its own type variables, without its context
@@ -148,6 +148,35 @@ fn classifier_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) 
     left == right || super::resolution_subtype(src, left, right)
 }
 
+/// `ty` with each type parameter read as its declared bound, nullability included: an open
+/// `T : Any?` admits what `T` itself does, so declarations that differ only in the identity of their
+/// type parameters stay equally specific.
+fn open_type_parameters(ty: Ty) -> Ty {
+    match ty.kind() {
+        TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => open_type_parameters(bound),
+        TyKind::Nullable(inner) => Ty::nullable(open_type_parameters(inner)),
+        TyKind::Fun(signature) => Ty::fun_with_shape(
+            signature
+                .params
+                .iter()
+                .map(|&parameter| open_type_parameters(parameter))
+                .collect(),
+            open_type_parameters(signature.ret),
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+        ),
+        TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
+            name,
+            &arguments
+                .iter()
+                .map(|&argument| open_type_parameters(argument))
+                .collect::<Vec<_>>(),
+        ),
+        _ => ty,
+    }
+}
+
 /// Whether two declarations are each at least as specific as the other, the only relation in
 /// which Kotlin's omitted-default and vararg discrimination may choose between them. Each side's
 /// type parameters are open variables while the other side is checked against it, so
@@ -168,16 +197,61 @@ pub(crate) fn declarations_equally_specific(
         .chain(right)
         .copied()
         .collect::<Vec<_>>();
-    let open = crate::types::TyParamBindings::default();
     let at_least_as_specific = |specific: Ty, general: Ty| {
         specific == general
-            || super::resolution_subtype(src, specific, crate::types::ty_subst(general, &open))
+            || super::resolution_subtype(src, specific, open_type_parameters(general))
     };
     left.len() == right.len()
         && left
             .iter()
             .zip(&right)
             .all(|(&l, &r)| at_least_as_specific(l, r) && at_least_as_specific(r, l))
+}
+
+/// Whether `left` strictly beats `right` in the shape tie-break that follows parameter specificity.
+///
+/// A fixed arity beats a vararg even when the fixed declaration omits more defaults. Fewer omitted
+/// defaults then choose between declarations with the same vararg status. Callers apply this only
+/// when the two declarations are equally specific, so a more specific parameter type is never
+/// discarded for omitting a default or for being a vararg.
+pub(crate) fn fixed_arity_then_fewer_omitted_defaults(
+    left_fixed: bool,
+    left_omitted: usize,
+    right_fixed: bool,
+    right_omitted: usize,
+) -> bool {
+    match (left_fixed, right_fixed) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => left_omitted < right_omitted,
+    }
+}
+
+/// Drop each declaration that another, equally specific one beats in the shape tie-break. A
+/// candidate's shape is its fixed-arity status, its omitted defaults and the parameter types its
+/// source arguments map to, or `None` when one of them is unmapped.
+pub(crate) fn retain_fixed_arity_among_equally_specific<T>(
+    src: &dyn SymbolSource,
+    candidates: &mut Vec<T>,
+    shape: impl Fn(&T) -> (bool, usize, Option<Vec<Ty>>),
+) {
+    let shapes = candidates.iter().map(shape).collect::<Vec<_>>();
+    let beaten = |(fixed, omitted, parameters): &(bool, usize, Option<Vec<Ty>>)| {
+        shapes.iter().any(|(other_fixed, other_omitted, other)| {
+            fixed_arity_then_fewer_omitted_defaults(*other_fixed, *other_omitted, *fixed, *omitted)
+                && matches!((other, parameters), (Some(other), Some(parameters))
+                    if declarations_equally_specific(src, (None, other), (None, parameters)))
+        })
+    };
+    let kept = shapes
+        .iter()
+        .map(|shape| !beaten(shape))
+        .collect::<Vec<_>>();
+    let mut index = 0;
+    candidates.retain(|_| {
+        index += 1;
+        kept[index - 1]
+    });
 }
 
 /// Retain declarations after semantic specificity, then apply non-genericity only as a tiebreaker.

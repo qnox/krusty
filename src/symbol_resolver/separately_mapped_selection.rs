@@ -6,7 +6,9 @@
 //! are then compared in source-argument order, through each one's own mapping. A top-level family
 //! and a receiver family (the members and extensions at one tower rank) are both selected here.
 
-use super::declaration_specificity::discriminate_generics;
+use super::declaration_specificity::{
+    discriminate_generics, fixed_arity_then_fewer_omitted_defaults,
+};
 use super::overload_selection::select_by_priority_tier;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::*;
@@ -178,8 +180,12 @@ fn most_specific_separately_mapped(
         .filter(|(shape, index, omitted)| {
             !shaped.iter().any(|(other_shape, other, other_omitted)| {
                 other_shape == shape
-                    && (entries[*index].function.call_sig.vararg, *omitted)
-                        > (entries[*other].function.call_sig.vararg, *other_omitted)
+                    && fixed_arity_then_fewer_omitted_defaults(
+                        !entries[*other].function.call_sig.vararg,
+                        *other_omitted,
+                        !entries[*index].function.call_sig.vararg,
+                        *omitted,
+                    )
             })
         })
         .map(|(shape, index, _)| (shape.clone(), *index))

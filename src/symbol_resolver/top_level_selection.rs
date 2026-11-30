@@ -5,7 +5,9 @@
 //! compared in source-argument order ([`super::separately_mapped_selection`]). Both forms run
 //! applicability, `@LowPriorityInOverloadResolution`, integer-literal adaptation and specificity.
 
-use super::declaration_specificity::discriminate_generics;
+use super::declaration_specificity::{
+    discriminate_generics, retain_fixed_arity_among_equally_specific,
+};
 use super::overload_selection::low_priority_in_overload_resolution;
 use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
 use super::*;
@@ -336,6 +338,16 @@ impl SymbolResolver<'_> {
             ..c.clone()
         };
         TopLevelSelection::Selected((Some((*o).clone()), callable))
+    }
+
+    /// Drop the separately mapped declarations that an equally specific one beats in the shape
+    /// tie-break: a fixed arity, then fewer omitted defaults.
+    pub(crate) fn retain_preferred_mapped<T>(
+        &self,
+        candidates: &mut Vec<T>,
+        shape: impl Fn(&T) -> (bool, usize, Option<Vec<Ty>>),
+    ) {
+        retain_fixed_arity_among_equally_specific(&self.src, candidates, shape);
     }
 
     /// Infer one declaration's type arguments from its own arguments and instantiate its value

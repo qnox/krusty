@@ -13,7 +13,6 @@
 //! postponed argument's own shape may still rule a candidate out.
 
 use super::*;
-use crate::symbol_resolver::CallArgKind;
 
 pub(super) struct MappedTopLevelSelection {
     pub(super) selected: crate::libraries::FunctionInfo,
@@ -117,23 +116,20 @@ impl ProductionSignatureSemantics<'_> {
             .iter()
             .map(|family| Self::select_mapping_family(resolver, spelling, family, type_arguments))
             .collect::<Option<Vec<_>>>()?;
-        // Final selection prefers a declaration without a vararg, then one omitting no default.
-        let rank = |selection: &MappedTopLevelSelection| {
-            let vararg = selection.selected.call_sig.vararg_index.is_some();
+        resolver.retain_preferred_mapped(&mut selections, |selection| {
             (
-                vararg,
-                selection.kinds.iter().any(CallArgKind::is_omitted_default),
+                selection.selected.call_sig.vararg_index.is_none(),
+                selection
+                    .kinds
+                    .iter()
+                    .filter(|kind| kind.is_omitted_default())
+                    .count(),
+                selection
+                    .argument_parameters(arguments.len())
+                    .into_iter()
+                    .collect(),
             )
-        };
-        let best = selections.iter().map(rank).min()?;
-        selections.retain(|selection| rank(selection) == best);
-        let first = selections.first()?.argument_parameters(arguments.len());
-        if selections
-            .iter()
-            .any(|selection| selection.argument_parameters(arguments.len()) != first)
-        {
-            return None;
-        }
+        });
         (selections.len() == 1).then(|| selections.pop()).flatten()
     }
 

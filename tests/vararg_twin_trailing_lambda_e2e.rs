@@ -7,3 +7,13 @@ fn a_fixed_arity_overload_beats_its_vararg_twin_for_a_trailing_lambda_in_an_infe
     let source = include_str!("box_regressions/varargTwinWithTrailingLambdaInInferredResult.kt");
     common::expect_box_ok_with_stdlib(source, "VarargTwinWithTrailingLambdaInInferredResult");
 }
+
+#[test]
+fn a_default_between_a_vararg_and_the_trailing_lambda_leaves_the_elements_in_the_vararg() {
+    let source =
+        include_str!("box_regressions/varargWithDefaultBeforeTrailingLambdaInInferredResult.kt");
+    common::expect_box_ok_with_stdlib(
+        source,
+        "VarargWithDefaultBeforeTrailingLambdaInInferredResult",
+    );
+}
