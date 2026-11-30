@@ -6,7 +6,7 @@
 //! for the star. A type that is stored (a declaration's inferred type, a published expression type)
 //! cannot name it, so it is approximated by the use-site projection that reads the same values.
 
-use super::{Ty, TyKind, TypeName, TypeVariance};
+use super::{CaptureId, Ty, TyKind, TypeName, TypeVariance};
 
 /// Which side of a value flow an occurrence is on, which decides the bound a capture approximates
 /// to there.
@@ -104,6 +104,39 @@ impl Ty {
                 }
             }
             _ => self,
+        }
+    }
+
+    /// Whether the capture `id` occurs anywhere in this type.
+    pub fn mentions_capture_id(self, id: CaptureId) -> bool {
+        match self.kind() {
+            TyKind::Captured(found, _) => found == id,
+            TyKind::Obj(_, arguments) => arguments
+                .iter()
+                .any(|argument| argument.mentions_capture_id(id)),
+            TyKind::Fun(signature) => {
+                signature
+                    .params
+                    .iter()
+                    .any(|parameter| parameter.mentions_capture_id(id))
+                    || signature.ret.mentions_capture_id(id)
+            }
+            TyKind::Nullable(inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner)
+            | TyKind::DefinitelyNotNull(inner)
+            | TyKind::InProjection(inner)
+            | TyKind::OutProjection(inner)
+            | TyKind::StarProjection(inner)
+            | TyKind::RawProjection(inner) => inner.mentions_capture_id(id),
+            TyKind::Intersection(parts) => parts.iter().any(|part| part.mentions_capture_id(id)),
+            TyKind::Unit
+            | TyKind::Null
+            | TyKind::Nothing
+            | TyKind::Error
+            | TyKind::Pending
+            | TyKind::TyParam(..)
+            | TyKind::Var(..) => false,
         }
     }
 

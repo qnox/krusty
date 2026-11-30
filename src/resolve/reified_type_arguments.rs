@@ -322,11 +322,28 @@ impl Checker<'_> {
                     "Nothing?".to_string(),
                 ));
             }
-            // A capture names no type a runtime could materialize.
-            TyKind::Captured(..) => {
-                problems.push(ReifiedProblem::ForbiddenSubstitution(
-                    argument.source_name(),
-                ));
+            // A capture reads as the type its projection approximates, as kotlinc approximates it
+            // before checking the argument. One that names itself in its own bound has no finite
+            // approximation, so no runtime type stands for it.
+            TyKind::Captured(id, bounds) => {
+                if bounds.upper.mentions_capture_id(id) {
+                    problems.push(ReifiedProblem::ForbiddenSubstitution(
+                        argument.source_name(),
+                    ));
+                } else {
+                    self.reified_problems(
+                        scope,
+                        ReifiedArgumentCheck {
+                            spelling,
+                            provenance,
+                            argument: argument.approximate_captures(),
+                            intersection: None,
+                            in_array,
+                            in_dnn_or_flexible,
+                        },
+                        problems,
+                    );
+                }
             }
             TyKind::Intersection(parts) => problems.push(ReifiedProblem::Intersection {
                 parts: parts.to_vec(),
