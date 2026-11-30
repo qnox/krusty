@@ -81,3 +81,16 @@ pub(crate) fn call_identity(ir: &IrFile, call: ExprId) -> Option<String> {
     };
     Some(format!("{}.{name}{descriptor}", owner.render()))
 }
+
+/// The diagnostic for a failed emission: `message`, then the failing call's callee on a second line
+/// (survey buckets read the first line, so they stay stable), at the call's source offset. A failure
+/// outside any call's inline lowering has offset 0 and no callee line.
+pub(crate) fn diagnostic(ir: &IrFile, site: Option<ExprId>, message: &str) -> (u32, String) {
+    let offset = site
+        .and_then(|call| ir.start_offset(call))
+        .unwrap_or_default();
+    match site.and_then(|call| call_identity(ir, call)) {
+        Some(callee) => (offset, format!("{message}\n  while inlining {callee}")),
+        None => (offset, message.to_owned()),
+    }
+}

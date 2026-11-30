@@ -1051,21 +1051,30 @@ mod tests {
         );
     }
 
-    /// A failed splice names the call it failed on, so a corpus failure can be traced to a callee
-    /// without a debugger.
+    /// A failed splice names the call it failed on and where that call starts, so a corpus failure
+    /// can be traced to a callee without a debugger.
     #[test]
-    fn a_failed_splice_records_the_call_it_failed_on() {
+    fn a_failed_splice_reports_its_call_and_source_offset() {
         let mut host = vec![0x2a];
         host.extend(INVOKE_AND_READ_ASSERTIONS);
-        let (ir, run, emitted) = emit_box_calling_run(host, false, false);
+        let (mut ir, run, emitted) = emit_box_calling_run(host, false, false);
         assert!(!emitted);
         let site = run
             .inline_failure
             .site()
             .expect("the failing call is recorded");
+        ir.set_start_offset(site, 42);
         assert_eq!(
-            crate::ir_emit::inline_failure::call_identity(&ir, site).as_deref(),
-            Some("lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V"),
+            crate::ir_emit::inline_failure::diagnostic(&ir, Some(site), "reported reason"),
+            (
+                42,
+                "reported reason\n  while inlining lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V"
+                    .to_string()
+            ),
+        );
+        assert_eq!(
+            crate::ir_emit::inline_failure::diagnostic(&ir, None, "reported reason"),
+            (0, "reported reason".to_string()),
         );
     }
 }
