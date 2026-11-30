@@ -1604,7 +1604,7 @@ where
             &files[inferred_count..],
             platform,
             native_plugins.clone(),
-            project_features.reference(),
+            session,
             target,
             &mut dependency_diags,
         );
@@ -1634,7 +1634,7 @@ where
         },
         platform,
         native_plugins,
-        project_features.reference(),
+        session,
         target,
         diags,
     );

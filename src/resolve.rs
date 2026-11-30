@@ -170,8 +170,10 @@ mod cast_erasure;
 mod cast_narrowing;
 mod catch_flow;
 mod checker_module_symbols;
+mod checker_symbol_environment;
 mod scope_type_parameter_bounds;
 use checker_module_symbols::CheckerModuleSymbols;
+use checker_symbol_environment::CheckerSymbolEnvironment;
 mod checker_symbol_queries;
 mod class_body_bindings;
 mod classifier_associated;
@@ -23221,58 +23223,6 @@ fn make_checker<'a>(
     )
 }
 
-trait CheckerSymbolEnvironment {
-    fn libraries(&self) -> &dyn SemanticPlatform;
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins;
-    fn compilation_id(&self) -> u64;
-    fn pass_one_symbols(&self) -> Option<&SymbolTable>;
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable>;
-}
-
-impl CheckerSymbolEnvironment for SymbolTable {
-    fn libraries(&self) -> &dyn SemanticPlatform {
-        &*self.libraries
-    }
-
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
-        &self.native_plugins
-    }
-
-    fn compilation_id(&self) -> u64 {
-        self.compilation_id
-    }
-
-    fn pass_one_symbols(&self) -> Option<&SymbolTable> {
-        Some(self)
-    }
-
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
-        Some(self)
-    }
-}
-
-impl CheckerSymbolEnvironment for PassTwoSymbols {
-    fn libraries(&self) -> &dyn SemanticPlatform {
-        &*self.libraries
-    }
-
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
-        &self.native_plugins
-    }
-
-    fn compilation_id(&self) -> u64 {
-        self.compilation_id
-    }
-
-    fn pass_one_symbols(&self) -> Option<&SymbolTable> {
-        None
-    }
-
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
-        None
-    }
-}
-
 struct CheckerIndexes<'a> {
     resolved_index: Option<&'a crate::fir::ResolvedModuleIndex>,
     active_declarations: Option<&'a crate::fir::ActiveSourceDeclarations>,
@@ -23319,6 +23269,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         source_package: source_package::identity(file.package.as_deref()),
         libraries: syms.libraries(),
         native_plugins: syms.native_plugins(),
+        session: syms.session(),
         compilation_id: syms.compilation_id(),
         demand_name: None,
         demand_call: None,
@@ -25246,6 +25197,8 @@ struct Checker<'a> {
     /// The compilation's native plugins, whose frontend checkers see each source class
     /// (`plugin_class_checks`).
     native_plugins: &'a crate::plugins::registry::NativePlugins,
+    /// The compilation session: the module name the plugin hosts see.
+    session: &'a crate::features::Session,
     /// Compilation-scoped identity used only to intern declaration-owned generic variables.
     compilation_id: u64,
     /// This compilation's declarations as a [`SymbolSource`], federated OVER the classpath by the resolver
