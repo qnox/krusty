@@ -59,7 +59,7 @@ pub(super) fn finish_tailrec_body(
             roots,
             result,
             unit && implicit_return,
-            false,
+            super::CallableBodyShape::DECLARED,
             Some(super::UnitReturnLine::ExpressionEnd),
             origin,
         );

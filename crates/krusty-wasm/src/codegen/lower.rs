@@ -1265,6 +1265,29 @@ impl<'a> Body<'a> {
                     }
                 }
             }
+            IrExpr::Return(Some(value)) if matches!(self.ir.expr(value), IrExpr::NoResult) => {
+                // The body ends on a `Nothing` read, so no result exists; the return completes
+                // with the default of the function's own result carrier.
+                match carrier(self.result)? {
+                    Some(ValType::I32) => {
+                        self.code.i32_const(0);
+                    }
+                    Some(ValType::I64) => {
+                        self.code.i64_const(0);
+                    }
+                    Some(ValType::F32) => {
+                        self.code.f32_const(0.0);
+                    }
+                    Some(ValType::F64) => {
+                        self.code.f64_const(0.0);
+                    }
+                    Some(ValType::Ref { .. }) => {
+                        self.code.ref_null(NULL);
+                    }
+                    None => {}
+                }
+                self.control_transfer(exceptions::Transfer::Return, None)?;
+            }
             IrExpr::Return(value) => {
                 match (value, carrier(self.result)?) {
                     (Some(value), Some(_)) => self.value(value, self.result)?,
