@@ -432,7 +432,6 @@ ieee754/nullableDoubleNotEquals.kt
 ieee754/nullableFloatEquals.kt
 ieee754/nullableFloatNotEquals.kt
 ieee754/whenNullableSmartCast.kt
-ieee754/when_properIeeeComparisons.kt
 increment/nullable.kt
 inference/builderInferenceLeakingVariable.kt
 inference/integerLiteralTypeInLamdaReturnType.kt
