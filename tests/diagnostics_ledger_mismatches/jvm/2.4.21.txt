@@ -2526,7 +2526,6 @@ compiler/testData/diagnostics/tests/inference/capturedTypes/hugeMixedCapturedTyp
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt2872.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt46727.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt49101.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/kt72177.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/memberScopeOfCaptured.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/noCaptureTypeErrorForNonTopLevel.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/nullableCaptruredTypeAgainstNullableVariable.kt
