@@ -192,14 +192,15 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             ));
         }
         // A boxed value class's instances dispatch to its overrides, which emission walks with
-        // a construction or a member of the class.
+        // a construction or a member of the class. An unsigned array's are frozen for every
+        // target: only a target that dispatches its boxes to them walks them.
         if matches!(
             realization.kind,
             crate::libraries::ExternalCallableKind::Constructor
                 | crate::libraries::ExternalCallableKind::Member
         ) && selected
             .class_contract()
-            .is_some_and(|class| class.has_unit_box())
+            .is_some_and(|class| class.has_unit_box() || class.is_array_value_class())
         {
             // A class whose overrides do not authenticate is declined by emission with its
             // own reason; there are no override edges to freeze for it.

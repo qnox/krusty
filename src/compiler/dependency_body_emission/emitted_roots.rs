@@ -447,9 +447,11 @@ pub(super) fn declarations(
         }
         // So does a construction of one, whose box the unit's entry for the constructor builds.
         if constructor
-            && selected
-                .class_contract()
-                .is_some_and(|class| class.has_unit_box())
+            && selected.class_contract().is_some_and(|class| {
+                class.has_unit_box()
+                    || (state.capabilities.target_boxes_arrays_by_overrides
+                        && class.is_array_value_class())
+            })
         {
             walk_value_class_overrides(platform, bodies, selected, &mut state)?;
         }
@@ -536,10 +538,11 @@ pub(super) fn declarations(
             }
             // A member of a value class materializes the class, whose boxed instances dispatch to
             // its overrides.
-            if selected
-                .class_contract()
-                .is_some_and(|class| class.has_unit_box())
-                && selected.kind() == ExternalCallableKind::Member
+            if selected.class_contract().is_some_and(|class| {
+                class.has_unit_box()
+                    || (state.capabilities.target_boxes_arrays_by_overrides
+                        && class.is_array_value_class())
+            }) && selected.kind() == ExternalCallableKind::Member
             {
                 walk_value_class_overrides(platform, bodies, selected, &mut state)?;
             }
@@ -1460,21 +1463,6 @@ fn walk_array_class_overrides(
     let Some(selected) = realization.klib_body_callable() else {
         return Ok(());
     };
-    // The checker froze the overrides' edges when a value of the class was checked. A class the
-    // lowered source only names (a `vararg` listing its elements) has none to walk.
-    let frozen = crate::klib_lowering::value_class_overrides(selected, bodies)
-        .map_err(|reason| format!("an invalid value class member: {reason:?}"))?
-        .iter()
-        .any(|value| {
-            state
-                .capabilities
-                .callees
-                .member_edge(&value.identity)
-                .is_some()
-        });
-    if !frozen {
-        return Ok(());
-    }
     walk_value_class_overrides(platform, bodies, selected, state)
 }
 
@@ -1489,6 +1477,21 @@ fn walk_value_class_overrides(
 ) -> Result<(), String> {
     let overrides = crate::klib_lowering::value_class_overrides(selected, bodies)
         .map_err(|reason| format!("an invalid value class member: {reason:?}"))?;
+    // The checker froze an unsigned array's override edges only when a checked body reached a
+    // value of the class. A class an emitted body only names has none to walk.
+    if selected
+        .class_contract()
+        .is_some_and(|class| class.is_array_value_class())
+        && !overrides.iter().any(|value| {
+            state
+                .capabilities
+                .callees
+                .member_edge(&value.identity)
+                .is_some()
+        })
+    {
+        return Ok(());
+    }
     let provided =
         |identity: &KlibDependencyCallable| platform.external_callable_by_dependency(identity);
     for value_override in overrides {
