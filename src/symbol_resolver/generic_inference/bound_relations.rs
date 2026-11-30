@@ -108,8 +108,11 @@ pub(crate) fn complete_return_only_captured_receiver_bindings(
         .zip(&generic_sig.formal_bounds)
         .enumerate()
     {
+        // A formal bounded by a capture takes it even where the expected result bound the formal
+        // first: the capture is not denotable, so the expectation can only relate to it.
+        let bounded_by_capture = bounds.iter().any(|bound| bound.non_null().is_captured());
         if explicit.fixes(index)
-            || bindings.contains_key(formal.as_str())
+            || (bindings.contains_key(formal.as_str()) && !bounded_by_capture)
             || !crate::types::ty_mentions_param(generic_sig.ret, std::slice::from_ref(formal))
             || generic_sig.params.iter().any(|parameter| {
                 crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal))
@@ -149,6 +152,9 @@ pub(crate) fn complete_return_only_captured_receiver_bindings(
             TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_) => {
                 Some(bound.non_null().projection_read_ty())
             }
+            // The bound is already the receiver's capture (the signature reads it through the
+            // receiver): the formal is that capture.
+            TyKind::Captured(..) => Some(bound.non_null()),
             _ if !recursive_approximation.is_empty() => Some(*bound),
             _ => None,
         };
@@ -659,9 +665,6 @@ pub(crate) fn generic_bindings_admit_expected_return_intersection(
                         .all(|parameter| !crate::types::ty_mentions_param(*parameter, formal_slice))
                     && actual.is_reference()
                     && bound.is_reference()
-                    // A capture is not denotable, so the expected result cannot stand for its
-                    // intersection with it: the formal takes the capture, as with no expectation.
-                    && !bound.is_captured()
             })
         })
 }
