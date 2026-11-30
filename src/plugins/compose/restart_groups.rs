@@ -811,6 +811,15 @@ fn intrinsic_remember(
     ir.copy_types(site.call, cache);
     // kotlinc builds the expansion and its markers at the call's offsets.
     ir.copy_position(site.call, cache);
+    // The markers are source information: the expansion itself is not optional, and without
+    // them it is the `cache` call alone.
+    if function.source_information.is_none() {
+        ir.exprs[site.call as usize] = IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(cache),
+        };
+        return true;
+    }
     let ty = ir.logical_type(site.call).unwrap_or(runtime.cache.ret);
     let temporary = next_value_slot(ir, function.function).max(slots.composer + slots.generated());
     let start_composer = ir.add_expr(IrExpr::GetValue(slots.composer));
