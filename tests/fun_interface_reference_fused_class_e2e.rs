@@ -38,22 +38,7 @@ fn a_fun_interface_reference_is_one_class() {
     }
 }
 
-// PLATFORM-SPECIFIC: reference equality of two fun interface conversions is the JVM's
-// `FunctionAdapter` contract, which the fused class implements through its delegate.
-const EQUALITY: &str = r#"
-fun interface Combine {
-    fun accept(i: Int, s: String): String
-}
-
-fun repeatText(count: Int, text: String): String = text.repeat(count)
-fun other(count: Int, text: String): String = text
-
-fun box(): String {
-    if (Combine(::repeatText) != Combine(::repeatText)) return "fail: equal references differ"
-    if (Combine(::repeatText) == Combine(::other)) return "fail: different references equal"
-    return "OK"
-}
-"#;
+const EQUALITY: &str = include_str!("box_regressions/funInterfaceReferenceEquality.kt");
 
 #[test]
 fn fused_fun_interface_references_compare_by_their_delegate() {

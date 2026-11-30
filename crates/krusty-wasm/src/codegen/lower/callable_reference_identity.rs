@@ -23,7 +23,7 @@ impl Body<'_> {
         target: &krusty::ir::IrSamTarget,
         captures: usize,
     ) -> Result<super::function_values::FunctionEquality, Unsupported> {
-        if captures == 0 || !(target.function_adapter || target.wraps_function_value) {
+        if !target.compares_wrapped_value(captures) {
             return Ok(super::function_values::FunctionEquality::Identity);
         }
         let kind = self.runtime.callable_references.kind(ReferenceKind {
