@@ -145,8 +145,14 @@ impl ProductionSignatureSemantics<'_> {
                     slots: &selection.slots,
                 })
                 .collect::<Vec<_>>();
-            let index =
+            let chosen =
                 resolver.choose_among_mappings(spelling, &mappings, &source, type_arguments)?;
+            let index = selections.iter().position(|selection| {
+                super::super::declaration_rendering::same_function_declaration(
+                    &selection.selected,
+                    &chosen,
+                )
+            })?;
             return Some(selections.swap_remove(index));
         }
         selections.pop()

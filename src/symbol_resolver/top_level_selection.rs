@@ -363,14 +363,14 @@ impl SymbolResolver<'_> {
     }
 
     /// The declaration final selection takes among `mappings`, each a declaration with its own
-    /// arguments and the source argument each parameter takes: the index of the one selected.
+    /// arguments and the source argument each parameter takes.
     pub(crate) fn choose_among_mappings(
         &self,
         name: &str,
         mappings: &[MappedDeclaration<'_>],
         source: &[CallArgKind],
         type_args: &[Ty],
-    ) -> Option<usize> {
+    ) -> Option<FunctionInfo> {
         let calls = mappings
             .iter()
             .map(|mapped| CandidateCall::from_slots(mapped.args, mapped.slots, source.len()))
@@ -391,9 +391,7 @@ impl SymbolResolver<'_> {
                 false,
             )
             .selected()?;
-        mappings
-            .iter()
-            .position(|mapped| mapped.function.stable_declaration == selected.stable_declaration)
+        Some(selected)
     }
 
     /// Infer one declaration's type arguments from its own arguments and instantiate its value
