@@ -31,13 +31,13 @@ fn the_current_api_keeps_a_since_kotlin_extension() {
     assert!(expected.is_empty(), "kotlinc accepts isSorted at API 2.4");
 }
 
-/// `StackTraceRecoverable` (`@SinceKotlin("2.4")`) and the `ExperimentalAtomicApi` marker
-/// (`@SinceKotlin("2.1")`) are classifiers newer than API 2.0. Kotlinc reports every reference to
+/// `StackTraceRecoverable` (`@SinceKotlin("2.4")`) and the `ExperimentalStdlibCoroutineSupportApi` marker
+/// (`@SinceKotlin("2.4")`) are classifiers newer than API 2.2. Kotlinc reports every reference to
 /// one: a written type, a type argument, a declared property type, a class literal and an `@OptIn` argument.
-const NEWER_CLASSIFIERS: &str = "import kotlin.concurrent.atomics.ExperimentalAtomicApi
+const NEWER_CLASSIFIERS: &str = "import kotlin.coroutines.ExperimentalStdlibCoroutineSupportApi
 import kotlin.coroutines.debug.StackTraceRecoverable
 
-@OptIn(ExperimentalAtomicApi::class)
+@OptIn(ExperimentalStdlibCoroutineSupportApi::class)
 fun marked() {}
 
 fun parameter(value: StackTraceRecoverable<*>) {}
@@ -49,7 +49,7 @@ val property: StackTraceRecoverable<*>? = null
 
 #[test]
 fn an_older_api_rejects_a_newer_since_kotlin_classifier_at_every_reference() {
-    common::assert_errors_match_kotlinc(&[("main.kt", NEWER_CLASSIFIERS)], &version_args("2.0"));
+    common::assert_errors_match_kotlinc(&[("main.kt", NEWER_CLASSIFIERS)], &version_args("2.2"));
 }
 
 /// The newer classifiers are fine once the API reaches them.
@@ -72,5 +72,5 @@ fn a_was_experimental_classifier_under_an_older_api_needs_its_former_marker() {
 
 fun use(clock: Clock) {}
 ";
-    common::assert_errors_match_kotlinc(&[("main.kt", src)], &version_args("2.0"));
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &version_args("2.2"));
 }
