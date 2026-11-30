@@ -5028,6 +5028,7 @@ impl<'a> Emitter<'a> {
             return self.emit_realized_property_read(&operation, access, code);
         }
         let access = PropertyAccess::Accessor {
+            is_private: false,
             owner: operation.owner,
             // A sibling source class has no classfile in `bodies`, so this is the only realization
             // that cannot read the exact JVM accessor spelling from a declaration. Exact selected
@@ -5094,6 +5095,7 @@ impl<'a> Emitter<'a> {
                     .property_write_access(operation.owner, operation.name)
             })
             .unwrap_or_else(|| PropertyAccess::Accessor {
+                is_private: false,
                 owner: operation.owner,
                 name: stamped
                     .map(|(name, _)| name.clone())
@@ -5231,6 +5233,7 @@ impl<'a> Emitter<'a> {
                 is_static,
                 is_interface,
                 static_receiver: _,
+                is_private,
             } => {
                 let owner = owner.render();
                 let words = krusty::jvm::names::parse_method_descriptor(&descriptor)
@@ -5257,6 +5260,9 @@ impl<'a> Emitter<'a> {
                 self.mark_dispatch_line(operation.expression, code);
                 if is_static {
                     code.invokestatic(m, words, ret_words);
+                } else if is_private {
+                    // A private setter is non-virtual, as kotlinc calls it from its own class.
+                    code.invokespecial(m, words, ret_words);
                 } else if is_interface {
                     code.invokeinterface(m, words, ret_words);
                 } else {

@@ -26,7 +26,7 @@ pub enum PropertyAccess {
         descriptor: String,
         is_static: bool,
     },
-    /// `invokevirtual` / `invokeinterface` / `invokestatic <owner>.<name><descriptor>`.
+    /// `invokevirtual` / `invokeinterface` / `invokestatic` / `invokespecial <owner>.<name><descriptor>`.
     Accessor {
         owner: TypeName,
         name: String,
@@ -37,6 +37,9 @@ pub enum PropertyAccess {
         /// present for a value-class member's static realization and absent for an ordinary JVM
         /// static. Instance accessors consume `owner` directly and leave this absent.
         static_receiver: Option<crate::types::Ty>,
+        /// The accessor is a private method. Its own class calls it non-virtually
+        /// (`invokespecial`), as kotlinc does; any other class reaches it through a bridge.
+        is_private: bool,
     },
     /// `invokestatic <owner>.<name>…` — a synthetic static access bridge. An instance member's
     /// bridge takes the receiver as its first argument; a named object's static field does not.

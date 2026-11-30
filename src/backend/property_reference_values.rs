@@ -50,6 +50,7 @@ pub fn realize(ir: &mut IrFile) {
         };
         let IrCheckedOperation::PropertyReference {
             target,
+            delegated,
             binding,
             dispatch_receiver,
             extension_receiver,
@@ -72,6 +73,7 @@ pub fn realize(ir: &mut IrFile) {
         };
         let reference = Reference {
             target: target.clone(),
+            delegated: *delegated,
             binding: *binding,
             bound,
             mutable: *mutable,
@@ -88,6 +90,8 @@ pub fn realize(ir: &mut IrFile) {
 /// The checked facts of one reference site.
 struct Reference {
     target: FirPropertyReferenceTarget,
+    /// Whether this is a delegated property's metadata, the reference its delegate is handed.
+    delegated: bool,
     binding: FirCallableReferenceBinding,
     /// The bound receiver, and whether it is the property's extension receiver.
     bound: Option<(ExprId, bool)>,
@@ -123,10 +127,11 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
         return None;
     };
     let mut shape = read_shape(ir, &reference.target, &reference.substitutions)?;
-    // An unspecialized target is a delegated property's metadata. Its declaration names the
-    // receivers' classifiers only; the checker recorded them at the types the property applies
-    // its owner at (`A<T>` inside a generic class), and those are the adapter's parameters.
-    if matches!(reference.target, FirPropertyReferenceTarget::Module(_))
+    // A delegated property's metadata names its declaration unspecialized, whose receivers are
+    // the classifiers only; the checker recorded them at the types the property applies its owner
+    // at (`A<T>` inside a generic class), and those are the adapter's parameters.
+    if reference.delegated
+        && matches!(reference.target, FirPropertyReferenceTarget::Module(_))
         && reference.binding == FirCallableReferenceBinding::Unbound
         && signature.params.len()
             == usize::from(shape.dispatch.is_some()) + usize::from(shape.receiver.is_some())

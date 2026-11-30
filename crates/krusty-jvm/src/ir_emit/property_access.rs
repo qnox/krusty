@@ -337,6 +337,7 @@ impl Emitter<'_> {
                 is_static,
                 is_interface,
                 static_receiver: _,
+                is_private: _,
             } => {
                 let owner = owner.render();
                 // A `void` accessor (a `Unit` property) leaves NOTHING on the stack. The descriptor's
@@ -475,6 +476,7 @@ impl Emitter<'_> {
             is_static: false,
             is_interface: false,
             static_receiver: None,
+            is_private: false,
         } = &access
         else {
             return (access, false);
@@ -484,6 +486,7 @@ impl Emitter<'_> {
         };
         (
             PropertyAccess::Accessor {
+                is_private: false,
                 owner: outer,
                 name: name.clone(),
                 descriptor: descriptor.clone(),
@@ -529,6 +532,7 @@ impl Emitter<'_> {
                 .then_some(declared_ret);
                 (
                     PropertyAccess::Accessor {
+                        is_private: false,
                         owner,
                         name: realization.physical_name.clone(),
                         descriptor: realization.descriptor.clone(),
@@ -556,6 +560,10 @@ impl Emitter<'_> {
     {
         use krusty::jvm::inline::PropertyAccess;
         match access {
+            // A private accessor is non-virtual: its declaring class is the only owner it has.
+            PropertyAccess::Accessor {
+                is_private: true, ..
+            } => Ok(access),
             PropertyAccess::Accessor {
                 owner,
                 name,
@@ -563,6 +571,7 @@ impl Emitter<'_> {
                 is_static: false,
                 is_interface,
                 static_receiver,
+                is_private: false,
             } => {
                 let (owner, is_interface) = crate::member_dispatch::call_owner(
                     self.dispatch_classifiers.as_ref(),
@@ -571,6 +580,7 @@ impl Emitter<'_> {
                     self.ir.dispatch_classes.get(&operation).copied(),
                 )?;
                 Ok(PropertyAccess::Accessor {
+                    is_private: false,
                     owner,
                     name,
                     descriptor,
@@ -755,6 +765,7 @@ mod tests {
             is_static: true,
             is_interface: false,
             static_receiver: None,
+            is_private: false,
         };
         assert!(!accessor_takes_receiver(&same_spelling));
         assert_eq!(
@@ -769,6 +780,7 @@ mod tests {
             is_static: true,
             is_interface: false,
             static_receiver: Some(Ty::Int),
+            is_private: false,
         };
         assert!(accessor_takes_receiver(&recorded));
         assert_eq!(accessor_receiver_ty(&recorded, owner), Ty::Int);

@@ -187,6 +187,9 @@ impl Emitter<'_> {
             )
         };
         krusty::jvm::inline::PropertyAccess::Accessor {
+            // Another class reaches a private setter through its `access$` bridge, selected before
+            // this; what is left is the declaring class's own call.
+            is_private: !f.is_static && self.ir.method_visibility(setter).is_private(),
             owner,
             name: f.name.clone(),
             descriptor,
@@ -246,6 +249,7 @@ impl Emitter<'_> {
                 ));
             }
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: if class.is_annotation {
                     name.to_string()
@@ -311,6 +315,7 @@ impl Emitter<'_> {
         if let Some(function) = accessor.filter(|_| !direct_field || field.is_none()) {
             let accessor = &self.ir.functions[function as usize];
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: accessor.name.clone(),
                 descriptor: ir_method_desc(
@@ -352,6 +357,7 @@ impl Emitter<'_> {
         let Some((field_index, field)) = field else {
             let ty = declared.map(|p| p.ty)?;
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: accessor_name,
                 descriptor: if class.is_annotation {
@@ -391,6 +397,7 @@ impl Emitter<'_> {
                 return_ty
             };
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: accessor_name,
                 descriptor: method_descriptor(&[], return_ty),
@@ -537,6 +544,7 @@ impl Emitter<'_> {
         // — and a property with no backing field at all (a custom setter, a delegated one) is written
         // through it from anywhere.
         let accessor = |f: &krusty::ir::IrFunction| PropertyAccess::Accessor {
+            is_private: false,
             owner,
             name: f.name.clone(),
             descriptor: method_descriptor(&[jvm_declared_ty(&f.params[0])], Ty::Unit),
@@ -550,6 +558,7 @@ impl Emitter<'_> {
         let (field_index, field) = field?;
         if !direct_field {
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: setter_name,
                 descriptor: method_descriptor(&[jvm_value_ty(&field.ty)], Ty::Unit),
@@ -607,6 +616,7 @@ impl Emitter<'_> {
             let setter = declaration.setter?;
             let function = &self.ir.functions[setter as usize];
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner: companion,
                 name: self
                     .ir
