@@ -156,7 +156,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     if !has_sources {
         return Err("no source files".to_string());
     }
-    let read = crate::cli::parse(shared);
+    let read = crate::cli::parse_for(shared, krusty::features::CompilationTarget::Native);
     let problems = read
         .argument_errors
         .iter()

@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use krusty::features::CompilationTarget;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::compilation_inputs::{JdkApi, JdkReleaseError, JvmCompilationInputInventory};
 use krusty::kotlin_version::KotlinVersion;
@@ -311,7 +312,13 @@ pub fn jvm_target_to_major(v: &str) -> Result<u16, String> {
 /// inline, the reference release's argument table decides what each token is, and krusty then
 /// applies the arguments it implements.
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Options {
-    read(argv, Reading::Compilation)
+    parse_for(argv, CompilationTarget::Jvm)
+}
+
+/// [`parse`] for a compilation of `target`: a language feature only other platforms consult is
+/// accepted as inert for the target that none of them is.
+pub fn parse_for(argv: impl IntoIterator<Item = String>, target: CompilationTarget) -> Options {
+    read(argv, Reading::Compilation, target)
 }
 
 /// The language settings a kotlinc command line selects, and the errors that make them unusable.
@@ -327,7 +334,7 @@ pub struct LanguageArguments {
 /// no source discovery and no plugin resolution. Arguments that do not concern the language are
 /// read and otherwise ignored.
 pub fn language_settings(argv: impl IntoIterator<Item = String>) -> LanguageArguments {
-    let opts = read(argv, Reading::LanguageOnly);
+    let opts = read(argv, Reading::LanguageOnly, CompilationTarget::Jvm);
     let mut errors = opts.errors;
     errors.extend(
         opts.language_feature_problems
@@ -406,7 +413,11 @@ enum Reading {
     LanguageOnly,
 }
 
-fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
+fn read(
+    argv: impl IntoIterator<Item = String>,
+    reading: Reading,
+    target: CompilationTarget,
+) -> Options {
     let mut opts = Options::default();
     let mut argfile_problems = Vec::new();
     let expanded = kotlinc_arguments::argfile::expand(argv, &mut argfile_problems);
@@ -445,7 +456,14 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
         }
     }
     if reading == Reading::LanguageOnly {
-        finish_language_settings(&mut opts, parsed, catalog, &tokenized.explicit, Vec::new());
+        finish_language_settings(
+            &mut opts,
+            parsed,
+            catalog,
+            &tokenized.explicit,
+            Vec::new(),
+            target,
+        );
         return opts;
     }
     let fragments = fragments::check(&parsed.fragments, &tokenized.free);
@@ -512,7 +530,14 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
         .collect();
     finish_warning_policy(&mut opts, &parsed);
     finish_jvm_target(&mut opts, &parsed);
-    finish_language_settings(&mut opts, parsed, catalog, &tokenized.explicit, lifecycle);
+    finish_language_settings(
+        &mut opts,
+        parsed,
+        catalog,
+        &tokenized.explicit,
+        lifecycle,
+        target,
+    );
     // kotlinc reports a repeated source root after the configuration warnings.
     opts.warnings.append(&mut duplicate_roots);
     opts

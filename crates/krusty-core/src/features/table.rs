@@ -72,6 +72,31 @@ impl ConsumerPlatform {
     }
 }
 
+/// The platform a compilation targets, which decides whose checkers can consult a language feature.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompilationTarget {
+    Jvm,
+    Native,
+    Js,
+    Wasm,
+}
+
+impl ConsumerPlatform {
+    /// Whether code of this platform runs in a compilation for `target`: the common code runs in
+    /// every one, and the web code Kotlin/JS and Kotlin/Wasm share in both of them.
+    fn consults_for(self, target: CompilationTarget) -> bool {
+        matches!(
+            (self, target),
+            (Self::Common, _)
+                | (Self::Jvm, CompilationTarget::Jvm)
+                | (Self::Native, CompilationTarget::Native)
+                | (Self::Js, CompilationTarget::Js)
+                | (Self::Wasm, CompilationTarget::Wasm)
+                | (Self::Web, CompilationTarget::Js | CompilationTarget::Wasm)
+        )
+    }
+}
+
 /// One `LanguageFeature` entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LanguageFeature {
@@ -101,13 +126,14 @@ pub struct LanguageFeature {
 }
 
 impl LanguageFeature {
-    /// Whether only another platform's checkers consult the feature, so a JVM compilation behaves
-    /// the same with it on or off.
-    pub fn is_consumed_only_off_jvm(&self) -> bool {
+    /// Whether only other platforms' checkers consult the feature, so a compilation for `target`
+    /// behaves the same with it on or off.
+    pub fn is_inert_for(&self, target: CompilationTarget) -> bool {
         !self.consumers.is_empty()
-            && self.consumers.iter().all(|platform| {
-                !matches!(platform, ConsumerPlatform::Common | ConsumerPlatform::Jvm)
-            })
+            && self
+                .consumers
+                .iter()
+                .all(|platform| !platform.consults_for(target))
     }
 
     fn parse_row(row: &str) -> Result<Self, String> {
@@ -360,15 +386,40 @@ mod tests {
         );
     }
 
-    /// A feature only another platform's checkers consult is inert on the JVM.
+    /// A feature only other platforms' checkers consult is inert for a compilation of the rest.
     #[test]
-    fn a_feature_consulted_only_by_other_platforms_is_inert_on_the_jvm() {
+    fn a_feature_consulted_only_by_other_platforms_is_inert_for_a_compilation_of_the_rest() {
         let table = FeatureTable::for_version(KotlinVersion::V2_4_21).unwrap();
-        let inert = |name: &str| table.get(name).unwrap().is_consumed_only_off_jvm();
-        assert!(inert("JsAllowValueClassesInExternals"));
-        assert!(inert("JsAllowInvalidCharsIdentifiersEscaping"));
-        assert!(!inert("InlineConstVals"));
-        assert!(!inert("TypeAliases"));
+        let inert = |name: &str, target| table.get(name).unwrap().is_inert_for(target);
+        assert!(inert(
+            "JsAllowValueClassesInExternals",
+            CompilationTarget::Jvm
+        ));
+        assert!(inert(
+            "JsAllowInvalidCharsIdentifiersEscaping",
+            CompilationTarget::Jvm
+        ));
+        assert!(inert(
+            "JsAllowInvalidCharsIdentifiersEscaping",
+            CompilationTarget::Native
+        ));
+        assert!(!inert(
+            "JsAllowInvalidCharsIdentifiersEscaping",
+            CompilationTarget::Js
+        ));
+        assert!(!inert("InlineConstVals", CompilationTarget::Jvm));
+        assert!(!inert("TypeAliases", CompilationTarget::Native));
+    }
+
+    /// The web code is Kotlin/JS's and Kotlin/Wasm's, and neither the JVM's nor Native's.
+    #[test]
+    fn web_consumers_consult_for_js_and_wasm_only() {
+        let web = ConsumerPlatform::Web;
+        assert!(web.consults_for(CompilationTarget::Js));
+        assert!(web.consults_for(CompilationTarget::Wasm));
+        assert!(!web.consults_for(CompilationTarget::Jvm));
+        assert!(!web.consults_for(CompilationTarget::Native));
+        assert!(ConsumerPlatform::Common.consults_for(CompilationTarget::Native));
     }
 
     /// `EnumEntries` is a language 1.9 feature that also needs API 1.8.

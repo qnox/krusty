@@ -203,7 +203,11 @@ fn translate_language_features(
                 "{source_flag} {token}: feature name is empty"
             )));
         }
-        if krusty::features::LangFeatures::new().models_enabled(name) {
+        // The unit's own settings decide whether a feature is subsumed by one already enabled.
+        let features = crate::cli::language_settings(unit.kotlinc_args.clone())
+            .settings
+            .features;
+        if features.models_enabled(name, krusty::features::CompilationTarget::Jvm) {
             unit.kotlinc_args.push(format!("-XXLanguage:{token}"));
         } else {
             return Err(Refusal::Unsupported(format!(

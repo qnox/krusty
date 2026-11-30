@@ -4,8 +4,8 @@
 //! warnings and errors kotlinc reports about them.
 
 use krusty::features::{
-    BehaviorAfterSinceVersion, FeatureSetting, FeatureTable, LangFeatures, LanguageFeature,
-    LanguageVersionPolicy,
+    BehaviorAfterSinceVersion, CompilationTarget, FeatureSetting, FeatureTable, LangFeatures,
+    LanguageFeature, LanguageVersionPolicy,
 };
 use krusty::language_version::LanguageVersion;
 
@@ -145,12 +145,13 @@ pub(super) fn common_settings(arguments: &[(&ArgumentSpec, &str)]) -> Vec<Featur
 pub(super) fn unmodeled_feature_errors(
     arguments: &[(&ArgumentSpec, &str)],
     features: &LangFeatures,
+    target: CompilationTarget,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     for &(spec, value) in arguments {
         if let Some(toggle) = spec.enables.iter().find(|toggle| {
             toggle_applies(toggle.if_value_is.as_deref(), value)
-                && !features.models_enabled(&toggle.feature)
+                && !features.models_enabled(&toggle.feature, target)
         }) {
             errors.push(format!(
                 "krusty does not implement the language feature '{}' selected by '{}'",
@@ -212,10 +213,13 @@ fn cannot_be_disabled(
 pub(super) fn unmodeled_progressive_error(
     progressive: &[FeatureSetting],
     before: &LangFeatures,
+    target: CompilationTarget,
 ) -> Option<String> {
     progressive
         .iter()
-        .find(|setting| !before.models_enabled(&setting.feature) && !before.has(&setting.feature))
+        .find(|setting| {
+            !before.models_enabled(&setting.feature, target) && !before.has(&setting.feature)
+        })
         .map(|setting| {
             format!(
                 "krusty does not implement the language feature '{}' selected by '-progressive'",
@@ -319,4 +323,60 @@ pub(super) fn redundancy_warnings(
         });
     }
     warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn progressive(feature: &str) -> Vec<FeatureSetting> {
+        vec![FeatureSetting {
+            feature: feature.to_string(),
+            enabled: true,
+        }]
+    }
+
+    fn refusal(feature: &str) -> String {
+        format!(
+            "krusty does not implement the language feature '{feature}' selected by '-progressive'"
+        )
+    }
+
+    /// `-progressive` turns on a feature only the JS checkers consult: no other compilation
+    /// changes with it, but a JS one would, so only that target refuses it.
+    #[test]
+    fn a_progressive_feature_only_js_consults_is_refused_for_js_alone() {
+        // Enabled by default from language 2.4, so `-progressive` changes it at 2.3.
+        let feature = "ForbidCaptureInlinableLambdasInJsCode";
+        let before =
+            LangFeatures::for_versions(LanguageVersion::new(2, 3), LanguageVersion::new(2, 3));
+        for target in [CompilationTarget::Jvm, CompilationTarget::Native] {
+            assert_eq!(
+                unmodeled_progressive_error(&progressive(feature), &before, target),
+                None
+            );
+        }
+        assert_eq!(
+            unmodeled_progressive_error(&progressive(feature), &before, CompilationTarget::Js),
+            Some(refusal(feature))
+        );
+    }
+
+    /// `kotlinc-native` reads the same arguments: a feature only the JVM checkers consult is inert
+    /// for it, and one the JVM consults is refused for the JVM.
+    #[test]
+    fn a_progressive_feature_only_the_jvm_consults_is_refused_for_the_jvm_alone() {
+        // Enabled by default from language 2.3, so `-progressive` changes it at 2.2.
+        let feature = "ForbidJvmSerializableLambdaOnInlinedFunctionLiterals";
+        let before =
+            LangFeatures::for_versions(LanguageVersion::new(2, 2), LanguageVersion::new(2, 2));
+        assert_eq!(
+            unmodeled_progressive_error(&progressive(feature), &before, CompilationTarget::Native),
+            None
+        );
+        assert_eq!(
+            unmodeled_progressive_error(&progressive(feature), &before, CompilationTarget::Jvm),
+            Some(refusal(feature))
+        );
+    }
 }

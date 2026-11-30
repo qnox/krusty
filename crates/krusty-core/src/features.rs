@@ -51,7 +51,9 @@ mod table;
 pub use deprecation_migrations::DeprecationMigration;
 pub use deprecation_migrations::DeprecationMigrations;
 pub use language_versions::{vendored_language_versions, LanguageVersionPolicy, VersionStatus};
-pub use table::{vendored_table, BehaviorAfterSinceVersion, FeatureTable, LanguageFeature};
+pub use table::{
+    vendored_table, BehaviorAfterSinceVersion, CompilationTarget, FeatureTable, LanguageFeature,
+};
 
 /// One explicit language-feature state, as kotlinc's `specificFeatures` map holds it: the effect of
 /// an `@Enables`/`@Disables` argument, a `-XXLanguage:` argument, or a `// LANGUAGE:` directive.
@@ -295,15 +297,15 @@ impl LangFeatures {
         MODELED_FEATURES.binary_search(&name).is_ok()
     }
 
-    /// Whether enabling `name` under these settings changes nothing krusty does not model: the
-    /// feature is modeled, only another platform's checkers consult it, or every effect it has is
+    /// Whether enabling `name` in a compilation for `target` changes nothing krusty does not model:
+    /// the feature is modeled, only other platforms' checkers consult it, or every effect it has is
     /// gated off by a feature these settings enable.
-    pub fn models_enabled(&self, name: &str) -> bool {
+    pub fn models_enabled(&self, name: &str, target: CompilationTarget) -> bool {
         Self::models(name)
             || self
                 .table()
                 .get(name)
-                .is_some_and(LanguageFeature::is_consumed_only_off_jvm)
+                .is_some_and(|feature| feature.is_inert_for(target))
             || SUBSUMED_FEATURES
                 .iter()
                 .any(|&(feature, by)| feature == name && self.has(by))
