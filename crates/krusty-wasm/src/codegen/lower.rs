@@ -24,6 +24,7 @@ pub(super) mod any_members;
 pub(super) mod array_storage;
 mod arrays;
 mod binary_operations;
+use binary_operations::{opcode, Opcode};
 mod boxing;
 mod callable_reference_identity;
 mod char_array_text;

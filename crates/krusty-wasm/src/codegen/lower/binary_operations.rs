@@ -262,7 +262,7 @@ pub(super) enum Opcode {
 }
 
 /// The instruction realizing `op` over operands carried as `operand`.
-fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
+pub(super) fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
     use IrBinOp::*;
     let plain = match (operand, op) {
         (ValType::I32, Add) => ADD32,
