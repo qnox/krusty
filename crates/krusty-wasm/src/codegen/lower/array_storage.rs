@@ -12,6 +12,8 @@ use crate::array_objects::{ArrayForm, ElementRead};
 
 use super::*;
 
+pub(in crate::codegen) mod calls;
+
 /// Each array classifier, the storage classifier its `storage` property has, and the element
 /// whose array form owns that storage: `Any?` for the reference array.
 fn storage_classifiers() -> [(TypeName, TypeName, Ty); 9] {
@@ -127,17 +129,6 @@ impl Body<'_> {
         self.callables.callable(target).is_some_and(|fact| {
             fact.compiler_operation() == Some(BackendCompilerIntrinsic::ArrayStorageCopy)
         })
-    }
-
-    /// Whether `target` is an authenticated `@WasmOp` operation on a GC array class's own value.
-    pub(super) fn is_array_storage_operation(
-        &self,
-        target: krusty::fir::ExternalCallableId,
-        operation: BackendCompilerIntrinsic,
-    ) -> bool {
-        self.callables
-            .callable(target)
-            .is_some_and(|fact| fact.compiler_operation() == Some(operation))
     }
 
     /// The form of the array whose storage class is the checked type of `receiver`, and that type

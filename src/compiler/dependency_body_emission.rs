@@ -241,6 +241,9 @@ pub(super) fn emit_dependencies<B: Backend>(
         }
     }
     let target_realizes_intrinsic = |operation| backend.realizes_dependency_intrinsic(operation);
+    let target_realizes_callable = |signature: crate::backend::DependencyCallableSignature<'_>| {
+        backend.realizes_dependency_callable(signature)
+    };
     let getter_classifiers = CheckedBackendClassifiers::new(module_facts, platform);
     let target_realizes_getter = |signature: crate::backend::DependencyGetterSignature<'_>| {
         // The provider's declaration of the owner says which property stores a value class.
@@ -259,6 +262,7 @@ pub(super) fn emit_dependencies<B: Backend>(
     };
     let capabilities = emitted_roots::OrdinaryRootCapabilities {
         realizes_intrinsic: &target_realizes_intrinsic,
+        realizes_callable: &target_realizes_callable,
         realizes_getter: &target_realizes_getter,
         represents_classifier: &target_represents_classifier,
         retains_initializer: &|selected| match support_state.emitted.get(selected.identity()) {
@@ -486,6 +490,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
             target_imports_wasm_functions: backend.imports_wasm_functions(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
+            target_realizes_callable: &target_realizes_callable,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
             target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
@@ -545,6 +550,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
             target_imports_wasm_functions: backend.imports_wasm_functions(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
+            target_realizes_callable: &target_realizes_callable,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
             target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
@@ -1164,6 +1170,7 @@ struct DependencyLeafCapabilities<'a> {
     /// The target imports an `@WasmImport` declaration from its host.
     target_imports_wasm_functions: bool,
     target_realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
+    target_realizes_callable: &'a dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
     target_realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
     target_represents_classifier: &'a dyn Fn(crate::types::TypeName) -> bool,
     /// The target dispatches a boxed unsigned array to its class's overrides.
@@ -1369,6 +1376,30 @@ fn prepare_bodyless_externals(
                     continue;
                 }
                 Ok(None) => {}
+                Err(reason) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("invalid target KLIB declaration: {reason:?}"),
+                    );
+                    return false;
+                }
+            }
+            match capabilities.callees.target_callable(
+                &callee,
+                bodies,
+                capabilities.target_realizes_callable,
+            ) {
+                Ok(true) => {
+                    let Some(external) = provider_external(platform, &callee, diags) else {
+                        return false;
+                    };
+                    externals.insert(
+                        callee,
+                        EmittedDependencyCallable::target_callable(external.target()),
+                    );
+                    continue;
+                }
+                Ok(false) => {}
                 Err(reason) => {
                     diags.error(
                         Span::new(0, 0),
