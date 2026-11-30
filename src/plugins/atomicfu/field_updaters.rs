@@ -346,6 +346,7 @@ fn external(function: &BoundRuntimeFunction) -> Callee {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
+        relational_operator: false,
     }
 }
 

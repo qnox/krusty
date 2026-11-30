@@ -550,15 +550,15 @@ fn completed_source(source: &str) -> IrFile {
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("CaptureStorage")];
     let stems = ["CaptureStorage".to_owned()];
     let mut diagnostics = crate::diag::DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(libraries)),
-        &crate::features::LangFeatures::new(),
+        &crate::features::Session::default(),
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
     let backend = RecordedSource::default();
-    crate::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diagnostics);
+    crate::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     let mut files = backend.0.into_inner();
     assert_eq!(files.len(), 1);

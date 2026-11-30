@@ -20,6 +20,12 @@ pub enum FirConversionKind {
     SmartCast {
         to: ResolvedTy,
     },
+    /// A type-parameter receiver whose member was selected through the bound `to` declaring it.
+    /// The value is not converted (kotlinc writes no cast); `to` is only the class the member is
+    /// dispatched through, which a backend realizes in its own representation.
+    BoundView {
+        to: ResolvedTy,
+    },
     Sam(FirSamConversionId),
     /// A Java/platform value committed to Kotlin's non-null type. The checker records both the
     /// boundary and the source expression text used by Kotlin's failure; common lowering merely

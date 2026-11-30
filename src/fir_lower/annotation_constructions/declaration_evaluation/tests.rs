@@ -228,6 +228,7 @@ fn shared_delegate_template(is_getter: bool) {
             container: "test".into(),
             path: Box::new([]),
             lifted: true,
+            in_parameter_default: false,
         },
         line: 1,
     };
@@ -348,12 +349,14 @@ fn nested_spreads_and_coercions_keep_unsigned_identity_and_element_order() {
         array_type: array_ty,
         elements: vec![conversion],
         spreads: Vec::new(),
+        spreads_read_when_filled: Default::default(),
     });
     let zero = ir.add_expr(IrExpr::Const(crate::ir::IrConst::UInt(0)));
     let outer = ir.add_expr(IrExpr::Vararg {
         array_type: array_ty,
         elements: vec![inner, zero],
         spreads: vec![true, false],
+        spreads_read_when_filled: Default::default(),
     });
     let root = ir.add_expr(IrExpr::Block {
         stmts: vec![binding],
@@ -364,6 +367,7 @@ fn nested_spreads_and_coercions_keep_unsigned_identity_and_element_order() {
         elements,
         spreads,
         array_type,
+        ..
     } = ir.expr(outer)
     else {
         panic!("array")

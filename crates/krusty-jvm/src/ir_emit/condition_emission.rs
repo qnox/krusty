@@ -244,7 +244,7 @@ impl Emitter<'_> {
         expression: u32,
     ) -> Option<(u32, u32, krusty::ir::IrShortCircuitKind)> {
         let kind = *self.ir.short_circuits.get(&expression)?;
-        let IrExpr::When { branches } = self.ir.expr(expression) else {
+        let IrExpr::When { branches, .. } = self.ir.expr(expression) else {
             panic!("short-circuit provenance must identify an IrExpr::When");
         };
         let [(Some(first), first_result), (None, else_result)] = branches.as_slice() else {

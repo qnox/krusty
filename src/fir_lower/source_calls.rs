@@ -2,6 +2,7 @@
 
 pub(super) mod argument_boundaries;
 mod dependency_inline;
+pub(super) use dependency_inline::ConstructorExpansion;
 mod inline_route;
 mod reordered_operands;
 
@@ -527,6 +528,7 @@ impl BodyLowering<'_> {
                 substitutions: super::checked::lower_substitutions(substitutions),
                 defaults,
                 extension_receiver_parameter,
+                relational_operator: false,
             }),
             dispatch_receiver: receiver,
             args,
@@ -769,6 +771,7 @@ impl BodyLowering<'_> {
                         substitutions: Vec::new(),
                         defaults: Vec::new(),
                         extension_receiver_parameter: None,
+                        relational_operator: false,
                     }),
                     dispatch_receiver: Some(receiver),
                     args: vec![default],
@@ -932,6 +935,7 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_parameter,
+                relational_operator: false,
             }),
             dispatch_receiver,
             args: append_args,
@@ -1232,7 +1236,18 @@ impl BodyLowering<'_> {
             else {
                 continue;
             };
-            let source = match self.ir.expr(init) {
+            // A representation coercion of a constant or of a local read (`4` read as `Int!`)
+            // evaluates nothing of its own, so it folds back like the value it wraps.
+            let mut plain = init;
+            while let IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = self.ir.expr(plain)
+            {
+                plain = *arg;
+            }
+            let source = match self.ir.expr(plain) {
                 IrExpr::GetValue(source) => Some(*source),
                 IrExpr::Const(_) => None,
                 _ if index + 1 == statements.len() && !self.operand_suspends(init) => None,
@@ -1245,9 +1260,7 @@ impl BodyLowering<'_> {
             let root_uses = args
                 .iter()
                 .chain(receiver.iter())
-                .filter(|&&operand| {
-                    matches!(self.ir.expr(operand), IrExpr::GetValue(read) if *read == slot)
-                })
+                .filter(|&&operand| self.reads_slot_through_coercions(operand, slot))
                 .count();
             // One direct `GetValue` element of a vararg array is the same single use as a root
             // operand: folding it back evaluates the element while the array is filled.
@@ -1294,6 +1307,22 @@ impl BodyLowering<'_> {
                     *operand = init;
                     continue;
                 }
+                // A coercion of the read stays, around the folded value.
+                let mut wrapper = *operand;
+                while let IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = self.ir.expr(wrapper)
+                {
+                    if matches!(self.ir.expr(*arg), IrExpr::GetValue(read) if *read == slot) {
+                        if let IrExpr::TypeOp { arg, .. } = &mut self.ir.exprs[wrapper as usize] {
+                            *arg = init;
+                        }
+                        break;
+                    }
+                    wrapper = *arg;
+                }
                 let IrExpr::Vararg { elements, .. } = self.ir.expr(*operand) else {
                     continue;
                 };
@@ -1320,6 +1349,22 @@ impl BodyLowering<'_> {
             }
         }
         (statements, receiver, args)
+    }
+
+    /// Whether `operand` is a read of `slot`, possibly under representation coercions.
+    fn reads_slot_through_coercions(&self, operand: ExprId, slot: u32) -> bool {
+        let mut current = operand;
+        loop {
+            match self.ir.expr(current) {
+                IrExpr::GetValue(read) => return *read == slot,
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => current = *arg,
+                _ => return false,
+            }
+        }
     }
 
     pub(super) fn wrap_call_statements(&mut self, statements: Vec<ExprId>, call: ExprId) -> ExprId {
@@ -1516,6 +1561,7 @@ impl BodyLowering<'_> {
                     array_type: *array_type,
                     spreads,
                     elements,
+                    spreads_read_when_filled: Default::default(),
                 }))
             }
             FirAnnotationDefaultValue::Annotation {

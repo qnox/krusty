@@ -175,6 +175,7 @@ fn flatten_spread_literals(
                 array_type,
                 elements: literal,
                 spreads: literal_spreads,
+                ..
             } if spread && !literal.is_empty() && literal.len() == literal_spreads.len() => {
                 let literal_component = Some(array_jvm_element(array_type));
                 flatten_spread_literals(ir, literal, literal_spreads, literal_component, flat);

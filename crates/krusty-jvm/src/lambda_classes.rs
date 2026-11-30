@@ -1596,6 +1596,7 @@ mod method_domain_tests {
                         container: sequence.container.clone(),
                         path: path.into_boxed_slice(),
                         lifted: true,
+                        in_parameter_default: false,
                     },
                 ),
             );

@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: NativeClassInitializesAlone, WasmClassInitializesInItsConstructor
 // LANGUAGE: +CompanionBlocksAndExtensions
 // `@JvmField` is an optional expectation, which kotlinc accepts outside the JVM only in common
 // sources, so the interfaces live in a common fragment of the module.
@@ -14,7 +15,7 @@ fun record(step: String): String {
     return step
 }
 
-// Declares a non-abstract member.
+// Declares a non-abstract member, so initializing an implementing class initializes it first.
 interface Greeter {
     companion {
         @JvmField val greeting = record("I")
@@ -23,7 +24,7 @@ interface Greeter {
     fun greet(): String = "hi"
 }
 
-// Declares only abstract members, so initializing an implementing class leaves it alone.
+// Declares only abstract members, so an implementing class leaves it alone.
 interface Silent {
     companion {
         @JvmField val quiet = record("S")
@@ -50,12 +51,11 @@ import greet.*
 
 fun box(): String {
     // The first use of the class is its construction in a file that declares neither it nor its
-    // superinterfaces. Whether that initializes `Greeter` too differs between platforms;
-    // `tests/class_initialization_order.rs` pins each platform's.
+    // superinterfaces.
     Polite()
-    if (log != "IC" && log != "C") return "fail construction: $log"
+    if (log != "IC") return "fail construction: $log"
     val values = Silent.quiet + Polite.manners + Greeter.greeting
     if (values != "SCI") return "fail values: $values"
-    if (log != "ICS" && log != "CSI") return "fail first uses: $log"
+    if (log != "ICS") return "fail first use of Silent: $log"
     return "OK"
 }

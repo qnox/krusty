@@ -41,7 +41,7 @@ pub use compiler_tool::{
     compile_native, NativeCompileError, NativeCompileOptions, NativeCompiled, NativeProduct,
     NativeSource,
 };
-pub use interop_libraries::{NativeKlibInputs, NativeKlibInputsOpenError};
+pub use interop_libraries::{signature_link, NativeKlibInputs, NativeKlibInputsOpenError};
 pub use linker::{
     can_link, link_program, link_program_with_libraries, runtime_symbols, Export, ExportKind,
     ImportLibrary, ProgramLinkError,

@@ -36,7 +36,7 @@ pub(super) fn kills_value(
             }
             killed
         }
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             branches.iter().any(|(condition, _)| condition.is_none())
                 && branches.iter().all(|(condition, body)| {
                     condition.is_none_or(|condition| {

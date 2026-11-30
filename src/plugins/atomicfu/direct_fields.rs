@@ -136,6 +136,7 @@ impl Lowering<'_> {
                 let no = self.bool(false);
                 let decision = self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(equal), then_branch), (None, no)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 self.ir.set_logical_type(decision, Ty::Boolean);
                 decision

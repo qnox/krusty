@@ -90,6 +90,7 @@ impl BodyLowering<'_> {
                             array_type: array_type.get(),
                             spreads: Vec::new(),
                             elements: Vec::new(),
+                            spreads_read_when_filled: Default::default(),
                         }))
                     }
                     [FirAdaptedReferenceArgument::Value(source)] if nullable_factory => {
@@ -139,6 +140,7 @@ impl BodyLowering<'_> {
                             array_type: array_type.get(),
                             spreads: vec![false; elements.len()],
                             elements,
+                            spreads_read_when_filled: Default::default(),
                         }))
                     }
                     _ => Err(FirLoweringFailure::UnsupportedIntrinsicCall),
@@ -164,6 +166,7 @@ impl BodyLowering<'_> {
                         array_type: array_type.get(),
                         spreads: Vec::new(),
                         elements: Vec::new(),
+                        spreads_read_when_filled: Default::default(),
                     }))
                 }
             }

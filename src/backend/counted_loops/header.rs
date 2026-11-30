@@ -14,8 +14,8 @@
 
 use crate::fir::FirRangeOperation;
 use crate::ir::{
-    ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrProgressionSource, IrRuntimeConstruction,
-    IrRuntimeFunction, IrShortCircuitKind,
+    ExprId, IrBinOp, IrConcatForm, IrConst, IrExpr, IrFile, IrProgressionSource,
+    IrRuntimeConstruction, IrRuntimeFunction, IrShortCircuitKind,
 };
 use crate::types::Ty;
 
@@ -459,6 +459,7 @@ impl Realizer<'_> {
                 let failure = self.illegal_step(step_argument, failure);
                 let check = self.add(IrExpr::When {
                     branches: vec![(Some(not_positive), failure)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 step_statements.push(check);
             }
@@ -508,6 +509,7 @@ impl Realizer<'_> {
                                     (Some(not_positive), negated.value),
                                     (None, step_argument),
                                 ],
+                                origin: crate::ir::IrWhenOrigin::Synthesized,
                             },
                             step_ty,
                         );
@@ -527,6 +529,7 @@ impl Realizer<'_> {
                         });
                         let check = self.add(IrExpr::When {
                             branches: vec![(Some(not_positive), negate)],
+                            origin: crate::ir::IrWhenOrigin::Synthesized,
                         });
                         step_statements.push(check);
                         negated_in_place
@@ -600,8 +603,10 @@ impl Realizer<'_> {
             Ty::String,
         );
         let suffix = self.add_checked(IrExpr::Const(IrConst::String(".".into())), Ty::String);
-        let message =
-            self.add_checked(IrExpr::StringConcat(vec![prefix, step, suffix]), Ty::String);
+        let message = self.add_checked(
+            IrExpr::StringConcat(vec![prefix, step, suffix], IrConcatForm::Template),
+            Ty::String,
+        );
         let exception = self.add_checked(
             IrExpr::New {
                 internal: failure.classifier,
