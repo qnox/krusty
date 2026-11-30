@@ -71,7 +71,8 @@ use crate::language_version::LanguageVersion;
 use builtin_classifier_shapes::{mapped_builtin_property, mapped_builtin_signature};
 use builtins_customizer::JvmBuiltInsCustomizer;
 use generic_signatures::{
-    concrete_generic_ret, mark_receiver_fun_params, parse_field_gsig, suspend_return_from_gsig,
+    concrete_generic_ret, mark_receiver_fun_params, parse_declared_field_gsig, parse_field_gsig,
+    suspend_return_from_gsig,
 };
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
@@ -161,6 +162,31 @@ impl JvmLibraries {
             .find_name(classifier)
             .and_then(|class| super::value_class_declarations::from_class_info(&class))
             .map(|declaration| declaration.underlying)
+    }
+
+    /// The Kotlin type of a Java field. Java's type-use flexibility applies while the declaration
+    /// still names its boxed references and collection interfaces (`Map<String, Integer>` is
+    /// `(Mutable)Map<String!, Int!>!`); semanticizing first would unbox the arguments and publish
+    /// a rigid read-only face, exactly as it would for a method's result.
+    fn java_field_declared_type(
+        &self,
+        parsed: Option<Ty>,
+        erased: Ty,
+        field: &super::classreader::FieldSig,
+    ) -> Ty {
+        let qualified = |ty: Ty| {
+            java_field_type(
+                java_collection_return_lower_bound(ty),
+                field.access,
+                field.nullability,
+                &field.type_argument_nullability,
+            )
+        };
+        let ty = match parsed {
+            Some(parsed) => self.semanticize_jvm_type(qualified(parsed)),
+            None => qualified(erased),
+        };
+        self.java_raw_occurrences(ty)
     }
 
     /// Turn a JVM generic-signature node into a Kotlin function type only when the referenced
@@ -2411,6 +2437,12 @@ pub(crate) fn signature_formals(sig: &str) -> Vec<String> {
     parse_formals(sig).0
 }
 
+fn parse_declared_concrete_field_gsig(signature: &str, erased_descriptor: &str) -> Option<Ty> {
+    let (ty, has_free) =
+        parse_declared_field_gsig(signature, erased_descriptor, &Default::default())?;
+    (!has_free).then_some(ty)
+}
+
 fn parse_concrete_field_gsig(signature: &str, erased_descriptor: &str) -> Option<Ty> {
     let (ty, has_free) = parse_field_gsig(signature, erased_descriptor, &Default::default())?;
     (!has_free).then_some(ty)
@@ -3016,32 +3048,39 @@ impl JvmLibraries {
                 .filter(|field| !field.is_private() || overloads.is_empty())
             {
                 let erased_ty = declared_desc_to_ty(&field.descriptor);
-                let field_ty = field
-                    .signature
-                    .as_deref()
-                    .and_then(|signature| {
-                        parse_field_gsig(
-                            signature,
-                            &field.descriptor,
-                            &self.member_class_formal_bounds(&ci),
-                        )
-                        .map(|(ty, _)| self.semanticize_jvm_type(ty))
-                    })
-                    .unwrap_or(erased_ty);
                 let metadata = self.metadata_property_for_field(cn, &field.name, &field.descriptor);
-                let field_ty = metadata
-                    .as_ref()
-                    .and_then(|property| static_properties::declared_property_ty(property, None))
-                    .unwrap_or(field_ty);
                 let field_ty = if ci.meta.is_present() {
-                    field_ty
+                    let semantic = field
+                        .signature
+                        .as_deref()
+                        .and_then(|signature| {
+                            parse_field_gsig(
+                                signature,
+                                &field.descriptor,
+                                &self.member_class_formal_bounds(&ci),
+                            )
+                        })
+                        .map(|(ty, _)| self.semanticize_jvm_type(ty))
+                        .unwrap_or(erased_ty);
+                    metadata
+                        .as_ref()
+                        .and_then(|property| {
+                            static_properties::declared_property_ty(property, None)
+                        })
+                        .unwrap_or(semantic)
                 } else {
-                    self.java_raw_occurrences(java_field_type(
-                        field_ty,
-                        field.access,
-                        field.nullability,
-                        &field.type_argument_nullability,
-                    ))
+                    self.java_field_declared_type(
+                        field.signature.as_deref().and_then(|signature| {
+                            parse_declared_field_gsig(
+                                signature,
+                                &field.descriptor,
+                                &self.member_class_formal_bounds(&ci),
+                            )
+                            .map(|(ty, _)| ty)
+                        }),
+                        erased_ty,
+                        field,
+                    )
                 };
                 let visibility = super::classreader::visibility_of_access(field.access);
                 let getter_source_name = name.to_string();
@@ -5150,7 +5189,7 @@ mod tests {
                 .select_member_property(Ty::obj_args("sample/Holder", &[Ty::String]), "values")
                 .map(|property| property.ty),
             Some(Ty::platform_nullable(Ty::obj_args(
-                "kotlin/collections/List",
+                "kotlin/collections/MutableList",
                 &[Ty::String]
             ))),
             "the property type must be substituted through the receiver hierarchy"
