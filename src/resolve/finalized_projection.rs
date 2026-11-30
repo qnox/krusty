@@ -499,6 +499,10 @@ pub(crate) fn publish_stable_declaration_metadata(
 }
 
 /// Publish every source `const val` payload the table has folded to its stable declaration.
+///
+/// Signature finalization can return before source property shapes are published, after the
+/// solver has already published a `const val` signature. The constant is stored on the property
+/// identity, so that identity is published from the finalized signature before the payload.
 pub(crate) fn publish_compile_time_constants(index: &mut ResolvedModuleIndex, table: &SymbolTable) {
     for property in table.source_props.values() {
         let (Some(declaration), Some(constant)) = (
@@ -507,25 +511,201 @@ pub(crate) fn publish_compile_time_constants(index: &mut ResolvedModuleIndex, ta
         ) else {
             continue;
         };
-        index.publish_compile_time_constant(declaration, constant.clone());
+        if publish_property_identity_for_constant(
+            index,
+            ConstantPropertyIdentity {
+                declaration,
+                context_names: &property.context_param_names,
+                context_identities: &property.context_parameter_identities,
+                mutable: property.is_var,
+                setter_parameter_name: property.setter_parameter_name.as_deref(),
+                storage_ty: property.storage_ty,
+            },
+        ) {
+            index.publish_compile_time_constant(declaration, constant.clone());
+        }
     }
     for class in table.classes.values() {
         for (name, constant) in &class.constants {
-            let Some(declaration) = class
-                .declared_props
-                .get(name)
-                .and_then(|property| property.stable_declaration)
-            else {
+            let Some(property) = class.declared_props.get(name) else {
                 continue;
             };
-            index.publish_compile_time_constant(declaration, constant.clone());
+            let Some(declaration) = property.stable_declaration else {
+                continue;
+            };
+            if publish_property_identity_for_constant(
+                index,
+                ConstantPropertyIdentity {
+                    declaration,
+                    context_names: &property.context_param_names,
+                    context_identities: &property.context_parameter_identities,
+                    mutable: false,
+                    setter_parameter_name: property.setter_parameter_name.as_deref(),
+                    storage_ty: property.storage_ty,
+                },
+            ) {
+                index.publish_compile_time_constant(declaration, constant.clone());
+            }
         }
+    }
+}
+
+struct ConstantPropertyIdentity<'a> {
+    declaration: DeclarationId,
+    context_names: &'a [String],
+    context_identities: &'a [crate::fir::ResolvedParameterIdentity],
+    mutable: bool,
+    setter_parameter_name: Option<&'a str>,
+    storage_ty: Option<crate::types::Ty>,
+}
+
+/// Publish the property identity a folded constant needs when finalization stopped before the
+/// ordinary property-shape loop. Returns whether the identity is present afterwards.
+fn publish_property_identity_for_constant(
+    index: &mut ResolvedModuleIndex,
+    property: ConstantPropertyIdentity<'_>,
+) -> bool {
+    if index
+        .property_for_declaration(property.declaration)
+        .is_some()
+    {
+        return true;
+    }
+    let parameter_count = {
+        let Some(signature) = index.signature(property.declaration) else {
+            return false;
+        };
+        signature.parameters.len()
+    };
+    if property.context_names.len() != parameter_count
+        || property.context_identities.len() != parameter_count
+    {
+        return false;
+    }
+    let kinds = property
+        .context_identities
+        .iter()
+        .map(context_parameter_kind)
+        .collect::<Vec<_>>();
+    let named = kinds
+        .iter()
+        .filter(|kind| **kind == crate::types::ContextParameterKind::Named)
+        .count() as u32;
+    let header = index.declaration_header(property.declaration);
+    let companion_block = header.is_some_and(|header| {
+        header
+            .flags
+            .has(crate::fir::DeclarationFlags::COMPANION_BLOCK_MEMBER)
+    });
+    let receiver = if companion_block {
+        let Some(owner) = header.and_then(|header| header.owner) else {
+            return false;
+        };
+        let Some(classifier) = index.classifier_self_type(owner) else {
+            return false;
+        };
+        match crate::fir::ResolvedTy::new(classifier) {
+            Ok(classifier) => Some(classifier),
+            Err(_) => return false,
+        }
+    } else {
+        None
+    };
+    let id = crate::fir::PropertyId::from_raw(property.declaration.raw());
+    index.publish_property_shape(
+        id,
+        property.declaration,
+        u32::try_from(parameter_count).expect("too many property context parameters"),
+        named,
+        receiver,
+        property.mutable,
+    );
+    index.publish_property_parameter_identities(
+        id,
+        property
+            .context_names
+            .iter()
+            .zip(kinds)
+            .map(|(name, kind)| (name.as_str(), kind)),
+        property
+            .mutable
+            .then_some(property.setter_parameter_name)
+            .flatten(),
+    );
+    if let Some(storage) = property
+        .storage_ty
+        .and_then(|storage| crate::fir::ResolvedTy::new(storage).ok())
+    {
+        index.publish_property_storage_type(id, storage);
+    }
+    true
+}
+
+fn context_parameter_kind(
+    identity: &crate::fir::ResolvedParameterIdentity,
+) -> crate::types::ContextParameterKind {
+    use crate::fir::ResolvedParameterIdentity as Identity;
+    use crate::types::ContextParameterKind;
+    match identity {
+        Identity::ContextValue { .. } => ContextParameterKind::Named,
+        Identity::AnonymousContextParameter { .. } => ContextParameterKind::Anonymous,
+        Identity::LegacyContextReceiver { .. } => ContextParameterKind::LegacyReceiver,
+        Identity::Source(_)
+        | Identity::Unnamed { .. }
+        | Identity::InterfaceDelegationValue { .. }
+        | Identity::ExtensionReceiver
+        | Identity::PropertySetterValue
+        | Identity::SuspendCompletion => ContextParameterKind::None,
     }
 }
 
 /// The spelling of a type reached through a typealias application, as if the alias had been
 /// written: the alias with its arguments, and the expansion's argument spellings its right-hand
 /// side supplies.
+#[cfg(test)]
+mod tests {
+    use crate::features::Session;
+    use crate::libraries::EmptySymbolSource;
+    use crate::source::SourceInput;
+
+    /// An inline anonymous object whose supertype does not resolve stops signature finalization
+    /// before source property shapes are published. A `const val` whose own signature already
+    /// finalized still publishes the property identity its folded payload is stored on.
+    #[test]
+    fn a_finalized_const_keeps_its_property_identity_when_another_signature_fails() {
+        let source = "\
+const val EMPTY_CTOR_SIGNATURE: String = \"()V\"\n\
+private inline fun visit(element: PsiElement, crossinline onCall: (PsiMethodCallExpression) -> Unit) {\n\
+    element.accept(object : JavaRecursiveElementVisitor() {\n\
+        override fun visitMethodCallExpression(expression: PsiMethodCallExpression) { onCall(expression) }\n\
+    })\n\
+}\n\
+";
+        let inputs = [SourceInput::kotlin(source).with_file_stem("ConstIdentity")];
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &Session::default(),
+            &mut diagnostics,
+        );
+        let index = analysis
+            .streamed
+            .as_ref()
+            .expect("recovery still publishes a stable index")
+            .module
+            .index();
+        let property = index.property_headers().find(|header| {
+            index.declaration_name(header.declaration) == Some("EMPTY_CTOR_SIGNATURE")
+        });
+        let property = property.expect("the const val publishes a property identity");
+        assert!(
+            index.compile_time_constant(property.declaration).is_some(),
+            "the folded const payload is stored on that identity"
+        );
+    }
+}
+
 fn abbreviation_spelling(
     table: &SymbolTable,
     result: crate::types::Ty,
