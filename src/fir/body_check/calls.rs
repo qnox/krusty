@@ -194,7 +194,32 @@ impl BodyFirChecker<'_> {
                 })
             })
             .transpose()?;
+        let conversion = match conversion {
+            Some(conversion) => Some(conversion),
+            None => self.bound_receiver_view(expression)?,
+        };
         Ok(FirReceiver { value, conversion })
+    }
+
+    /// The bound the checker selected a type-parameter receiver's member through, recorded as a
+    /// view that converts nothing.
+    fn bound_receiver_view(
+        &mut self,
+        expression: ExprId,
+    ) -> Result<Option<FirConversion>, BodyCheckFailure> {
+        let Some(bound) = self.info.selected_bound_receivers.get(&expression).copied() else {
+            return Ok(None);
+        };
+        let to = ResolvedTy::new(bound).map_err(|error| {
+            self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnpublishableType(error),
+            )
+        })?;
+        Ok(Some(FirConversion {
+            origin: self.expression_origin(expression)?,
+            kind: FirConversionKind::BoundView { to },
+        }))
     }
 
     /// Whether the provider selected the language's compiler-supplied range construction rather
@@ -806,13 +831,15 @@ impl BodyFirChecker<'_> {
         } else {
             extension.callable.inline_body_plan.as_deref()
         };
-        if matches!(
-            selected_intrinsic,
-            Some(
-                crate::libraries::CompilerIntrinsic::StringPlus
-                    | crate::libraries::CompilerIntrinsic::NullableAnyToString
-            )
-        ) {
+        let operation = if super::string_plus::is_string_plus_extension(extension) {
+            Some(FirIntrinsic::StringPlus {
+                operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+            })
+        } else {
+            (selected_intrinsic == Some(crate::libraries::CompilerIntrinsic::NullableAnyToString))
+                .then_some(FirIntrinsic::NullableAnyToString)
+        };
+        if let Some(operation) = operation {
             if extension.callable.singleton_dispatch.is_some() {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -838,13 +865,6 @@ impl BodyFirChecker<'_> {
                 ResolvedTy::new(ty).map_err(|error| {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })
-            };
-            let operation = match selected_intrinsic.expect("matched intrinsic") {
-                crate::libraries::CompilerIntrinsic::StringPlus => FirIntrinsic::StringPlus,
-                crate::libraries::CompilerIntrinsic::NullableAnyToString => {
-                    FirIntrinsic::NullableAnyToString
-                }
-                _ => unreachable!(),
             };
             return Ok((
                 FirCallTarget::Intrinsic {
@@ -2032,18 +2052,24 @@ impl BodyFirChecker<'_> {
                 operand: receiver.value,
             });
         }
-        if matches!(
-            primitive_operation,
-            Some(
-                crate::libraries::CompilerIntrinsic::StringPlus
-                    | crate::libraries::CompilerIntrinsic::StringGet
-                    | crate::libraries::CompilerIntrinsic::NullableAnyToString
-            )
-        ) {
-            let expected_arguments = usize::from(!matches!(
-                primitive_operation,
-                Some(crate::libraries::CompilerIntrinsic::NullableAnyToString)
-            ));
+        let operation = if super::string_plus::is_string_plus_member(&selected.member) {
+            Some(FirIntrinsic::StringPlus {
+                operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+            })
+        } else {
+            match primitive_operation {
+                Some(crate::libraries::CompilerIntrinsic::StringGet) => {
+                    Some(FirIntrinsic::StringGet)
+                }
+                Some(crate::libraries::CompilerIntrinsic::NullableAnyToString) => {
+                    Some(FirIntrinsic::NullableAnyToString)
+                }
+                _ => None,
+            }
+        };
+        if let Some(operation) = operation {
+            let expected_arguments =
+                usize::from(!matches!(operation, FirIntrinsic::NullableAnyToString));
             if arguments.len() != expected_arguments {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -2060,14 +2086,7 @@ impl BodyFirChecker<'_> {
             };
             return Ok(FirExprKind::Call(FirCall {
                 target: FirCallTarget::Intrinsic {
-                    operation: match primitive_operation.expect("matched intrinsic") {
-                        crate::libraries::CompilerIntrinsic::StringPlus => FirIntrinsic::StringPlus,
-                        crate::libraries::CompilerIntrinsic::StringGet => FirIntrinsic::StringGet,
-                        crate::libraries::CompilerIntrinsic::NullableAnyToString => {
-                            FirIntrinsic::NullableAnyToString
-                        }
-                        _ => unreachable!(),
-                    },
+                    operation,
                     receiver: Some(resolved(selected.receiver)?),
                     parameters: selected
                         .member

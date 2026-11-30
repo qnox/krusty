@@ -652,7 +652,12 @@ mod tests {
         };
         let mut state = WasmModule::default();
         assert!(!backend.emitted_constructor_initializer(&mut state, &request));
-        state.started = Some(Started::new(WasmTarget::Js));
+        state.started = Some(Started::new(
+            WasmTarget::Js,
+            crate::codegen::library_behavior::of(
+                krusty::kotlin_version::ReferenceProfile::default(),
+            ),
+        ));
         let started = state.started.as_mut().unwrap();
         let signatures = [
             started

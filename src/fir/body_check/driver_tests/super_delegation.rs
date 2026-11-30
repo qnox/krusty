@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::Session;
 
 #[test]
 fn secondary_constructor_delegation_is_final_in_checked_fir() {
@@ -6,10 +7,10 @@ fn secondary_constructor_delegation_is_final_in_checked_fir() {
                       constructor(flag: Boolean = true) : this(text = \"chosen\", number = 1) { flag }\n\
                   }\n";
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("Built")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -82,10 +83,10 @@ fn secondary_constructor_val_initialization_is_a_checked_backing_field_write() {
                       constructor(stored: Any) { this.stored = stored }\n\
                   }\n";
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("DeferredValConstructor")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -142,10 +143,10 @@ fn primary_super_delegation_uses_the_selected_module_constructor() {
     let source = "open class Base(val number: Int = 0, val text: String)\n\
                   class Child(val seed: Int = 7) : Base(text = \"chosen\", number = seed)\n";
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("Constructors")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -225,10 +226,10 @@ fn nested_class_super_argument_selects_its_enclosing_object_receiver() {
                       fun value(): String = \"OK\"\n\
                   }\n";
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("ObjectHeaderReceiver")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -310,10 +311,10 @@ fn primary_super_callable_reference_captures_the_available_enclosing_receiver() 
                       inner class Inner : Base(::ok)\n\
                   }\n";
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("OuterCapture")],
         crate::frontend::PlatformProvider::jvm(super::test_support::jvm_semantics()),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -394,10 +395,10 @@ fn inner_super_constructor_delegation_keeps_the_checked_enclosing_receiver() {
                       derived.Derived()\n\
                   }\n";
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("InnerSuperOuter")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -740,10 +741,10 @@ fn nested_anonymous_super_lambda_captures_its_callers_receiver() {
 
 fn checked_local_super_projection_bodies(source: &str) -> (ResolvedModuleIndex, RecordingSink) {
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("LocalSuperclassCaptureProjection")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

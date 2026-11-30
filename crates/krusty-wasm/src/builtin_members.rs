@@ -222,7 +222,7 @@ impl Runtime {
         match builder {
             Some(Ok(operation)) => {
                 if matches!(operation, Operation::Builder(BuilderMember::SubSequence)) {
-                    self.units_sub_sequence(module, classifiers)?;
+                    self.builder_slice(module, classifiers)?;
                 }
                 let function =
                     self.define_implementation(module, member, Receiver::Runtime, operation)?;
@@ -387,7 +387,7 @@ impl Runtime {
                     }
                     BuilderMember::SubSequence => {
                         let slice = self
-                            .defined_units_sub_sequence()
+                            .defined_builder_slice()
                             .ok_or("a builder slice implemented before its function")?;
                         code.call(builders.units)
                             .local_get(0)

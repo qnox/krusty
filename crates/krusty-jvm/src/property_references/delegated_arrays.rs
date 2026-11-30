@@ -314,7 +314,7 @@ pub(super) fn place(ir: &mut IrFile, operands: Vec<DelegatedOperand>) -> Delegat
         let slot = ir.add_expr(IrExpr::Const(IrConst::Int(slot as i32)));
         ir.exprs[operand.operand as usize] = IrExpr::Call {
             callee: Box::new(Callee::Intrinsic {
-                operation: IrIntrinsic::ArrayGet,
+                operation: IrIntrinsic::array_get(),
                 ret: element_type(),
             }),
             dispatch_receiver: Some(array),

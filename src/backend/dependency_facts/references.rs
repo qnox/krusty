@@ -193,7 +193,7 @@ impl ReferencedDependencies {
             | IrExpr::Variable { .. }
             | IrExpr::PrimitiveBinOp { .. }
             | IrExpr::PrimitiveNeg { .. }
-            | IrExpr::StringConcat(_)
+            | IrExpr::StringConcat(..)
             // A backend-realized property access; before the handoff a dependency property
             // access is still an `ExternalPropertyRead`/`ExternalPropertyWrite` operation.
             | IrExpr::PropertyRead { .. }
@@ -319,7 +319,6 @@ impl ReferencedDependencies {
             | IrCheckedOperation::BackingFieldRead { .. }
             | IrCheckedOperation::BackingFieldWrite { .. }
             | IrCheckedOperation::ComparableRangeContains { .. }
-            | IrCheckedOperation::IllegalProgressionStep { .. }
             | IrCheckedOperation::AtomicField { .. }
             | IrCheckedOperation::FieldDesignation { .. }
             | IrCheckedOperation::AtomicFieldThrough { .. }
@@ -348,9 +347,11 @@ impl ReferencedDependencies {
             IrProgressionSource::Step {
                 nested,
                 last_element,
+                failure,
                 ..
             } => {
                 self.callables.insert(last_element.function);
+                self.callables.insert(failure.constructor);
                 self.progression(nested);
             }
             IrProgressionSource::Reversed(nested) => self.progression(nested),

@@ -12,6 +12,9 @@ use super::*;
 pub(super) enum PropertyReceiverUse {
     Read,
     Write,
+    /// A read through the static proxy the companion's outer class declares for a protected
+    /// `@JvmStatic` accessor: a call, whose receiver kotlinc keeps as a statement.
+    ProxyRead,
 }
 
 /// Exact field selected for a property declared in this compilation.
@@ -97,7 +100,14 @@ impl Emitter<'_> {
     ) {
         if takes_receiver {
             self.emit_value(receiver, code);
-            self.narrow_on_stack(self.value_ty(receiver), *expected, code);
+            let bound_slot = expected
+                .non_null()
+                .obj_internal()
+                .and_then(|owner| self.bound_receiver_slot(receiver, owner));
+            match bound_slot {
+                Some(slot) => self.coerce_reference_on_stack(self.value_ty(receiver), slot, code),
+                None => self.narrow_on_stack(self.value_ty(receiver), *expected, code),
+            }
             return;
         }
         // A companion property is looked up on the companion but physically stored on its outer
@@ -105,6 +115,10 @@ impl Emitter<'_> {
         // (for example `Outer.Companion` or `self()`), then discards its value before the
         // receiverless outer-field bridge; an implicit `this` runs no code and remains omitted.
         if lookup_owner != access_owner {
+            if use_ == PropertyReceiverUse::ProxyRead {
+                self.emit_companion_property_receiver(receiver, access_owner, code);
+                return;
+            }
             if use_ == PropertyReceiverUse::Write
                 && !krusty::ir::expr_runs_no_code(self.ir, receiver)
             {
@@ -228,6 +242,7 @@ impl Emitter<'_> {
         let Some(access) = self.checked_dispatched_accessor(operation.expression, access) else {
             return;
         };
+        let (access, library_proxy) = self.library_companion_proxy_access(access);
         let receiver = operation.receiver;
         let ty = operation.ty;
         let exact_field = matches!(&access, PropertyAccess::Field { .. });
@@ -250,6 +265,16 @@ impl Emitter<'_> {
         };
         let takes_receiver = accessor_takes_receiver(&access);
         let receiver_ty = accessor_receiver_ty(&access, access_owner);
+        let proxy_read = library_proxy
+            || matches!(
+                &access,
+                PropertyAccess::Accessor {
+                    is_static: true,
+                    ..
+                }
+            ) && self.ir.classes.iter().any(|class| {
+                class.fq_name == access_owner && class.companion_class == Some(operation.owner)
+            });
         if exact_field {
             self.mark_expression_start(operation.expression, code);
         }
@@ -262,7 +287,11 @@ impl Emitter<'_> {
                 },
                 takes_receiver,
                 &receiver_ty,
-                PropertyReceiverUse::Read,
+                if proxy_read {
+                    PropertyReceiverUse::ProxyRead
+                } else {
+                    PropertyReceiverUse::Read
+                },
                 code,
             );
         } else if takes_receiver {
@@ -430,6 +459,40 @@ impl Emitter<'_> {
             // narrowing to one would `checkcast` to a class the value is not an instance of.
             self.narrow_on_stack(physical, *ty, code);
         }
+    }
+
+    /// A compiled companion's protected `@JvmStatic` accessor, read through the outer class's
+    /// static proxy as kotlinc does; `true` when `access` was retargeted.
+    fn library_companion_proxy_access(
+        &self,
+        access: krusty::jvm::inline::PropertyAccess,
+    ) -> (krusty::jvm::inline::PropertyAccess, bool) {
+        use krusty::jvm::inline::PropertyAccess;
+        let PropertyAccess::Accessor {
+            owner,
+            name,
+            descriptor,
+            is_static: false,
+            is_interface: false,
+            static_receiver: None,
+        } = &access
+        else {
+            return (access, false);
+        };
+        let Some(outer) = self.bodies.companion_static_proxy(*owner, name, descriptor) else {
+            return (access, false);
+        };
+        (
+            PropertyAccess::Accessor {
+                owner: outer,
+                name: name.clone(),
+                descriptor: descriptor.clone(),
+                is_static: true,
+                is_interface: false,
+                static_receiver: None,
+            },
+            true,
+        )
     }
 
     /// Apply the exact inherited-call plan selected before emission. A field read or access bridge

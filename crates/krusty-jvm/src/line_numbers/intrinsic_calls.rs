@@ -71,7 +71,7 @@ fn is_intrinsic_call(ir: &IrFile, expression: ExprId, call: &IrBuiltinCall) -> b
                 **callee,
                 Callee::Intrinsic {
                     operation: IrIntrinsic::ArraySize
-                        | IrIntrinsic::ArrayGet
+                        | IrIntrinsic::ArrayGet { .. }
                         | IrIntrinsic::StringGet
                         | IrIntrinsic::PrimitiveCompare { .. },
                     ..

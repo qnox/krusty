@@ -76,6 +76,7 @@ impl BodyLowering<'_> {
         let absent = self.ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), reference), (None, absent)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir.whens.exhaustive.insert(guarded, to);
         self.ir.set_logical_type(guarded, to);
@@ -225,6 +226,7 @@ impl BodyLowering<'_> {
         let null_result = self.ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, invoke)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir.whens.exhaustive.insert(guarded, result);
         self.ir.set_logical_type(guarded, result);

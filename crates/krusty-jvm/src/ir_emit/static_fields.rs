@@ -681,7 +681,8 @@ fn declare_static(
     let lateinit_visibility = hoisted_lateinit_field_visibility(ir, static_index);
     let acc = if let Some(visibility) = lateinit_visibility {
         0x0008 | static_visibility_access(visibility) | final_flag
-    } else if jvm_field {
+    } else if jvm_field || (s.is_const && !hoisted) {
+        // A `const val`'s field, like a `@JvmField`'s, takes its declaration's visibility.
         0x0008 | static_visibility_access(s.visibility) | final_flag
     } else if s.visibility.is_private() || hoisted || block_storage {
         0x000A | final_flag // PRIVATE | STATIC [| FINAL]

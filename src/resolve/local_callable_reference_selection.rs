@@ -88,7 +88,7 @@ impl Checker<'_> {
                 ret: Some(expected_ret),
                 bound_contexts,
                 type_variable_inputs: self.active_reference_type_variable_inputs(),
-                profile: self.file.reference,
+                profile: self.file.language.reference,
             },
             |actual, bound| self.generic_bound_admits(actual, bound),
         )

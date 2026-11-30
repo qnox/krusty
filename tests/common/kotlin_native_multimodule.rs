@@ -144,7 +144,7 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
         output.stderr
     );
     let executable = work.join("program.kexe");
-    let run = run_program_bounded(&executable);
+    let run = run_program_bounded(Command::new(&executable));
     assert!(
         run.status.success(),
         "the kotlinc-native multimodule program exited with {}:\n{}",
@@ -215,12 +215,6 @@ fn build_module_klibs(native_root: &Path, work: &Path, source: &str) -> NativeMo
                     .clone()
             })
             .collect::<Vec<_>>();
-        // Kotlin/Native coalesces equal internal linker symbols from distinct KLIBs by library
-        // order even though frontend selection correctly admits only the friend. Releases before
-        // 2.4.20 select the first definition while 2.4.20 selects the last, so put the friend at
-        // the precedence position used by the pinned compiler.
-        order_libraries_for_native_linker(&mut libraries, &friend_paths);
-
         // Only the arguments are used: the persistent server runs the compiler.
         let mut command = Command::new(&compiler);
         command.args(&compiler_arguments);
@@ -269,14 +263,9 @@ fn build_module_klibs(native_root: &Path, work: &Path, source: &str) -> NativeMo
     unreachable!("the final unit returns its program")
 }
 
-/// kotlinc-native's linker gives a friend library the lowest precedence.
-fn order_libraries_for_native_linker(libraries: &mut [PathBuf], friends: &[PathBuf]) {
-    libraries.sort_by_key(|library| friends.contains(library));
-}
-
 /// Select the callable the final module's generated runner can invoke. Libraries are not in this
 /// source set, and only parsed top-level declarations can supply the box entry.
-fn box_call_in_final_unit(sources: &[(String, String)]) -> Result<String, &'static str> {
+pub(crate) fn box_call_in_final_unit(sources: &[(String, String)]) -> Result<String, &'static str> {
     let named = sources
         .iter()
         .map(|(name, source)| (name.as_str(), source.as_str()))
@@ -328,6 +317,14 @@ fn box_call_in_final_unit(sources: &[(String, String)]) -> Result<String, &'stat
     selected.ok_or("the final Native module has no executable top-level box() entry")
 }
 
+/// The `main` a reference program runs: it calls the selected `box` and prints its answer after
+/// [`krusty::backend::BOX_RESULT_FRAME`], the frame every runnable lane reads its verdict from. One
+/// `print` writes both, since Kotlin/Wasm's JavaScript `print` ends every call with a line break.
+pub(crate) fn box_runner_source(call: &str) -> String {
+    let frame = krusty::backend::BOX_RESULT_FRAME.replace('\0', "\\u0000");
+    format!("fun main() {{ val answer = {call}(); print(\"{frame}\" + answer) }}\n")
+}
+
 fn write_native_module_sources(
     unit_root: &Path,
     sources: &[(String, String)],
@@ -349,12 +346,7 @@ fn write_native_module_sources(
         let path = unit_root.join("KrustyNativeBoxRunner.kt");
         std::fs::create_dir_all(unit_root).expect("create final kotlinc-native module directory");
         let call = box_call_in_final_unit(sources).expect("select the final Native box entry");
-        let frame = krusty::backend::BOX_RESULT_FRAME.replace('\0', "\\u0000");
-        std::fs::write(
-            &path,
-            format!("fun main() {{ val answer = {call}(); print(\"{frame}\"); print(answer) }}\n"),
-        )
-        .expect("write kotlinc-native box runner");
+        std::fs::write(&path, box_runner_source(&call)).expect("write kotlinc-native box runner");
         path
     });
     (paths, runner)
@@ -475,7 +467,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(runner).expect("read generated runner"),
             format!(
-                "fun main() {{ val answer = `packageentry`.`when`.box(); print(\"{frame}\"); print(answer) }}\n"
+                "fun main() {{ val answer = `packageentry`.`when`.box(); print(\"{frame}\" + answer) }}\n"
             )
         );
     }
@@ -535,22 +527,6 @@ mod tests {
             box_call_in_final_unit(&ambiguous),
             Err("the final Native module has multiple executable top-level box() entries")
         );
-    }
-
-    #[test]
-    fn friend_libraries_link_last() {
-        let friend = PathBuf::from("/work/friend.klib");
-        let sibling = PathBuf::from("/work/sibling.klib");
-        let transitive = PathBuf::from("/work/transitive.klib");
-        let other = PathBuf::from("/work/other.klib");
-        let mut libraries = vec![
-            friend.clone(),
-            sibling.clone(),
-            transitive.clone(),
-            other.clone(),
-        ];
-        order_libraries_for_native_linker(&mut libraries, std::slice::from_ref(&friend));
-        assert_eq!(libraries, [sibling, transitive, other, friend]);
     }
 
     #[test]

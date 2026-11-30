@@ -282,10 +282,7 @@ pub(super) fn select_equally_specific(
             .iter()
             .map(|(shape, candidate)| (shape.clone(), *candidate)),
         &at_least_as_specific,
-        |left, right| {
-            distinct_source_declarations(left, right)
-                || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
-        },
+        |left, right| distinct_overloads(left, right),
     );
     if mutually_as_specific(&shapes, &selection, &at_least_as_specific) {
         prefer_non_vararg(selection)
@@ -1542,6 +1539,15 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
     }
 }
 
+/// Whether two candidates with equal compared parameters are two overloads rather than one
+/// declaration reached twice: distinct source declarations, or a library pair of which only one is
+/// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
+/// decides.
+fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
+    distinct_source_declarations(left, right)
+        || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
+}
+
 fn source_aware_most_specific_with_ties<'a, I>(
     candidates: I,
     at_least_as_specific: impl Fn(usize, Ty, Ty) -> bool,
@@ -1803,7 +1809,7 @@ fn best_by_args_at_priority_with_ties<'a>(
         args,
         |position, param, arg| fits(position, param, arg),
         |_position, left, right, arg| parameter_at_least_as_specific(src, left, right, arg),
-        |left, right| distinct_source_declarations(left, right),
+        |left, right| distinct_overloads(left, right),
     ) {
         CandidateSelectionWithTies::Selected(candidate) => {
             return CandidateSelectionWithTies::Selected(candidate);

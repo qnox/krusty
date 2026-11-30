@@ -500,7 +500,11 @@ impl super::Emitter<'_> {
             } => {
                 let c = &self.ir.classes[*class as usize];
                 let fid = c.methods[*index as usize];
-                if jvm_static_members::singleton_static_owner(self.ir, fid).is_some() {
+                if jvm_static_members::singleton_static_owner(self.ir, fid).is_some()
+                    || (jvm_static_members::protected_companion_static_proxy(self.ir, fid)
+                        .is_some()
+                        && args.iter().all(Option::is_some))
+                {
                     self.emit_singleton_static_call(e, fid, *receiver, args, code);
                     return;
                 }
@@ -822,7 +826,7 @@ impl super::Emitter<'_> {
                             Err(error) => self.run.set_emit_error(error.to_string()),
                         }
                     }
-                    krusty::ir::IrIntrinsic::ArrayGet => {
+                    krusty::ir::IrIntrinsic::ArrayGet { .. } => {
                         let result = self.value_ty(e);
                         self.emit_array_get(dispatch_receiver.unwrap(), args[0], result, code)
                     }
@@ -1220,7 +1224,7 @@ impl super::Emitter<'_> {
                     _ => code.ineg(),
                 }
             }
-            IrExpr::StringConcat(parts) => self.emit_string_concat(e, parts, code),
+            IrExpr::StringConcat(parts, ..) => self.emit_string_concat(e, parts, code),
             IrExpr::EnumEntry { classifier, name } => {
                 let fq_name = classifier.render();
                 let desc = format!("L{fq_name};");
@@ -1369,7 +1373,7 @@ impl super::Emitter<'_> {
                 }
                 code.invokestatic(m, 1, 1);
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 if !self.emit_short_circuit_value(e, code) {
                     self.emit_when(e, branches, false, code);
                 }
@@ -1625,7 +1629,10 @@ impl super::Emitter<'_> {
                     }
                     _ if matches!(
                         self.erased_reference_result(*operand),
-                        Some(super::operand_representation::ErasedResult::Suspension)
+                        Some(
+                            super::operand_representation::ErasedResult::Suspension
+                                | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                        )
                     ) =>
                     {
                         erased = Some(self.emit_consumed_operand(*operand, code));
@@ -1683,6 +1690,7 @@ impl super::Emitter<'_> {
                 array_type,
                 elements,
                 spreads,
+                ..
             } => {
                 let marker = self.ir.reified_markers.arrays.get(&e).cloned();
                 let array = vararg::NewArray {

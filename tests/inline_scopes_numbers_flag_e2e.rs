@@ -15,6 +15,18 @@ inline fun twice(f: (Int) -> Int): Int {
     return f(a)
 }
 
+inline fun onceMore(x: Int) = x + x
+
+inline fun withDefault(a: Int, c: Int = onceMore(2)) = a + c
+
+inline fun withConstantDefault(a: Int, c: Int = 3) = a + c
+
+fun defaulted(): Int {
+    val nested = withDefault(1)
+    val constant = withConstantDefault(1)
+    return nested + constant
+}
+
 fun lengths(words: List<String>): Int = words.map { it.length }.filter { it > 1 }.sum()
 
 fun scoped(x: Int): Int = x.let { a -> a.let { b -> b * 2 } }
@@ -27,7 +39,7 @@ fun nested(numbers: List<Int>): Int {
 
 fun box(): String =
     if (lengths(listOf("a", "bb", "ccc")) == 5 && scoped(1) == 2 && nested(listOf(1, 2)) == 6 &&
-        twice { it + 1 } == 3) "OK" else "fail"
+        twice { it + 1 } == 3 && defaulted() == 9) "OK" else "fail"
 "#;
 
 const ARGUMENT: &str = "-Xuse-inline-scopes-numbers";

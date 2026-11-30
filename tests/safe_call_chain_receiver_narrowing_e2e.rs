@@ -76,7 +76,7 @@ fn an_unstable_property_root_is_not_narrowed() {
         (
             1,
             format!(
-                "{krusty_path}:7:29: error: smart cast to 'Config' is impossible, because 'config' is a mutable property that could be mutated concurrently.\n   config?.get(\"k\")?.invoke(config)\n{}^^^^^^\nkrusty: 1 error(s)\n",
+                "{krusty_path}:7:29: error: smart cast to 'Config' is impossible, because 'config' is a mutable property that could be mutated concurrently.\n   config?.get(\"k\")?.invoke(config)\n{}^^^^^^\n",
                 " ".repeat(28)
             )
             .as_str()
@@ -130,10 +130,7 @@ fn a_custom_getter_root_declines_the_proof_for_both_receiver_forms() {
         )
     };
     assert_eq!(result.reference_stderr, expected(reference_path));
-    assert_eq!(
-        result.krusty_stderr,
-        format!("{}krusty: 2 error(s)\n", expected(krusty_path))
-    );
+    assert_eq!(result.krusty_stderr, expected(krusty_path));
 }
 
 #[test]
@@ -162,10 +159,7 @@ fn an_explicit_mutable_property_root_reports_the_whole_read() {
         )
     };
     assert_eq!(result.reference_stderr, expected(reference_path));
-    assert_eq!(
-        result.krusty_stderr,
-        format!("{}krusty: 1 error(s)\n", expected(krusty_path))
-    );
+    assert_eq!(result.krusty_stderr, expected(krusty_path));
 }
 
 #[test]
@@ -200,8 +194,5 @@ class Holder(private val backing: Config?) {{
         )
     };
     assert_eq!(result.reference_stderr, expected(reference_path));
-    assert_eq!(
-        result.krusty_stderr,
-        format!("{}krusty: 2 error(s)\n", expected(krusty_path))
-    );
+    assert_eq!(result.krusty_stderr, expected(krusty_path));
 }

@@ -86,6 +86,7 @@ impl BodyLowering<'_> {
             _ if concatenation.is_some() => {
                 let parts = concatenation.expect("guarded by the arm");
                 let runs = self.constants.template_runs(self.body, &parts);
+                let form = self.concatenation_form(expression_id, &runs, origin)?;
                 let parts = runs
                     .iter()
                     .map(|run| match run {
@@ -121,7 +122,7 @@ impl BodyLowering<'_> {
                 // Like a call's operands, a concatenation's parts stay direct when one of them
                 // suspends: kotlinc builds the `StringBuilder` and appends the earlier parts first,
                 // and the coroutine transformer saves the builder across the suspension.
-                self.ir.add_expr(IrExpr::StringConcat(parts))
+                self.ir.add_expr(IrExpr::StringConcat(parts, form))
             }
             _ if folded.is_some() => {
                 let folded = folded.expect("guarded by the arm");
@@ -378,16 +379,20 @@ impl BodyLowering<'_> {
                     ..
                 } = &mut self.ir.exprs[call as usize]
                 {
-                    if let Callee::Intrinsic {
-                        operation:
-                            IrIntrinsic::PrimitiveCompare {
-                                relational_operator,
-                                ..
-                            },
-                        ..
-                    } = &mut **call_callee
-                    {
-                        *relational_operator = true;
+                    match &mut **call_callee {
+                        Callee::Intrinsic {
+                            operation:
+                                IrIntrinsic::PrimitiveCompare {
+                                    relational_operator,
+                                    ..
+                                },
+                            ..
+                        }
+                        | Callee::External {
+                            relational_operator,
+                            ..
+                        } => *relational_operator = true,
+                        _ => {}
                     }
                 }
                 let zero = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
@@ -900,6 +905,7 @@ impl BodyLowering<'_> {
                         (Some(rhs_is_null), rhs_null_result),
                         (None, present_comparison),
                     ],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 self.ir.set_logical_type(lhs_present_result, Ty::Boolean);
                 let lhs_is_null = null_test(self, lhs_temporary);
@@ -914,6 +920,7 @@ impl BodyLowering<'_> {
                         (Some(lhs_is_null), lhs_null_result),
                         (None, lhs_present_result),
                     ],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 self.ir.set_logical_type(result, Ty::Boolean);
                 self.ir.add_expr(IrExpr::Block {
@@ -988,6 +995,7 @@ impl BodyLowering<'_> {
                     array_type: expression.ty.get(),
                     spreads: vec![false; elements.len()],
                     elements,
+                    spreads_read_when_filled: Default::default(),
                 })
             }
             FirExprKind::FunctionInvoke {
@@ -1117,6 +1125,7 @@ impl BodyLowering<'_> {
                 let lhs = self.coerce_result(lhs, expression.ty.get());
                 let result = self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(condition), rhs), (None, lhs)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 self.ir.set_logical_type(result, expression.ty.get());
                 // The fold's right-side condition marks the elvis's line. Where the right side is
@@ -1200,6 +1209,7 @@ impl BodyLowering<'_> {
                     self.expression_with_conversion(*else_branch, *else_conversion)?;
                 let conditional = self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(condition), then_branch), (None, else_branch)],
+                    origin: crate::ir::IrWhenOrigin::If,
                 });
                 // The checker decided whether fir2ir types this `if` by its checked result; a
                 // `Unit` one is a statement, whatever its branches' values.
@@ -1817,6 +1827,9 @@ impl BodyLowering<'_> {
                 expression,
                 to.get(),
             )),
+            // The bound a member was selected through names the call's dispatch class; the value
+            // itself is not converted.
+            FirConversionKind::BoundView { .. } => expression,
             FirConversionKind::SmartCast { to } => self.ir.add_expr(IrExpr::type_op(
                 if to.get().is_reference() {
                     IrTypeOp::Cast
@@ -2037,6 +2050,7 @@ impl BodyLowering<'_> {
         let false_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), rhs), (None, false_value)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir
             .short_circuits
@@ -2049,6 +2063,7 @@ impl BodyLowering<'_> {
         let true_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), true_value), (None, rhs)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir
             .short_circuits
@@ -2145,6 +2160,7 @@ impl BodyLowering<'_> {
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir.whens.exhaustive.insert(guarded, result_type);
         self.ir.set_logical_type(guarded, result_type);
@@ -2220,6 +2236,7 @@ impl BodyLowering<'_> {
         };
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         // The checker already selected the safe-call result. Record that semantic join on the
         // common-IR `when`; a backend may choose its physical representation but must not
@@ -2563,7 +2580,7 @@ impl BodyLowering<'_> {
 /// has no signed integral case narrower than `Int` and no `UByte`/`UShort` case, so the checked type
 /// is the only thing carrying those widths. What primitive ends up holding an unsigned value is not
 /// decided here — see [`IrConst::UByte`].
-fn lower_constant(
+pub(super) fn lower_constant(
     constant: &FirConstant,
     ty: Ty,
     origin: crate::fir::OriginId,
