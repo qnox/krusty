@@ -317,12 +317,12 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
         }),
         Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated => Some(Defect {
-            platforms: &[Platform::Jvm],
             fixed_on: &[],
             source: include_str!("kotlinc_defects/inlineLambdaClassNamedLikeSamWrapper.kt"),
             java: &[],
-            with_defect: Outcome::Answer("unspecialized".to_string()),
-            fixed: Outcome::Answer("aString".to_string()),
+            with_defect: Outcome::Answer("unspecialized aString".to_string()),
+            fixed: Outcome::Answer("aString aString".to_string()),
+            wasm: None,
         }),
         Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt => Some(Defect {
             fixed_on: &[],

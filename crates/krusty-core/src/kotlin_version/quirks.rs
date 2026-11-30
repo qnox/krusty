@@ -348,6 +348,7 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: Defect,
+        platforms: [Jvm],
     }
     /// A Kotlin/Native program keeps one declaration of each signature that several of its
     /// libraries serialize, the one of the last library in its library order (each `-library` in

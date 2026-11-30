@@ -992,13 +992,7 @@ pub(crate) fn emit_all_with_checked_classifiers(
     run: &EmitRun,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let metadata = facts.metadata.facade;
-    let bodies = bytecode_inline_call::ModuleClassBodies::new(
-        bodies,
-        run,
-        ir.reference.has(
-            krusty::kotlin_version::Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated,
-        ),
-    );
+    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run, ir.reference);
     let env = facts.environment(ir, (facade_class, facade), &bodies, opts, run);
     emit_all_with_class_meta(ir, facade, &env, metadata, opts, &|_| None)
 }
