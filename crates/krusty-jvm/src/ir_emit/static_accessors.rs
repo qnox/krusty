@@ -132,6 +132,9 @@ pub(super) struct EmissionContext {
     /// The class's index in the file's classes; `None` for the facade.
     pub(super) class: Option<usize>,
     pub(super) roots: Vec<krusty::ir::ExprId>,
+    /// The roots among `roots` that run in the class's primary constructor: its initializer
+    /// blocks, property initializers and superclass arguments.
+    pub(super) initializer_roots: Vec<krusty::ir::ExprId>,
 }
 
 /// The code of each class the file emits, the facade's first. `class_member_fids` are the
@@ -169,6 +172,7 @@ pub(super) fn emission_contexts(
         owner: StaticOwner::Facade,
         class: None,
         roots: facade_roots,
+        initializer_roots: Vec::new(),
     }];
     for (index, class) in ir.classes.iter().enumerate() {
         let mut roots = class
@@ -207,6 +211,18 @@ pub(super) fn emission_contexts(
                 .iter()
                 .filter_map(|property| property.initializer),
         );
+        let initializer_roots = class
+            .init_body
+            .into_iter()
+            .chain(class.super_arg_prelude.iter().copied())
+            .chain(class.super_args.iter().copied())
+            .chain(
+                class
+                    .properties
+                    .iter()
+                    .filter_map(|property| property.initializer),
+            )
+            .collect::<Vec<_>>();
         for constructor in &class.secondary_ctors {
             roots.extend(constructor.body);
             roots.extend(constructor.defaults.iter().flatten().copied());
@@ -226,6 +242,7 @@ pub(super) fn emission_contexts(
             owner: StaticOwner::Class(class.fq_name),
             class: Some(index),
             roots,
+            initializer_roots,
         });
     }
     contexts
@@ -527,6 +544,8 @@ pub(super) fn plan(
                 }));
             }
             None => {
+                let context_start = uses.len();
+                let mut initializer_uses = Vec::new();
                 for &root in &context.roots {
                     let first_use = uses.len();
                     let synthesized_line = root_lines.get(&root).copied();
@@ -566,6 +585,21 @@ pub(super) fn plan(
                         for found in &mut uses[first_use..] {
                             found.line = line;
                         }
+                    }
+                    if context.initializer_roots.contains(&root) {
+                        initializer_uses.extend(first_use..uses.len());
+                    }
+                }
+                // kotlinc lowers a class's initializers into its constructor, which it visits
+                // before the members: they lead the class's first member use.
+                let member_line = (context_start..uses.len())
+                    .filter(|index| !initializer_uses.contains(index))
+                    .map(|index| uses[index].line)
+                    .min();
+                if let Some(member_line) = member_line {
+                    for index in initializer_uses {
+                        uses[index].line = uses[index].line.min(member_line);
+                        leading.insert(index);
                     }
                 }
             }

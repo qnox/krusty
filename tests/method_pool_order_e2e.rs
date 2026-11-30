@@ -764,3 +764,31 @@ fn a_sam_adapter_in_a_parameter_default_follows_the_default_order() {
         &["DefaultSamAdapterKt"],
     );
 }
+
+/// A class's initializers are lowered into its constructor, which kotlinc visits before the
+/// class's member functions, so their private accessors come first whatever the source order.
+#[test]
+fn an_initializer_accessor_precedes_the_members_accessors_of_its_class() {
+    assert_identical(
+        "InitializerAccessorOrder",
+        r#"private var state = 0
+private fun check(value: Int) {}
+
+class Holder {
+    fun run() {
+        check(0)
+    }
+
+    init {
+        state = 1
+    }
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["InitializerAccessorOrderKt"],
+    );
+}
