@@ -45,6 +45,7 @@ names! {
     jvm_record => "kotlin/jvm/JvmRecord",
     thread_local => "kotlin/native/concurrent/ThreadLocal",
     eager_initialization => "kotlin/EagerInitialization",
+    native_eager_initialization => "kotlin/native/EagerInitialization",
     continuation => "kotlin/coroutines/Continuation",
     function_root => "kotlin/Function",
     any => "kotlin/Any",

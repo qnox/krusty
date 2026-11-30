@@ -5,9 +5,10 @@
 //! constructing a class of the file, reading its object or companion, or creating a lambda or
 //! function reference does not. A file with an `@EagerInitialization` property initializes when
 //! the program starts instead. This plan records which accesses initialize the file and whether
-//! it is eager once; a target emits only the representation: one once-only function per file, a
-//! call to it on entry to each function the plan names, and a call at each top-level property
-//! access.
+//! it is eager once ([`crate::backend::BackendModuleFacts::eager_initialization_files`], which
+//! the program's start reads); a target emits only the representation: one once-only function
+//! per file, a call to it on entry to each function the plan names, and a call at each top-level
+//! property access.
 
 use std::collections::HashSet;
 
@@ -16,32 +17,17 @@ use crate::ir::{FunId, IrFile};
 /// How one file's top-level initializers are scheduled.
 #[derive(Debug)]
 pub struct FileInitializationPlan {
-    eager: bool,
     entered_functions: HashSet<FunId>,
 }
 
 impl FileInitializationPlan {
     pub fn new(ir: &IrFile) -> Self {
-        let eager = ir.checked_properties.values().any(|property| {
-            property
-                .annotations
-                .contains(&crate::types::wk::eager_initialization())
-        });
         let entered_functions = ir
             .package_functions
             .iter()
             .map(|declared| declared.function)
             .collect();
-        Self {
-            eager,
-            entered_functions,
-        }
-    }
-
-    /// Whether the program's start initializes this file, because one of its top-level
-    /// properties is `@EagerInitialization`.
-    pub fn is_eager(&self) -> bool {
-        self.eager
+        Self { entered_functions }
     }
 
     /// Whether entering `function` initializes the file: it is a top-level function of it,
@@ -57,9 +43,8 @@ mod tests {
     use crate::ir::IrFile;
 
     #[test]
-    fn a_file_without_top_level_declarations_neither_enters_nor_starts_eagerly() {
+    fn a_file_without_top_level_declarations_enters_nothing() {
         let plan = FileInitializationPlan::new(&IrFile::default());
-        assert!(!plan.is_eager());
         assert!(!plan.function_initializes(0));
     }
 }
