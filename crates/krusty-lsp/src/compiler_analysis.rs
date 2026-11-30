@@ -12,7 +12,7 @@ mod source_scan;
 
 use krusty::ast::{ClassDecl, Decl, File, FunBody, FunDecl, PropDecl, Stmt, TypeRef};
 use krusty::diag::{DiagSink, Diagnostic, DiagnosticKind, Severity};
-use krusty::features::LangFeatures;
+use krusty::features::{LangFeatures, Session};
 use krusty::frontend;
 #[cfg(test)]
 use krusty::libraries::SemanticPlatform;
@@ -164,12 +164,12 @@ where
     let platform = platform.into().with_native_plugins(
         krusty::plugins::registry::PluginRegistry::with_builtins().every_native_extension(),
     );
-    let analysis = frontend::analyze_source_set_prefix_with_features_trimmed(
+    let analysis = frontend::analyze_source_set_prefix_in_trimmed(
         inputs,
         checked_count,
         inferred_count,
         platform,
-        project_features,
+        &Session::from(project_features.clone()),
         &mut diags,
     );
     let mut diagnostics: Vec<Vec<Diagnostic>> = vec![Vec::new(); inputs.len()];
@@ -1565,12 +1565,12 @@ mod tests {
         ];
         let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(classpath);
         let mut diags = krusty::diag::DiagSink::new();
-        krusty::frontend::analyze_source_set_prefix_with_features(
+        krusty::frontend::analyze_source_set_prefix_in(
             &inputs,
             1,
             1,
             krusty::frontend::PlatformProvider::jvm(platform),
-            &krusty::features::LangFeatures::new(),
+            &Session::default(),
             &mut diags,
         );
 

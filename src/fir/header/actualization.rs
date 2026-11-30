@@ -9,7 +9,46 @@ use super::*;
 
 mod dependency_members;
 
-pub use dependency_members::InheritedDependencyMember;
+pub use dependency_members::{
+    AnnotationConstructorDefaults, IncompatibilityReason, IncompatibleCandidate,
+    InheritedDependencyMember,
+};
+
+/// The value-parameter facts of an actual callable that decide whether its parameter count can
+/// answer an `expect` one's.
+#[derive(Clone, Copy, Debug)]
+struct ActualParameterCount {
+    count: usize,
+    /// The callable is a constructor of an annotation class.
+    annotation_constructor: bool,
+    /// Every value parameter has a default value.
+    every_parameter_defaulted: bool,
+}
+
+/// kotlinc's `valueParametersCountCompatible`: counts differ only between two annotation
+/// constructors, when the `expect` one declares nothing and the actual defaults everything. One
+/// rule for an actual declared in source and for a dependency's (a Java annotation's elements).
+fn value_parameter_counts_compatible(
+    expect_count: usize,
+    expect_annotation_constructor: bool,
+    actual: ActualParameterCount,
+) -> bool {
+    expect_count == actual.count
+        || (expect_count == 0
+            && expect_annotation_constructor
+            && actual.annotation_constructor
+            && actual.every_parameter_defaulted)
+}
+
+/// Whether `constructor` belongs to an annotation class.
+fn annotation_constructor(headers: &StreamedHeaderModule, constructor: DeclarationId) -> bool {
+    headers
+        .declarations
+        .anchor(constructor)
+        .and_then(|anchor| anchor.owner)
+        .and_then(|owner| headers.stub(owner))
+        .is_some_and(|owner| owner.flags.has(DeclarationFlags::ANNOTATION_CLASS))
+}
 
 /// Match top-level multiplatform headers using compact Pass-1 facts and resolver-published
 /// classifier identities. The returned stable ids identify expect declarations shadowed by a
@@ -82,7 +121,15 @@ pub struct Actualization {
 #[derive(Clone, Debug)]
 pub struct UnactualizedMembers {
     pub classifier: DeclarationId,
-    pub expected: Vec<DeclarationId>,
+    pub expected: Vec<OwedMember>,
+}
+
+/// One `expect` member an `actual` classifier owes, and the same-named members of its scope that
+/// the reference compiler lists beneath it as incompatible.
+#[derive(Clone, Debug)]
+pub struct OwedMember {
+    pub declaration: DeclarationId,
+    pub candidates: Vec<IncompatibleCandidate>,
 }
 
 /// Classifier identities already bound by the ordinary resolver for compact actualization syntax.
@@ -970,40 +1017,30 @@ pub fn actualization(
         };
         let expect_parameters = headers.syntax.parameters(expect_parameters);
         let candidate_parameters = headers.syntax.parameters(candidate_parameters);
-        // kotlinc's `valueParametersCountCompatible`: counts differ only between two annotation
-        // constructors, when the `expect` one declares nothing and the actual defaults everything.
-        let counts_compatible = expect_parameters.len() == candidate_parameters.len()
-            || (expect_parameters.is_empty()
-                && annotation_constructor(headers, expect)
-                && annotation_constructor(headers, candidate)
-                && candidate_parameters
+        value_parameter_counts_compatible(
+            expect_parameters.len(),
+            annotation_constructor(headers, expect),
+            ActualParameterCount {
+                count: candidate_parameters.len(),
+                annotation_constructor: annotation_constructor(headers, candidate),
+                every_parameter_defaulted: candidate_parameters
                     .iter()
-                    .all(|parameter| parameter.flags.has_default()));
-        counts_compatible
-            && expect_parameters
-                .iter()
-                .zip(candidate_parameters)
-                .all(|(expect, candidate)| {
-                    expect.flags.is_vararg() == candidate.flags.is_vararg()
-                        && type_shape_matches(
-                            headers,
-                            expect.ty,
-                            candidate.ty,
-                            &type_parameters,
-                            actualized_aliases,
-                            scope,
-                        )
-                })
-    }
-
-    /// Whether `constructor` belongs to an annotation class.
-    fn annotation_constructor(headers: &StreamedHeaderModule, constructor: DeclarationId) -> bool {
-        headers
-            .declarations
-            .anchor(constructor)
-            .and_then(|anchor| anchor.owner)
-            .and_then(|owner| headers.stub(owner))
-            .is_some_and(|owner| owner.flags.has(DeclarationFlags::ANNOTATION_CLASS))
+                    .all(|parameter| parameter.flags.has_default()),
+            },
+        ) && expect_parameters
+            .iter()
+            .zip(candidate_parameters)
+            .all(|(expect, candidate)| {
+                expect.flags.is_vararg() == candidate.flags.is_vararg()
+                    && type_shape_matches(
+                        headers,
+                        expect.ty,
+                        candidate.ty,
+                        &type_parameters,
+                        actualized_aliases,
+                        scope,
+                    )
+            })
     }
 
     /// The one candidate that answers for `expect`, or none.
@@ -1418,32 +1455,46 @@ pub fn actualization(
             // An alias's dependency target proves a member missing only from evidence the record
             // states in full: a candidate it cannot compare, or one the resolver could not
             // project, leaves the member unproven rather than owed.
-            let discharged_by_dependency = || {
-                let owners = actual_member_owners(headers, bindings, pair.actual);
-                match dependency_members::implementations(
+            let dependency_scope = || {
+                actual_member_owners(headers, bindings, pair.actual)
+                    .into_iter()
+                    .filter_map(|owner| bindings.inherited_dependency_members.get(&owner))
+                    .flatten()
+            };
+            let discharged_by_dependency = || match dependency_members::implementations(
+                headers,
+                bindings,
+                &actualized_aliases,
+                child,
+                &key.1,
+                dependency_scope(),
+            ) {
+                dependency_members::Discharge::Implemented => true,
+                dependency_members::Discharge::Unprovable => dependency_alias_target,
+                dependency_members::Discharge::Owed => {
+                    dependency_alias_target
+                        && alias_owners
+                            .iter()
+                            .any(|alias| bindings.unprojected_member(*alias, child.kind, &key.1))
+                }
+            };
+            let owed_member = || OwedMember {
+                declaration: child.id,
+                candidates: dependency_members::incompatible_candidates(
                     headers,
                     bindings,
                     &actualized_aliases,
                     child,
                     &key.1,
-                    owners
+                    dependency_scope(),
+                    alias_owners
                         .iter()
-                        .filter_map(|owner| bindings.inherited_dependency_members.get(owner))
-                        .flatten(),
-                ) {
-                    dependency_members::Discharge::Implemented => true,
-                    dependency_members::Discharge::Unprovable => dependency_alias_target,
-                    dependency_members::Discharge::Owed => {
-                        dependency_alias_target
-                            && alias_owners.iter().any(|alias| {
-                                bindings.unprojected_member(*alias, child.kind, &key.1)
-                            })
-                    }
-                }
+                        .any(|alias| bindings.unprojected_member(*alias, child.kind, &key.1)),
+                ),
             };
             let Some(candidates) = actual_children.get(&key) else {
                 if !discharged_by_dependency() && owes(child) {
-                    owed.push(child.id);
+                    owed.push(owed_member());
                 }
                 continue;
             };
@@ -1477,7 +1528,7 @@ pub fn actualization(
                 ) {
                     incompatible_members.insert(renamed);
                 } else if !discharged_by_dependency() && owes(child) {
-                    owed.push(child.id);
+                    owed.push(owed_member());
                 }
                 continue;
             };
@@ -1932,11 +1983,14 @@ mod tests {
             kind: DeclarationKind::Function,
             name: name.to_owned(),
             parameters: parameters.into(),
+            parameter_names: Box::default(),
             result,
             mutable: false,
             operator: false,
             infix: false,
             inline: false,
+            java_field: false,
+            annotation_constructor: None,
         }
     }
 
@@ -1949,11 +2003,14 @@ mod tests {
             kind: DeclarationKind::Property,
             name: name.to_owned(),
             parameters: Box::default(),
+            parameter_names: Box::default(),
             result,
             mutable,
             operator: false,
             infix: false,
             inline: false,
+            java_field: false,
+            annotation_constructor: None,
         }
     }
 
@@ -2051,6 +2108,7 @@ mod tests {
             operator: true,
             infix: true,
             inline: true,
+            annotation_constructor: None,
             ..inherited_function("plus", &[token], token)
         };
         let plain = |token: crate::types::Ty| inherited_function("plus", &[token], token);

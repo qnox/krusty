@@ -1,3 +1,4 @@
+// FIX_KOTLINC_DEFECTS: LinkBindsASignatureToTheLastLibraryDeclaringIt
 // MODULE: friend
 package shared
 internal fun answer() = "OK"

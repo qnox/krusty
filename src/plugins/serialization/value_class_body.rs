@@ -216,6 +216,7 @@ impl ValueClassBody<'_> {
         let null_result = ir.add_expr(IrExpr::UnitInstance);
         let guarded = ir.add_expr(IrExpr::When {
             branches: vec![(Some(absent), null_result), (None, encode)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         ir.whens.exhaustive.insert(guarded, Ty::Unit);
         ir.set_logical_type(guarded, Ty::Unit);

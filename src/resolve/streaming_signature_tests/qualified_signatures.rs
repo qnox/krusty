@@ -1,6 +1,6 @@
 //! Pass-one coverage for qualified classifier paths.
 
-use super::{DiagSink, LangFeatures, SourceInput, Ty};
+use super::{DiagSink, SourceInput, Ty};
 
 fn analyze_jvm_source(
     source: &str,
@@ -12,7 +12,7 @@ fn analyze_jvm_source(
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         classpath.push(jdk);
     }
-    crate::frontend::analyze_source_set_with_features(
+    crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
@@ -20,7 +20,7 @@ fn analyze_jvm_source(
             ))
             .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &crate::features::Session::default(),
         diagnostics,
     )
 }

@@ -110,7 +110,10 @@ fn reified_template_file(copy: bool) -> IrFile {
 
 fn lower(mut ir: IrFile) -> Result<(), Unsupported> {
     let properties = krusty::backend::local_properties::realize(&mut ir).unwrap();
-    let mut started = super::super::super::Started::new(crate::target::WasmTarget::Js);
+    let mut started = super::super::super::Started::new(
+        crate::target::WasmTarget::Js,
+        crate::codegen::library_behavior::of(krusty::kotlin_version::ReferenceProfile::default()),
+    );
     lower_alone(&ir, &properties, &mut started).map(|_| ())
 }
 

@@ -48,11 +48,13 @@ pub(super) fn sealed_class_serializer(
         array_type: Ty::obj_args("kotlin/Array", &[class_ty("kotlin/reflect/KClass")]),
         spreads: vec![false; sub_kclasses.len()],
         elements: sub_kclasses,
+        spreads_read_when_filled: Default::default(),
     });
     let serializer_array = ir.add_expr(IrExpr::Vararg {
         array_type: Ty::obj_args("kotlin/Array", &[kserializer_of(class_ty("kotlin/Any"))]),
         spreads: vec![false; sub_serializers.len()],
         elements: sub_serializers,
+        spreads_read_when_filled: Default::default(),
     });
     let serial_info_unsupported = annotations::class_has_serial_info(ctx, ir, class_id);
     let class_annotations = serial_info_annotations(ir, class_name, serial_info_unsupported);

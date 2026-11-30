@@ -63,7 +63,9 @@ pub fn callable_reference_name(
         IrCallableReferenceTarget::Classifier { operation, .. } => Some(
             match operation {
                 IrClassifierCallable::EnumValueOf => "valueOf",
-                IrClassifierCallable::SamConstructor => "<init>",
+                IrClassifierCallable::SamConstructor | IrClassifierCallable::ArrayConstructor => {
+                    "<init>"
+                }
             }
             .to_string(),
         ),

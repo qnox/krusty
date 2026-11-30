@@ -158,7 +158,7 @@ impl IrFile {
                 self.expr_diverges_by_use(*receiver, false, leaf)
                     || self.expr_diverges_by_use(*value, false, leaf)
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 branches.iter().any(|(condition, _)| condition.is_none())
                     && branches
                         .iter()

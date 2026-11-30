@@ -528,6 +528,22 @@ impl BodyFirChecker<'_> {
                 .map_err(|error| {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })?;
+            // A constructor constructs its class, so a reference typed with a `Unit` result was
+            // selected through Unit coercion: kotlinc adapts it even when every argument passes
+            // through in order.
+            let argument_mapping = argument_mapping.or_else(|| {
+                // An unbound inner constructor takes its outer instance first, which is not one
+                // of the constructor's own arguments.
+                let outer_slots = usize::from(
+                    outer_type.is_some()
+                        && matches!(&outer, crate::resolve::ConstructorReferenceOuter::Unbound),
+                );
+                (function.ret == Ty::Unit).then(|| {
+                    (0..function.params.len() - outer_slots)
+                        .map(AdaptedRefArgument::Value)
+                        .collect()
+                })
+            });
             let adaptation = argument_mapping
                 .map(|mut mapping| {
                     if outer_type.is_some()

@@ -81,6 +81,7 @@ fn a_unit_body_completes_with_unit() {
     let flag = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
     let guard = ir.add_expr(IrExpr::When {
         branches: vec![(Some(flag), early)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     let body = ir.add_expr(IrExpr::Block {
         stmts: vec![guard],
