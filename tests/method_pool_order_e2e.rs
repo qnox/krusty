@@ -783,3 +783,62 @@ fn a_sam_adapter_in_a_parameter_default_follows_the_default_order() {
         &["DefaultSamAdapterKt"],
     );
 }
+
+/// A class's initializers are lowered into its constructor, which kotlinc visits before the
+/// class's member functions, so their private accessors come first whatever the source order.
+#[test]
+fn an_initializer_accessor_precedes_the_members_accessors_of_its_class() {
+    assert_identical(
+        "InitializerAccessorOrder",
+        r#"private var state = 0
+private fun check(value: Int) {}
+
+class Holder {
+    fun run() {
+        check(0)
+    }
+
+    init {
+        state = 1
+    }
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["InitializerAccessorOrderKt"],
+    );
+}
+
+/// A class with only secondary constructors has no primary constructor to visit first: its
+/// initializers run in each constructor, which keeps its declaration position, so their accessors
+/// stay in source order.
+#[test]
+fn a_secondary_constructor_only_class_keeps_its_accessors_in_source_order() {
+    assert_identical(
+        "SecondaryOnlyAccessorOrder",
+        r#"private fun first() {}
+private fun second() {}
+
+class Holder {
+    fun run() {
+        first()
+    }
+
+    init {
+        second()
+    }
+
+    constructor()
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["SecondaryOnlyAccessorOrderKt"],
+    );
+}
