@@ -24797,11 +24797,16 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
             .into_iter()
             .enumerate()
             .map(|(index, ty)| match file.expr(ExprId(index as u32)) {
-                Expr::Lambda { .. } => ty.approximate_lambda_captures(),
+                Expr::Lambda { .. } | Expr::CallableRef { .. } => ty.approximate_lambda_captures(),
                 _ => ty.approximate_captures(),
             })
             .collect(),
-        callable_reference_types,
+        // A reference declares its parameters like a lambda, so a capture among them reads as its
+        // bound.
+        callable_reference_types: callable_reference_types
+            .into_iter()
+            .map(|(expression, ty)| (expression, ty.approximate_lambda_captures()))
+            .collect(),
         reflective_callable_references,
         exhaustive_whens,
         when_subject_plans,
@@ -37499,7 +37504,15 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if !declared.upper_bound_admits_null() {
+        // An argument is written through a capture as its lower bound, which decides whether the
+        // parameter accepts `null`.
+        let parameter_admits_null = match declared.kind() {
+            TyKind::Captured(_, bounds) if bounds.lower != Ty::Nothing => {
+                bounds.lower.upper_bound_admits_null()
+            }
+            _ => declared.upper_bound_admits_null(),
+        };
+        if !parameter_admits_null {
             self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
