@@ -16,7 +16,7 @@ use crate::types::TypeName;
 pub struct ClassView {
     pub api_version: LanguageVersion,
     /// `ConcurrentMapPurelyImplemented`: `ConcurrentHashMap` and `ConcurrentSkipListMap` purely
-    /// additionally implement `ConcurrentMap` purely.
+    /// implement `ConcurrentMap`.
     pub concurrent_map_purely_implemented: bool,
 }
 

@@ -131,7 +131,7 @@ pub struct JvmLibraries {
     /// level; the shared classpath keeps one record cache per API version so views never mix.
     api_version: LanguageVersion,
     /// `ConcurrentMapPurelyImplemented` for this compilation: whether `ConcurrentHashMap` and
-    /// `ConcurrentSkipListMap` purely implement `MutableMap`.
+    /// `ConcurrentSkipListMap` purely implement `ConcurrentMap`.
     concurrent_map_purely_implemented: bool,
     /// Classifiers whose `@SinceKotlin` callable of a given name this compilation withheld.
     /// Keyed by the declaration's receiver or owner, not by the shared classpath cache.

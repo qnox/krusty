@@ -14,7 +14,7 @@ impl JvmLibraries {
         self
     }
 
-    /// Whether `ConcurrentHashMap` and `ConcurrentSkipListMap` purely implement `MutableMap`, as
+    /// Whether `ConcurrentHashMap` and `ConcurrentSkipListMap` purely implement `ConcurrentMap`, as
     /// the language feature `ConcurrentMapPurelyImplemented` decides for this compilation.
     pub fn with_concurrent_map_purely_implemented(mut self, enabled: bool) -> Self {
         self.concurrent_map_purely_implemented = enabled;
