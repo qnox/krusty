@@ -151,7 +151,7 @@ fn classifier_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) 
 /// `ty` with each type parameter read as its declared bound, nullability included: an open
 /// `T : Any?` admits what `T` itself does, so declarations that differ only in the identity of their
 /// type parameters stay equally specific.
-fn open_type_parameters(ty: Ty) -> Ty {
+pub(crate) fn open_type_parameters(ty: Ty) -> Ty {
     match ty.kind() {
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => open_type_parameters(bound),
         TyKind::Nullable(inner) => Ty::nullable(open_type_parameters(inner)),

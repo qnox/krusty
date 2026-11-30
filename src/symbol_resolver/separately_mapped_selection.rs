@@ -7,7 +7,7 @@
 //! and a receiver family (the members and extensions at one tower rank) are both selected here.
 
 use super::declaration_specificity::{
-    discriminate_generics, fixed_arity_then_fewer_omitted_defaults,
+    discriminate_generics, fixed_arity_then_fewer_omitted_defaults, open_type_parameters,
 };
 use super::overload_selection::select_by_priority_tier;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
@@ -236,6 +236,7 @@ fn most_specific_separately_mapped(
             source,
             |_, param, arg| fits(param, arg),
             |_position, left, right, arg| {
+                let (left, right) = (open_type_parameters(left), open_type_parameters(right));
                 parameter_at_least_as_specific(src, left, right, arg)
                     || resolution_subtype(src, left, right)
             },
@@ -251,7 +252,12 @@ fn most_specific_separately_mapped(
             preferred,
             |position, left, right| {
                 source.get(position).is_some_and(|argument| {
-                    parameter_at_least_as_specific(src, left, right, argument.clone())
+                    parameter_at_least_as_specific(
+                        src,
+                        open_type_parameters(left),
+                        open_type_parameters(right),
+                        argument.clone(),
+                    )
                 })
             },
             distinct_declarations,
