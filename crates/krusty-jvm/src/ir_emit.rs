@@ -2486,51 +2486,29 @@ fn emit_class(
     );
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
-    let mut default_constructor_emitted = false;
-    for member in lifted {
+    let default_constructor_slot = member_schedule::default_constructor_slot(ir, &lifted);
+    for (index, member) in lifted.into_iter().enumerate() {
         if script_main
             && matches!(member, SourceOrderedMember::Function(function) if ir.lifted_functions.contains_key(&function))
         {
             script_main::emit(&fq_name, opts.param_assertions, &mut cw);
             script_main = false;
         }
-        if !default_constructor_emitted
-            && matches!(member, SourceOrderedMember::Function(function) if member_schedule::is_lifted_lambda(ir, function))
-        {
+        if default_constructor_slot == Some(index) {
             jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
-            default_constructor_emitted = true;
         }
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
     if script_main {
         script_main::emit(&fq_name, opts.param_assertions, &mut cw);
     }
-    if !default_constructor_emitted {
+    if default_constructor_slot.is_none() {
         jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
     }
     // The child-serializer cache follows both constructors (kotlinc's order), outside the schedule.
-    let deferred = accessor_emission_order::deferred_cache_accessor(ir, c);
-    for &fid in c
-        .methods
-        .iter()
-        .filter(|fid| ir.serialization_cache_methods.contains(fid) && Some(**fid) != deferred)
-    {
-        let f = &ir.functions[fid as usize];
-        if f.body.is_some() {
-            emit_method(
-                ir,
-                fid,
-                MethodSlot {
-                    static_owner: StaticOwner::Class(c.fq_name),
-                    instance: !f.is_static,
-                },
-                &fq_name,
-                facade,
-                &mut cw,
-                env,
-            );
-        }
-    }
+    accessor_emission_order::emit_serialization_cache_methods(
+        ir, c, &fq_name, facade, env, &mut cw,
+    );
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
     // `-jvm-default=disable`: an inherited body gets an explicit override forwarding to the holder,
     // or every inherited call is an `AbstractMethodError`. kotlinc adds them before the bridges, and

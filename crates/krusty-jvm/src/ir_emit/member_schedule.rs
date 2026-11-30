@@ -470,6 +470,18 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
     }
 }
 
+/// Where kotlinc writes the no-argument constructor an all-default primary constructor gets: before
+/// the lambdas it lifts for the class, after the local functions. `None` when no lambda follows, so
+/// the constructor ends the class's members.
+pub(super) fn default_constructor_slot(
+    ir: &IrFile,
+    lifted: &[SourceOrderedMember],
+) -> Option<usize> {
+    lifted.iter().position(|member| {
+        matches!(member, SourceOrderedMember::Function(function) if is_lifted_lambda(ir, *function))
+    })
+}
+
 /// Whether a lifted function implements a lambda, rather than a local function or a local delegated
 /// property's accessor (which, like a lambda, has no source name of its own). A lambda a compiler
 /// plugin generates is one too, though no source lambda gives it an origin.
