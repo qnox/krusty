@@ -5,6 +5,14 @@ use crate::fx_hash::HashMap;
 use super::*;
 use crate::ast::IncDecAccess;
 
+/// One expanded access increment's checked statements and value, and the old value a postfix
+/// statement keeps reading after its write (its type, then the read).
+type AccessIncrement = (
+    Vec<FirStatementId>,
+    Option<FirExprId>,
+    Option<(ResolvedTy, FirExprId)>,
+);
+
 impl BodyFirChecker<'_> {
     pub(super) fn block(
         &mut self,
@@ -71,11 +79,34 @@ impl BodyFirChecker<'_> {
         for operand in inserted {
             self.expression_substitutions.remove(&operand);
         }
-        let (statements, result) = checked?;
+        let (statements, result, retained_old_value) = checked?;
         bindings.extend(statements);
+        let Some((old_value_ty, old_value)) = retained_old_value else {
+            return Ok(FirExprKind::Block {
+                statements: bindings.into_boxed_slice(),
+                result,
+            });
+        };
+        // The discarded value is still the block's result, read and dropped after the block
+        // closes, as it is for a top-level property: the old value is read twice, so the
+        // backend's temporaries pass keeps its store. Recording the postfix update keeps that
+        // close between the read and its discard.
+        let update = self.body.add_expr(FirExpr {
+            origin,
+            ty: old_value_ty,
+            kind: FirExprKind::Block {
+                statements: bindings.into_boxed_slice(),
+                result: Some(old_value),
+            },
+        });
+        self.body.record_postfix_update(update);
+        let discarded = self.body.add_statement(FirStatement {
+            origin,
+            kind: FirStatementKind::Expression(update),
+        });
         Ok(FirExprKind::Block {
-            statements: bindings.into_boxed_slice(),
-            result,
+            statements: Box::new([discarded]),
+            result: None,
         })
     }
 
@@ -115,7 +146,7 @@ impl BodyFirChecker<'_> {
         statements: &[StmtId],
         trailing: Option<ExprId>,
         substituted: &mut Vec<ExprId>,
-    ) -> Result<(Vec<FirStatementId>, Option<FirExprId>), BodyCheckFailure> {
+    ) -> Result<AccessIncrement, BodyCheckFailure> {
         let Stmt::Local { init: read, .. } = *self.file.stmt(access.value) else {
             unreachable!("an expanded access increment binds its read first")
         };
@@ -187,6 +218,26 @@ impl BodyFirChecker<'_> {
                 checked.push(self.statement(statement)?);
             }
         }
+        // A postfix statement on a property written through its package or classifier has no
+        // receiver between the old value's store and its read, so kotlinc's block result read of
+        // the old value is what keeps the temporary.
+        let receiverless_write = matches!(
+            self.info.stmt_lowers.get(&access.store),
+            Some(
+                StmtLowering::TopLevelPropertySet(_) | StmtLowering::AssociatedPropertyWrite { .. }
+            )
+        );
+        let retained_old_value = match (trailing, old_value) {
+            (None, Some((old_value, ty))) if receiverless_write => {
+                let read = self.body.add_expr(FirExpr {
+                    origin,
+                    ty,
+                    kind: FirExprKind::ValueRead(old_value),
+                });
+                Some((ty, read))
+            }
+            _ => None,
+        };
         let result = match (trailing, old_value) {
             (None, _) => None,
             (Some(_), Some((old_value, ty))) => Some(self.body.add_expr(FirExpr {
@@ -198,7 +249,7 @@ impl BodyFirChecker<'_> {
                 Some(self.trailing_value_with_recorded_sam(expression, trailing)?)
             }
         };
-        Ok((checked, result))
+        Ok((checked, result, retained_old_value))
     }
 
     /// Build a block after its owner has opened the lexical scope. Do-while owns that scope because
