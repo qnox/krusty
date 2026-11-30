@@ -1141,11 +1141,16 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         // precedence: the consumer must reject constructions the declaration forbids.
         // A sealed class's is protected, and an `internal constructor` keeps its own visibility.
         primary_ctor_flags: primary_constructor_flags(
-            match ir.ctor_visibilities.get(&c.fq_name_id()).copied() {
-                Some(declared @ (Visibility::Protected | Visibility::Private)) => declared,
-                _ if c.is_sealed => Visibility::Protected,
+            match ir
+                .ctor_visibilities
+                .get(&c.fq_name_id())
+                .copied()
+                .unwrap_or(Visibility::Public)
+                .constructor_of(c.is_sealed)
+            {
+                declared @ (Visibility::Protected | Visibility::Private) => declared,
                 _ if c.is_singleton() || c.is_enum => Visibility::Private,
-                declared => declared.unwrap_or(Visibility::Public),
+                declared => declared,
             },
             ir.ctor_return_value_statuses
                 .get(&c.fq_name_id())

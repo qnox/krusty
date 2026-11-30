@@ -1086,18 +1086,13 @@ fn push_secondary_constructor(
                 .cloned()
                 .unwrap_or_default(),
             named_params,
-            metadata_visibility: Some({
-                let declared = index
+            metadata_visibility: Some(
+                index
                     .declaration_header(declaration)
                     .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?
-                    .visibility;
-                // A sealed class's constructors are protected unless declared private.
-                match declared {
-                    crate::types::Visibility::Private => declared,
-                    _ if class_is_sealed => crate::types::Visibility::Protected,
-                    _ => declared,
-                }
-            }),
+                    .visibility
+                    .constructor_of(class_is_sealed),
+            ),
             return_value_status: index.constructor_return_value_status(declaration),
             generated_debug: crate::ir::IrGeneratedDeclarationDebug::None,
             vararg_index,
