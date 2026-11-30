@@ -133,7 +133,7 @@ impl IrFile {
     /// The nodes the inline bodies of lambda nodes hold. A lambda declares its inline body for
     /// the expansions that splice it, beside the implementation it also keeps, so a lambda
     /// written inside it appears there once more without being created a second time.
-    fn lambda_inline_body_nodes(&self) -> HashSet<ExprId> {
+    pub(super) fn lambda_inline_body_nodes(&self) -> HashSet<ExprId> {
         let mut nodes = HashSet::default();
         let mut pending = self
             .exprs

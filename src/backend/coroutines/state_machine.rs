@@ -422,6 +422,9 @@ fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
             .flatten()
             .cloned(),
     );
+    // A suspend lambda's frame holds values its body types with the type parameters of the
+    // declarations it is written in, so its machine declares those as well.
+    candidates.extend(ir.lambda_scope_type_parameters(function));
 
     let mut names = HashSet::default();
     candidates

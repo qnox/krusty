@@ -133,6 +133,7 @@ mod reified_templates;
 mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
+mod scope_type_parameters;
 mod type_tests;
 pub(crate) use type_tests::admits_null_at_runtime;
 #[cfg(test)]

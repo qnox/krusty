@@ -380,6 +380,21 @@ fn build(
         dispatch_receiver: None,
         param_checks: Vec::new(),
     });
+    // The entry declares the declaration's type parameters, as kotlinc's `$default` copies them:
+    // its parameters and result are typed with them.
+    if let Some(type_params) = ir
+        .signatures
+        .get(&declaration)
+        .map(|signature| signature.type_params.clone())
+    {
+        let generic = crate::ir::IrGenericSig {
+            type_params,
+            params: ir.functions[entry as usize].params.clone(),
+            ret: Some(result),
+            supers: Vec::new(),
+        };
+        ir.signatures.insert(entry, generic);
+    }
     // A parameter the declaration receives as a shared cell is received as the same cell here,
     // and forwarded to it as one.
     let cells = ir
