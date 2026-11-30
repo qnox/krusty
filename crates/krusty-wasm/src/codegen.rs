@@ -10,6 +10,7 @@ mod callable_registry;
 mod classes;
 mod interface_members;
 mod laid_out_classes;
+pub(crate) mod library_behavior;
 mod lower;
 mod module_tables;
 mod property_registry;
@@ -97,13 +98,14 @@ struct Started {
 }
 
 impl Started {
-    fn new(target: WasmTarget) -> Self {
+    /// A module of files whose kotlinc library behaviour is `library`.
+    fn new(target: WasmTarget, library: crate::runtime::LibraryBehavior) -> Self {
         let mut module = Module::default();
         // The object model's types come first, so their indices are the ones `lower` names.
         Runtime::declare_types(&mut module);
         let mut host = Host::import(&mut module, target);
         host.declare(&mut module);
-        let runtime = Runtime::start(&mut module, &host);
+        let runtime = Runtime::start(&mut module, &host, library);
         Self {
             module,
             host,
@@ -290,9 +292,21 @@ impl Backend for WasmBackend {
             decline(state, "a local delegated property".to_string());
             return Vec::new();
         };
+        // The common realizations above add type operations; record what each KLIB platform
+        // checks on them.
+        file.ir.record_klib_checks();
+        let library = library_behavior::of(file.ir.reference);
         let started = state
             .started
-            .get_or_insert_with(|| Started::new(self.target));
+            .get_or_insert_with(|| Started::new(self.target, library));
+        if started.runtime.library() != library {
+            decline(
+                state,
+                "files of one module that reproduce different kotlinc library behaviour"
+                    .to_string(),
+            );
+            return Vec::new();
+        }
         if file.kind == krusty::backend::CheckedIrUnitKind::Source {
             // A support unit has no source `CallableId`s. It is emitted immediately before the
             // source file that selected it, so rotating the source registry here would discard
@@ -584,20 +598,19 @@ mod tests {
             .map(|(source, stem)| SourceInput::kotlin(source).with_file_stem(stem))
             .collect::<Vec<_>>();
         let mut diags = DiagSink::new();
-        let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+        let analysis = krusty::frontend::analyze_source_set_streaming(
             &inputs,
             krusty::frontend::PlatformProvider::new(
                 krusty::compiler::Backend::compilation_target(&WasmBackend::new(target)),
                 provider,
             ),
-            &krusty::features::LangFeatures::new(),
+            &krusty::features::Session::default(),
             &mut diags,
         );
         let outputs = krusty::compiler::emit_analyzed(
             analysis,
             &stems,
             &WasmBackend::new(target).with_entry(entry),
-            "main",
             &mut diags,
         );
         let messages = diags.diags.iter().map(|diag| diag.msg.clone()).collect();
@@ -872,8 +885,10 @@ mod tests {
     fn a_published_inline_reader_compiles_with_its_shared_capture() {
         let source =
             include_str!("../../../tests/box_regressions/PublishedInlineCaptureBindings.kt");
+        // `read()` answers a `T` read as `String`, which kotlinc-wasm checks as a cast
+        // (`NullCastToNonNullTypeIsClassCast`), so the stdlib declares the exception it throws.
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile(target, source);
+            let (outputs, diagnostics) = compile_program_with_stdlib(target, Entry::Box, &[source]);
             assert_eq!(diagnostics, Vec::<String>::new());
             assert_eq!(outputs.len(), 2);
         }
@@ -1291,17 +1306,16 @@ mod tests {
                 .zip(&stems)
                 .map(|(source, stem)| SourceInput::kotlin(source).with_file_stem(stem))
                 .collect::<Vec<_>>();
-            let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+            let analysis = krusty::frontend::analyze_source_set_streaming(
                 &inputs,
                 krusty::frontend::PlatformProvider::new(
                     krusty::compiler::Backend::compilation_target(&backend),
                     Box::new(EmptySymbolSource),
                 ),
-                &krusty::features::LangFeatures::new(),
+                &krusty::features::Session::new(krusty::features::LangFeatures::new(), name),
                 &mut diags,
             );
-            let Some(module) = session.emit_module(analysis, &stems, &metadata, name, &mut diags)
-            else {
+            let Some(module) = session.emit_module(analysis, &stems, &metadata, &mut diags) else {
                 break;
             };
             assert!(

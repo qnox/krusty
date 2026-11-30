@@ -543,12 +543,17 @@ fn materialize_delegation(
                             getter,
                             setter,
                             visibility: crate::types::Visibility::Public,
+                            setter_visibility: crate::types::Visibility::Public,
                             type_params,
                             return_value_status,
                             accessor_annotations: Default::default(),
                         });
                     continue;
                 }
+                let dispatched = delegation_property_modifiers(&property.overridden).dispatches(
+                    ir.classes[class as usize].is_value,
+                    crate::types::Visibility::Public,
+                );
                 ir.classes[class as usize].properties.push(IrProperty {
                     origin: crate::ir::IrPropertyOrigin::Declaration,
                     name,
@@ -569,6 +574,7 @@ fn materialize_delegation(
                     backing_field: None,
                     is_var: property.setter.is_some(),
                     is_open: true,
+                    dispatched,
                     modifiers: delegation_property_modifiers(&property.overridden),
                     delegate_field: None,
                     has_constant_initializer: false,
@@ -732,6 +738,7 @@ fn delegated_call(
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
+                relational_operator: false,
             },
             (0..semantic_parameters.len())
                 .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))
@@ -918,6 +925,8 @@ fn delegation_property_modifiers(
         delegated: false,
         lateinit: false,
         member_kind: crate::ir::IrMemberKind::Delegation,
+        getter_inline: false,
+        setter_inline: false,
     }
 }
 

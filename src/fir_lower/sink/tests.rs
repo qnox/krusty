@@ -1,5 +1,5 @@
 use crate::diag::DiagSink;
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::ir::IrFile;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
@@ -19,10 +19,10 @@ class Outer {
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("DeferredLocalMemberOwner")];
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
@@ -140,10 +140,10 @@ class Outer {
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("DeferredLocalPropertyOwner")];
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);

@@ -185,6 +185,28 @@ impl ConstantEvaluation {
         runs
     }
 
+    /// The constant `expression` stands for, a literal included.
+    pub(super) fn value(
+        &mut self,
+        body: &FirBody,
+        expression: FirExprId,
+    ) -> Option<EvaluatedConstant> {
+        self.evaluate(body, expression)
+    }
+
+    /// The text of the constants `expressions` stand for, one after another, as one `String`.
+    pub(super) fn joined_text(
+        &mut self,
+        body: &FirBody,
+        expressions: &[FirExprId],
+    ) -> Option<FirConstant> {
+        let mut text = KtStringBuf::new();
+        for &expression in expressions {
+            push_text(&self.evaluate(body, expression)?, &mut text)?;
+        }
+        Some(FirConstant::String(text.finish()))
+    }
+
     fn evaluate(&mut self, body: &FirBody, expression: FirExprId) -> Option<EvaluatedConstant> {
         if self.temporaries.contains(&expression) {
             return None;
@@ -699,13 +721,18 @@ fn compare(lhs: &EvaluatedConstant, rhs: &EvaluatedConstant) -> Option<Option<st
 }
 
 /// Kotlin `==` between two constants of one type: IEEE equality for a floating type, value
-/// equality otherwise, and `null == null`.
+/// equality otherwise (an unsigned value's bits at its width), and `null == null`.
 fn equals(lhs: &EvaluatedConstant, rhs: &EvaluatedConstant) -> Option<bool> {
     match (&lhs.value, &rhs.value) {
         (FirConstant::Null, FirConstant::Null) => return Some(true),
         (FirConstant::String(lhs), FirConstant::String(rhs)) => return Some(lhs == rhs),
         (FirConstant::Boolean(lhs), FirConstant::Boolean(rhs)) => return Some(lhs == rhs),
         _ => {}
+    }
+    if lhs.ty == rhs.ty {
+        if let (Some(lhs), Some(rhs)) = (unsigned(lhs), unsigned(rhs)) {
+            return Some(lhs == rhs);
+        }
     }
     compare(lhs, rhs).map(|order| order.is_some_and(std::cmp::Ordering::is_eq))
 }
@@ -741,7 +768,7 @@ fn intrinsic(
                 ty: Ty::Char,
             })
         }
-        (FirIntrinsic::StringPlus, receiver, [other]) => {
+        (FirIntrinsic::StringPlus { .. }, receiver, [other]) => {
             let mut text = KtStringBuf::new();
             push_text(&receiver, &mut text)?;
             push_text(other, &mut text)?;
@@ -942,6 +969,28 @@ mod tests {
             &zero,
             &constant(FirConstant::Double(-0.0), Ty::Double)
         ));
+    }
+
+    #[test]
+    fn unsigned_equality_compares_the_bits_at_the_checked_width() {
+        let max = constant(FirConstant::ULong(-1), Ty::ULong);
+        assert_eq!(
+            equals(&max, &constant(FirConstant::ULong(-1), Ty::ULong)),
+            Some(true)
+        );
+        assert_eq!(
+            equals(&max, &constant(FirConstant::ULong(0), Ty::ULong)),
+            Some(false)
+        );
+        let byte = constant(FirConstant::UInt(255), Ty::UByte);
+        assert_eq!(
+            equals(&byte, &constant(FirConstant::UInt(-1), Ty::UByte)),
+            Some(true)
+        );
+        assert_eq!(
+            equals(&max, &constant(FirConstant::UInt(-1), Ty::UInt)),
+            None
+        );
     }
 
     #[test]

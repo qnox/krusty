@@ -68,6 +68,11 @@ impl IrFile {
             .insert(returned, line);
     }
 
+    /// Forget `returned`'s implicit-return line: a return a plugin builds without offsets.
+    pub(crate) fn clear_implicit_return_end_line(&mut self, returned: ExprId) {
+        self.generated_lines.implicit_return_ends.remove(&returned);
+    }
+
     pub fn implicit_return_end_line(&self, returned: ExprId) -> Option<u32> {
         self.generated_lines
             .implicit_return_ends

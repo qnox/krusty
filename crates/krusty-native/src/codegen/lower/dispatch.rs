@@ -283,8 +283,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         // A member the class's table does not dispatch is a direct call, as in a call through the
-        // class itself.
+        // class itself. So is every member of a value class, which is final: a call on its static
+        // type reaches the member itself, and its receiver may be a runtime view, which carries no
+        // table of this class to dispatch through.
         if self.file.model.is_direct(function)
+            || self.file.ir.classes[class as usize].is_value
             || !self.file.ir.classes[class as usize]
                 .methods
                 .contains(&function)
@@ -864,6 +867,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
+                    relational_operator: false,
                 };
                 // The class application on this selected call is checked FIR data. Reuse the
                 // shared dependency signature validator so a Base<Int> call cannot be compared

@@ -3,7 +3,7 @@
 
 use super::{
     call, member_signature, BodyExprId, BodyKind, BodyLoop, BodyStatement, BodyVariable, JumpKind,
-    Translation, ValueRef,
+    Translation, ValueRef, VariableName,
 };
 use crate::fir::FirRangeOperation;
 use crate::ir::{ExprId, IrBinOp, IrConst, IrProgressionSource};
@@ -203,7 +203,7 @@ impl Translation<'_, '_> {
         let local = self.declare(found.variable, counter)?;
         let variable = BodyStatement::Variable(BodyVariable {
             local,
-            name: Some(found.variable_name?.to_owned()),
+            name: VariableName::Source(found.variable_name?.to_owned()),
             ty: counter,
             mutable: false,
             initializer: Some(current),
@@ -259,7 +259,7 @@ impl Translation<'_, '_> {
         let local = self.fresh_local();
         statements.push(BodyStatement::Variable(BodyVariable {
             local,
-            name: None,
+            name: VariableName::Temporary(None),
             ty,
             mutable,
             initializer: Some(value),

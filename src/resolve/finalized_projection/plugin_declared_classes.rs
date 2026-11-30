@@ -16,7 +16,7 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
     if table.native_plugins.is_empty() {
         return;
     }
-    let host = table.native_plugins.host("main");
+    let host = table.native_plugins.host(table.session.module_name());
     let mut records = Vec::new();
     for raw in 0..index.declaration_count() {
         let declaration = DeclarationId::from_raw(

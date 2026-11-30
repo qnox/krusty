@@ -101,15 +101,19 @@ impl BodyLowering<'_> {
         if declared_values.len() != parameter_types.len() {
             return None;
         }
-        let class_arguments = match (dispatch_class, template.class_type_parameters.is_empty()) {
-            (_, true) => Vec::new(),
-            (Some(classifier), false) => match dispatch_type?.kind() {
-                crate::types::TyKind::Obj(owner, arguments) if owner == classifier => {
+        // A member reads its generic class's parameters from its dispatch receiver's type, and a
+        // constructor, which has no receiver, from the type it constructs.
+        let class_arguments = if template.class_type_parameters.is_empty() {
+            Vec::new()
+        } else {
+            match dispatch_type?.kind() {
+                crate::types::TyKind::Obj(owner, arguments)
+                    if dispatch_class.is_none_or(|classifier| owner == classifier) =>
+                {
                     arguments.to_vec()
                 }
                 _ => return None,
-            },
-            (None, false) => return None,
+            }
         };
         let callee = InlineCallee::Dependency {
             target,
@@ -238,6 +242,64 @@ impl BodyLowering<'_> {
         .map(Some)
         .ok_or(super::super::FirLoweringFailure::UnsupportedExternalCall(
             target,
+        ))
+    }
+}
+
+/// A checked construction of a dependency class the target lays out itself.
+pub(in super::super) struct ConstructorExpansion<'a> {
+    pub(in super::super) declaration: ExternalCallableId,
+    pub(in super::super) classifier: crate::types::TypeName,
+    /// The type the construction checked as, whose arguments bind the class's type parameters.
+    pub(in super::super) constructed: Ty,
+    pub(in super::super) parameter_types: &'a [Ty],
+    pub(in super::super) arguments: &'a [IrCheckedArgument],
+}
+
+impl BodyLowering<'_> {
+    /// The expansion of the constructor a construction selected, for a class the target lays out:
+    /// kotlinc runs that constructor's body, a delegation to another constructor followed by
+    /// statements of its own, and the target builds only the instance the delegation names. `None`
+    /// when the constructor has no statements of its own, which leaves the construction to the
+    /// target.
+    pub(in super::super) fn constructor_expansion(
+        &mut self,
+        construction: ConstructorExpansion<'_>,
+    ) -> Result<Option<ExprId>, super::super::FirLoweringFailure> {
+        let ConstructorExpansion {
+            declaration,
+            classifier,
+            constructed,
+            parameter_types,
+            arguments,
+        } = construction;
+        if !self.ir.target_represents(classifier)
+            || self.ir.same_module_inlining() != crate::ir::SameModuleInlining::ExpandInIr
+        {
+            return Ok(None);
+        }
+        let Some(template) = self
+            .dependency_templates
+            .template(self.ir, declaration)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        // A selected template is an obligation: a construction it cannot expand fails the file.
+        self.dependency_inline_call(DependencyInlineCall {
+            target: declaration,
+            template,
+            parameter_types,
+            dispatch_receiver: None,
+            dispatch_type: Some(constructed),
+            extension_receiver: None,
+            extension_receiver_parameter: None,
+            arguments,
+            substitutions: &[],
+        })
+        .map(Some)
+        .ok_or(super::super::FirLoweringFailure::UnsupportedExternalCall(
+            declaration,
         ))
     }
 }

@@ -70,7 +70,7 @@ impl EmittedShape for Emitter<'_> {
 fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
     matches!(
         operation,
-        IrIntrinsic::ArrayGet
+        IrIntrinsic::ArrayGet { .. }
             | IrIntrinsic::ArraySet
             | IrIntrinsic::ArraySize
             | IrIntrinsic::StringGet
@@ -157,9 +157,9 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         }
         // A template is `String.valueOf`, a `StringBuilder` chain or one `invokedynamic` over
         // its parts.
-        IrExpr::StringConcat(parts) => arguments_movable(ir, parts, shape),
+        IrExpr::StringConcat(parts, ..) => arguments_movable(ir, parts, shape),
         IrExpr::PrimitiveNeg { operand, .. } => evaluates_without_local_writes(ir, *operand, shape),
-        IrExpr::When { branches } => branches.iter().all(|&(condition, result)| {
+        IrExpr::When { branches, .. } => branches.iter().all(|&(condition, result)| {
             condition.is_none_or(|condition| evaluates_without_local_writes(ir, condition, shape))
                 && evaluates_without_local_writes(ir, result, shape)
         }),

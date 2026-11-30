@@ -172,7 +172,7 @@ pub(in super::super) fn represents_dependency_classifier(internal: TypeName) -> 
         || internal == krusty::types::wk::string()
         || is_char_sequence(internal)
         || is_string_builder(internal)
-        || Ty::obj_name(internal).is_array()
+        || (Ty::obj_name(internal).is_array() && !Ty::obj_name(internal).is_unsigned_array())
         || Ty::obj_name(internal).is_unsigned()
         || super::super::super::intrinsics::throwable_descriptor(internal).is_some()
         // A base the runtime lays out a subclass of, such as `kotlin.Number`, is the runtime's.
@@ -488,7 +488,11 @@ pub(super) fn class_runtime_interface_descriptors(
     let function_roles = std::iter::once(class)
         .chain(local_interfaces.iter().copied())
         .flat_map(|classifier| ir.classes[classifier as usize].supertypes.iter())
-        .filter_map(|supertype| ir.type_check_role(*supertype));
+        .flat_map(|supertype| {
+            ir.type_check_role(*supertype)
+                .into_iter()
+                .chain(ir.native_continuation_supertype_role(*supertype))
+        });
     for descriptor in function_supertype_descriptors(function_roles) {
         if !descriptors.contains(&descriptor) {
             descriptors.push(descriptor);

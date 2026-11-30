@@ -110,8 +110,12 @@ impl<'a> FileLowering<'a> {
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         let target = ty.non_null();
+        // An unsigned array names no class of this file: its instances are the runtime's views,
+        // which wear the runtime's descriptor even when this file declares the class to lower
+        // the library's members of it.
         if let Some(class) = target
             .obj_internal()
+            .filter(|_| !target.is_unsigned_array())
             .and_then(|name| self.ir.class_id_by_name(name))
         {
             return Ok(Some(self.classes[class as usize].descriptor));
@@ -279,12 +283,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// ([`krusty::kotlin_version::Quirk::NullReceiverIsNotChecked`]), check nothing and let the
     /// member access read through address zero.
     pub(super) fn null_check(&mut self, receiver: Value) -> Result<(), Unsupported> {
-        if self
-            .file
-            .ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::NullReceiverIsNotChecked)
-        {
+        if self.file.ir.null_receiver_is_unchecked.native {
             return Ok(());
         }
         let is_null = self.is_null(receiver);
@@ -368,14 +367,28 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// [`FileLowering::type_descriptor`] names one for it: `x as Int` is an unboxing, whose whole
     /// realization is the coercion the caller falls through to, and routing it through `kt_cast`
     /// would hand back the box where the site expects the number.
-    fn checked_cast_target(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
+    ///
+    /// `function_interface` is the function interface the cast asks for, which common lowering
+    /// records on a type operation ([`krusty::ir::IrTypeCheck::function_interface`]).
+    fn checked_cast_target(
+        &mut self,
+        ty: Ty,
+        function_interface: Option<TypeCheckRole>,
+    ) -> Result<Option<DataId>, Unsupported> {
         // A cast to a type PARAMETER is a cast to its erasure, which the checker records on the
         // cast (`IrExpr::TypeOp::erased`) and callers pass here: it is the only thing left of the
         // parameter at run time and exactly what kotlinc checks. An unbounded parameter erases to
         // `Any?`, where there is nothing to check.
         let target = ty.non_null();
+        if let Some(role) = function_interface {
+            let Some(symbol) = super::classifier_shapes::function_check_descriptor(role) else {
+                return Ok(None);
+            };
+            return self.file.import_data(symbol).map(Some);
+        }
         if let Some(class) = target
             .obj_internal()
+            .filter(|_| !target.is_unsigned_array())
             .and_then(|name| self.file.ir.class_id_by_name(name))
         {
             return Ok(Some(self.file.classes[class as usize].descriptor));
@@ -411,7 +424,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         } else {
             ty
         };
-        let Some(descriptor) = self.checked_cast_target(ty)? else {
+        let Some(descriptor) =
+            self.checked_cast_target(ty, self.file.ir.read_function_interface(ty))?
+        else {
             return Ok(value);
         };
         // The bound of a type parameter keeps its own nullability: `T : CharSequence?` admits null
@@ -445,13 +460,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    /// A safe cast uses the same semantic function membership as `is`. A non-safe `as` remains a
-    /// physical cast, which is why it continues through `checked_cast_target` below.
+    /// A safe cast uses the same semantic function membership as `is`, for a suspend function
+    /// type too.
     fn safe_cast_target(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         match self.file.ir.type_check_role(ty.non_null()) {
             Some(TypeCheckRole::FunctionOfArity(_))
             | Some(TypeCheckRole::SuspendFunctionOfArity(_)) => self.instance_check_descriptor(ty),
-            _ => self.checked_cast_target(ty),
+            _ => self.checked_cast_target(ty, None),
         }
     }
 
@@ -528,6 +543,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         type_operand: Ty,
         erased: Option<Ty>,
         declaration_result: bool,
+        function_interface: Option<TypeCheckRole>,
     ) -> Result<Option<Value>, Unsupported> {
         // This exact coercion was placed between a call's declared result and the substitution
         // selected at the call site. A bare type parameter physically returns a reference, but
@@ -554,7 +570,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 };
                 return self.number_result(value, type_operand);
             }
-            return self.type_operation(IrTypeOp::Cast, arg, type_operand, None, false);
+            return self.type_operation(
+                IrTypeOp::Cast,
+                arg,
+                type_operand,
+                None,
+                false,
+                function_interface,
+            );
         }
         match op {
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
@@ -653,7 +676,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     }
                     return self.convert(checked, Some(Ty::nullable(target)), type_operand);
                 }
-                let Some(descriptor) = self.checked_cast_target(erased.unwrap_or(type_operand))?
+                let Some(descriptor) =
+                    self.checked_cast_target(erased.unwrap_or(type_operand), function_interface)?
                 else {
                     // No descriptor to test against: an erased type PARAMETER, or a classifier
                     // this file does not declare. The type is gone — but whether the cast was a

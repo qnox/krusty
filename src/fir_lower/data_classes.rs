@@ -53,8 +53,9 @@ pub(super) fn finalize_data_classes(
         }
         synthesize_to_string(index, declaration, class, &fields, ir)?;
         synthesize_hash_code(index, declaration, class, &fields, ir)?;
-        let inline_value = header.flags.has(DeclarationFlags::VALUE);
-        synthesize_equals(index, declaration, class, &fields, inline_value, ir)?;
+        let value_class = header.flags.has(DeclarationFlags::VALUE)
+            || header.flags.has(DeclarationFlags::FULL_VALUE);
+        synthesize_equals(index, declaration, class, &fields, value_class, ir)?;
     }
     Ok(())
 }
@@ -389,7 +390,10 @@ fn synthesize_to_string(
         parts.push(ir.add_expr(IrExpr::Const(crate::ir::IrConst::String(prefix.into()))));
     }
     parts.push(ir.add_expr(IrExpr::Const(crate::ir::IrConst::String(")".into()))));
-    let value = ir.add_expr(IrExpr::StringConcat(parts));
+    let value = ir.add_expr(IrExpr::StringConcat(
+        parts,
+        crate::ir::IrConcatForm::Template,
+    ));
     let returned = ir.add_expr(IrExpr::Return(Some(value)));
     ir.functions[function as usize].body = Some(ir.add_expr(IrExpr::Block {
         stmts: vec![returned],
@@ -505,6 +509,7 @@ fn field_hash(class: ClassId, field: &DataField, ir: &mut IrFile) -> ExprId {
     );
     let combined = ir.add_expr(IrExpr::When {
         branches: vec![(Some(is_null), zero), (None, hash)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.set_logical_type(combined, Ty::Int);
     combined
@@ -515,7 +520,7 @@ fn synthesize_equals(
     declaration: DeclarationId,
     class: ClassId,
     fields: &[DataField],
-    inline_value: bool,
+    value_class: bool,
     ir: &mut IrFile,
 ) -> Result<(), FirFileLoweringFailure> {
     let function = match generated_method(index, declaration, "equals", ir) {
@@ -534,9 +539,9 @@ fn synthesize_equals(
         0,
         1,
         Ty::obj_name(classifier),
-        // An inline value class has no identity to compare: kotlinc's generated `equals` starts at
-        // the type test.
-        !inline_value,
+        // A value class, inline or boxed, has no identity to compare: kotlinc's generated `equals`
+        // starts at the type test.
+        !value_class,
     ));
 
     const OTHER: u32 = 2;

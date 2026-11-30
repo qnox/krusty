@@ -1,12 +1,13 @@
 use super::*;
+use crate::features::Session;
 
 fn production_module(source: &str) -> crate::fir::FrontendModule {
     let inputs = [SourceInput::kotlin(source).with_file_stem("Retention")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -86,10 +87,10 @@ fn retained_sources_keep_the_module_features_once() {
     let mut module_features = LangFeatures::new();
     module_features.enable("NameBasedDestructuring");
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &module_features,
+        &Session::from(module_features.clone()),
         |_, _| {},
         &mut diagnostics,
     );

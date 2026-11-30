@@ -214,6 +214,7 @@ pub(super) fn call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: receiver,
         args,

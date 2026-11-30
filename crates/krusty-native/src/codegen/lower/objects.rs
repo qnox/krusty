@@ -2076,6 +2076,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             index,
             self.file.ir.classes[class as usize].fields[index as usize].ty,
         );
+        // An unsigned array's one value is the signed array its runtime view retains, which the
+        // view holds apart from the layout this class declares for it.
+        if self.unsigned_array_carrier(classifier).is_some()
+            && model::value_field(self.file.ir, class)? == index
+        {
+            return self.unsigned_storage_read(receiver, ty);
+        }
         if let Some(value) = self.frame_field_read(receiver, class, index, ty)? {
             return Ok(Some(value));
         }
@@ -2272,10 +2279,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         site: u32,
         internal: TypeName,
         args: &[u32],
-        selected: Option<&[Ty]>,
+        constructor: ConstructorParams<'_>,
         defaulted: Option<&[u32]>,
         placement: super::frame_objects::Placement,
     ) -> Result<Option<Value>, Unsupported> {
+        let ConstructorParams { selected, declared } = constructor;
         // A class another file declares is constructed through the entry its declaring file
         // realizes for the selected constructor (see `krusty::backend::instance_links`); its
         // layout and constructor are that file's.
@@ -2324,7 +2332,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return constructed;
         }
         if let Some(constructed) =
-            self.unsigned_array_carrier_construction(internal, args, selected)
+            // A construction a phase synthesized from the declaration may record only the
+            // declaration's own parameters, which name the constructor it selected.
+            self.unsigned_array_carrier_construction(internal, args, selected.or(declared))
         {
             return constructed;
         }
@@ -2699,6 +2709,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .map(|(value, _)| value))
     }
 
+    /// How an access to property `index` of `class` is carried out, through this file's model.
+    pub(super) fn member_access(
+        &self,
+        class: ClassId,
+        index: usize,
+        role: model::AccessorRole,
+    ) -> Option<model::MemberPropertyAccess<model::Dispatch>> {
+        model::member_property_access(self.file.ir, class, index, role, |key| {
+            self.file.dispatch_of(class, key)
+        })
+    }
+
     /// [`Self::property_read_of`], with the type the produced value is carried at: the property's
     /// own type through a dispatch slot, the getter's result, or the backing field's type.
     pub(super) fn property_read_typed(
@@ -2708,17 +2730,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         object: Value,
     ) -> Result<Option<(Value, Ty)>, Unsupported> {
         let property = self.file.ir.classes[class as usize].properties[index].clone();
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Getter(target))
-            });
-        if let Some(slot) = through_slot {
+        let access = self.member_access(class, index, model::AccessorRole::Getter);
+        if let Some(model::MemberPropertyAccess::Dispatch(slot)) = access {
             return Ok(self
                 .dispatch_through(object, slot, &[], property.ty, &[])?
                 .map(|value| (value, property.ty)));
         }
-        if let Some(getter) = property.getter {
+        if let Some(model::MemberPropertyAccess::Accessor(getter)) = access {
             // A value class's getter is its own member and takes the VALUE as `this`; what is in
             // hand here is the object, so the value is read out of it first.
             let classifier = self.file.ir.classes[class as usize].fq_name;
@@ -2737,7 +2755,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .first()
                 .map(|value| (*value, produced)));
         }
-        let Some(field) = property.backing_field else {
+        let Some(model::MemberPropertyAccess::Field(field)) = access else {
             return Err(declined!(
                 "a property with neither storage nor a getter (`{}`)",
                 property.name
@@ -2787,17 +2805,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: usize,
     ) -> Result<Ty, Unsupported> {
         let property = &self.file.ir.classes[class as usize].properties[index];
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Setter(target))
-            });
-        match (through_slot, property.setter, property.backing_field) {
-            (Some(_), _, _) | (None, Some(_), _) => Ok(property.ty),
-            (None, None, Some(field)) => {
+        match self.member_access(class, index, model::AccessorRole::Setter) {
+            Some(
+                model::MemberPropertyAccess::Dispatch(_) | model::MemberPropertyAccess::Accessor(_),
+            ) => Ok(property.ty),
+            Some(model::MemberPropertyAccess::Field(field)) => {
                 Ok(self.file.ir.classes[class as usize].fields[field as usize].ty)
             }
-            (None, None, None) => Err(declined!(
+            None => Err(declined!(
                 "a property with neither storage nor a setter (`{}`)",
                 property.name
             )),
@@ -2813,22 +2828,33 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         value: Value,
     ) -> Result<(), Unsupported> {
         let property = self.file.ir.classes[class as usize].properties[index].clone();
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Setter(target))
-            });
-        if let Some(slot) = through_slot {
-            self.dispatch_through(object, slot, &[property.ty], Ty::Unit, &[value])?;
-            return Ok(());
-        }
-        if let Some(setter) = property.setter {
-            let id = self.file.functions[setter as usize].expect("a setter has a body");
-            let func_ref = self.func_ref(id);
-            self.emit_call(func_ref, &[object, value])?;
-            return Ok(());
-        }
-        let field = property.backing_field.expect("checked above");
+        let field = match self.member_access(class, index, model::AccessorRole::Setter) {
+            Some(model::MemberPropertyAccess::Dispatch(slot)) => {
+                self.dispatch_through(object, slot, &[property.ty], Ty::Unit, &[value])?;
+                return Ok(());
+            }
+            Some(model::MemberPropertyAccess::Accessor(setter)) => {
+                // As for the getter: a value class's setter takes the VALUE as `this`, and what is
+                // in hand here is the object.
+                let classifier = self.file.ir.classes[class as usize].fq_name;
+                let this = if self.file.values.is_value_class(classifier) {
+                    self.unbox_value(object, classifier)?
+                } else {
+                    object
+                };
+                let id = self.file.functions[setter as usize].expect("a setter has a body");
+                let func_ref = self.func_ref(id);
+                self.emit_call(func_ref, &[this, value])?;
+                return Ok(());
+            }
+            Some(model::MemberPropertyAccess::Field(field)) => field,
+            None => {
+                return Err(declined!(
+                    "a property with neither storage nor a setter (`{}`)",
+                    property.name
+                ))
+            }
+        };
         let offset = self.file.model.layout(class).fields[field as usize].offset as i32;
         self.builder.ins().store(trusted(), value, object, offset);
         Ok(())
@@ -2949,4 +2975,13 @@ impl BodyLowering<'_, '_, '_> {
         }
         Ok(self.builder.inst_results(call).first().copied())
     }
+}
+
+/// The constructor parameter types a construction records: those of the selected constructor at
+/// the call site and those of the declaration's own constructor. A construction a phase
+/// synthesized may record only one of them (`krusty::ir::IrExpr::New`).
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorParams<'a> {
+    pub(super) selected: Option<&'a [Ty]>,
+    pub(super) declared: Option<&'a [Ty]>,
 }

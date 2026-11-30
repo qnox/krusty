@@ -16,6 +16,7 @@ export RUST_MIN_STACK="${RUST_MIN_STACK:-134217728}" # 128 MiB
 source scripts/test-gate-defaults.sh
 source scripts/test-deadline.sh
 source scripts/phase-timing.sh
+source scripts/quiet-test-binary.sh
 phase_log_prefix=own-tests
 PHASE_TIMING_LOG="$(mktemp)"
 export PHASE_TIMING_LOG
@@ -66,19 +67,8 @@ done
 failed=()
 for binary in "${bins[@]}"; do
   name="$(basename "$binary" | sed 's/-[0-9a-f]*$//')"
-  log="$(mktemp)"
-  phase_begin "test-$name"
-  status=0
-  run_with_deadline "$KRUSTY_TEST_TIMEOUT_SECONDS" "$binary" --test-threads="$test_threads" \
-    >"$log" 2>&1 || status=$?
-  phase_end "test-$name"
-  if [ "$status" -ne 0 ]; then
-    [ "$status" -ne 124 ] || echo "own-tests: TIMEOUT after ${KRUSTY_TEST_TIMEOUT_SECONDS}s" >>"$log"
-    echo "own-tests: $binary exited with status $status" >&2
-    cat "$log" >&2
-    failed+=("$name")
-  fi
-  rm -f "$log"
+  run_test_binary "test-$name" "$KRUSTY_TEST_TIMEOUT_SECONDS" "$binary" --test-threads="$test_threads" \
+    || failed+=("$name")
 done
 if [ "${#failed[@]}" -ne 0 ]; then
   echo "own-tests: FAIL — ${failed[*]}" >&2

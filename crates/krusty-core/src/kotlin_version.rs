@@ -23,7 +23,9 @@ mod quirk_directives;
 mod quirks;
 
 use quirks::Quirks;
-pub use quirks::{Quirk, QuirkFixes, QuirkKind, FIX_KOTLINC_DEFECTS, JVM_PLATFORM_BEHAVIOR};
+pub use quirks::{
+    KotlincPlatform, Quirk, QuirkFixes, QuirkKind, FIX_KOTLINC_DEFECTS, JVM_PLATFORM_BEHAVIOR,
+};
 
 /// Where a release sits before its stable `major.minor.patch`.
 ///
@@ -311,6 +313,12 @@ impl ReferenceProfile {
     /// leave it enabled. This is the one quirk query; a phase asks the profile it carries.
     pub const fn has(&self, quirk: Quirk) -> bool {
         self.quirks.has(quirk)
+    }
+
+    /// Whether a compilation for `platform` reproduces `quirk`: this profile has it and it is one of
+    /// `platform`'s kotlinc's ([`Quirk::platforms`]).
+    pub fn has_on(&self, quirk: Quirk, platform: KotlincPlatform) -> bool {
+        self.has(quirk) && quirk.platforms().contains(&platform)
     }
 
     /// This profile with `quirk` on or off, so a test of a rule can compare the quirk's behavior

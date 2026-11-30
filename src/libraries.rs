@@ -66,7 +66,7 @@ pub use call_realization::{
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::required_arity;
+pub use call_sig::{map_call_sig_args, required_arity};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::KlibClassIdentity;
 pub(crate) use classifier_application::{
@@ -1156,6 +1156,9 @@ pub struct CallSig {
     pub inline_modifiers: Vec<InlineParameterModifier>,
     /// Per logical Java parameter, whether nullable arguments are accepted.
     pub platform_nullable_params: ParamFlags,
+    /// Per logical Java parameter, whether it was flexible and an overridden declaration fixed it
+    /// not-null, so it is read as rigid and keeps the enhancement mark a forwarder checks.
+    pub enhanced_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.
@@ -1171,6 +1174,10 @@ pub struct CallSig {
     ///
     /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
     pub vararg_element_mapped_whole: bool,
+    /// The declaration's parameter names are not stable, so a call cannot pass an argument by
+    /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers
+    /// publish it at their boundary; consumers never ask where a callable came from.
+    pub non_stable_parameter_names: bool,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -1325,7 +1332,14 @@ pub fn map_call_args<T: Copy>(
         }
     }
 
+    // kotlinc names every unfilled required parameter beside an unknown argument name. Other
+    // structural rejections leave the call's parameters unmatched, so they report nothing more.
+    let unknown_names_only = !errors.is_empty()
+        && errors
+            .iter()
+            .all(|error| matches!(error, CallArgMappingError::NoParameterNamed { .. }));
     if errors.is_empty()
+        || unknown_names_only
         || (recovery_argument.is_some()
             && errors
                 .iter()
@@ -2061,6 +2075,9 @@ pub struct PropertyInfo {
     pub producer: PropertyProducer,
     /// Semantic repeat-read stability, normalized by the declaration provider.
     pub read_stability: PropertyReadStability,
+    /// Whether the declaration stores a backing field of its own. A Java field a Kotlin property
+    /// shadows clashes with it only then (KT-56386). Providers normalize this from the declaration.
+    pub stores_backing_field: bool,
     /// See [`LibraryMember::return_value_status`]; `None` for a Java or current-module property.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
 }

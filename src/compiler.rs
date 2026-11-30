@@ -38,18 +38,12 @@ pub fn emit_analyzed<B: Backend>(
     analysis: impl Into<StreamingSourceSetAnalysis>,
     stems: &[String],
     backend: &B,
-    module_name: &str,
     diags: &mut DiagSink,
 ) -> Vec<Artifact> {
     let mut outputs = Vec::new();
-    emit_analyzed_to(
-        analysis,
-        stems,
-        backend,
-        module_name,
-        diags,
-        &mut |artifact| outputs.push(artifact),
-    );
+    emit_analyzed_to(analysis, stems, backend, diags, &mut |artifact| {
+        outputs.push(artifact)
+    });
     outputs
 }
 
@@ -61,18 +55,12 @@ pub fn emit_analyzed_to<B: Backend>(
     analysis: impl Into<StreamingSourceSetAnalysis>,
     stems: &[String],
     backend: &B,
-    module_name: &str,
     diags: &mut DiagSink,
     sink: &mut dyn FnMut(Artifact),
 ) {
-    emit_analyzed_with_origins_to(
-        analysis,
-        stems,
-        backend,
-        module_name,
-        diags,
-        &mut |_, artifact| sink(artifact),
-    );
+    emit_analyzed_with_origins_to(analysis, stems, backend, diags, &mut |_, artifact| {
+        sink(artifact)
+    });
 }
 
 /// [`emit_analyzed_to`], handing each artifact to `sink` with the input it was emitted for.
@@ -80,10 +68,11 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
     analysis: impl Into<StreamingSourceSetAnalysis>,
     stems: &[String],
     backend: &B,
-    module_name: &str,
     diags: &mut DiagSink,
     sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
 ) {
+    let analysis = analysis.into();
+    let module_name = analysis.session().module_name().to_owned();
     let mut state = B::State::default();
     let mut dependency_support = dependency_body_emission::DependencySupportState::default();
     let mut target = TargetEmission {
@@ -95,7 +84,6 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
         analysis,
         stems,
         &mut target,
-        module_name,
         diags,
         PassTwoHooks {
             before_target: &mut |_, _| {},
@@ -111,7 +99,7 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
     }
     if !diags.has_errors() {
         backend
-            .finalize(state, module_name)
+            .finalize(state, &module_name)
             .into_iter()
             .for_each(|artifact| sink(ArtifactOrigin::Module, artifact));
     }
@@ -150,7 +138,6 @@ fn emit_analyzed_into<B: Backend>(
     analysis: impl Into<StreamingSourceSetAnalysis>,
     stems: &[String],
     emission: &mut TargetEmission<'_, B>,
-    module_name: &str,
     diags: &mut DiagSink,
     hooks: PassTwoHooks<'_>,
 ) -> Option<target_emission::CheckedModule> {
@@ -167,6 +154,7 @@ fn emit_analyzed_into<B: Backend>(
         reparse_sources,
         streamed,
     } = analysis.into();
+    let module_name = reparse_sources.session().module_name().to_owned();
     if target != backend.compilation_target() {
         // A checked program carries its target's source rules (which `value class` is inline,
         // for one), so another target's backend cannot consume it.
@@ -272,8 +260,10 @@ fn emit_analyzed_into<B: Backend>(
         let mut ir = crate::ir::IrFile::with_package(package);
         ir.set_same_module_inlining(backend.same_module_inlining());
         ir.set_target_representation(backend.dependency_classifier_representation());
-        ir.recursive_type_of = source.recursive_type_of(reparse_sources.features());
-        ir.reference = reparse_sources.features().reference();
+        // The same per-source features the parser projected onto the file's language policy.
+        let features = reparse_sources.features().for_source(source.text());
+        ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
+        ir.reference = features.reference();
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
@@ -293,7 +283,9 @@ fn emit_analyzed_into<B: Backend>(
             &index,
             sink.ir_mut(),
         );
-        if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
+        if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr
+            && backend.expands_dependency_inline_calls()
+        {
             if let Some(templates) = dependency_inline_templates::KlibInlineTemplates::of(
                 symbols.shared_semantic_platform(),
             ) {
@@ -487,7 +479,7 @@ fn emit_analyzed_into<B: Backend>(
             &backend_module_facts,
             &symbols,
             backend_handoff::ModuleEmission {
-                module_name,
+                module_name: &module_name,
                 text: source.text(),
                 stems,
                 origins: source_map.origins(),
@@ -530,7 +522,7 @@ fn emit_analyzed_into<B: Backend>(
     );
     backend.emits_dependency_support().then(|| {
         retained.into_module(
-            module_name,
+            &module_name,
             stems,
             symbols,
             backend_module_facts,
@@ -569,12 +561,11 @@ impl Backend for DiscardCommonIr {
 pub fn lower_analyzed_to_common_ir(
     analysis: impl Into<StreamingSourceSetAnalysis>,
     stems: &[String],
-    module_name: &str,
     diags: &mut DiagSink,
 ) {
     let analysis = analysis.into();
     let backend = DiscardCommonIr(analysis.target);
-    let outputs = emit_analyzed(analysis, stems, &backend, module_name, diags);
+    let outputs = emit_analyzed(analysis, stems, &backend, diags);
     assert!(
         outputs.is_empty(),
         "the common-lowering census must not produce target artifacts"
@@ -586,7 +577,6 @@ pub fn lower_analyzed_to_common_ir(
 pub(crate) fn lower_analyzed_observing(
     analysis: impl Into<StreamingSourceSetAnalysis>,
     stems: &[String],
-    module_name: &str,
     observer: &mut dyn CheckedBodyObserver,
     diags: &mut DiagSink,
 ) {
@@ -602,7 +592,6 @@ pub(crate) fn lower_analyzed_observing(
             state: &mut (),
             dependency_support: &mut dependency_support,
         },
-        module_name,
         diags,
         PassTwoHooks {
             before_target: &mut |_, _| {},

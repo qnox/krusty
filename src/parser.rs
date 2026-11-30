@@ -37,6 +37,7 @@ mod label_syntax;
 mod lambda_literals;
 mod lexical_type_parameters;
 mod line_breaks;
+mod missing_tokens;
 mod nesting;
 mod primary_constructor_parameters;
 mod properties;
@@ -971,8 +972,7 @@ impl<'a> Parser<'a> {
         if self.eat(k) {
             true
         } else {
-            self.diags
-                .error(self.tok().span, format!("expected {what}"));
+            self.report_missing_token(what);
             false
         }
     }
@@ -2306,15 +2306,6 @@ impl<'a> Parser<'a> {
         }
         self.no_trailing_lambda = outer_trailing_lambda_guard;
         (args, names, name_spans)
-    }
-
-    fn parse_call_arguments_with_names(&mut self) -> (Vec<ExprId>, Vec<Option<String>>) {
-        if !self.eat(TokenKind::LParen) {
-            return (Vec::new(), Vec::new());
-        }
-        let (args, names, _) = self.parse_call_argument_list();
-        self.expect(TokenKind::RParen, "')'");
-        (args, names)
     }
 
     /// v0 class: `class Name(val/var p: Type, ...)` with an optional empty body `{}`.
@@ -6270,7 +6261,7 @@ typealias Box<@Marker T> = List<T>
         let tokens = lex(source, &mut diagnostics);
         let _ = parse(source, &tokens, &mut diagnostics);
         assert_eq!(diagnostics.diags.len(), 1);
-        assert_eq!(diagnostics.diags[0].msg, "expected '='");
+        assert_eq!(diagnostics.diags[0].msg, "syntax error: Expecting '='.");
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
             "List"

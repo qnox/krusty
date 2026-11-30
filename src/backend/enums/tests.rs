@@ -205,7 +205,7 @@ fn initializer_parts(ir: &IrFile, initializer: FunId) -> (Vec<ExprId>, Vec<ExprI
     let [when] = statements(ir, body(ir, initializer))[..] else {
         panic!("the initializer is one guarded build");
     };
-    let IrExpr::When { branches } = ir.expr(when) else {
+    let IrExpr::When { branches, .. } = ir.expr(when) else {
         panic!("the build is guarded by the flag");
     };
     let [(Some(_), guarded)] = branches[..] else {
@@ -484,7 +484,7 @@ fn values_and_value_of_build_the_enum_first() {
     let IrExpr::Return(Some(selected)) = ir.expr(statements[1]) else {
         panic!("valueOf answers the selected constant");
     };
-    let IrExpr::When { branches } = ir.expr(*selected) else {
+    let IrExpr::When { branches, .. } = ir.expr(*selected) else {
         panic!("a comparison per constant");
     };
     let compared: Vec<String> = branches
@@ -890,7 +890,7 @@ fn the_wasm_contract_publishes_each_constant_once_constructed() {
         build,
         function(&ir, "Color$initEntries")
     ));
-    let IrExpr::When { branches } = ir.expr(fill) else {
+    let IrExpr::When { branches, .. } = ir.expr(fill) else {
         panic!("the list is built when missing");
     };
     let [(Some(_), store)] = branches[..] else {
@@ -946,7 +946,7 @@ fn a_unit_lowering_the_factory_calls_its_own_function() {
     let [_, fill, _] = statements(&ir, body_of(&ir, "Color$entries"))[..] else {
         panic!("the getter builds the enum, fills the list, then answers it");
     };
-    let IrExpr::When { branches } = ir.expr(fill) else {
+    let IrExpr::When { branches, .. } = ir.expr(fill) else {
         panic!("the list is built when missing");
     };
     let [(Some(_), store)] = branches[..] else {

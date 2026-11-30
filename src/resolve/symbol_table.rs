@@ -308,8 +308,9 @@ pub struct SymbolTable {
     pub libraries: Box<dyn SemanticPlatform>,
     /// The native compiler plugins this compilation runs (none unless the driver selects them).
     pub(super) native_plugins: crate::plugins::registry::NativePlugins,
-    /// What this compilation reproduces of kotlinc, for the phases that have no file in hand.
-    pub(crate) reference: crate::kotlin_version::ReferenceProfile,
+    /// The compilation's session: what it reproduces of kotlinc, for the phases that have no file
+    /// in hand, and the module name its plugin hosts see.
+    pub(crate) session: crate::features::Session,
     /// The annotation-configured conventions of the native plugins this compilation runs
     /// ([`crate::symbol_source::SymbolSource::annotation_conventions`]).
     pub(crate) annotation_conventions: crate::symbol_source::AnnotationConventions,
@@ -386,7 +387,7 @@ pub(crate) struct PassTwoSymbols {
     char_sequence_protocol: Option<crate::fir::CharSequenceProtocol>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
     pub(super) native_plugins: crate::plugins::registry::NativePlugins,
-    reference: crate::kotlin_version::ReferenceProfile,
+    session: crate::features::Session,
 }
 
 impl PassTwoSymbols {
@@ -427,16 +428,28 @@ impl PassTwoSymbols {
 
     /// What the compilation these symbols belong to reproduces of kotlinc.
     pub(crate) fn reference(&self) -> crate::kotlin_version::ReferenceProfile {
-        self.reference
+        self.session.reference()
+    }
+
+    /// The compilation session these symbols belong to.
+    pub(crate) fn session(&self) -> &crate::features::Session {
+        &self.session
     }
 }
 
 impl SymbolTable {
+    /// What this compilation reproduces of kotlinc.
+    pub(crate) fn reference(&self) -> crate::kotlin_version::ReferenceProfile {
+        self.session.reference()
+    }
+
     pub(crate) fn into_pass_two_symbols(self) -> PassTwoSymbols {
         let coroutine_runtime = coroutine_runtime::selected(&*self.libraries);
         let plugin_runtime = PluginRuntimeInventory::freeze(
             &*self.libraries,
-            &self.native_plugins.runtime_requirements(),
+            &self
+                .native_plugins
+                .runtime_requirements(self.session.module_name()),
         );
         let char_sequence_protocol = char_sequence_protocol::selected(&*self.libraries);
         let enum_entries_factory = enum_entries_factory::selected(&*self.libraries);
@@ -448,7 +461,7 @@ impl SymbolTable {
             char_sequence_protocol,
             enum_entries_factory,
             native_plugins: self.native_plugins,
-            reference: self.reference,
+            session: self.session,
         }
     }
 }
@@ -490,7 +503,7 @@ impl Default for SymbolTable {
             toplevel_jvm_names: HashMap::default(),
             libraries: Box::new(EmptySymbolSource),
             native_plugins: Default::default(),
-            reference: Default::default(),
+            session: Default::default(),
             annotation_conventions: Default::default(),
             ext_funs: HashMap::default(),
             source_ext_funs: HashMap::default(),
