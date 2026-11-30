@@ -796,7 +796,7 @@ impl BodyLowering<'_> {
     ) -> Lowered<ExprId> {
         let mut linked = self.linker.link(self.ir, callee)?;
         // An override inherits the defaults of the declaration it overrides: a call leaving one
-        // out goes through the declaration that declares it, and dispatches to the override.
+        // out takes the default entry of the declaration that declares it.
         let leaves_undeclared = arguments(access)
             .into_iter()
             .skip(usize::from(linked.receiver.is_some()))
@@ -806,7 +806,19 @@ impl BodyLowering<'_> {
             });
         if leaves_undeclared {
             if let Some(supplier) = self.linker.defaults_supplier(callee)? {
-                linked = self.linker.link(self.ir, &supplier)?;
+                let supplied = self.linker.link(self.ir, &supplier)?;
+                // The override stays the selected callee, with its own result and parameters;
+                // the supplier only provides the default entry the omitted arguments go through.
+                if let (
+                    Callee::External {
+                        default_provider, ..
+                    },
+                    Callee::External { target, .. },
+                ) = (&mut linked.callee, &supplied.callee)
+                {
+                    *default_provider = Some(*target);
+                    linked.parameter_defaults = supplied.parameter_defaults;
+                }
             }
         }
         self.linked_call(linked, access, ty)
