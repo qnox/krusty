@@ -1,11 +1,14 @@
-//! One worker-local Java stub overlay.
+//! Java stubs for one analysis, resolved against that analysis's Kotlin classifiers.
 //!
-//! Sibling Java sources are stubbed on every analysis so Kotlin can resolve them. The sources and
-//! the classpath contents are usually unchanged between keystrokes, and generating the stubs lexes
-//! every Java file. An exact match reinstalls the previous class bytes. The key is the classpath
-//! content snapshot, the Kotlin sources, and the enabled language features: a jar replaced at the
-//! same path, or a feature that changes which classifiers those sources publish, resolves
-//! different types.
+//! Sibling Java sources are stubbed so Kotlin can resolve them. The sources and the classpath
+//! contents are usually unchanged between keystrokes, and generating the stubs lexes every Java
+//! file. An exact match reinstalls the previous class bytes. The key is the classpath content
+//! snapshot, the Kotlin sources, and the enabled language features: a jar replaced at the same
+//! path, or a feature that changes which classifiers those sources publish, resolves different
+//! types.
+//!
+//! The inventory is a compiler pass. It lives here, with the rest of the analysis the worker asks
+//! the compiler to run, rather than in the worker.
 
 use krusty::features::LangFeatures;
 use krusty::jvm::classpath::Classpath;
@@ -13,7 +16,7 @@ use krusty::source::{SourceInput, SourceKind};
 
 /// The last Java stub overlay installed in this worker.
 #[derive(Default)]
-pub(super) struct JavaStubMemo {
+pub(crate) struct JavaStubMemo {
     ready: bool,
     snapshot: Option<krusty::jvm::classpath::content_snapshot::ClasspathContentSnapshot>,
     java_sources: Vec<String>,
@@ -73,12 +76,12 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(super) fn reset_java_stub_generations() {
+pub(crate) fn reset_java_stub_generations() {
     JAVA_STUB_GENERATIONS.with(|count| count.set(0));
 }
 
 #[cfg(test)]
-pub(super) fn java_stub_generations() -> u32 {
+pub(crate) fn java_stub_generations() -> u32 {
     JAVA_STUB_GENERATIONS.with(|count| count.get())
 }
 
@@ -88,7 +91,7 @@ impl JavaStubMemo {
     /// Kotlin files in `inputs` are the classifiers those stubs may name. A change to those files
     /// or to the enabled language features rebuilds the overlay: a feature can make a Kotlin file
     /// fail to parse, and a parse error publishes none of that file's classifiers.
-    pub(super) fn install(
+    pub(crate) fn install(
         &mut self,
         classpath: &Classpath,
         java_sources: &[String],

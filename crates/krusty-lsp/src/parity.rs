@@ -547,9 +547,12 @@ fn set_java_stub_overlay(
     if java_sources.is_empty() {
         return false;
     }
-    let Some(stubs) =
-        crate::worker::stub_java_beside_kotlin(java_sources, kotlin_sources, features, classpath)
-    else {
+    let Some(stubs) = crate::compiler_analysis::stub_java_beside_kotlin(
+        java_sources,
+        kotlin_sources,
+        features,
+        classpath,
+    ) else {
         return false;
     };
     classpath.set_stub_overlay(stubs);

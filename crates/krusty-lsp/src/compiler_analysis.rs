@@ -4,6 +4,7 @@ mod completion;
 mod document_symbols;
 mod folding_ranges;
 pub mod java;
+mod java_stub_overlay;
 mod navigation;
 mod rendering;
 mod semantic;
@@ -31,6 +32,9 @@ pub(crate) use folding_ranges::{
     FOLDING_KIND_REGION, TEXT_BLOCK_COMMENT, TEXT_BRACES, TEXT_IMPORTS, TEXT_KDOC,
     TEXT_PARENTHESES, TEXT_RAW_STRING, TEXT_REGION_LABEL,
 };
+#[cfg(test)]
+pub(crate) use java_stub_overlay::{java_stub_generations, reset_java_stub_generations};
+pub(crate) use java_stub_overlay::{stub_java_beside_kotlin, JavaStubMemo};
 pub use krusty::frontend::{FrontendSymbols, FrontendTypeInfo};
 pub use navigation::{DefinitionOccurrence, DefinitionSymbols, DefinitionTarget, LibraryRef};
 pub(crate) use rendering::render_ty;

@@ -3,8 +3,8 @@
 
 use std::io::Cursor;
 
-use super::super::java_stub_memo::{java_stub_generations, reset_java_stub_generations};
 use super::*;
+use crate::compiler_analysis::{java_stub_generations, reset_java_stub_generations};
 
 #[test]
 fn worker_resolves_kotlin_reference_to_stubbed_java() {

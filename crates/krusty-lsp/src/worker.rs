@@ -23,7 +23,8 @@ use krusty::source::{SourceInput, SourceKind};
 use serde::{Deserialize, Serialize};
 
 use crate::compiler_analysis::{
-    self, CompletionSymbols, DefinitionSymbols, HighlightSymbols, LibraryRef, SignatureHelpSymbols,
+    self, CompletionSymbols, DefinitionSymbols, HighlightSymbols, JavaStubMemo, LibraryRef,
+    SignatureHelpSymbols,
 };
 use crate::worker_resident::{WorkerResidentPolicy, DEFAULT_WORKER_RSS_BYTES};
 use crate::{
@@ -34,10 +35,6 @@ use crate::{
 };
 
 mod deadline;
-mod java_stub_memo;
-pub(crate) use java_stub_memo::stub_java_beside_kotlin;
-
-use java_stub_memo::JavaStubMemo;
 
 pub const DEFAULT_ANALYSES_PER_WORKER: usize = 64;
 const MAX_WORKER_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
