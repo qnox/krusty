@@ -124,7 +124,7 @@ pub struct NativeModuleProgram {
     /// The standard library KLIB a separately compiled common fragment names as its own.
     stdlib: PathBuf,
     /// The final module's name, as kotlinc-native names it.
-    pub module_name: String,
+    module_name: String,
     /// The final module's sources, then the runner that prints its framed `box()` answer.
     pub sources: Vec<PathBuf>,
     /// The KLIBs the final module links, in the order the oracle passes them.
@@ -136,6 +136,7 @@ impl NativeModuleProgram {
     /// but what it produces.
     fn arguments(&self, compilation: FragmentCompilation) -> Vec<OsString> {
         let mut arguments = self.arguments.clone();
+        arguments.extend(self.module_name_arguments());
         arguments.extend(self.fragment_arguments(compilation).iter().cloned());
         arguments.extend(
             self.sources
@@ -163,6 +164,11 @@ impl NativeModuleProgram {
         } else {
             Vec::new()
         }
+    }
+
+    /// `-module-name`, naming the module as kotlinc-native does.
+    pub fn module_name_arguments(&self) -> [OsString; 2] {
+        ["-module-name".into(), self.module_name.clone().into()]
     }
 
     /// The `-Xfragments` structure of this module as `compilation` compiles it, for any compiler
@@ -310,7 +316,6 @@ fn build_module_klibs(native_root: &Path, work: &Path, source: &str) -> NativeMo
         // Only the arguments are used: the persistent server runs the compiler.
         let mut command = Command::new(&compiler);
         command.args(&compiler_arguments);
-        command.args(["-module-name", unit.name.as_str()]);
         if !friend_paths.is_empty() {
             command.arg("-friend-modules").arg(
                 std::env::join_paths(&friend_paths)

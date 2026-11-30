@@ -851,7 +851,8 @@ fn krusty_native_program(
     if source.contains("// MODULE:") {
         let program = common::kotlin_native_module_klibs(&work.join("modules"), source)?;
         return Some(KrustyNativeProgram {
-            arguments: ["-module-name".into(), program.module_name.clone().into()]
+            arguments: program
+                .module_name_arguments()
                 .into_iter()
                 .chain(program.fragment_arguments(compilation).iter().cloned())
                 .collect(),
