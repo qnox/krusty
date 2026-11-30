@@ -1031,7 +1031,6 @@ fullValueClasses/nestedEquals.kt
 fullValueClasses/nonFinal.kt
 fullValueClasses/nonFinalDelegationSideEffects.kt
 fullValueClasses/nonFinalMultiFieldSideEffects.kt
-fullValueClasses/nonFinalSecondaryConstructorSideEffects.kt
 fullValueClasses/nonFinalSingleFieldSideEffects.kt
 fullValueClasses/nonFinalThisInInitSideEffects.kt
 fullValueClasses/recursive.kt
