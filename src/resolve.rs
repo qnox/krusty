@@ -1522,11 +1522,11 @@ pub struct TypeInfo {
     /// Selected `provideDelegate` conventions. Lowering stores the selected call's semantic result
     /// type and consumes this exact target to emit the initialization call.
     pub delegate_provide_targets: HashMap<ExprId, DelegateGetValueTarget>,
-    /// The `KProperty` classifier the ordinary symbol source answered with when a delegated
-    /// property's conventions were selected against it. Recorded once, here, so the checked plan
+    /// The `KProperty` classifier the conventions were selected against, and the exact
+    /// `KPropertyN` each delegated property's metadata is. Recorded once, here, so the checked plan
     /// and every value built from it carry the resolution actually used rather than each phase
     /// spelling the name again.
-    pub delegate_property_reference_type: Option<Ty>,
+    pub delegated_property_references: delegated_properties::DelegatedPropertyReferences,
     /// For a call to a function with CONTEXT PARAMETERS (`context(a: A) fun f()`) where the context
     /// arguments are supplied IMPLICITLY, the checker-selected source for each leading context
     /// parameter. Keyed by the call `ExprId`; lowering consumes this identity without repeating scope
@@ -2475,7 +2475,7 @@ impl TypeInfo {
     }
     /// The resolved `KProperty` classifier; `None` when this file checked no delegated property.
     pub fn delegate_property_reference_type(&self) -> Option<Ty> {
-        self.delegate_property_reference_type
+        self.delegated_property_references.classifier
     }
 }
 
@@ -23477,7 +23477,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         ),
         deprecation_use_sites: Default::default(),
         suspension_points: Default::default(),
-        delegate_property_reference_type: None,
+        delegated_property_references: Default::default(),
         super_ctor_params: HashMap::default(),
         context_args: HashMap::default(),
         fn_reassigned: crate::fx_hash::HashSet::default(),
@@ -24459,7 +24459,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegate_getvalue_targets,
         delegate_setvalue_targets,
         delegate_provide_targets,
-        delegate_property_reference_type,
+        delegated_property_references,
         context_args,
         super_ctor_params,
         discovered_anonymous_captures,
@@ -24783,7 +24783,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegate_getvalue_targets,
         delegate_setvalue_targets,
         delegate_provide_targets,
-        delegate_property_reference_type,
+        delegated_property_references,
         context_args,
         lambda_body_results,
     }
@@ -25656,8 +25656,8 @@ struct Checker<'a> {
         selected_external_members::SelectionTable<ExprId, DelegateGetValueTarget>,
     deprecation_use_sites: deprecation_usage::DeprecationUseSites,
     suspension_points: critical_section_suspension::SuspensionPoints,
-    /// See [`TypeInfo::delegate_property_reference_type`].
-    delegate_property_reference_type: Option<Ty>,
+    /// See [`TypeInfo::delegated_property_references`].
+    delegated_property_references: delegated_properties::DelegatedPropertyReferences,
     /// Implicit context arguments per call (see [`TypeInfo::context_args`]).
     context_args: HashMap<ExprId, Vec<ResolvedContextArgument>>,
     /// Names reassigned anywhere in the function body currently being checked (including inside its

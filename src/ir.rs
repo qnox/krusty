@@ -2917,7 +2917,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrCheckedOperation, IrModulePropertyReference};
+pub use checked_operation::IrCheckedOperation;
 mod construction_entries;
 mod exported_entries;
 mod function_parameters;

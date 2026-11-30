@@ -88,13 +88,12 @@ pub(super) fn materialize_top_level_delegate(
     // Every operand is its own reference to the one declaration; the JVM backend decides where the
     // reflected value lives (kotlinc's per-class `$$delegatedProperties`).
     let flags = property.flags;
-    let unbound = extension_receiver.is_some();
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, unbound, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let owner = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
         let property_reference = reference(ir);
@@ -316,9 +315,9 @@ pub(super) fn materialize_member_delegate(
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, !script, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let thisref_argument = move |ir: &mut IrFile| {
         if script {
             (
@@ -594,9 +593,9 @@ pub(super) fn materialize_member_extension_delegate(
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, true, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
         let dispatch = ir.add_expr(IrExpr::GetValue(0));
         let property_reference = reference(ir);
@@ -812,13 +811,32 @@ fn stamp_generated_delegate_owner(ir: &mut IrFile, first: usize, owner: TypeName
     }
 }
 
+/// The checked function type and exact `KPropertyN` a delegated property's metadata is.
+#[derive(Clone, Copy)]
+struct MetadataReference {
+    function_type: Ty,
+    ty: Ty,
+}
+
+impl MetadataReference {
+    fn of(plan: &crate::fir::FirPropertyDelegatePlan) -> Self {
+        Self {
+            function_type: plan.metadata_function_type.get(),
+            ty: plan.metadata_type.get(),
+        }
+    }
+}
+
 fn delegated_property_reference(
     ir: &mut IrFile,
     property: crate::fir::PropertyId,
-    unbound: bool,
     flags: DeclarationFlags,
-    ty: Ty,
+    metadata: MetadataReference,
 ) -> ExprId {
+    let unbound = matches!(
+        metadata.function_type.kind(),
+        crate::types::TyKind::Fun(signature) if !signature.params.is_empty()
+    );
     let expression = ir.add_expr(IrExpr::Checked(Box::new(
         IrCheckedOperation::PropertyReference {
             target: FirPropertyReferenceTarget::Module(property),
@@ -834,13 +852,13 @@ fn delegated_property_reference(
             mutable: flags.has(DeclarationFlags::MUTABLE),
             substitutions: Vec::new(),
             adaptation: None,
-            function_type: None,
+            function_type: Some(metadata.function_type),
         },
     )));
     // The node is the value passed to `getValue`/`setValue`/`provideDelegate`. A backend reads
-    // that value's checked type from the expression; the argument list beside the call is not a
-    // second copy of it.
-    ir.set_logical_type(expression, ty);
+    // that value's type from the expression; the argument list beside the call is not a second
+    // copy of it.
+    ir.set_logical_type(expression, metadata.ty);
     expression
 }
 

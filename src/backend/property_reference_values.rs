@@ -25,14 +25,15 @@ use crate::ir::{
 };
 use crate::types::{Ty, TyKind};
 
-/// Realize every emitted source `KProperty` reference of `ir` as a function value.
+/// Realize every emitted `KProperty` reference of `ir` as a function value.
 ///
 /// Only a reference some emitted body, default or enum argument structurally reaches is realized:
 /// an orphan node, or one a retained inline template still holds, is never executed, so it gets no
 /// adapter bodies and none of their dependency roots.
 ///
-/// A delegated property's `KProperty` argument is the delegate's metadata, not a source value,
-/// and stays checked.
+/// A delegated property's `KProperty` argument, the delegate's metadata, is one too: kotlinc hands
+/// the delegate the same reference a source `::p` makes, so `get`, `set` and `name` answer through
+/// it. Common lowering records its function type and exact `KPropertyN` like a source reference's.
 ///
 /// A mutable reference gets its write adapter: another file of the program may write through it,
 /// and a producer's unit cannot tell, so the writer cannot depend on this unit's own calls.
@@ -49,7 +50,6 @@ pub fn realize(ir: &mut IrFile) {
         };
         let IrCheckedOperation::PropertyReference {
             target,
-            delegated: false,
             binding,
             dispatch_receiver,
             extension_receiver,
@@ -58,6 +58,7 @@ pub fn realize(ir: &mut IrFile) {
             context_arguments,
             adaptation: None,
             function_type: Some(function_type),
+            ..
         } = &**checked
         else {
             continue;
@@ -98,8 +99,12 @@ struct Reference {
     function_type: Ty,
 }
 
-/// How the reference's one receiver reaches the property, and the property's type.
+/// How the reference's receivers reach the property, and the property's type.
 struct ReadShape {
+    /// The class instance a MEMBER extension property's accessor dispatches on, beside its
+    /// extension receiver in `receiver`. An unbound reference takes it first, as `KProperty2.get`
+    /// takes its operands; no reference binds it.
+    dispatch: Option<Ty>,
     /// The receiver the reference supplies, at the reference's own type.
     receiver: Option<Ty>,
     /// The declaration's leading context parameters, which the reference site binds.
@@ -117,21 +122,41 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
     let TyKind::Fun(signature) = reference.function_type.non_null().kind() else {
         return None;
     };
-    let shape = read_shape(ir, &reference.target, &reference.substitutions)?;
+    let mut shape = read_shape(ir, &reference.target, &reference.substitutions)?;
+    // An unspecialized target is a delegated property's metadata. Its declaration names the
+    // receivers' classifiers only; the checker recorded them at the types the property applies
+    // its owner at (`A<T>` inside a generic class), and those are the adapter's parameters.
+    if matches!(reference.target, FirPropertyReferenceTarget::Module(_))
+        && reference.binding == FirCallableReferenceBinding::Unbound
+        && signature.params.len()
+            == usize::from(shape.dispatch.is_some()) + usize::from(shape.receiver.is_some())
+    {
+        let mut recorded = signature.params.iter().copied();
+        if shape.dispatch.is_some() {
+            shape.dispatch = recorded.next();
+        }
+        if shape.receiver.is_some() {
+            shape.receiver = recorded.next();
+        }
+    }
     if shape.contexts.len() != reference.contexts.len() {
         return None;
     }
     // The reference carries one receiver: bound, it is the adapter's capture; unbound, the
-    // adapter's one parameter. A receiverless property takes neither.
+    // adapter's one parameter. A receiverless property takes neither. A member extension
+    // property's two receivers are both the unbound adapter's parameters, the instance first.
+    let unbound: Vec<Ty> = shape.dispatch.into_iter().chain(shape.receiver).collect();
     let captured = match (reference.binding, shape.receiver, reference.bound) {
-        (FirCallableReferenceBinding::Unbound, Some(receiver), None)
-            if signature.params.as_slice() == [receiver] =>
+        (FirCallableReferenceBinding::Unbound, Some(_), None)
+            if signature.params.as_slice() == unbound.as_slice() =>
         {
             false
         }
         (_, None, None) if signature.params.is_empty() => false,
         (_, Some(_), Some((_, extension)))
-            if signature.params.is_empty() && extension == shape.extension =>
+            if shape.dispatch.is_none()
+                && signature.params.is_empty()
+                && extension == shape.extension =>
         {
             true
         }
@@ -145,6 +170,7 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
     if captured {
         params.extend(shape.receiver);
     }
+    // The unbound receivers are the caller's arguments, at the types the function type names.
     params.extend(signature.params.iter().copied());
     let own_from = shape.contexts.len() as u32 + u32::from(captured);
     let adapter = add_adapter(ir, params, signature.ret, body, own_from);
@@ -220,7 +246,9 @@ fn writer(
     };
     let receivers = receivers(ir, shape);
     let contexts = context_reads(ir, shape);
-    let slot = (shape.contexts.len() + usize::from(shape.receiver.is_some())) as u32;
+    let slot = (shape.contexts.len()
+        + usize::from(shape.dispatch.is_some())
+        + usize::from(shape.receiver.is_some())) as u32;
     let mut value = ir.add_expr(IrExpr::GetValue(slot));
     // The reference is called through the erased `KMutableProperty.set(Any?)`, so the written value
     // reaches this adapter unchecked. Kotlin/Wasm's own bridge casts it to the declared parameter
@@ -249,6 +277,7 @@ fn writer(
         .contexts
         .iter()
         .copied()
+        .chain(shape.dispatch)
         .chain(shape.receiver)
         .chain([shape.ty])
         .collect();
@@ -284,11 +313,14 @@ fn context_reads(ir: &mut IrFile, shape: &ReadShape) -> Vec<ExprId> {
         .collect()
 }
 
-/// The adapter's receiver operand, the parameter after the contexts, in the slot an access takes
-/// it in.
+/// The adapter's receiver operands, the parameters after the contexts, in the slots an access
+/// takes them in: a member extension property's class instance, then its extension receiver.
 fn receivers(ir: &mut IrFile, shape: &ReadShape) -> Receivers {
+    let first = shape.contexts.len() as u32;
+    let dispatch = shape.dispatch.map(|_| ir.add_expr(IrExpr::GetValue(first)));
+    let slot = first + u32::from(dispatch.is_some());
     let operand = shape.receiver.map(|receiver| {
-        let value = ir.add_expr(IrExpr::GetValue(shape.contexts.len() as u32));
+        let value = ir.add_expr(IrExpr::GetValue(slot));
         match shape.declared {
             Some((Some(declared), _)) if shape.extension && declared != receiver => {
                 ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, declared))
@@ -298,7 +330,7 @@ fn receivers(ir: &mut IrFile, shape: &ReadShape) -> Receivers {
     });
     if shape.extension {
         Receivers {
-            dispatch: None,
+            dispatch,
             extension: operand,
         }
     } else {
@@ -337,9 +369,25 @@ fn read_shape(
                     false,
                     context_parameters.clone(),
                 ),
+                IrLocalPropertyLayout::MemberExtension {
+                    owner,
+                    receiver,
+                    context_parameters,
+                    ..
+                } => {
+                    return Some(ReadShape {
+                        dispatch: Some(Ty::obj_name(*owner)),
+                        receiver: Some(*receiver),
+                        contexts: context_parameters.clone(),
+                        extension: true,
+                        ty,
+                        declared: None,
+                    })
+                }
                 _ => return None,
             };
             Some(ReadShape {
+                dispatch: None,
                 receiver,
                 contexts,
                 extension,
@@ -357,6 +405,7 @@ fn read_shape(
             getter_inline_splice: None,
             ..
         } => Some(ReadShape {
+            dispatch: None,
             receiver: receiver.map(|receiver| receiver.get()),
             contexts: specialized_contexts(ir, *property, substitutions)?,
             extension: *extension_receiver,
@@ -382,6 +431,7 @@ fn read_shape(
                 return None;
             };
             parameters.is_empty().then(|| ReadShape {
+                dispatch: None,
                 receiver: receiver.map(|receiver| receiver.get()),
                 contexts: Vec::new(),
                 extension: *extension_receiver,
