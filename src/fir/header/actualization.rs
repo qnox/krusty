@@ -609,6 +609,49 @@ pub fn actualization(
         false
     }
 
+    /// Records, for each same-keyed implementation that `expect` was compared with and rejected, the
+    /// measured reason. The reference compiler lists these beneath the implementation's own error.
+    fn record_incompatible_actuals(
+        headers: &StreamedHeaderModule,
+        expect: &DeclarationStub,
+        candidates: &[DeclarationId],
+        aliases: &[ActualizedAlias],
+        bindings: &ActualizationTypeBindings,
+        out: &mut Vec<IncompatibleActual>,
+    ) {
+        for &candidate in candidates {
+            let mismatch = match expect.kind {
+                DeclarationKind::Function => callable_shape_mismatch(
+                    headers,
+                    expect.id,
+                    candidate,
+                    aliases,
+                    bindings,
+                    TypeParameterScope::Declared,
+                ),
+                DeclarationKind::Property => property_shape_mismatch(
+                    headers,
+                    expect.id,
+                    candidate,
+                    aliases,
+                    bindings,
+                    TypeParameterScope::Declared,
+                ),
+                DeclarationKind::Constructor => {
+                    constructor_shape_mismatch(headers, expect.id, candidate, aliases, bindings)
+                }
+                _ => Err(ShapeMismatch::Unmeasured),
+            };
+            if let Err(mismatch) = mismatch {
+                out.push(IncompatibleActual {
+                    actual: candidate,
+                    expect: expect.id,
+                    mismatch,
+                });
+            }
+        }
+    }
+
     fn callable_shape_mismatch(
         headers: &StreamedHeaderModule,
         expect: DeclarationId,
@@ -1313,34 +1356,14 @@ pub fn actualization(
         );
         if actual.is_none() {
             incompatible.insert(stub.id);
-            for candidate in candidates {
-                let mismatch = match stub.kind {
-                    DeclarationKind::Function => callable_shape_mismatch(
-                        headers,
-                        stub.id,
-                        *candidate,
-                        aliases,
-                        bindings,
-                        TypeParameterScope::Declared,
-                    ),
-                    DeclarationKind::Property => property_shape_mismatch(
-                        headers,
-                        stub.id,
-                        *candidate,
-                        aliases,
-                        bindings,
-                        TypeParameterScope::Declared,
-                    ),
-                    _ => Err(ShapeMismatch::Unmeasured),
-                };
-                if let Err(mismatch) = mismatch {
-                    incompatible_actuals.push(IncompatibleActual {
-                        actual: *candidate,
-                        expect: stub.id,
-                        mismatch,
-                    });
-                }
-            }
+            record_incompatible_actuals(
+                headers,
+                stub,
+                candidates,
+                aliases,
+                bindings,
+                &mut incompatible_actuals,
+            );
         }
         actual.map(|actual| ActualizedDeclarationPair {
             expect: stub.id,
@@ -1656,41 +1679,14 @@ pub fn actualization(
                 ) {
                     incompatible_members.insert(renamed, child.id);
                 } else if !discharged_by_dependency() && owes(child) {
-                    for candidate in candidates {
-                        let mismatch = match child.kind {
-                            DeclarationKind::Function => callable_shape_mismatch(
-                                headers,
-                                child.id,
-                                *candidate,
-                                &actualized_aliases,
-                                bindings,
-                                TypeParameterScope::Declared,
-                            ),
-                            DeclarationKind::Property => property_shape_mismatch(
-                                headers,
-                                child.id,
-                                *candidate,
-                                &actualized_aliases,
-                                bindings,
-                                TypeParameterScope::Declared,
-                            ),
-                            DeclarationKind::Constructor => constructor_shape_mismatch(
-                                headers,
-                                child.id,
-                                *candidate,
-                                &actualized_aliases,
-                                bindings,
-                            ),
-                            _ => Err(ShapeMismatch::Unmeasured),
-                        };
-                        if let Err(mismatch) = mismatch {
-                            incompatible_actuals.push(IncompatibleActual {
-                                actual: *candidate,
-                                expect: child.id,
-                                mismatch,
-                            });
-                        }
-                    }
+                    record_incompatible_actuals(
+                        headers,
+                        child,
+                        candidates,
+                        &actualized_aliases,
+                        bindings,
+                        &mut incompatible_actuals,
+                    );
                     owed.push(owed_member());
                 }
                 continue;
