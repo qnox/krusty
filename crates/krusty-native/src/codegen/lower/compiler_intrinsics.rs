@@ -4,6 +4,9 @@
 //! declaration, and every call of a target-stdlib intrinsic such as a bit reinterpretation, arrives
 //! as an external call instead, retaining the provider's exact compiler-intrinsic fact. This
 //! boundary consumes that identity; it never reconstructs one from an owner or callable spelling.
+//! The one exception is the raw pointer operations (`native_pointers`), which the platform stdlib
+//! declares as bodyless externals without a provider fact: Native recognizes each by the complete
+//! declaration signature of its callee.
 
 use super::*;
 
