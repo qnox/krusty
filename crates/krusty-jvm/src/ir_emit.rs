@@ -322,6 +322,23 @@ fn marker_accessor_emitted_last(ir: &IrFile, class: &IrClass) -> bool {
     class.is_companion || (!class.is_sealed && ir.has_value_param_ctor(&class.fq_name()))
 }
 
+/// The owner, name and descriptor of the static callee of call `call`, for a diagnostic.
+pub(crate) fn inline_call_identity(ir: &IrFile, call: ExprId) -> Option<String> {
+    let IrExpr::Call { callee, .. } = &ir.exprs[call as usize] else {
+        return None;
+    };
+    let Callee::Static {
+        owner,
+        name,
+        descriptor,
+        ..
+    } = &**callee
+    else {
+        return None;
+    };
+    Some(format!("{}.{name}{descriptor}", owner.render()))
+}
+
 /// Mutable per-emit-run accumulators, owned by the caller and shared (by `&`, via interior mutability)
 /// down the emit callgraph — formerly three thread-locals. The checked backend reads
 /// `inline_bail`/`emit_bail` after emission returns `None` to distinguish an inline-splice failure
@@ -336,6 +353,10 @@ pub(crate) struct EmitRun {
     /// The reason an inline splice failed during emission (a required stdlib-inline call the backend
     /// could not splice), else `None`.
     inline_bail: std::cell::RefCell<Option<String>>,
+    /// The call whose inline lowering is running, so a bail inside it can name the call.
+    inline_site: std::cell::Cell<Option<ExprId>>,
+    /// The call that was being inlined when `inline_bail` was recorded.
+    inline_bail_site: std::cell::Cell<Option<ExprId>>,
     /// Set when a supported emission path lacks a checked backend fact and must reject the file with
     /// a diagnostic. Broken common-IR ownership contracts are invariants and do not use this path.
     emit_bail: std::cell::Cell<bool>,
@@ -443,6 +464,19 @@ impl EmitRun {
     /// those identities are emitted through opt-in compiler traces at the failure site instead.
     fn set_inline_bail(&self, reason: &'static str) {
         *self.inline_bail.borrow_mut() = Some(reason.to_string());
+        self.inline_bail_site.set(self.inline_site.get());
+    }
+
+    /// Record a failure that belongs to call `call`, outside that call's inline lowering.
+    fn set_inline_bail_at(&self, call: ExprId, reason: &'static str) {
+        *self.inline_bail.borrow_mut() = Some(reason.to_string());
+        self.inline_bail_site.set(Some(call));
+    }
+
+    /// The call being inlined when the failure in [`Self::inline_bail`] was recorded, if it was
+    /// recorded inside a call's inline lowering.
+    pub(crate) fn inline_bail_site(&self) -> Option<ExprId> {
+        self.inline_bail_site.get()
     }
 
     /// The malformed-IR / missing-emission-context reason recorded this run, if any.
@@ -455,6 +489,9 @@ impl EmitRun {
         self.emit_bail.set(true);
         let mut current = self.emit_error.borrow_mut();
         if current.is_none() {
+            if self.inline_bail.borrow().is_none() {
+                self.inline_bail_site.set(self.inline_site.get());
+            }
             *current = Some(reason);
         }
     }
@@ -1141,6 +1178,7 @@ fn emit_pass(
         return None;
     }
     *env.run.inline_bail.borrow_mut() = None;
+    env.run.inline_bail_site.set(None);
     env.run.emit_bail.set(false);
     let mut out = Vec::new();
     // Facade: the static top-level functions (those with no dispatch receiver). A function that BELONGS

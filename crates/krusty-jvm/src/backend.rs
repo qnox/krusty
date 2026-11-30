@@ -1234,15 +1234,29 @@ impl JvmBackend {
             &run,
         );
         let Some(classes) = classes else {
+            // A failure inside a call's inline lowering names that call and its source offset. The
+            // callee follows the category on a second line, so survey buckets (which read the first
+            // line) stay stable.
+            let site = run.inline_bail_site();
+            let offset = site
+                .and_then(|call| ir.position(call).start_offset)
+                .unwrap_or(0);
+            let callee = site
+                .and_then(|call| crate::ir_emit::inline_call_identity(&ir, call))
+                .map(|callee| format!("\n  while inlining {callee}"))
+                .unwrap_or_default();
             if let Some(reason) = run.inline_bail() {
                 diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("krusty: JVM backend inline error: {reason}"),
+                    krusty::diag::Span::new(offset, offset),
+                    format!("krusty: JVM backend inline error: {reason}{callee}"),
                 );
                 return outputs;
             }
             if let Some(reason) = run.emit_error() {
-                diags.error(krusty::diag::Span::new(0, 0), reason);
+                diags.error(
+                    krusty::diag::Span::new(offset, offset),
+                    format!("{reason}{callee}"),
+                );
                 return outputs;
             }
             diags.error(

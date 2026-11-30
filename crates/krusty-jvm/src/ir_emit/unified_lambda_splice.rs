@@ -914,6 +914,15 @@ mod tests {
         non_local_jump: bool,
         inline_only: bool,
     ) -> (bool, Option<String>, Option<String>) {
+        let (_, run, emitted) = emit_box_calling_run(host, non_local_jump, inline_only);
+        (emitted, run.emit_error(), run.inline_bail())
+    }
+
+    fn emit_box_calling_run(
+        host: Vec<u8>,
+        non_local_jump: bool,
+        inline_only: bool,
+    ) -> (IrFile, EmitRun, bool) {
         let mut ir = IrFile::default();
         let block = ir.add_expr(IrExpr::Block {
             stmts: Vec::new(),
@@ -985,7 +994,7 @@ mod tests {
             },
         )
         .is_some();
-        (emitted, run.emit_error(), run.inline_bail())
+        (ir, run, emitted)
     }
 
     /// The host's invoke reads no parameter, so no frame plan places the literal: a host shape the
@@ -1039,6 +1048,23 @@ mod tests {
                 Some("an inline body cannot be spliced around its placed lambdas".into()),
                 None
             )
+        );
+    }
+
+    /// A failed splice names the call it failed on, so a corpus failure can be traced to a callee
+    /// without a debugger.
+    #[test]
+    fn a_failed_splice_records_the_call_it_failed_on() {
+        let mut host = vec![0x2a];
+        host.extend(INVOKE_AND_READ_ASSERTIONS);
+        let (ir, run, emitted) = emit_box_calling_run(host, false, false);
+        assert!(!emitted);
+        let site = run
+            .inline_bail_site()
+            .expect("the failing call is recorded");
+        assert_eq!(
+            crate::ir_emit::inline_call_identity(&ir, site).as_deref(),
+            Some("lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V"),
         );
     }
 }
