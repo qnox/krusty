@@ -736,6 +736,56 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// Report a member access of `expression` that resolved to a Java field behind the Kotlin
+    /// property `shadowing` hides.
+    pub(super) fn report_shadowed_member(
+        &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+        name: &str,
+        expression: ExprId,
+    ) {
+        let span = self.member_name_span(expression, name);
+        self.report_java_field_shadowed(shadowing, name, span);
+    }
+
+    /// Report an assignment `statement` whose target resolved to a Java field behind the Kotlin
+    /// property `shadowing` hides.
+    pub(super) fn report_shadowed_assignment(
+        &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+        name: &str,
+        statement: StmtId,
+    ) {
+        let span = self.assignment_target_span(statement);
+        self.report_java_field_shadowed(shadowing, name, span);
+    }
+
+    /// Report an access that resolved to a Java field behind the Kotlin property `shadowing`
+    /// hides, unless the language admits the field access.
+    fn report_java_field_shadowed(
+        &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+        name: &str,
+        span: Span,
+    ) {
+        let Some(shadowing) = shadowing else {
+            return;
+        };
+        if self
+            .file
+            .language
+            .proper_field_access_behind_kotlin_property
+        {
+            return;
+        }
+        let ty = self.diagnostic_type_name(shadowing.ty, &[shadowing.ty]);
+        let keyword = if shadowing.mutable { "var" } else { "val" };
+        let report = crate::diagnostic_wording::java_field_shadowed_by_kotlin_property(&format!(
+            "{keyword} {name}: {ty}"
+        ));
+        self.diags.report_error(span, report);
+    }
+
     /// Render an already-established semantic property-access rejection. The caller owns receiver
     /// and lexical accessibility; the provider contributes only the declaration label used by the
     /// diagnostic (for example Java's `field name: Type!`).

@@ -68,6 +68,9 @@ struct DependencyExportDefinition {
     /// Further symbols the same body is exported under: the instance link of an entry that is
     /// also a KLIB-published callable (a constructor's entry serves both).
     aliases: Vec<String>,
+    /// Whether calling the export initializes the declaring file: a top-level function or
+    /// accessor does, a class member, a constructor or an object or enum entry does not.
+    initializes_file: bool,
 }
 
 /// The symbol every program object must define for the runtime's `_start` to call.
@@ -499,6 +502,7 @@ impl Backend for CraneliftBackend {
                     dispatch_entry,
                     defines_body: true,
                     aliases: Vec::new(),
+                    initializes_file: !file.dependency_exports.is_class_member(callable),
                 },
             );
         }
@@ -557,6 +561,7 @@ impl Backend for CraneliftBackend {
                     dispatch_entry: None,
                     defines_body: false,
                     aliases: Vec::new(),
+                    initializes_file: !file.dependency_exports.is_class_member(callable),
                 },
             );
         }
@@ -593,7 +598,9 @@ impl Backend for CraneliftBackend {
             };
             match dependency_exports.entry(entry) {
                 std::collections::hash_map::Entry::Occupied(mut exported) => {
-                    exported.get_mut().aliases.push(symbol);
+                    let exported = exported.get_mut();
+                    exported.aliases.push(symbol);
+                    exported.initializes_file = false;
                 }
                 std::collections::hash_map::Entry::Vacant(vacant) => {
                     vacant.insert(DependencyExportDefinition {
@@ -604,6 +611,7 @@ impl Backend for CraneliftBackend {
                         dispatch_entry: None,
                         defines_body: true,
                         aliases: Vec::new(),
+                        initializes_file: false,
                     });
                 }
             }

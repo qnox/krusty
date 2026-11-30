@@ -594,6 +594,7 @@ impl Component {
 pub(super) struct MainFile {
     pub(super) package: Vec<String>,
     pub(super) classes: Vec<super::class_ir::PreparedClass>,
+    pub(super) properties: Vec<super::property_ir::PreparedProperty>,
 }
 
 pub(super) fn artifacts(
@@ -612,43 +613,78 @@ pub(super) fn artifacts(
         .filter(|function| function.dispatch_receiver.is_none())
         .cloned()
         .collect::<Vec<_>>();
-    if let Some(main) = main.filter(|main| !top_level.is_empty() || !main.classes.is_empty()) {
+    if let Some(main) = main.filter(|main| {
+        !top_level.is_empty() || !main.classes.is_empty() || !main.properties.is_empty()
+    }) {
         artifacts.extend(component_artifacts(
             &top_level,
-            &main.classes,
+            (&main.classes, &main.properties),
             Some(&main.package),
             Component::Main,
         ));
     }
     if !inline.is_empty() {
-        artifacts.extend(component_artifacts(&inline, &[], None, Component::Prepared));
+        artifacts.extend(component_artifacts(
+            &inline,
+            (&[], &[]),
+            None,
+            Component::Prepared,
+        ));
     }
     artifacts
 }
 
+/// One top-level declaration of a file's IR.
+enum FileDeclaration<'a> {
+    Class(&'a super::class_ir::PreparedClass),
+    Property(&'a super::property_ir::PreparedProperty),
+    Function(&'a PreparedFunction),
+}
+
 fn component_artifacts(
     functions: &[PreparedFunction],
-    classes: &[super::class_ir::PreparedClass],
+    (classes, properties): (
+        &[super::class_ir::PreparedClass],
+        &[super::property_ir::PreparedProperty],
+    ),
     package: Option<&[String]>,
     component: Component,
 ) -> Vec<(String, Vec<u8>)> {
     let mut writer = FileWriter::default();
-    // Kotlin lists a file's classes and functions in source order.
-    let mut ordered = classes
+    // kotlinc lists a file's properties whose backing fields have an initializer first, the
+    // file's initialization order, and then its classes and functions in source order. Each
+    // property this writer writes is one of those.
+    let mut ordered = properties
         .iter()
-        .map(|class| (Some(class.source_order()), Ok(class)))
+        .map(|property| {
+            (
+                (false, property.source_order()),
+                FileDeclaration::Property(property),
+            )
+        })
         .chain(
-            functions
+            classes
                 .iter()
-                .map(|function| (function.source_order, Err(function))),
+                .map(|class| ((true, class.source_order()), FileDeclaration::Class(class))),
         )
+        .chain(functions.iter().map(|function| {
+            (
+                (true, function.source_order.unwrap_or(u32::MAX)),
+                FileDeclaration::Function(function),
+            )
+        }))
         .collect::<Vec<_>>();
-    ordered.sort_by_key(|(order, _)| order.unwrap_or(u32::MAX));
+    ordered.sort_by_key(|(order, _)| *order);
     let mut declarations = Vec::with_capacity(ordered.len());
     for (_, declaration) in ordered {
         declarations.push(match declaration {
-            Ok(class) => super::class_ir::ClassWriter::new(&mut writer).class(class),
-            Err(function) => writer.function(function, component),
+            FileDeclaration::Class(class) => {
+                super::class_ir::ClassWriter::new(&mut writer).class(class)
+            }
+            FileDeclaration::Property(property) => {
+                super::property_ir::write_package_property(&mut writer, property)
+            }
+            FileDeclaration::Function(function) => writer.function(function, component),
         });
     }
     let ids = declarations
@@ -1263,6 +1299,7 @@ mod tests {
                 .map(|segment| (*segment).to_owned())
                 .collect(),
             classes: Vec::new(),
+            properties: Vec::new(),
         }
     }
 

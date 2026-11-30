@@ -26,7 +26,7 @@ pub enum PropertyAccess {
         descriptor: String,
         is_static: bool,
     },
-    /// `invokevirtual` / `invokeinterface` / `invokestatic <owner>.<name><descriptor>`.
+    /// `invokevirtual` / `invokeinterface` / `invokestatic` / `invokespecial <owner>.<name><descriptor>`.
     Accessor {
         owner: TypeName,
         name: String,
@@ -37,6 +37,9 @@ pub enum PropertyAccess {
         /// present for a value-class member's static realization and absent for an ordinary JVM
         /// static. Instance accessors consume `owner` directly and leave this absent.
         static_receiver: Option<crate::types::Ty>,
+        /// The accessor is a private method. Its own class calls it non-virtually
+        /// (`invokespecial`), as kotlinc does; any other class reaches it through a bridge.
+        is_private: bool,
     },
     /// `invokestatic <owner>.<name>…` — a synthetic static access bridge. An instance member's
     /// bridge takes the receiver as its first argument; a named object's static field does not.
@@ -78,6 +81,14 @@ pub trait MethodBodies {
     /// any other class, and for one whose class file is not available.
     fn regenerated_class(&self, _internal: &str) -> Option<RegeneratedClass> {
         None
+    }
+
+    /// Whether `internal` is a class the call site does not regenerate only because its spelling
+    /// is that of a SAM wrapper, although its class file declares a lambda or an object. kotlinc
+    /// decides by spelling, so a `needClassReification` marker that leads to such a class stays
+    /// unanswered and its reified operations unspecialized.
+    fn is_spelled_as_sam_wrapper(&self, _internal: &str) -> bool {
+        false
     }
 
     /// Whether the already-resolved `owner` is represented by a JVM interface, which determines
