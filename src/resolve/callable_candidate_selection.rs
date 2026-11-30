@@ -874,8 +874,13 @@ impl Checker<'_> {
                         &result_signature,
                         expected,
                     );
+                    // Only a declared expectation is a fixed upper bound on the call's result, as it
+                    // reaches a call nested in the declared call's arguments. A parameter's
+                    // expectation is solved later with its sibling arguments (`select(w, e() ?: w)`).
                     let mut result_bindings = result_bindings;
-                    result_bindings.retain(|formal, _| constrained.contains(formal.as_str()));
+                    if self.result_expectation_is_declared(call) {
+                        result_bindings.retain(|formal, _| constrained.contains(formal.as_str()));
+                    }
                     crate::symbol_resolver::merge_generic_upper_bindings(
                         &signature,
                         type_args,
