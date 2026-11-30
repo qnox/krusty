@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use crate::codegen::{CraneliftBackend, Entry};
 use crate::interop_libraries::NativeKlibInputs;
 use crate::NativeTarget;
+use krusty::backend::fragment_actualization::SeparateActualization;
 use krusty::compilation_target::CompilationTarget;
 use krusty::diag::DiagSink;
 use krusty::features::LangFeatures;
@@ -21,6 +22,7 @@ use krusty::klib::write::{
     write_entries_archive, write_entries_directory, KlibPlatform, KlibStamp,
 };
 use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
+use krusty::kotlin_version::Quirk;
 use krusty::plugins::cli::PluginConfig;
 use krusty::source::{SourceFragment, SourceInput};
 
@@ -41,6 +43,10 @@ pub struct NativeCompileOptions {
     pub features: LangFeatures,
     /// What the compilation writes: a program, or a library.
     pub produce: NativeProduct,
+    /// The libraries the common fragments of a separately compiled multiplatform unit name with
+    /// `-Xfragment-dependency`: the ones a platform fragment's class may not redeclare, because
+    /// kotlinc-native cannot actualize it.
+    pub separate_fragment_libraries: Vec<PathBuf>,
     /// `-Xplugin`, `-P`: the compiler plugins, which krusty runs as its own implementations.
     pub plugins: PluginConfig,
 }
@@ -86,6 +92,7 @@ impl NativeCompileOptions {
             module_name: None,
             features: LangFeatures::new(),
             produce: NativeProduct::Program,
+            separate_fragment_libraries: Vec::new(),
             plugins: PluginConfig::default(),
         }
     }
@@ -187,21 +194,46 @@ pub fn compile_native(
         crate::signature_link(session.reference()),
     )
     .map_err(|error| failed(error.to_string()))?;
+    let module_of = |library: &PathBuf| {
+        opened
+            .module_name(library)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                failed(format!(
+                    "library {} has no manifest unique_name",
+                    library.display()
+                ))
+            })
+    };
     let dependencies = options
         .libraries
         .iter()
-        .map(|library| {
-            opened
-                .module_name(library)
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    failed(format!(
-                        "library {} has no manifest unique_name",
-                        library.display()
-                    ))
-                })
-        })
+        .map(module_of)
         .collect::<Result<Vec<_>, _>>()?;
+    // kotlinc-native cannot actualize a platform class over one of a common fragment's libraries
+    // when the unit is compiled one session per fragment (KT-89466); a compilation that fixes
+    // kotlinc's defects links it.
+    let separate_actualization = if options.separate_fragment_libraries.is_empty()
+        || !session
+            .reference()
+            .has(Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass)
+    {
+        None
+    } else {
+        Some(SeparateActualization::new(
+            options
+                .sources
+                .iter()
+                .enumerate()
+                .filter(|(_, source)| !source.common)
+                .map(|(index, _)| index as u32),
+            options
+                .separate_fragment_libraries
+                .iter()
+                .map(module_of)
+                .collect::<Result<Vec<_>, _>>()?,
+        ))
+    };
     let (libraries, imports) = opened.into_parts();
 
     let mut texts = Vec::new();
@@ -268,7 +300,10 @@ pub fn compile_native(
     );
     let artifacts = match options.produce {
         NativeProduct::Program => {
-            let backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
+            let mut backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
+            if let Some(actualization) = separate_actualization {
+                backend = backend.with_separate_actualization(actualization);
+            }
             krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
         NativeProduct::Library { .. } => {

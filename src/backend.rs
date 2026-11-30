@@ -16,6 +16,7 @@ mod dependency_accessor;
 mod dependency_call_shape;
 mod dependency_facts;
 mod dependency_metadata;
+pub mod fragment_actualization;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;

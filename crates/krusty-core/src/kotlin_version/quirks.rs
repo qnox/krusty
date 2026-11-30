@@ -258,6 +258,17 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// With `-Xseparate-kmp-compilation`, kotlinc-native crashes actualizing a platform fragment's
+    /// class that redeclares a class of a library a common fragment names with
+    /// `-Xfragment-dependency`: `NoSuchElementException: Key Module <platform> is missing in the
+    /// map` (KT-89466). The fragments compiled together, as kotlinc's own Native box runner does,
+    /// build the program, and so does a library only another library of the fragment reaches.
+    SeparateKmpCompilationCannotActualizeAFragmentLibraryClass {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// A fragment's session silently ignores a `-Xfragment-dependency` it cannot load as a KLIB,
     /// such as a JVM class directory or a missing path. From 2.5 that path is the fragment's JVM
     /// classpath, kept out of the fragments that do not refine it.

@@ -28,6 +28,9 @@ const SHARED_ARGUMENTS: &[&str] = &[
     "-Xfragments",
     "-Xfragment-sources",
     "-Xfragment-refines",
+    "-Xseparate-kmp-compilation",
+    "-Xfragment-dependency",
+    "-Xfragment-friend-dependency",
     "-Xexpect-actual-classes",
     "-opt-in",
     "-Xopt-in",
@@ -43,6 +46,9 @@ Options:
     -target <target> -> native target to compile to (linux_x64, linux_arm64) [host]
     -module-name <name> -> the program's module name [the output's file name]
     -no-default-libs -> don't link the libraries from dist/klib automatically
+    -nostdlib -> accepted; the standard library is always the distribution's
+    -Xseparate-kmp-compilation -> compile each -Xfragments fragment in its own session; with
+        -Xmulti-platform, -Xfragment-dependency=<fragment>:<klib> names a common fragment's library
     -Xplugin=<jar>,<jar>, -P plugin:<id>:<key>=<value> -> compiler plugins, run as krusty's own
         implementations of them
     -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, instead of
@@ -115,6 +121,9 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             // krusty never links the platform libraries implicitly: a compilation is always what
             // `-no-default-libs` makes.
             "-no-default-libs" | "-nodefaultlibs" => {}
+            // The compilation's standard library is always the distribution's, so the one a command
+            // line names with `-library` beside this is the same KLIB, not a replacement.
+            "-nostdlib" => {}
             other if other.starts_with('-') => {
                 let occupancy = if SHARED_ARGUMENTS.contains(&other) {
                     crate::cli::argument_occupancy(release, argument)
@@ -153,7 +162,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     if !has_sources {
         return Err("no source files".to_string());
     }
-    let read = crate::cli::parse(shared);
+    let read = crate::cli::parse_native(shared);
     let problems = read
         .argument_errors
         .iter()
@@ -185,6 +194,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.plugins = read.plugins;
     options.output = output;
     options.module_name = module_name;
+    options.separate_fragment_libraries = read.separate_fragment_libraries.clone();
     // `-nopack` only shapes a library; a program has no packed form to decline.
     if library {
         options.produce = NativeProduct::Library { packed: !nopack };
@@ -259,6 +269,37 @@ mod tests {
         assert_eq!(
             produced("-p library -p program -nopack -o app main.kt"),
             (NativeProduct::Program, PathBuf::from("app.kexe"))
+        );
+    }
+
+    #[test]
+    fn a_common_fragments_libraries_are_kept_for_a_separate_compilation() {
+        let structure = "-Xmulti-platform -Xfragments=common -Xfragment-sources=common:a.kt \
+                         -Xfragments=main -Xfragment-sources=main:b.kt \
+                         -Xfragment-refines=main:common a.kt b.kt";
+        let Invocation::Compile(options) = parse(&arguments(&format!(
+            "-Xseparate-kmp-compilation -Xfragment-dependency=common:lib.klib \
+             -Xfragment-friend-dependency=common:friend.klib {structure}"
+        )))
+        .expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(
+            options.separate_fragment_libraries,
+            vec![PathBuf::from("lib.klib"), PathBuf::from("friend.klib")]
+        );
+        let Invocation::Compile(options) = parse(&arguments(structure)).expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(options.separate_fragment_libraries, Vec::<PathBuf>::new());
+        assert_eq!(
+            parse(&arguments(&format!(
+                "-Xfragment-dependency=common:lib.klib {structure}"
+            ))),
+            Err(
+                "-Xfragment-dependency flag could be used only with -Xseparate-kmp-compilation"
+                    .to_string()
+            )
         );
     }
 
