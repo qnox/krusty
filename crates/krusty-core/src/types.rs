@@ -458,7 +458,19 @@ impl Ty {
     /// carry; `in X` reads the formal's declared bound) and a supertype of `X` for `in X`.
     pub fn captured(id: CaptureId, projection: Ty, formal_bound: Ty) -> Ty {
         let (upper, lower) = match projection.kind() {
-            TyKind::StarProjection(upper) | TyKind::OutProjection(upper) => (upper, Ty::Nothing),
+            TyKind::StarProjection(_) => {
+                // The projection a capture stands for is the bare star: the declared bound is the
+                // capture's own upper bound, not part of what it is approximated back to.
+                return Ty::intern(TyKind::Captured(
+                    id,
+                    CaptureBounds {
+                        projection: Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
+                        upper: formal_bound,
+                        lower: Ty::Nothing,
+                    },
+                ));
+            }
+            TyKind::OutProjection(upper) => (upper, Ty::Nothing),
             TyKind::InProjection(lower) => (formal_bound, lower),
             _ => return projection,
         };

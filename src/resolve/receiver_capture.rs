@@ -119,10 +119,23 @@ fn is_use_site(argument: Ty) -> bool {
 /// application writes (`class Box<A, B : List<A>>` applied to `<String, *>` bounds `B` by
 /// `List<String>`).
 fn formal_bounds(classifier: &LibraryType, arguments: &[Ty]) -> Vec<Ty> {
-    let bindings = super::source_type_resolution::projected_classifier_argument_bindings(
+    let mut bindings = super::source_type_resolution::projected_classifier_argument_bindings(
         classifier.type_params(),
         &arguments.iter().copied().map(Some).collect::<Vec<_>>(),
     );
+    // A bound that mentions a formal the application projects (`S : Entity<S>` applied to `*`)
+    // reads that formal as its projection: the capture it bounds cannot be named inside itself.
+    for (formal, &argument) in classifier.type_params().iter().zip(arguments) {
+        if is_use_site(argument) {
+            let read = match argument.kind() {
+                TyKind::StarProjection(_) => {
+                    Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))
+                }
+                _ => argument,
+            };
+            bindings.insert(crate::types::TyParamName::new(formal), read);
+        }
+    }
     (0..arguments.len())
         .map(|index| {
             classifier
