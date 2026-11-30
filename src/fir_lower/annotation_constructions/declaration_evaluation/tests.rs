@@ -228,6 +228,7 @@ fn shared_delegate_template(is_getter: bool) {
             container: "test".into(),
             path: Box::new([]),
             lifted: true,
+            in_parameter_default: false,
         },
         line: 1,
     };
