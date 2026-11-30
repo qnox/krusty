@@ -174,7 +174,7 @@ fn materialize_delegation(
         class,
         ordinal: delegation_ordinal,
     } = site;
-    delegation
+    let delegated_interface = delegation
         .interface
         .get()
         .non_null()
@@ -182,6 +182,10 @@ fn materialize_delegation(
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
     let delegation_ordinal = u32::try_from(delegation_ordinal)
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let origin = crate::ir::IrInterfaceDelegationOrigin {
+        interface: delegated_interface,
+        delegation: delegation_ordinal,
+    };
     let field = if let ResolvedInterfaceDelegateSource::ConstructorProperty(parameter) =
         delegation.source
     {
@@ -273,6 +277,7 @@ fn materialize_delegation(
                     result,
                 );
                 ir.fn_source_names.insert(function, member.name.to_string());
+                ir.interface_delegation_origins.insert(function, origin);
                 // The forwarder's status is the shared override rule over the declarations it
                 // overrides, read from the published index.
                 let status = index.delegated_function_status(&member.overridden);
@@ -469,6 +474,9 @@ fn materialize_delegation(
                     identities.push(crate::ir::IrParameterIdentity::property_setter_value());
                     ir.fn_params
                         .insert(setter, crate::ir::FnParamInfo::identities(identities));
+                }
+                for accessor in std::iter::once(getter).chain(setter) {
+                    ir.interface_delegation_origins.insert(accessor, origin);
                 }
                 let implementation_owner = ir.classes[class as usize].fq_name;
                 let implementation = property

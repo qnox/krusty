@@ -2212,7 +2212,7 @@ fn emit_class(
     let (before_primary, after_primary) = split_around_primary_constructor(
         ir,
         c,
-        source_ordered_members(ir, c, serialization_constructor),
+        member_schedule::delegated_members_in_java_order(ir, c, serialization_constructor, env),
     );
     for member in before_primary {
         emit_scheduled_member(&member_emission, member, &mut cw);

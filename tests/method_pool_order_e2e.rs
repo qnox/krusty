@@ -764,3 +764,18 @@ fn a_sam_adapter_in_a_parameter_default_follows_the_default_order() {
         &["DefaultSamAdapterKt"],
     );
 }
+
+/// A delegation to a mutable mapped collection interface writes the members the interface
+/// declares first, then the ones it inherits in the order of the mapped Java class: an iterator's
+/// `hasNext` leads `next`. A read-only face keeps the Kotlin order.
+#[test]
+fn a_mutable_mapped_delegation_orders_inherited_members_like_the_java_class() {
+    assert_identical_with_stdlib(
+        "MappedDelegationOrder",
+        r#"class Cursor(source: MutableIterator<String>) : MutableIterator<String> by source
+class View(source: Collection<String>) : Collection<String> by source
+class Window(source: ListIterator<String>) : ListIterator<String> by source
+"#,
+        &["Cursor", "View", "Window"],
+    );
+}

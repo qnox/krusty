@@ -368,6 +368,9 @@ fn run_backend_passes_after_plugins(
             abstract_overrides: &abstract_overrides,
         },
     )?;
+    // A mutable mapped delegation's forwarders, and so their bridges, follow the mapped Java class.
+    let delegation_order = crate::mapped_delegation_order::select(ir, classpath);
+    delegation_order.reorder_bridges(ir);
     crate::collection_barriers::select(
         ir,
         &facts.override_results,
@@ -387,6 +390,7 @@ fn run_backend_passes_after_plugins(
         )?,
         abstract_overrides,
         to_array: crate::collection_to_array::select(ir, classpath, classifiers)?,
+        delegation_order,
     };
     // The value-class pass reads same-module SOURCE value classes (internal name → sole-field
     // underlying) for its erasure/mangle map from the frontend symbols directly, NOT through the
