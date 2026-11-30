@@ -15073,6 +15073,7 @@ mod tests {
     mod annotation_identity;
     mod explicit_backing_fields;
     mod range_membership;
+    mod unknown_named_argument;
 
     fn initialized_jvm_libraries(
         classpath: std::rc::Rc<crate::jvm::classpath::Classpath>,
@@ -20048,34 +20049,6 @@ fun box(): String {
             })
             .collect();
         assert_eq!(values, vec![Some("x".to_string()), Some("2".to_string())]);
-    }
-
-    #[test]
-    fn unknown_named_argument_diagnostic_is_consistent_across_call_origins() {
-        let cases = [
-            "fun bad(): String = knownTop(z = \"x\")",
-            "fun bad(): String = \"\".known(z = 1)",
-            "import test.tag\nfun bad(): String = \"\".tag(z = 1)",
-            "class Outer { class Inner(val a: Int) }\n\
-             fun bad(): Outer.Inner = Outer.Inner(z = 1)",
-        ];
-        for source in cases {
-            let (_, _, diagnostics) =
-                retained_platform_analysis(source, Box::new(FakeMemberPlatform));
-
-            assert_eq!(
-                diagnostics.diags.len(),
-                1,
-                "{source}: {:?}",
-                diagnostics.diags
-            );
-            let diagnostic = &diagnostics.diags[0];
-            assert_eq!(diagnostic.msg, "no parameter with name 'z' found.");
-            assert_eq!(
-                &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
-                "z"
-            );
-        }
     }
 
     #[test]
