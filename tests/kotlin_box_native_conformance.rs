@@ -1388,3 +1388,11 @@ fn native_links_a_library_s_public_inline_members_from_its_klib() {
 fn the_kotlinc_native_program_answers_for_an_owned_regression() {
     super::box_klib_bytes::assert_reference_program_answers(TestTarget::Native);
 }
+
+#[test]
+fn native_links_a_library_function_that_reads_an_object_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
+        "nativeLibraryObjectRead",
+    );
+}
