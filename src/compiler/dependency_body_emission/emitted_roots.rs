@@ -808,6 +808,20 @@ fn walk_declared_instances(
     if !walk.objects.insert(class.classifier) {
         return Ok(());
     }
+    // The class is admitted against its superclass's constructor declaration, which the walk's own
+    // facts do not select; every fact read of the admitted class below shares that admission.
+    let Some(primary) = class.primary_constructor.clone() else {
+        return Ok(());
+    };
+    let superclasses = superclass_realizations(
+        platform,
+        bodies,
+        &KlibDependencyCallable {
+            module: class.module.clone(),
+            declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
+        },
+    );
+    let facts = &with_realized_declarations(facts.clone(), &superclasses);
     let Some(initialization) = declared_instances_initialization(platform, bodies, facts, &class)?
     else {
         return Ok(());
