@@ -30385,26 +30385,46 @@ impl<'a> Checker<'a> {
             label,
         } = site;
         // A constructor never delegates to itself, so selection leaves the delegating constructor
-        // out; a failure is still reported against every constructor `this(...)` could name.
-        let selectable = candidates
+        // out; a failure is still reported against every constructor `this(...)` could name, so
+        // the delegating constructor is assessed once, on its own, beside the selection's rejections.
+        let is_delegating = |candidate: &CtorDelegationCandidate| {
+            matches!(
+                candidate.target,
+                ResolvedCtorDelegationTarget::ThisSecondary { index, .. } if index == secondary
+            )
+        };
+        let (selectable_indices, selectable): (Vec<_>, Vec<_>) = candidates
             .iter()
-            .filter(|candidate| {
-                !matches!(
-                    candidate.target,
-                    ResolvedCtorDelegationTarget::ThisSecondary { index, .. } if index == secondary
-                )
-            })
-            .cloned()
-            .collect::<Vec<_>>();
+            .enumerate()
+            .filter(|(_, candidate)| !is_delegating(candidate))
+            .map(|(index, candidate)| (index, candidate.clone()))
+            .unzip();
         let selected = match self.select_source_constructor(scope, arguments, &selectable) {
             SourceConstructorSelection::Selected {
                 resolved: selected, ..
             } => *selected,
-            SourceConstructorSelection::NoMatch { .. } => {
-                let rejected = match self.select_source_constructor(scope, arguments, &candidates) {
-                    SourceConstructorSelection::NoMatch { rejected, .. } => rejected,
-                    _ => Vec::new(),
-                };
+            SourceConstructorSelection::NoMatch { mut rejected, .. } => {
+                for rejection in &mut rejected {
+                    rejection.candidate_index = selectable_indices[rejection.candidate_index];
+                }
+                if let Some(delegating) = candidates.iter().position(is_delegating) {
+                    let mut rejection = ConstructorCandidateRejection::new(delegating);
+                    if self
+                        .match_ctor_delegation_candidate(
+                            scope,
+                            arguments,
+                            &candidates[delegating],
+                            &mut rejection,
+                        )
+                        .is_none()
+                    {
+                        let at = rejected
+                            .iter()
+                            .position(|other| other.candidate_index > delegating)
+                            .unwrap_or(rejected.len());
+                        rejected.insert(at, rejection);
+                    }
+                }
                 self.report_delegation_failure(
                     scope,
                     constructor_delegation_failure::DelegationFailureSite {
