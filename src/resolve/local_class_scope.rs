@@ -671,11 +671,16 @@ fn inherit_enclosing_anonymous_siblings(
                 continue;
             };
             let visible = result.entry(nested_declaration).or_default();
-            for sibling in inherited {
-                if !visible.contains(&sibling) {
-                    visible.push(sibling);
-                    changed = true;
-                }
+            // A name the nested declaration's own lexical scope already binds is nearer than the
+            // enclosing object's, and later entries win, so the inherited ones go first.
+            let mut merged = inherited
+                .into_iter()
+                .filter(|(name, _)| !visible.iter().any(|(own, _)| own == name))
+                .collect::<Vec<_>>();
+            if !merged.is_empty() {
+                merged.append(visible);
+                *visible = merged;
+                changed = true;
             }
         }
         if !changed {
