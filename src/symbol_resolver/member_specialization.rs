@@ -458,6 +458,11 @@ pub(crate) enum BoundTypeParameters {
     /// A result slot: substituting the caller's `T` for the flexible variable gives `T!`
     /// (`Arrays.asList(t)` is a `List<T!>`), as any other substituted type.
     Flexible,
+    /// A parameter slot: as [`Flexible`](Self::Flexible), and a variable bound to a nullable type
+    /// `N` is `(N & Any)..N`, so the parameter admits the not-null argument as well
+    /// (`Class<T>` with `T = Matcher?` takes a `Class<Matcher>`). A result keeps the nullable
+    /// element it was given (`singletonList(x)` for `x: String?` is a `List<String?>`).
+    FlexibleInput,
 }
 
 /// `specialized` with each classifier argument that the declaration wrote as a Java type variable
@@ -523,10 +528,24 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
                 && specialized.is_reference()
                 && !specialized.is_nullable()
                 && !specialized.is_platform_nullable()
-                && (type_parameters == BoundTypeParameters::Flexible
-                    || !specialized.is_ty_param()) =>
+                && match type_parameters {
+                    BoundTypeParameters::Rigid => !specialized.is_ty_param(),
+                    BoundTypeParameters::Flexible => true,
+                    // A parameter keeps a not-null argument as written; only a nullable one
+                    // gains the not-null face.
+                    BoundTypeParameters::FlexibleInput => false,
+                } =>
         {
             Ty::platform_nullable(specialized)
+        }
+        // A Java type variable binds to a nullable type as `(N & Any)..N`, so `Class<T>` with
+        // `T = Matcher?` admits `Class<Matcher>` as well as `Class<Matcher?>`.
+        (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), TyKind::Nullable(inner))
+            if bound.is_platform_nullable()
+                && type_parameters == BoundTypeParameters::FlexibleInput
+                && inner.is_reference() =>
+        {
+            Ty::platform_nullable(inner)
         }
         _ => retain_flexible_type_arguments(declared, specialized, type_parameters),
     }
@@ -592,9 +611,10 @@ pub(crate) fn instantiate_input_slot(
     (ty, projection)
 }
 
-/// A result slot keeps the Java flexibility of a type variable its declaration wrote as a type
-/// argument: `<E> List<E> of(E)` instantiated with `E = String` returns `(Mutable)List<String!>!`,
-/// so the elements admit `null`. [`retain_flexible_type_arguments`] is the one walker for that rule,
+/// A result or parameter slot keeps the Java flexibility of a type variable its declaration wrote
+/// as a type argument: `<E> List<E> of(E)` instantiated with `E = String` returns
+/// `(Mutable)List<String!>!`, so the elements admit `null`, and `Class<T>` with `T = String?`
+/// takes a `Class<String>`. [`retain_flexible_type_arguments`] is the one walker for that rule,
 /// shared with the override slot.
 fn instantiate_slot_with_input_projection(
     source: &dyn SymbolSource,
@@ -617,6 +637,9 @@ fn instantiate_slot_with_input_projection(
     match (signature, position) {
         (Some(_), TypePosition::Out) => {
             retain_flexible_type_arguments(ty, instantiated, BoundTypeParameters::Flexible)
+        }
+        (Some(_), TypePosition::In) => {
+            retain_flexible_type_arguments(ty, instantiated, BoundTypeParameters::FlexibleInput)
         }
         _ => instantiated,
     }

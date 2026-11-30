@@ -27,6 +27,9 @@ pub use super::JavaNullability;
 use member_nullability_attributes::{
     read_parameter_nullability, read_type_use_nullability, TypeUseNullability,
 };
+pub use member_nullability_attributes::{
+    TypeArgumentQualifier, TypeArgumentQualifiers, TypePathStep,
+};
 
 pub const ACC_PUBLIC: u16 = 0x0001;
 pub const ACC_PRIVATE: u16 = 0x0002;
@@ -55,6 +58,9 @@ pub struct MethodSig {
     pub parameter_names: Vec<Option<String>>,
     /// Return nullability annotation. An absent annotation on a Java reference denotes `T!`.
     pub return_nullability: Option<JavaNullability>,
+    /// The qualifiers on the types written inside the return and parameter types
+    /// (`Pair<@Nullable T, String>`), in the same frames as the two fields above.
+    pub type_argument_nullability: TypeArgumentQualifiers,
     /// `@kotlin.Deprecated(level = DeprecationLevel.HIDDEN)` on the declaration. A hidden
     /// callable exists only for binary compatibility: kotlinc removes it from overload
     /// resolution entirely, so it must never enter a candidate set.
@@ -87,6 +93,14 @@ pub(crate) fn visibility_of_access(access: u16) -> crate::types::Visibility {
 }
 
 impl MethodSig {
+    /// Parameter nullability without the first `count` parameters (a constructor's synthetic
+    /// enclosing instance and captured parameters).
+    pub fn parameter_nullability_after(&self, count: usize) -> &[Option<JavaNullability>] {
+        self.parameter_nullability.get(count..).unwrap_or_default()
+    }
+    pub fn type_argument_nullability_after(&self, count: usize) -> TypeArgumentQualifiers {
+        self.type_argument_nullability.skipping_parameters(count)
+    }
     /// The method's declaration visibility, from its access flags.
     pub fn visibility(&self) -> crate::types::Visibility {
         visibility_of_access(self.access)
@@ -137,6 +151,8 @@ pub struct FieldSig {
     pub signature: Option<String>,
     /// Declaration nullability annotation. An absent annotation on a Java reference denotes `T!`.
     pub nullability: Option<JavaNullability>,
+    /// The qualifiers on the types written inside the field's type (`List<@Nullable String>`).
+    pub type_argument_nullability: Vec<TypeArgumentQualifier>,
     /// The deprecation the declaration states: Kotlin's `@Deprecated`, or a Java field's
     /// `Deprecated` attribute.
     pub deprecation: Option<Box<crate::types::DeclaredDeprecation>>,
@@ -206,6 +222,8 @@ struct MemberAttributes {
     const_value: Option<ConstVal>,
     parameter_nullability: Vec<Option<JavaNullability>>,
     declaration_nullability: Option<JavaNullability>,
+    /// The qualifiers on the types written inside the member's result and parameter types.
+    type_argument_nullability: TypeArgumentQualifiers,
     parameter_access: Vec<u16>,
     /// `MethodParameters` names in physical descriptor order; `None` for an unnamed entry.
     parameter_names: Vec<Option<String>>,
@@ -1141,6 +1159,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
                 .filter(|_| member.access & ACC_FINAL != 0),
             signature: member.attributes.signature,
             nullability: member.attributes.declaration_nullability,
+            type_argument_nullability: member.attributes.type_argument_nullability.result,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
             annotated: !member.attributes.annotations.is_empty(),
         })
@@ -1172,6 +1191,12 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             &member.attributes.parameter_access,
             enclosing_instance_prefix,
         );
+        align_parameter_nullability(
+            &member.descriptor,
+            &mut member.attributes.type_argument_nullability.parameters,
+            &member.attributes.parameter_access,
+            enclosing_instance_prefix,
+        );
         if member.access & ACC_VARARGS != 0 {
             drop_vararg_array_nullability(
                 &member.descriptor,
@@ -1199,6 +1224,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             parameter_nullability: member.attributes.parameter_nullability,
             parameter_names: member.attributes.parameter_names,
             return_nullability: member.attributes.declaration_nullability,
+            type_argument_nullability: member.attributes.type_argument_nullability,
             deprecated_hidden: member.attributes.deprecated_hidden,
             deprecated_hidden_since: member.attributes.deprecated_hidden_since,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
@@ -1877,6 +1903,7 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
     // Kotlin flattens a qualifier on any nested-class segment onto the member result. Declaration
     // annotations still take precedence when both encodings are present.
     let type_use = std::mem::take(&mut attributes.type_use_nullability);
+    attributes.type_argument_nullability = type_use.arguments;
     attributes.declaration_nullability = attributes.declaration_nullability.or(type_use.member);
     if attributes.parameter_nullability.len() < type_use.parameters.len() {
         attributes
@@ -1955,9 +1982,9 @@ fn drop_vararg_array_nullability(descriptor: &str, nullability: &mut [Option<Jav
     }
 }
 
-fn align_parameter_nullability(
+fn align_parameter_nullability<T: Clone + Default>(
     descriptor: &str,
-    nullability: &mut Vec<Option<JavaNullability>>,
+    nullability: &mut Vec<T>,
     parameter_access: &[u16],
     enclosing_instance_prefix: usize,
 ) {
@@ -1980,7 +2007,7 @@ fn align_parameter_nullability(
             return;
         }
         let source_nullability = std::mem::take(nullability);
-        nullability.resize(parameters.len(), None);
+        nullability.resize(parameters.len(), T::default());
         for (index, value) in source_parameters.into_iter().zip(source_nullability) {
             nullability[index] = value;
         }
@@ -1995,7 +2022,7 @@ fn align_parameter_nullability(
         && nullability.len() <= parameters.len().saturating_sub(enclosing_instance_prefix)
     {
         let source_nullability = std::mem::take(nullability);
-        nullability.resize(parameters.len(), None);
+        nullability.resize(parameters.len(), T::default());
         for (slot, value) in nullability
             .iter_mut()
             .skip(enclosing_instance_prefix)

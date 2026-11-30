@@ -1578,10 +1578,9 @@ impl JvmLibraries {
                     member.generic_sig = self.publish_java_member_generic_signature(
                         m.signature.as_deref(),
                         &class_bounds,
-                        m.parameter_nullability
-                            .get(constructor_enclosing_prefix..)
-                            .unwrap_or_default(),
+                        m.parameter_nullability_after(constructor_enclosing_prefix),
                         m.return_nullability,
+                        &m.type_argument_nullability_after(constructor_enclosing_prefix),
                         (uses_java_type_semantics && m.name == "<init>").then_some((
                             ci.signature.as_deref(),
                             internal_name,
@@ -2975,6 +2974,7 @@ impl JvmLibraries {
                         field_ty,
                         field.access,
                         field.nullability,
+                        &field.type_argument_nullability,
                     ))
                 };
                 let visibility = super::classreader::visibility_of_access(field.access);
@@ -3856,7 +3856,7 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         // here loses members such as inherited `CharSequence.length` and creates a second class model.
         // Only a group Java source maps to Kotlin has that identity: `java.lang.Void` is the realization
         // `Nothing` erases to, yet a Java or Kotlin reference to it names the ordinary Java class.
-        super::jvm_class_map::to_kotlin_type_name(internal)
+        super::jvm_class_map::to_kotlin_source_type_name(internal)
     }
 
     fn is_default_library_owner(&self, internal: TypeName) -> bool {

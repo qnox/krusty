@@ -14,8 +14,6 @@ associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
 associatedObjects/findAssociatedObjectAndDCE.kt
 associatedObjects/findAssociatedObjectLazyness.kt
-basics/k42000_1.kt
-basics/k42000_crossmodule.kt
 basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
@@ -253,7 +251,6 @@ delegatedProperty/delegateToAnother/memberExtensionWithBoundReceiverSameType.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
-delegatedProperty/map.kt
 delegatedProperty/optimizedDelegatedProperties/mixedArgumentSizes.kt
 delegatedProperty/provideDelegate/commonCaseForInference.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
@@ -275,7 +272,6 @@ fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
 funInterface/funInterfaceWithSuspendMethod.kt
-funInterface/kt49384.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt
 funInterface/multimodule.kt
@@ -285,7 +281,6 @@ functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
 functions/delegatedPropertyWithMultipleOverriddens_generics.kt
 functions/delegatedPropertyWithMultipleOverriddens_noGenerics.kt
-inference/integerLiteralTypeInLamdaReturnType.kt
 inference/overrideDefaultProperty.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/builderCallAsReturnTypeInLocalClass.kt

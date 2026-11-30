@@ -1414,6 +1414,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     self.statement(value)?;
                 }
             }
+            IrExpr::Return(Some(value)) if matches!(self.file.ir.expr(value), IrExpr::NoResult) => {
+                // The body ends on a `Nothing` read, so no result exists; the return completes
+                // with the zero of the function's own result carrier.
+                let completion = match self.result {
+                    Carrier::Void => None,
+                    _ => Some(self.zero_of(self.result_type)),
+                };
+                self.run_finallys_for_return()?;
+                if !self.terminated {
+                    match completion {
+                        Some(zero) => self.builder.ins().return_(&[zero]),
+                        None => self.builder.ins().return_(&[]),
+                    };
+                }
+                self.terminate();
+            }
             IrExpr::Return(value) => {
                 match (value, self.result) {
                     (Some(value), Carrier::Void) => {

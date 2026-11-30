@@ -50,7 +50,7 @@ impl ProductionSignatureSemantics<'_> {
             receiver.get(),
             unbound,
             Some(expected),
-            self.table.reference,
+            self.table.reference(),
             &rules,
         ) else {
             return Err(Self::failure());
@@ -136,7 +136,7 @@ impl ProductionSignatureSemantics<'_> {
             .filter_map(|mut candidate| {
                 let bound_contexts = candidate.context_count * usize::from(binds_contexts);
                 let specialized = reference_selection::specialize_candidate(
-                    reference_selection::ReferenceSource::new(&source, self.table.reference),
+                    reference_selection::ReferenceSource::new(&source, self.table.reference()),
                     &mut candidate,
                     bound_contexts,
                     None,

@@ -19,9 +19,7 @@ pub(super) fn plan_plugin_expressions(
     if plugins.is_empty() {
         return;
     }
-    // No frontend hook reads the module name (only backend output is module-mangled), and the
-    // backend builds its own host with the real one.
-    let host = plugins.host("main");
+    let host = plugins.host(checker.session.module_name());
     let calls = checker
         .resolved_calls
         .iter()

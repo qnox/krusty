@@ -50,6 +50,7 @@ mod overload_selection;
 mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
+mod receiver_function_shapes;
 pub use property_references::ResolvedPropertyRef;
 use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
@@ -1032,35 +1033,6 @@ impl<'a> SymbolResolver<'a> {
             CandidateSelection::Selected((selected, params, _)) => Some((selected, params)),
             CandidateSelection::None | CandidateSelection::Ambiguous => None,
         }
-    }
-
-    /// Parameter shapes of a receiver callable family after receiver and already-typed argument
-    /// inference, without selecting an overload. A postponed lambda may be needed to distinguish
-    /// otherwise applicable overloads; the caller may use only facts common to every returned
-    /// shape to type that lambda, then invoke ordinary overload selection again with its final type.
-    pub(crate) fn receiver_function_parameter_shapes(
-        &self,
-        receiver: Ty,
-        args: &[CallArgKind],
-        type_args: &[Ty],
-        callables: &Callables,
-    ) -> Vec<Vec<Ty>> {
-        callables
-            .functions()
-            .iter()
-            .filter_map(|candidate| {
-                let binding_receiver = candidate
-                    .semantic_receiver()
-                    .and_then(|declared| {
-                        self.receiver_mro(receiver)
-                            .binding_receiver(&self.src, declared)
-                    })
-                    .unwrap_or(receiver);
-                let parameters =
-                    logical_call_params(&self.src, candidate, binding_receiver, args, type_args);
-                (parameters.len() == args.len()).then_some(parameters)
-            })
-            .collect()
     }
 
     /// Apply a convention constraint expressed on a selected supertype back to a raw concrete

@@ -19,18 +19,20 @@ fn declared_regeneration_role(
 /// Whether `class` declares the classfile shape of a shared SAM-conversion wrapper.
 ///
 /// Callable/property-reference carriers also have an unnamed `InnerClasses` self row and
-/// `ACC_SYNTHETIC`, so those two flags alone do not establish the role. A wrapper is the synthetic
-/// `Object` subclass that captures exactly one function value through its one-argument constructor
-/// and implements a declaration that is semantically eligible for SAM conversion.
+/// `ACC_SYNTHETIC`, so those two flags alone do not establish the role. A wrapper is the
+/// `Object` subclass that captures exactly one function value in a private final synthetic field
+/// through its one-argument constructor and implements a declaration that is semantically
+/// eligible for SAM conversion. The class itself is not required to be synthetic: libraries
+/// compiled by older Kotlin releases publish the wrapper of a public inline function as a plain
+/// public class with no `InnerClasses` or `EnclosingMethod`.
 fn is_sam_wrapper_declaration(classpath: &Classpath, class: &ClassInfo) -> bool {
     use crate::jvm::classreader::{ACC_FINAL, ACC_PRIVATE, ACC_STATIC, ACC_SYNTHETIC};
     const ACC_ANNOTATION: u16 = 0x2000;
     const CAPTURE_ACCESS: u16 = ACC_PRIVATE | ACC_FINAL | ACC_SYNTHETIC;
 
-    if class.access & ACC_SYNTHETIC == 0
-        || !class
-            .super_class
-            .is_some_and(|superclass| superclass.matches("java/lang/Object"))
+    if !class
+        .super_class
+        .is_some_and(|superclass| superclass.matches("java/lang/Object"))
     {
         return false;
     }
