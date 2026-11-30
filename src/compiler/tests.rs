@@ -3,8 +3,8 @@ mod value_when_normalization;
 use super::*;
 use crate::backend::Artifact;
 use crate::compilation_target::CompilationTarget;
-use crate::features::LangFeatures;
-use crate::frontend::analyze_source_set_with_features;
+use crate::features::Session;
+use crate::frontend::analyze_source_set_in;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 use crate::types::Ty;
@@ -254,13 +254,13 @@ impl Backend for EnumEntryCallRecordingBackend {
 fn a_backend_refuses_a_source_set_analyzed_for_another_target() {
     let inputs = [SourceInput::kotlin("value class V(val x: Int)\n").with_file_stem("V")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::new(
             CompilationTarget::Native,
             Box::new(EmptySymbolSource),
         ),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert_eq!(emitted_diagnostics(&diagnostics), Vec::new());
@@ -302,10 +302,10 @@ fn inline_local_class_capture_context_survives_the_pass_two_reparse() {
     )
     .with_file_stem("InlineLocalClassCapture")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -336,10 +336,10 @@ fn anonymous_object_captures_outer_receiver_used_inside_a_local_function() {
     )
     .with_file_stem("AnonymousOuterReceiver")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -362,10 +362,10 @@ fn anonymous_method_demands_later_inferred_member_in_the_same_pass_two_group() {
     )
     .with_file_stem("AnonymousForwardMember")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -398,10 +398,10 @@ fn production_frontend_selects_applied_concrete_super_property_over_abstract_bui
     }
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(classpath))),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -426,10 +426,10 @@ fn bounded_local_classifier_does_not_steal_nested_classifier_identity() {
     )
     .with_file_stem("BoundedLocalClassifierIdentity")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -450,10 +450,10 @@ fn bounded_local_constructor_does_not_republish_top_level_constructor_shape() {
     )
     .with_file_stem("BoundedLocalConstructorIdentity")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -474,10 +474,10 @@ fn bounded_top_level_unit_property_is_visible_to_later_units() {
     )
     .with_file_stem("TopLevelUnitProperty")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -500,10 +500,10 @@ fn pass_two_checks_inferred_extension_body_against_its_stable_result() {
     )
     .with_file_stem("StableExtensionResult")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -525,10 +525,10 @@ fn covariant_override_keeps_inherited_default_provider_and_derived_result() {
     )
     .with_file_stem("InheritedOverrideDefault")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -567,10 +567,10 @@ fn anonymous_super_constructor_uses_canonical_active_classifier() {
     )
     .with_file_stem("CanonicalAnonymousClassifier")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -605,10 +605,10 @@ fn anonymous_member_signature_keeps_outer_type_parameter_identity() {
     )
     .with_file_stem("AnonymousOuterTypeParameterIdentity")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -633,10 +633,10 @@ fn nested_member_of_local_class_keeps_classifier_owner_and_captures() {
     )
     .with_file_stem("NestedLocalMemberOwner")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -660,10 +660,10 @@ fn anonymous_initializer_lambda_captures_outer_receiver_and_constructor_value() 
     )
     .with_file_stem("AnonymousInitializerCapture")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -682,10 +682,10 @@ fn selected_primary_constructor_checks_singleton_default() {
     )
     .with_file_stem("PrimaryConstructorDefault")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -710,10 +710,10 @@ fn production_stream_keeps_explicit_backing_field_storage_distinct() {
     .with_file_stem("ExplicitBackingField")];
     let stems = ["ExplicitBackingField".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -744,10 +744,10 @@ fn bounded_local_signature_publication_uses_the_exact_classifier_root() {
     )
     .with_file_stem("NestedLocalSignatures")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -776,10 +776,10 @@ fn deep_anonymous_signature_dependencies_share_one_body_group() {
     )
     .with_file_stem("DeepAnonymousSignatures")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -804,10 +804,10 @@ fn pending_free_local_callable_header_is_available_to_earlier_body_group() {
     )
     .with_file_stem("EarlyLocalCallableHeader")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -821,10 +821,10 @@ fn production_emission_requires_and_consumes_finalized_pass_one() {
     let inputs = [SourceInput::kotlin("fun box(): String = \"OK\"")];
     let stems = ["Main".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -851,10 +851,10 @@ fn production_stream_checks_file_annotations_before_common_lowering() {
     .with_file_stem("CheckedFileAnnotation")];
     let stems = ["CheckedFileAnnotation".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -886,10 +886,10 @@ fn production_stream_attaches_checked_member_and_parameter_annotations_by_stable
     .with_file_stem("CheckedMemberAnnotations")];
     let stems = ["CheckedMemberAnnotations".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -917,10 +917,10 @@ fn production_stream_checks_metadata_for_a_classifier_without_a_body() {
     .with_file_stem("BodylessClassAnnotation")];
     let stems = ["BodylessClassAnnotation".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -967,10 +967,10 @@ fn production_stream_materializes_enum_entry_private_member_calls() {
     }
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(classpath))),
-        &LangFeatures::new(),
+        &Session::default(),
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
@@ -1025,10 +1025,10 @@ fn production_stream_lowers_anonymous_member_capture_of_extension_receiver() {
     }
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(classpath))),
-        &LangFeatures::new(),
+        &Session::default(),
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
@@ -1066,10 +1066,10 @@ fn production_stream_lowers_nested_local_extension_receiver_captures() {
     }
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(classpath))),
-        &LangFeatures::new(),
+        &Session::default(),
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
@@ -1131,10 +1131,10 @@ fn production_stream_lowers_structural_receiver_captures_through_class_storage()
     }
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(classpath))),
-        &LangFeatures::new(),
+        &Session::default(),
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
@@ -1171,10 +1171,10 @@ fn production_stream_lowers_extension_property_receiver_in_context_function() {
     }
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(classpath))),
-        &LangFeatures::new(),
+        &Session::default(),
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
@@ -1196,10 +1196,10 @@ fn production_emission_never_lowers_without_finalized_signatures() {
     let inputs = [SourceInput::kotlin("fun a() = b()\nfun b() = a()")];
     let stems = ["Cycle".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1241,10 +1241,10 @@ fn production_stream_preserves_cross_file_calls_by_stable_module_identity() {
     ];
     let stems = ["Caller".to_string(), "Helper".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -1267,10 +1267,10 @@ fn pass_one_publishes_cross_file_primary_constructor_identity() {
         SourceInput::kotlin("class Holder(val value: Int)").with_file_stem("Holder"),
     ];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1291,10 +1291,10 @@ fn compiler_orchestrates_frontend_then_backend() {
     let mut diags = DiagSink::new();
     let inputs = [SourceInput::kotlin("fun box(): String = \"OK\"").with_file_stem("Main")];
     let stems = vec!["Main".to_string()];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
@@ -1310,10 +1310,10 @@ fn compiler_does_not_lower_after_frontend_error() {
     let mut diags = DiagSink::new();
     let inputs = [SourceInput::kotlin("fun box(): Int = \"no\"").with_file_stem("Main")];
     let stems = vec!["Main".to_string()];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
@@ -1335,10 +1335,10 @@ fn oversized_conflicting_overload_signature_still_blocks_lowering() {
         SourceInput::kotlin(&source).with_file_stem("Second"),
     ];
     let stems = vec!["First".to_string(), "Second".to_string()];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
@@ -1357,10 +1357,10 @@ fn same_file_private_and_public_signature_conflict_blocks_lowering() {
     let mut diags = DiagSink::new();
     let inputs = [SourceInput::kotlin(source).with_file_stem("Main")];
     let stems = vec!["Main".to_string()];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
@@ -1389,10 +1389,10 @@ fn cross_file_private_context_function_cannot_reach_lowering() {
             .with_file_stem("Hidden"),
     ];
     let stems = vec!["Caller".to_string(), "Hidden".to_string()];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
@@ -1410,10 +1410,10 @@ fn compiler_lowers_a_kotlin_script_as_its_class() {
     let mut diags = DiagSink::new();
     let inputs = [SourceInput::kotlin_script(source).with_file_stem("Script")];
     let stems = vec!["Script".to_string()];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
@@ -1432,10 +1432,10 @@ fn compiler_lowers_a_kotlin_script_as_its_class() {
 fn streamed_emission_rejects_misaligned_source_metadata() {
     let mut diags = DiagSink::new();
     let inputs = [SourceInput::kotlin("fun box(): String = \"OK\"").with_file_stem("Main")];
-    let analysis = analyze_source_set_with_features(
+    let analysis = analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diags,
     );
     let outputs = emit_analyzed(analysis, &[], &RecordingBackend, "main", &mut diags);

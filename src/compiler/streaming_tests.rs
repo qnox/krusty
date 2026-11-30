@@ -1,8 +1,8 @@
 use super::*;
 use crate::backend::{Artifact, CheckedIrFile};
 use crate::compilation_target::CompilationTarget;
-use crate::features::LangFeatures;
-use crate::frontend::analyze_source_set_with_features_and_prepare;
+use crate::features::{LangFeatures, Session};
+use crate::frontend::analyze_source_set_in_and_prepare;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 use crate::types::{Ty, TyKind};
@@ -14,10 +14,10 @@ fn local_members_share_their_published_lexical_checker_root() {
     ))
     .with_file_stem("CompilerBodyRoots")];
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -96,10 +96,7 @@ fn empty_signature_recovery_analysis() -> StreamingSourceSetAnalysis {
     StreamingSourceSetAnalysis {
         target: CompilationTarget::Jvm,
         symbols,
-        reparse_sources: crate::frontend::ReparseSources::new(crate::features::Session::new(
-            crate::features::LangFeatures::new(),
-            crate::frontend::DEFAULT_MODULE_NAME,
-        )),
+        reparse_sources: crate::frontend::ReparseSources::new(Session::default()),
         streamed: Some(crate::frontend::StreamedPassState {
             module: crate::fir::FrontendModule::new(
                 crate::fir::ResolvedModuleIndex::default(),
@@ -300,10 +297,10 @@ fn pass_two_publishes_backend_neutral_shared_anonymous_class_capture() {
     .with_file_stem("SharedAnonymousCapture")];
     let stems = ["SharedAnonymousCapture".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -333,10 +330,10 @@ fn pass_two_publishes_complete_package_declarations_into_common_ir() {
     .with_file_stem("PackageDeclarations")];
     let stems = ["PackageDeclarations".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -367,10 +364,10 @@ fn pass_two_preserves_definitely_non_null_generic_parameter_shape() {
                 .with_file_stem("DefinitelyNonNullSignature"),
         ];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -465,10 +462,10 @@ fn postponed_builder_receiver_is_read_through_the_anonymous_capture_identity() {
     .with_file_stem("PostponedBuilderCapture")];
     let stems = ["PostponedBuilderCapture".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -489,10 +486,10 @@ fn generic_context_property_header_uses_its_stable_type_parameter() {
     let inputs = [SourceInput::kotlin(source).with_file_stem("GenericContextProperty")];
     let stems = ["GenericContextProperty".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::from_source(source),
+        &Session::from(LangFeatures::from_source(source)),
         |_, _| {},
         &mut diagnostics,
     );
@@ -512,10 +509,10 @@ fn typealiased_fun_interface_constructor_reference_uses_stable_expansion() {
     let inputs = [SourceInput::kotlin(source).with_file_stem("AliasedFunInterfaceReference")];
     let stems = ["AliasedFunInterfaceReference".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );
@@ -538,10 +535,10 @@ fn pass_two_publishes_deferred_generic_local_classifier_before_common_lowering()
     let inputs = [SourceInput::kotlin(source).with_file_stem("LocalTypeAlias")];
     let stems = ["LocalTypeAlias".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::from_source(source),
+        &Session::from(LangFeatures::from_source(source)),
         |_, _| {},
         &mut diagnostics,
     );
@@ -572,10 +569,10 @@ fn deeply_nested_enum_entry_inner_receiver_reaches_common_lowering() {
     let inputs = [SourceInput::kotlin(source).with_file_stem("DeepEnumEntryInner")];
     let stems = ["DeepEnumEntryInner".to_string()];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );

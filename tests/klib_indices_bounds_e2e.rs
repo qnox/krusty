@@ -133,13 +133,13 @@ fn lowered(consumer: &str) -> Option<IndicesProbe> {
     )])
     .expect("open the Native stdlib KLIB");
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &[krusty::source::SourceInput::kotlin(consumer).with_file_stem("Consumer")],
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::Session::default(),
         &mut diags,
     );
     let probe = IndicesProbe {

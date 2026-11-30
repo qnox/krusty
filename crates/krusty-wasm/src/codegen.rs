@@ -578,13 +578,13 @@ mod tests {
             .map(|(source, stem)| SourceInput::kotlin(source).with_file_stem(stem))
             .collect::<Vec<_>>();
         let mut diags = DiagSink::new();
-        let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+        let analysis = krusty::frontend::analyze_source_set_streaming(
             &inputs,
             krusty::frontend::PlatformProvider::new(
                 krusty::compiler::Backend::compilation_target(&WasmBackend::new(target)),
                 provider,
             ),
-            &krusty::features::LangFeatures::new(),
+            &krusty::features::Session::default(),
             &mut diags,
         );
         let outputs = krusty::compiler::emit_analyzed(
@@ -1285,13 +1285,13 @@ mod tests {
                 .zip(&stems)
                 .map(|(source, stem)| SourceInput::kotlin(source).with_file_stem(stem))
                 .collect::<Vec<_>>();
-            let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+            let analysis = krusty::frontend::analyze_source_set_streaming(
                 &inputs,
                 krusty::frontend::PlatformProvider::new(
                     krusty::compiler::Backend::compilation_target(&backend),
                     Box::new(EmptySymbolSource),
                 ),
-                &krusty::features::LangFeatures::new(),
+                &krusty::features::Session::default(),
                 &mut diags,
             );
             let Some(module) = session.emit_module(analysis, &stems, &metadata, name, &mut diags)

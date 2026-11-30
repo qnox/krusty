@@ -12,6 +12,7 @@ use super::common_core::{compiler_errors, error_blocks, render_errors};
 use super::reference_box_support::{kotlinc_box_files_result_with_classpath, kotlinc_box_result};
 use super::reference_compiler_support::{kotlinc_paths_result, write_fixture_sources};
 use super::target_diagnostics_support::front_end_diagnostics_located_for;
+use krusty::features::Session;
 
 /// [`common::compile_in_process`] with selected classpath entries treated as Kotlin friend modules
 /// (kotlinc `-Xfriend-paths`), as a test source set compiles against its main output.
@@ -516,7 +517,7 @@ fn krusty_cli_diagnostics_in_process(
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         PlatformProvider::jvm(libraries),
-        &krusty::features::Session::new(settings.features.clone(), "main"),
+        &Session::new(settings.features.clone(), "main"),
         &mut diags,
     );
     let backend = krusty_jvm::JvmBackend::new(cp)
@@ -804,10 +805,10 @@ pub fn front_end_diagnostics_inputs(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
     );
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         inputs,
         common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         |_, _| {},
         &mut diagnostics,
     );
@@ -837,10 +838,10 @@ pub fn front_end_named_input_result(
     );
     let source = input.text;
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &[input],
         common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         |_, _| {},
         &mut diagnostics,
     );

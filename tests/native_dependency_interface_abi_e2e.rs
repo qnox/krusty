@@ -115,13 +115,13 @@ fn a_declared_generic_slot_converts_int_long_and_value_class_arguments_and_resul
         .map(|(stem, _)| stem.to_string())
         .collect::<Vec<_>>();
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     let backend = krusty_native::CraneliftBackend::new(target)

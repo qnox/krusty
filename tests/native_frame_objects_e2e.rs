@@ -33,8 +33,11 @@ fn native_object(source: &str, stem: &str) -> Option<Vec<u8>> {
     let mut diags = DiagSink::new();
     let backend = CraneliftBackend::new(target).with_entry(Entry::Box);
     let platform = krusty::frontend::PlatformProvider::new(backend.compilation_target(), platform);
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
-        &inputs, platform, &features, &mut diags,
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        platform,
+        &krusty::features::Session::from(features.clone()),
+        &mut diags,
     );
     let artifacts =
         krusty::compiler::emit_analyzed(analysis, &[stem.to_string()], &backend, stem, &mut diags);

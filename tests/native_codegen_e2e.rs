@@ -113,10 +113,10 @@ fn compile_with_sink(sources: &[(&str, &str)], target: NativeTarget) -> (Vec<Art
     }
     let mut diags = DiagSink::new();
     let backend = CraneliftBackend::new(target).verified();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), platform),
-        &features,
+        &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
     let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);

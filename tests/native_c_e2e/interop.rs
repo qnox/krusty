@@ -16,6 +16,7 @@ use krusty::types::type_name;
 use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
 
 use super::common;
+use krusty::features::Session;
 
 const SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
@@ -185,10 +186,10 @@ fn a_real_interop_klib_publishes_and_calls_its_exact_direct_c_target() {
     let backend = CraneliftBackend::new(target)
         .with_entry(Entry::Box)
         .verified();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     let artifacts =
@@ -256,10 +257,10 @@ fn an_authenticated_direct_c_pointer_declines_its_nullable_boxed_carrier_exactly
     let backend = CraneliftBackend::new(target)
         .with_entry(Entry::Box)
         .verified();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     let artifacts =
@@ -428,10 +429,10 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
     let backend = CraneliftBackend::new(target)
         .with_entry(Entry::Box)
         .verified();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     let artifacts =

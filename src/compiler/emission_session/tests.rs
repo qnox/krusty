@@ -1,7 +1,7 @@
 use super::*;
 use crate::backend::{Backend, CheckedIrFile};
 use crate::compilation_target::CompilationTarget;
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::klib::backend::KlibBackend;
 use crate::klib::write::{KlibPlatform, KlibStamp};
 use crate::libraries::EmptySymbolSource;
@@ -56,13 +56,13 @@ impl Backend for RecordingTarget {
 
 fn analysis(source: &str, stem: &str, diags: &mut DiagSink) -> StreamingSourceSetAnalysis {
     let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
-    crate::frontend::analyze_source_set_with_features(
+    crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::new(
             CompilationTarget::Native,
             Box::new(EmptySymbolSource),
         ),
-        &LangFeatures::new(),
+        &Session::default(),
         diags,
     )
     .into()

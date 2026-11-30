@@ -1,3 +1,4 @@
+use crate::features::Session;
 use crate::fir::{
     BodyOwnerId, CallableId, DeclarationId, ExternalCallableId, FirAnnotationConstruction, FirBody,
     FirCall, FirCallArgument, FirCallTarget, FirCallableReferenceBinding,
@@ -2815,10 +2816,10 @@ fn unit_widening_materializes_a_value_after_the_source_effect() {
 fn common_ir_sink_consumes_scheduled_function_body_and_defaults() {
     let source = "fun sum(value: Int = 1): Int = value + 2";
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(source).with_file_stem("Sink")],
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -2868,10 +2869,10 @@ fn common_ir_sink_consumes_scheduled_function_body_and_defaults() {
 fn common_ir_sink_prepares_inline_bodies_before_ordinary_callers() {
     let source = "inline fun twice(value: Int): Int = value * 2\nfun answer(): Int = twice(21)";
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(source).with_file_stem("InlineSink")],
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

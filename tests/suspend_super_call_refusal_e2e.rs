@@ -29,10 +29,10 @@ fn located_diagnostics(sources: &[&str], cp_jars: &[std::path::PathBuf]) -> Vec<
         .map(|source| krusty::frontend::SourceInput::kotlin(source))
         .collect::<Vec<_>>();
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         |_, _| {},
         &mut diags,
     );

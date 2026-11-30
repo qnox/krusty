@@ -1407,10 +1407,10 @@ mod tests {
 
     fn classifier_name_snapshot(source: &str) -> BackendModuleFacts {
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Ownership")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1656,10 +1656,10 @@ mod tests {
             }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Audit")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1687,10 +1687,10 @@ mod tests {
             class Outer { object Inner }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Nested")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1717,10 +1717,10 @@ mod tests {
             class Outer { companion object Named }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Companion")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);

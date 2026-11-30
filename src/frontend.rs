@@ -5,8 +5,7 @@
 use crate::ast::File;
 use crate::compilation_target::CompilationTarget;
 use crate::diag::{DiagSink, Severity, Span};
-use crate::features::LangFeatures;
-use crate::features::Session;
+use crate::features::{LangFeatures, Session};
 pub use crate::fir::DeclarationId as FrontendDeclarationId;
 pub use crate::lexer::{NameToken as FrontendNameToken, NameTokenKind as FrontendNameTokenKind};
 use crate::libraries::{EmptySymbolSource, SemanticPlatform};
@@ -962,10 +961,10 @@ pub fn parse_source_with_detected_features(src: &str, diags: &mut DiagSink) -> F
 }
 
 /// Analyze a source set with project-wide and per-source language features.
-pub fn analyze_source_set_with_features(
+pub fn analyze_source_set_in(
     sources: &[SourceInput<'_>],
     platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
+    session: &Session,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis {
     analyze_source_set_impl(
@@ -977,7 +976,7 @@ pub fn analyze_source_set_with_features(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
+        session,
         |_, _| {},
         diags,
     )
@@ -1061,12 +1060,12 @@ where
 }
 
 /// Analyze a source set with checked, inferred, and declaration-only file prefixes.
-pub fn analyze_source_set_prefix_with_features(
+pub fn analyze_source_set_prefix_in(
     sources: &[SourceInput<'_>],
     checked_count: usize,
     inferred_count: usize,
     platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
+    session: &Session,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis {
     analyze_source_set_impl(
@@ -1078,19 +1077,19 @@ pub fn analyze_source_set_prefix_with_features(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
+        session,
         |_, _| {},
         diags,
     )
 }
 
 /// Analyze an LSP source set and release support-file bodies after their final use.
-pub fn analyze_source_set_prefix_with_features_trimmed(
+pub fn analyze_source_set_prefix_in_trimmed(
     sources: &[SourceInput<'_>],
     checked_count: usize,
     inferred_count: usize,
     platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
+    session: &Session,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis {
     analyze_source_set_impl(
@@ -1102,16 +1101,16 @@ pub fn analyze_source_set_prefix_with_features_trimmed(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
+        session,
         |_, _| {},
         diags,
     )
 }
 
-pub fn analyze_source_set_with_features_and_prepare<F, P>(
+pub fn analyze_source_set_in_and_prepare<F, P>(
     sources: &[SourceInput<'_>],
     platform: P,
-    project_features: &LangFeatures,
+    session: &Session,
     prepare_symbols: F,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis
@@ -1119,12 +1118,12 @@ where
     F: FnOnce(&[File], &mut FrontendSymbols),
     P: Into<PlatformProvider>,
 {
-    analyze_source_set_with_features_and_prepare_prefix(
+    analyze_source_set_prefix_in_and_prepare(
         sources,
         sources.len(),
         sources.len(),
         platform.into(),
-        project_features,
+        session,
         prepare_symbols,
         diags,
     )
@@ -1134,10 +1133,10 @@ where
 /// Run the production source-set pipeline while retaining its parser-coordinate inspection views
 /// for tests that need to seed source symbols before checking. Production emission deliberately
 /// uses the non-retaining entry point above.
-pub(crate) fn analyze_source_set_with_features_and_prepare_retained<F, P>(
+pub(crate) fn analyze_source_set_in_and_prepare_retained<F, P>(
     sources: &[SourceInput<'_>],
     platform: P,
-    project_features: &LangFeatures,
+    session: &Session,
     prepare_symbols: F,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis
@@ -1154,7 +1153,7 @@ where
             retain_inspection_analysis: true,
         },
         platform.into(),
-        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
+        session,
         prepare_symbols,
         diags,
     )
@@ -1163,12 +1162,7 @@ where
 /// Analyze a source set for the production two-pass pipeline without allowing a target to mutate
 /// frontend semantic state. Target layout is realized only after checked common IR exists; file
 /// containers, physical names, and descriptors therefore cannot influence Pass-1 signature
-/// solving or Pass-2 body checking.
-/// kotlinc's default `-module-name`, and what a diagnostic naming the module says when the caller
-/// states none.
-pub const DEFAULT_MODULE_NAME: &str = "main";
-
-/// Analyze a source set for streaming emission in `session`, the compilation's settings.
+/// solving or Pass-2 body checking. `session` holds the compilation's settings.
 pub fn analyze_source_set_streaming(
     sources: &[SourceInput<'_>],
     platform: impl Into<PlatformProvider>,
@@ -1191,34 +1185,12 @@ pub fn analyze_source_set_streaming(
     .into()
 }
 
-pub fn analyze_source_set_streaming_with_features(
-    sources: &[SourceInput<'_>],
-    platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
-    diags: &mut DiagSink,
-) -> StreamingSourceSetAnalysis {
-    analyze_source_set_impl(
-        sources,
-        AnalysisScope {
-            checked_count: sources.len(),
-            inferred_count: sources.len(),
-            trim_support_bodies: false,
-            retain_inspection_analysis: false,
-        },
-        platform.into(),
-        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
-        |_, _| {},
-        diags,
-    )
-    .into()
-}
-
-fn analyze_source_set_with_features_and_prepare_prefix<F>(
+fn analyze_source_set_prefix_in_and_prepare<F>(
     sources: &[SourceInput<'_>],
     checked_count: usize,
     inferred_count: usize,
     platform: PlatformProvider,
-    project_features: &LangFeatures,
+    session: &Session,
     prepare_symbols: F,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis
@@ -1234,7 +1206,7 @@ where
             retain_inspection_analysis: false,
         },
         platform,
-        &Session::new(project_features.clone(), DEFAULT_MODULE_NAME),
+        session,
         prepare_symbols,
         diags,
     )
@@ -2056,7 +2028,12 @@ pub fn analyze_source_set(
         .iter()
         .map(|source| SourceInput::kotlin(source))
         .collect::<Vec<_>>();
-    analyze_source_set_with_features(&inputs, platform, &LangFeatures::new(), diags)
+    analyze_source_set_in(
+        &inputs,
+        platform,
+        &crate::features::Session::default(),
+        diags,
+    )
 }
 
 /// Parse a single source and run signature collection plus checking against `platform`.

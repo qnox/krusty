@@ -33,6 +33,7 @@ use krusty::source::SourceInput;
 use super::box_lane_klib_route::KlibRoute;
 use super::box_lane_profile::{timed, Stage};
 use super::box_ratchet::{self, Platform};
+use krusty::features::Session;
 
 /// How long one case may run. The programs are tiny; anything near this is a miscompiled loop.
 const RUN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -450,8 +451,11 @@ pub fn compile_with_features<B: Backend>(
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
         .with_native_plugins(atomicfu_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
-        &inputs, platform, features, &mut diags,
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        platform,
+        &Session::from(features.clone()),
+        &mut diags,
     );
     if let Some(first) = first_error(&diags, 0) {
         return Err(Outcome::Frontend(first.msg.clone()));
@@ -567,7 +571,7 @@ pub fn analyze_module(
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         platform,
-        &krusty::features::Session::new(features, &unit.name),
+        &Session::new(features, &unit.name),
         diags,
     );
     if let Some(first) = first_error(diags, diagnostics_start) {
