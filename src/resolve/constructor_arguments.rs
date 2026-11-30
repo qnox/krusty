@@ -488,6 +488,30 @@ impl Checker<'_> {
         false
     }
 
+    /// A secondary constructor that writes neither `this` nor `super` delegates to a superclass
+    /// constructor that can be called with no arguments. Anything else is one diagnostic: two
+    /// defaulted constructors are not an overload ambiguity, and a missing argument is not named.
+    pub(super) fn select_implicit_superclass_delegation(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: CtorDelegationSite<'_>,
+        owner: Option<TypeName>,
+    ) {
+        let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
+        let candidates = self.super_ctor_delegation_candidates(owner);
+        if !matches!(
+            self.select_source_constructor(scope, &arguments, &candidates, true),
+            SourceConstructorSelection::Selected { .. }
+        ) {
+            self.diags.error(
+                site.span,
+                "explicit 'this' or 'super' call is required. There is no constructor in the superclass that can be called without arguments.".to_string(),
+            );
+            return;
+        }
+        self.select_ctor_delegation(scope, site, &arguments, candidates);
+    }
+
     /// The delegating constructor, when `delegating` is that secondary's index.
     pub(super) fn selected_constructor_is_delegating(
         candidates: &[CtorDelegationCandidate],
