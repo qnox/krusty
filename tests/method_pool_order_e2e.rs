@@ -116,6 +116,28 @@ fn assert_identical_against(
     }
 }
 
+/// The methods of a class in the order its class file lists them, by name and descriptor.
+fn method_sequence(class: &[u8]) -> Vec<(String, String)> {
+    krusty::jvm::classreader::parse_class(class)
+        .expect("a well-formed class file")
+        .methods
+        .into_iter()
+        .map(|method| (method.name.to_string(), method.descriptor.to_string()))
+        .collect()
+}
+
+/// The members of each class in the same order as kotlinc writes them. For a face whose forwarders
+/// also differ by annotations, which are pinned elsewhere, only the order is compared.
+fn assert_same_member_order(stem: &str, src: &str, classes: &[&str]) {
+    for (class, reference, krusty) in build_both(stem, src, classes, &[common::stdlib_jar()]) {
+        assert_eq!(
+            method_sequence(&krusty),
+            method_sequence(&reference),
+            "{class} lists its members in another order than kotlinc"
+        );
+    }
+}
+
 #[test]
 fn a_member_default_stub_interns_its_header_before_its_body() {
     assert_identical(
@@ -855,6 +877,21 @@ class View(source: Collection<String>) : Collection<String> by source
 class Window(source: ListIterator<String>) : ListIterator<String> by source
 "#,
         &["Cursor", "View", "Window"],
+    );
+}
+
+/// The members a delegation to `MutableCollection`, `MutableList`, `MutableSet` or `MutableMap`
+/// forwards are listed in kotlinc's order: the interface's own, then the inherited ones in the Java
+/// class's order, each bridge after its forwarder.
+#[test]
+fn a_mutable_collection_delegation_lists_its_members_in_the_java_order() {
+    assert_same_member_order(
+        "MutableCollectionDelegationOrder",
+        r#"class Bag(source: MutableCollection<String>) : MutableCollection<String> by source
+class Distinct(source: MutableSet<String>) : MutableSet<String> by source
+class Table(source: MutableMap<String, Int>) : MutableMap<String, Int> by source
+"#,
+        &["Bag", "Distinct", "Table"],
     );
 }
 
