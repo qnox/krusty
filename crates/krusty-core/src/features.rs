@@ -250,6 +250,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidValueClassRecursionViaTypeParameters",
     "FullValueClasses",
     "ImplicitSignedToUnsignedIntegerConversion",
+    "ImprovedCapturedTypeApproximationInInference",
     "JvmSupportRecursiveTypeOf",
     "MultiDollarInterpolation",
     "MultiPlatformProjects",

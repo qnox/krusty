@@ -25,6 +25,12 @@ pub trait TypeOracle {
     /// or has none (`kotlin/Any`).
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty>;
 
+    /// Whether the language level approximates a capture that a supertype walk introduces
+    /// (`-ImprovedCapturedTypeApproximationInInference`) instead of relating the capture itself.
+    fn legacy_captured_approximation(&self) -> bool {
+        false
+    }
+
     /// Id-backed class identity comparison used by assignability/coercion walks. Platforms that unify
     /// multiple source names onto one runtime class override this without rendering full internal names.
     fn same_class_name(&self, a: TypeName, b: TypeName) -> bool {

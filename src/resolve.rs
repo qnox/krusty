@@ -26045,6 +26045,10 @@ fn merge_source_constructor_shape_bindings(
 }
 
 impl crate::assignable::TypeOracle for Checker<'_> {
+    fn legacy_captured_approximation(&self) -> bool {
+        self.file.language.legacy_captured_type_approximation
+    }
+
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
         let mut supertypes = self.body_local_supertypes(ty);
         for candidate in crate::symbol_resolver::direct_supertypes(&self.fed_source(), ty) {
