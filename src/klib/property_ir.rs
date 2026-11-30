@@ -9,7 +9,7 @@
 use super::body_encoding::BodyEncoder;
 use super::body_tree::{
     expression_body, supported_type, BodyExprId, BodyKind, BodyScope, BodyStatement, CallTarget,
-    FunctionBody, ValueRef,
+    FunctionBody, ModuleFunctions, ValueRef,
 };
 use super::inline_ir::{
     BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction, PreparedParameter,
@@ -189,6 +189,18 @@ impl PreparedProperty {
     /// The property's place among its file's or its class's declarations.
     pub(super) fn source_order(&self) -> u32 {
         self.source_order
+    }
+
+    /// Links the property's initializer and accessors to the module's other files.
+    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
+        if let FieldInitializer::Expression(body, _) = &mut self.field.initializer {
+            body.link_module(module)?;
+        }
+        self.getter.link_module(module)?;
+        match &mut self.setter {
+            Some(setter) => setter.link_module(module),
+            None => Some(()),
+        }
     }
 
     /// Whether the primary constructor's parameter at this index initializes the backing field.

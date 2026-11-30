@@ -10,7 +10,7 @@
 use super::body_encoding::BodyEncoder;
 use super::body_tree::{
     constructor_body, expression_body, function_body, property_accessor, supported_type, BodyScope,
-    CallTarget, FunctionBody,
+    CallTarget, FunctionBody, ModuleFunctions,
 };
 use super::inline_ir::{
     prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction,
@@ -438,7 +438,7 @@ fn nullary_constructor(class: &KlibPublicIdSignature, name: &str) -> KlibPublicI
 fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
     match target {
         CallTarget::Public(signature) => Some(signature),
-        CallTarget::Accessor(_) => None,
+        CallTarget::Accessor(_) | CallTarget::Module { .. } => None,
     }
 }
 
@@ -603,7 +603,7 @@ fn overridden_accessors(
             };
             match target {
                 CallTarget::Accessor(signature) => Some(signature),
-                CallTarget::Public(_) => None,
+                CallTarget::Public(_) | CallTarget::Module { .. } => None,
             }
         };
         let names = super::inline_ir::inherited_names(ir, facts, class, edge.overridden_owner)?;
@@ -631,6 +631,21 @@ impl PreparedClass {
     /// The class's place among its file's declarations, shared with functions.
     pub(super) fn source_order(&self) -> u32 {
         self.source_order
+    }
+
+    /// Links the bodies of the class's members to the module's other files.
+    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
+        for member in &mut self.members {
+            match member {
+                PreparedMember::Constructor(constructor) => {
+                    constructor.body.link_module(module)?;
+                }
+                PreparedMember::Property(property) => property.link_module(module)?,
+                PreparedMember::Function(function) => function.link_module(module)?,
+                PreparedMember::Initializer(body) => body.link_module(module)?,
+            }
+        }
+        Some(())
     }
 }
 

@@ -86,6 +86,25 @@ impl FunctionBody {
         &self.exprs[id.0 as usize]
     }
 
+    /// Links each call of a function another file of the module declares to the signature that
+    /// file publishes for it; `None` when one publishes none this writer can call. A member call
+    /// links only to a member its receiver's own class declares: an inherited one is called as
+    /// the receiver class's fake override, which this writer does not name across files.
+    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
+        for expr in &mut self.exprs {
+            if let BodyKind::Call { target, .. } = &mut expr.kind {
+                if let CallTarget::Module { function, receiver } = target {
+                    let (signature, declaring) = module.get(function)?;
+                    if declaring != receiver {
+                        return None;
+                    }
+                    *target = CallTarget::Public(signature.clone());
+                }
+            }
+        }
+        Some(())
+    }
+
     fn ty(&self, id: BodyExprId) -> Ty {
         self.expr(id).ty
     }
@@ -103,11 +122,27 @@ pub(super) enum ValueRef {
     },
 }
 
+/// The signatures the files of a module publish for their non-generic functions, each with the
+/// class declaring a member, by checked identity: what a call from another file of the module
+/// links to.
+pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
+    crate::fir::CallableId,
+    (KlibPublicIdSignature, Option<crate::types::TypeName>),
+>;
+
 /// The callee a call names by exact signature.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallTarget {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),
+    /// A function another file of this module may declare, by its checked identity, and the
+    /// class a member call's receiver has. The module links it to the signature the declaring
+    /// file publishes once every file is recorded ([`FunctionBody::link_module`]); nothing writes
+    /// it unlinked.
+    Module {
+        function: crate::fir::CallableId,
+        receiver: Option<crate::types::TypeName>,
+    },
 }
 
 /// Kotlin's `IrTypeOperator`, as it is numbered on the wire.
@@ -1154,6 +1189,40 @@ impl Translation<'_, '_> {
                 }
                 (call_target(fact)?, *ret)
             }
+            // Another file's function is linked once the module's files are recorded; a vararg
+            // argument, which needs the callee's parameters, is not written yet.
+            Callee::Module {
+                target,
+                params,
+                ret,
+                ..
+            } if dispatch_receiver.is_none() && params.len() == args.len() => (
+                CallTarget::Module {
+                    function: *target,
+                    receiver: None,
+                },
+                *ret,
+            ),
+            // A member of a class of this module called on a receiver of exactly that class.
+            Callee::Virtual {
+                owner,
+                params: Some((params, ret)),
+                module_target: Some(target),
+                ..
+            } if params.len() == args.len()
+                && matches!(
+                    ir.logical_type(dispatch_receiver?).map(|ty| ty.kind()),
+                    Some(TyKind::Obj(class, arguments)) if class == *owner && arguments.is_empty()
+                ) =>
+            {
+                (
+                    CallTarget::Module {
+                        function: *target,
+                        receiver: Some(*owner),
+                    },
+                    *ret,
+                )
+            }
             Callee::Intrinsic {
                 operation:
                     IrIntrinsic::PrimitiveCompare {
@@ -1242,6 +1311,7 @@ impl Translation<'_, '_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
+            CallTarget::Module { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1251,6 +1321,7 @@ impl Translation<'_, '_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
+            CallTarget::Module { .. } => return None,
         })
     }
 

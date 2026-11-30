@@ -8,9 +8,9 @@
 //! function with a reified own type parameter.
 
 use super::body_encoding::BodyEncoder;
-use super::body_tree::{BodyScope, CallTarget, FunctionBody};
+use super::body_tree::{BodyScope, CallTarget, FunctionBody, ModuleFunctions};
 use super::ir_tables::{
-    declaration_table, entry_table, lattice, per_file, symbol, IrTables, FUNCTION_SYMBOL,
+    declaration_table, entry_table, lattice, per_files, symbol, IrTables, FUNCTION_SYMBOL,
     RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
@@ -118,6 +118,16 @@ pub(super) struct PreparedFunction {
     pub(super) source_order: Option<u32>,
     /// `None` for an abstract member.
     pub(super) body: Option<FunctionBody>,
+}
+
+impl PreparedFunction {
+    /// Links the function's body to the module's other files.
+    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
+        match &mut self.body {
+            Some(body) => body.link_module(module),
+            None => Some(()),
+        }
+    }
 }
 
 /// What a prepared inline copy writes differently from its declaration.
@@ -576,60 +586,79 @@ impl Component {
             Self::Prepared => PREPARED_PREFIX,
         }
     }
-
-    /// Stable provenance for the synthetic `IrFile` that aggregates this component. Individual
-    /// prepared declarations retain their real source file in the function wrapper; the aggregate
-    /// must not pretend that the first declaration's source owns every declaration in the file.
-    fn root_file_name(self) -> &'static str {
-        match self {
-            Self::Main => "<krusty-main-ir>",
-            Self::Prepared => "<krusty-prepared-inline-ir>",
-        }
-    }
 }
 
-/// Lay the collected functions out as Kotlin 2.4's ordinary and prepared-inline IR components.
-/// The declarations of the module's one source file its ordinary IR component records, in
-/// declaration order, with the file's package.
+/// Stable provenance for the prepared component's synthetic `IrFile`. Each prepared declaration
+/// keeps its real source file in its function wrapper; the aggregate must not pretend that the
+/// first declaration's source owns every declaration in the file.
+const PREPARED_ROOT_FILE: &str = "<krusty-prepared-inline-ir>";
+
+/// One source file of a module whose ordinary IR component is written: its name, package and
+/// top-level declarations.
 pub(super) struct MainFile {
+    pub(super) file_name: String,
     pub(super) package: Vec<String>,
+    pub(super) functions: Vec<PreparedFunction>,
     pub(super) classes: Vec<super::class_ir::PreparedClass>,
     pub(super) properties: Vec<super::property_ir::PreparedProperty>,
 }
 
-pub(super) fn artifacts(
-    functions: &[PreparedFunction],
-    main: Option<&MainFile>,
-) -> Vec<(String, Vec<u8>)> {
-    let inline = functions
+impl MainFile {
+    /// Links the file's bodies to the module's other files.
+    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
+        for function in &mut self.functions {
+            function.link_module(module)?;
+        }
+        for class in &mut self.classes {
+            class.link_module(module)?;
+        }
+        for property in &mut self.properties {
+            property.link_module(module)?;
+        }
+        Some(())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.functions.is_empty() && self.classes.is_empty() && self.properties.is_empty()
+    }
+}
+
+/// Lay a module out as Kotlin 2.4's ordinary and prepared-inline IR components: one ordinary
+/// `IrFile` for each of `files`, in compilation order, and the prepared copies of `inline`.
+///
+/// kotlinc writes an `IrFile` for every source file of the module, a file declaring nothing or
+/// only type aliases included, so the ordinary component lists them all once any declares one.
+pub(super) fn artifacts(inline: &[PreparedFunction], files: &[MainFile]) -> Vec<(String, Vec<u8>)> {
+    let mut artifacts = Vec::new();
+    if files.iter().any(|file| !file.is_empty()) {
+        let tables = files
+            .iter()
+            .map(|file| {
+                file_tables(
+                    &file.functions,
+                    (&file.classes, &file.properties),
+                    &file.package,
+                    (&file.file_name, Component::Main),
+                )
+            })
+            .collect();
+        artifacts.extend(component_entries(tables, Component::Main));
+    }
+    let prepared = inline
         .iter()
         .filter(|function| function.prepared.is_some())
         .cloned()
         .collect::<Vec<_>>();
-    let mut artifacts = Vec::new();
-    // A member is written within its class.
-    let top_level = functions
-        .iter()
-        .filter(|function| function.dispatch_receiver.is_none())
-        .cloned()
-        .collect::<Vec<_>>();
-    if let Some(main) = main.filter(|main| {
-        !top_level.is_empty() || !main.classes.is_empty() || !main.properties.is_empty()
-    }) {
-        artifacts.extend(component_artifacts(
-            &top_level,
-            (&main.classes, &main.properties),
-            Some(&main.package),
-            Component::Main,
-        ));
-    }
-    if !inline.is_empty() {
-        artifacts.extend(component_artifacts(
-            &inline,
+    if !prepared.is_empty() {
+        // Kotlin's prepared-inline component uses one synthetic root file rather than any
+        // declaration's source package. Its IrFile records that root as one empty segment.
+        let tables = file_tables(
+            &prepared,
             (&[], &[]),
-            None,
-            Component::Prepared,
-        ));
+            &[],
+            (PREPARED_ROOT_FILE, Component::Prepared),
+        );
+        artifacts.extend(component_entries(vec![tables], Component::Prepared));
     }
     artifacts
 }
@@ -641,15 +670,30 @@ enum FileDeclaration<'a> {
     Function(&'a PreparedFunction),
 }
 
-fn component_artifacts(
+/// The tables of one `IrFile`, in [`TABLE_NAMES`] order. Each file of a component owns its own
+/// tables; a declaration refers only to its own file's entries.
+type FileTables = [Vec<u8>; TABLE_NAMES.len()];
+
+const TABLE_NAMES: [&str; 8] = [
+    "files.knf",
+    "fileEntries.knf",
+    "bodies.knb",
+    "irDeclarations.knd",
+    "types.knt",
+    "signatures.knt",
+    "strings.knt",
+    "debugInfo.knd",
+];
+
+fn file_tables(
     functions: &[PreparedFunction],
     (classes, properties): (
         &[super::class_ir::PreparedClass],
         &[super::property_ir::PreparedProperty],
     ),
-    package: Option<&[String]>,
-    component: Component,
-) -> Vec<(String, Vec<u8>)> {
+    package: &[String],
+    (file_name, component): (&str, Component),
+) -> FileTables {
     let mut writer = FileWriter::default();
     // kotlinc lists a file's properties whose backing fields have an initializer first, the
     // file's initialization order, and then its classes and functions in source order. Each
@@ -691,59 +735,50 @@ fn component_artifacts(
         .iter()
         .map(|(signature, _)| u64::from(*signature))
         .collect::<Vec<_>>();
-    let package = match (component, package) {
-        (Component::Main, Some(package)) => {
-            if package.is_empty() {
-                vec![u64::from(writer.tables.string(""))]
-            } else {
-                package
-                    .iter()
-                    .map(|segment| u64::from(writer.tables.string(segment)))
-                    .collect::<Vec<_>>()
-            }
-        }
-        (Component::Main, None) => unreachable!("an ordinary IrFile names its package"),
-        // Kotlin's prepared-inline component uses one synthetic root file rather than any
-        // declaration's source package. Its IrFile records that root as one empty segment.
-        (Component::Prepared, _) => vec![u64::from(writer.tables.string(""))],
+    // The root package is one empty segment.
+    let package = if package.is_empty() {
+        vec![u64::from(writer.tables.string(""))]
+    } else {
+        package
+            .iter()
+            .map(|segment| u64::from(writer.tables.string(segment)))
+            .collect::<Vec<_>>()
     };
-    let root_file_entry = writer.tables.file_entry(component.root_file_name());
+    let file_entry = writer.tables.file_entry(file_name);
     let mut file = Pb::new();
     file.field_packed_varints(1, &ids);
     file.field_packed_varints(3, &package);
-    file.field_varint(7, u64::from(root_file_entry));
-    let entries = [
-        ("files.knf", per_file(file.into_bytes())),
-        (
-            "fileEntries.knf",
-            per_file(entry_table(&writer.tables.file_entries)),
-        ),
-        ("bodies.knb", per_file(entry_table(&writer.tables.bodies))),
-        (
-            "irDeclarations.knd",
-            per_file(declaration_table(&declarations)),
-        ),
-        ("types.knt", per_file(entry_table(&writer.tables.types))),
-        (
-            "signatures.knt",
-            per_file(entry_table(&writer.tables.signatures)),
-        ),
-        (
-            "strings.knt",
-            per_file(entry_table(
-                &writer
-                    .tables
-                    .strings
-                    .iter()
-                    .map(|value| value.as_bytes().to_vec())
-                    .collect::<Vec<_>>(),
-            )),
-        ),
-        ("debugInfo.knd", per_file(entry_table(&[]))),
-    ];
-    entries
+    file.field_varint(7, u64::from(file_entry));
+    let strings = writer
+        .tables
+        .strings
+        .iter()
+        .map(|value| value.as_bytes().to_vec())
+        .collect::<Vec<_>>();
+    [
+        file.into_bytes(),
+        entry_table(&writer.tables.file_entries),
+        entry_table(&writer.tables.bodies),
+        declaration_table(&declarations),
+        entry_table(&writer.tables.types),
+        entry_table(&writer.tables.signatures),
+        entry_table(&strings),
+        entry_table(&[]),
+    ]
+}
+
+/// A component's entries: each table of its files, in file order.
+fn component_entries(files: Vec<FileTables>, component: Component) -> Vec<(String, Vec<u8>)> {
+    let mut tables: [Vec<Vec<u8>>; TABLE_NAMES.len()] = Default::default();
+    for file in files {
+        for (table, bytes) in tables.iter_mut().zip(file) {
+            table.push(bytes);
+        }
+    }
+    TABLE_NAMES
         .into_iter()
-        .map(|(name, bytes)| (format!("{}{name}", component.prefix()), bytes))
+        .zip(tables)
+        .map(|(name, files)| (format!("{}{name}", component.prefix()), per_files(files)))
         .collect()
 }
 
@@ -779,10 +814,7 @@ impl FileWriter {
         function: &PreparedFunction,
         component: Component,
     ) -> (u32, Pb) {
-        let declaration_signature = match &function.signature {
-            CallTarget::Public(signature) => self.tables.public_signature(signature),
-            CallTarget::Accessor(signature) => self.tables.accessor_signature(signature),
-        };
+        let declaration_signature = self.tables.target_signature(&function.signature);
         // A prepared copy is its own declaration beneath its file, signed from the copy's shape:
         // every parameter is a regular one, the dispatch receiver `<this>` first, and each
         // non-reified type parameter is written as its bound. Only its table key is the original
@@ -937,10 +969,7 @@ impl FileWriter {
             .overridden
             .iter()
             .map(|target| {
-                let signature = match target {
-                    CallTarget::Public(signature) => self.tables.public_signature(signature),
-                    CallTarget::Accessor(signature) => self.tables.accessor_signature(signature),
-                };
+                let signature = self.tables.target_signature(target);
                 symbol(signature, FUNCTION_SYMBOL)
             })
             .collect::<Vec<_>>();
@@ -1288,19 +1317,26 @@ mod tests {
         body
     }
 
-    fn fixture_main() -> MainFile {
-        main_in(&["fixture"])
-    }
-
-    fn main_in(package: &[&str]) -> MainFile {
-        MainFile {
+    /// The module of one file in `package` declaring `functions`, as the backend lays it out.
+    fn module_artifacts(
+        functions: &[PreparedFunction],
+        package: &[&str],
+    ) -> Vec<(String, Vec<u8>)> {
+        let file = MainFile {
+            file_name: "Probe.kt".to_owned(),
             package: package
                 .iter()
                 .map(|segment| (*segment).to_owned())
                 .collect(),
+            functions: functions
+                .iter()
+                .filter(|function| function.dispatch_receiver.is_none())
+                .cloned()
+                .collect(),
             classes: Vec::new(),
             properties: Vec::new(),
-        }
+        };
+        artifacts(functions, &[file])
     }
 
     fn fixture() -> (PreparedFunction, KlibPublicIdSignature) {
@@ -1310,7 +1346,7 @@ mod tests {
     #[test]
     fn root_package_main_file_records_one_empty_segment() {
         let (function, _) = fixture_in(&[]);
-        let artifacts = artifacts(&[function], Some(&main_in(&[])));
+        let artifacts = module_artifacts(&[function], &[]);
         let raw_entry = |name: &str| {
             artifacts
                 .iter()
@@ -1330,7 +1366,7 @@ mod tests {
     #[test]
     fn multi_segment_main_file_records_each_package_segment() {
         let (function, _) = fixture_in(&["fixture", "inline"]);
-        let artifacts = artifacts(&[function], Some(&main_in(&["fixture", "inline"])));
+        let artifacts = module_artifacts(&[function], &["fixture", "inline"]);
         let raw_entry = |name: &str| {
             artifacts
                 .iter()
@@ -1350,13 +1386,8 @@ mod tests {
     #[test]
     fn prepared_inline_component_round_trips_exact_type_test_and_provenance() {
         let (function, signature) = fixture();
-        let artifacts = artifacts(&[function], Some(&fixture_main()));
+        let artifacts = module_artifacts(&[function], &["fixture"]);
         assert_eq!(artifacts.len(), 16);
-        assert_eq!(Component::Main.root_file_name(), "<krusty-main-ir>");
-        assert_eq!(
-            Component::Prepared.root_file_name(),
-            "<krusty-prepared-inline-ir>"
-        );
         let main_file = artifacts
             .iter()
             .find(|(name, _)| name == "default/ir/files.knf")
@@ -1391,7 +1422,7 @@ mod tests {
             .find(|(name, _)| name == "default/ir_inlinable_functions/fileEntries.knf")
             .map(|(_, bytes)| bytes)
             .expect("prepared component has a file-entry table");
-        assert_ne!(file_entries, &per_file(entry_table(&[])));
+        assert_ne!(file_entries, &per_files(vec![entry_table(&[])]));
 
         let raw_entry = |name: &str| {
             artifacts
@@ -1533,7 +1564,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut writer = crate::klib::write::KlibWriter::native_test_fixture("fixture");
-        for (name, bytes) in artifacts(&[kept, skipped], Some(&fixture_main())) {
+        for (name, bytes) in module_artifacts(&[kept, skipped], &["fixture"]) {
             writer.add_file(&name, bytes);
         }
         for (name, bytes) in writer.entries() {
@@ -1578,7 +1609,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mut writer = crate::klib::write::KlibWriter::native_test_fixture("fixture");
-        for (name, bytes) in artifacts(&[function], Some(&fixture_main())) {
+        for (name, bytes) in module_artifacts(&[function], &["fixture"]) {
             writer.add_file(&name, bytes);
         }
         for (name, bytes) in writer.entries() {
@@ -1660,7 +1691,7 @@ mod tests {
             function.parameters[0].default_null = false;
             function.result = Ty::obj("kotlin/Any");
             function.body = Some(body);
-            let artifacts = artifacts(&[function], Some(&fixture_main()));
+            let artifacts = module_artifacts(&[function], &["fixture"]);
             assert!(
                 artifacts
                     .iter()
