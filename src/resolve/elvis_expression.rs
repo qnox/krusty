@@ -46,11 +46,15 @@ impl Checker<'_> {
             let lt0 = self.rebind_conditional_branch(lhs, rhs_evidence, lt0, fixed, |c, exp| {
                 c.expr_expected(scope, lhs, exp)
             });
+            // Each branch is an argument of the elvis operator's own generic call, so a projected
+            // value it yields is captured where that branch is evaluated.
+            let lt0 = self.capture_value(scope, lhs, lt0);
             lt = lt0.not_null_operator_result(self.file.language.reference);
             let lhs_evidence = self.branch_sibling_type(lhs, lt);
             let rt = self.rebind_conditional_branch(rhs, lhs_evidence, rt, fixed, |c, exp| {
                 c.expr_expected(&rhs_scope, rhs, exp)
             });
+            let rt = self.capture_value(scope, rhs, rt);
             // The elvis value when lhs is non-null: a nullable-primitive lhs (`Int?`) unwraps to its
             // unboxed primitive, while an ordinary nullable reference `T?` unwraps to `T`.
             crate::trace_compiler!(
