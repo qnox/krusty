@@ -300,7 +300,7 @@ fn worker_ledger(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
         Ok(Err(CompileFailure::Harness(reason))) => return format!("F\t{reason}"),
         Ok(Err(CompileFailure::CommandLineRefused(refusal))) => {
             return format!(
-                "C	{}	{}",
+                "C\t{}\t{}",
                 refusal.status,
                 refusal.messages.join(REFUSAL_SEPARATOR)
             )
@@ -436,20 +436,19 @@ fn compare_refusal(
     source: &str,
     krusty: &Verdict,
 ) -> Outcome {
-    let unobservable = |reason: String| Outcome::Unobservable(reason);
     let stem = case_stem(file);
     let prepared = match prepare(root, file, source, stem) {
         Ok(prepared) => prepared.text,
-        Err(reason) => return unobservable(format!("prepare: {reason}")),
+        Err(reason) => return Outcome::Unobservable(format!("prepare: {reason}")),
     };
     let classpath = common::classpath_jars_for(&prepared);
     let jdk = match jdks.for_jdk_kind(&prepared) {
         Ok(jdk) => jdk,
-        Err(reason) => return unobservable(reason),
+        Err(reason) => return Outcome::Unobservable(reason),
     };
     match reference(&prepared, stem, &classpath, jdk) {
         Ok(kotlinc) => Outcome::CommandLine(refusal_difference(&kotlinc, krusty)),
-        Err(reason) => unobservable(reason),
+        Err(reason) => Outcome::Unobservable(reason),
     }
 }
 
