@@ -38,6 +38,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         };
     file.language.unit_conversions_on_arbitrary_expressions =
         features.has("UnitConversionsOnArbitraryExpressions");
+    file.language.legacy_captured_type_approximation =
+        !features.has("ImprovedCapturedTypeApproximationInInference");
     file.language.eager_lambda_analysis = features.has("EagerLambdaAnalysis");
     file.language.allow_eager_supertype_accessibility_checks =
         features.has("AllowEagerSupertypeAccessibilityChecks");

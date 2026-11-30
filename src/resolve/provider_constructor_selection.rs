@@ -276,6 +276,23 @@ impl Checker<'_> {
                 .as_ref()
                 .filter(|signature| signature.params.len() == parameter_count)
             {
+                // A constructor takes no more type arguments than its class has type parameters. (A local
+                // class's list also carries the enclosing parameters it captures, so a shorter list is
+                // not judged here.)
+                if applied_classifier.is_none()
+                    && !explicit_type_arguments.is_empty()
+                    && explicit_type_arguments.len() > signature.formals.len()
+                {
+                    let callee = self.call_callee_name_span(call);
+                    self.diags.error(
+                        crate::diag::Span::new(callee.hi, callee.hi.saturating_add(1)),
+                        super::type_argument_arity::wrong_type_argument_count_message(
+                            signature.formals.len(),
+                            &Self::generic_constructor_display(signature, &member),
+                        ),
+                    );
+                    return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
+                }
                 // Explicit type arguments are fixed before any argument is inferred: one outside
                 // its bound rejects the constructor whatever its arguments are (`Box<String>("")`).
                 if let Some(failure) = self.explicit_constructor_bound_violation(
@@ -653,6 +670,14 @@ impl Checker<'_> {
                 // binding (`C<T : Bound>` expected as `I<Unrelated>` through `C<T> : I<T>`).
                 // Revalidate the completed classifier bindings here; validating only the earlier
                 // argument constraints lets an impossible expected type construct C<Unrelated>.
+                // A formal that only another formal's bound mentions (`D : Data<E>`) is solved by
+                // reading the applied supertype of the formal's binding, as for a call.
+                crate::symbol_resolver::resolve_bound_violating_bindings(
+                    Some(&source),
+                    signature,
+                    &mut bindings,
+                    explicit_type_arguments.as_slice(),
+                );
                 let violated_bound = crate::symbol_resolver::generic_binding_bound_violation(
                     signature,
                     &bindings,
