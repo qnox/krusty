@@ -363,10 +363,11 @@ impl Backend for WasmBackend {
                 plan,
                 initialization: match file.kind {
                     krusty::backend::CheckedIrUnitKind::Source
-                        if !krusty::backend::file_initialization::FileInitializationPlan::new(
-                            &file.ir,
-                        )
-                        .is_eager() =>
+                        if !file
+                            .classifiers
+                            .module()
+                            .eager_initialization_files()
+                            .contains(&file.source) =>
                     {
                         lower::FileInitialization::Lazy(file.source)
                     }
