@@ -344,7 +344,6 @@ contextParameters/functionalType.kt
 contextParameters/inlineAnonymousParameter.kt
 contextParameters/invokeMultipleContextParametersOfSameType.kt
 contextParameters/kt51290.kt
-contextParameters/kt51475.kt
 contextParameters/kt52213.kt
 contextParameters/kt52373.kt
 contextParameters/kt52967.kt
