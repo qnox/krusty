@@ -298,8 +298,12 @@ fn worker_ledger(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
     match compiled {
         Ok(Ok(_) | Err(CompileFailure::Rejected { .. })) => {}
         Ok(Err(CompileFailure::Harness(reason))) => return format!("F\t{reason}"),
-        Ok(Err(CompileFailure::CommandLineRefused(refusals))) => {
-            return format!("C\t{}", refusals.join(REFUSAL_SEPARATOR))
+        Ok(Err(CompileFailure::CommandLineRefused(refusal))) => {
+            return format!(
+                "C	{}	{}",
+                refusal.status,
+                refusal.messages.join(REFUSAL_SEPARATOR)
+            )
         }
         Err(panic) => return format!("F\tpanicked: {}", panic_message(&panic)),
     }
@@ -326,8 +330,9 @@ fn worker_ledger(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
 enum Observed {
     /// krusty's ledger.
     Ledger(Vec<Entry>),
-    /// krusty refused the command line the case selects before reading a source: its messages.
-    Refused(Vec<String>),
+    /// krusty refused the command line the case selects before reading a source: as
+    /// [`Verdict::Refused`], with the exit status the driver ends with.
+    Refused(Verdict),
     /// krusty gave no ledger (a crash, a timeout, a topology its compile path cannot build): why.
     NoLedger(String),
     /// The harness could not observe the case at all: why.
@@ -352,12 +357,20 @@ fn decode(line: &str) -> Observed {
                 })
                 .collect(),
         ),
-        Some(("C", messages)) => Observed::Refused(
-            messages
-                .split(REFUSAL_SEPARATOR)
-                .map(str::to_string)
-                .collect(),
-        ),
+        Some(("C", refusal)) => {
+            let (status, messages) = refusal
+                .split_once('\t')
+                .unwrap_or_else(|| panic!("a ledger worker replied {line:?}"));
+            Observed::Refused(Verdict::Refused {
+                messages: messages
+                    .split(REFUSAL_SEPARATOR)
+                    .map(str::to_string)
+                    .collect(),
+                status: status
+                    .parse()
+                    .unwrap_or_else(|_| panic!("a ledger worker replied {line:?}")),
+            })
+        }
         Some(("F", reason)) => Observed::NoLedger(reason.to_string()),
         Some(("H", reason)) => Observed::Unobservable(reason.to_string()),
         _ => panic!("a ledger worker replied {line:?}"),
@@ -409,17 +422,10 @@ impl Outcome {
 }
 
 /// How krusty's refusal of the command line a case selects compares with kotlinc's own run of that
-/// command line: `None` when kotlinc refused it with the same messages (its exit status is
-/// `COMPILATION_ERROR` by construction, as a reference without that status gives no
-/// [`Verdict::Refused`], and krusty's command-line refusals exit with the same status), else what
-/// each did.
-fn refusal_difference(kotlinc: &Verdict, krusty: &[String]) -> Option<String> {
-    match kotlinc {
-        Verdict::Refused(expected) if expected == krusty => None,
-        kotlinc => Some(format!(
-            "command line refused by krusty ({krusty:?}) but kotlinc: {kotlinc:?}"
-        )),
-    }
+/// command line: `None` when kotlinc refused it with the same messages and the same exit status,
+/// else what each did.
+fn refusal_difference(kotlinc: &Verdict, krusty: &Verdict) -> Option<String> {
+    (kotlinc != krusty).then(|| format!("krusty: {krusty:?}; kotlinc: {kotlinc:?}"))
 }
 
 /// kotlinc's run of the command line the case at `file` selects, compared with krusty's refusal.
@@ -428,7 +434,7 @@ fn compare_refusal(
     jdks: &BoxJdkRoots,
     file: &Path,
     source: &str,
-    krusty: &[String],
+    krusty: &Verdict,
 ) -> Outcome {
     let unobservable = |reason: String| Outcome::Unobservable(reason);
     let stem = case_stem(file);
@@ -471,7 +477,13 @@ fn run_case(
             difference(&expected, &reported),
             difference(&reported, &expected),
         ),
-        Observed::Refused(messages) => compare_refusal(root, jdks, file, &source, &messages),
+        // The refusal stands in for the ledger only where kotlinc's ledger is empty: a case with
+        // markers expects diagnostics a refused command line never reports.
+        Observed::Refused(refusal) if !expected.is_empty() => Outcome::CommandLine(Some(format!(
+            "krusty refused the command line ({refusal:?}) but the case expects {} diagnostic(s)",
+            expected.len()
+        ))),
+        Observed::Refused(refusal) => compare_refusal(root, jdks, file, &source, &refusal),
         Observed::NoLedger(reason) => Outcome::NoLedger(reason),
         Observed::Unobservable(reason) => Outcome::Unobservable(reason),
     };
@@ -835,18 +847,25 @@ mod tests {
         );
     }
 
+    fn refused(message: &str, status: i32) -> Verdict {
+        Verdict::Refused {
+            messages: vec![message.to_string()],
+            status,
+        }
+    }
+
     #[test]
     fn a_command_line_refusal_agrees_only_with_kotlincs_same_refusal() {
-        let refusal = vec!["can't find modules signatures".to_string()];
-        let refused = Verdict::Refused(refusal.clone());
-        assert_eq!(refusal_difference(&refused, &refusal), None);
+        let krusty = refused("can't find modules signatures", 1);
+        assert_eq!(refusal_difference(&krusty, &krusty), None);
         for other in [
-            Verdict::Refused(vec!["other".to_string()]),
+            refused("other", 1),
+            refused("can't find modules signatures", 2),
             Verdict::Accepted,
             Verdict::Rejected(vec!["e".to_string()]),
             Verdict::Failed("crash".to_string()),
         ] {
-            assert!(refusal_difference(&other, &refusal).is_some(), "{other:?}");
+            assert!(refusal_difference(&other, &krusty).is_some(), "{other:?}");
         }
         assert!(!Outcome::CommandLine(None).mismatched());
         assert!(Outcome::CommandLine(Some("d".to_string())).mismatched());
@@ -871,8 +890,11 @@ mod tests {
         );
         assert_eq!(decode("F\tno"), Observed::NoLedger("no".to_string()));
         assert_eq!(
-            decode("C\ta\u{1f}b\nc"),
-            Observed::Refused(vec!["a".to_string(), "b\nc".to_string()])
+            decode("C\t2\ta\u{1f}b\nc"),
+            Observed::Refused(Verdict::Refused {
+                messages: vec!["a".to_string(), "b\nc".to_string()],
+                status: 2
+            })
         );
         assert_eq!(
             decode("H\tprepare: no"),
