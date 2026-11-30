@@ -127,11 +127,12 @@ impl BodyLowering<'_, '_, '_> {
             .callables
             .property(target)
             .is_some_and(|property| {
-                krusty::backend::address_carriers::is_address_class(property.owner)
-                    && property
-                        .result
-                        .nominal_classifier()
-                        .is_some_and(krusty::backend::address_carriers::is_address_class)
+                let classifiers = self.file.classifiers;
+                let declared = |class| {
+                    krusty::backend::address_carriers::is_declared_address_class(classifiers, class)
+                };
+                declared(property.owner)
+                    && property.result.nominal_classifier().is_some_and(declared)
             })
     }
 

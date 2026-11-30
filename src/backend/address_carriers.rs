@@ -24,10 +24,29 @@ const CARRIERS: [(&str, bool); 2] = [
     ("kotlinx/cinterop/CPointer", false),
 ];
 
-/// Whether `classifier` is one of the three classes that hold an address: the two pointer classes
-/// and the opaque address they wrap. A target that carries addresses never lays any of them out.
+/// Whether `classifier` is one of the three classes that hold an address, by name alone: the two
+/// pointer classes and the opaque address they wrap. A target that carries addresses never lays any
+/// of them out. This is only the question a caller without the classifier's facts can ask; wherever
+/// the facts are at hand, [`is_declared_address_class`] also requires the platform stdlib to have
+/// declared the class.
 pub fn is_address_class(classifier: TypeName) -> bool {
     classifier.matches(ADDRESS) || CARRIERS.iter().any(|(class, _)| classifier.matches(class))
+}
+
+/// Whether `classifier` is one of the address classes the exact KLIB module `stdlib` declares as
+/// an ordinary class, so a user class of the same name is not.
+pub fn is_declared_address_class(
+    classifiers: &dyn BackendClassifierSource,
+    classifier: TypeName,
+) -> bool {
+    is_address_class(classifier)
+        && classifiers.classifier(classifier).is_some_and(|fact| {
+            fact.kind == TypeKind::Class
+                && fact
+                    .klib_identity
+                    .as_ref()
+                    .is_some_and(|identity| identity.module == PLATFORM_STDLIB)
+        })
 }
 
 /// The pointer classes `classifiers` declares, each with the type of the address it wraps.
@@ -54,4 +73,31 @@ pub fn declarations(classifiers: &dyn BackendClassifierSource) -> Vec<(TypeName,
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A source that declares no classifier at all, as a program whose own class shares a pointer
+    /// class's name.
+    struct NoClassifiers;
+
+    impl BackendClassifierSource for NoClassifiers {
+        fn classifier(&self, _: TypeName) -> Option<Arc<super::super::BackendClassifierFact>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_pointer_class_must_be_declared_by_the_platform_stdlib() {
+        let pointer = type_name("kotlinx/cinterop/CPointer");
+        assert!(is_address_class(pointer));
+        assert!(!is_declared_address_class(&NoClassifiers, pointer));
+        assert!(!is_declared_address_class(
+            &NoClassifiers,
+            type_name("sample/Other")
+        ));
+    }
 }

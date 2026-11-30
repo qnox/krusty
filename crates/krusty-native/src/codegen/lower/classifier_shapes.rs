@@ -174,7 +174,9 @@ pub(in super::super) fn represents_dependency_classifier(internal: TypeName) -> 
         || is_string_builder(internal)
         || Ty::obj_name(internal).is_array()
         || Ty::obj_name(internal).is_unsigned()
-        // The pointer classes, carried as the address they hold.
+        // The pointer classes, carried as the address they hold. Like every row of this table the
+        // question is asked of a name alone, before any classifier facts exist; the lowering that
+        // has them (`is_declared_address_class`) also requires the platform stdlib's declaration.
         || krusty::backend::address_carriers::is_address_class(internal)
         || super::super::super::intrinsics::throwable_descriptor(internal).is_some()
         // A base the runtime lays out a subclass of, such as `kotlin.Number`, is the runtime's.

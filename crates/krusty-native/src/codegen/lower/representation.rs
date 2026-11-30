@@ -61,8 +61,10 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Option<Result<Option<Value>, Unsupported>> {
         // The pointer classes hold only the address they wrap
         // ([`krusty::backend::address_carriers`]).
-        let address = krusty::backend::address_carriers::is_address_class(internal)
-            && !internal.matches("kotlin/native/internal/NonNullNativePtr");
+        let address = krusty::backend::address_carriers::is_declared_address_class(
+            self.file.classifiers,
+            internal,
+        ) && !internal.matches("kotlin/native/internal/NonNullNativePtr");
         if !address && !super::super::super::intrinsics::constructs_as_its_value(internal) {
             return None;
         }
