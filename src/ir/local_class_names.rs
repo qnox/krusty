@@ -836,6 +836,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::MethodCall { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }
