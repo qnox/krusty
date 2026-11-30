@@ -159,7 +159,7 @@ use method_signatures::method_signature;
 use override_result_emission::{declared_method_desc, declared_method_signature};
 mod primary_constructor_parameters;
 mod property_access;
-use property_access::{accessor_receiver_ty, accessor_takes_receiver};
+use property_access::{accessor_receiver_ty, accessor_takes_receiver, AccessorInvoke};
 mod property_reference_class;
 mod property_reference_values;
 mod return_emission;
@@ -5258,16 +5258,8 @@ impl<'a> Emitter<'a> {
                 // The write through an ACCESSOR is a dispatch, so the assignment's own line returns
                 // here, after the value expression has marked its.
                 self.mark_dispatch_line(operation.expression, code);
-                if is_static {
-                    code.invokestatic(m, words, ret_words);
-                } else if is_private {
-                    // A private setter is non-virtual, as kotlinc calls it from its own class.
-                    code.invokespecial(m, words, ret_words);
-                } else if is_interface {
-                    code.invokeinterface(m, words, ret_words);
-                } else {
-                    code.invokevirtual(m, words, ret_words);
-                }
+                AccessorInvoke::of(is_static, is_private, is_interface)
+                    .emit(code, m, words, ret_words);
                 if ret_words == 2 {
                     code.pop2();
                 } else if ret_words == 1 {

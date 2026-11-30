@@ -337,7 +337,7 @@ impl Emitter<'_> {
                 is_static,
                 is_interface,
                 static_receiver: _,
-                is_private: _,
+                is_private,
             } => {
                 let owner = owner.render();
                 // A `void` accessor (a `Unit` property) leaves NOTHING on the stack. The descriptor's
@@ -363,10 +363,8 @@ impl Emitter<'_> {
                         .map(|parameter| krusty::jvm::physical_type::field_slot(parameter).words())
                         .sum();
                     code.invokestatic(m, arguments, words);
-                } else if is_interface {
-                    code.invokeinterface(m, 0, words);
                 } else {
-                    code.invokevirtual(m, 0, words);
+                    AccessorInvoke::of(false, is_private, is_interface).emit(code, m, 0, words);
                 }
                 if let Some(narrow) = retarget_result_narrow {
                     let internal = krusty::jvm::names::instanceof_internal_name(narrow);
@@ -691,6 +689,36 @@ impl Emitter<'_> {
 /// Whether a realized property accessor consumes the receiver as an operand. An instance accessor
 /// always does. A static one does only when its provider/declaration recorded the physical carrier
 /// parameter explicitly; an ordinary `@JvmStatic` accessor consumes no receiver.
+/// The instruction that invokes a selected property accessor.
+#[derive(Clone, Copy)]
+pub(super) enum AccessorInvoke {
+    Static,
+    /// A private accessor is non-virtual: kotlinc calls it from its own class with `invokespecial`.
+    Special,
+    Interface,
+    Virtual,
+}
+
+impl AccessorInvoke {
+    pub(super) fn of(is_static: bool, is_private: bool, is_interface: bool) -> Self {
+        match (is_static, is_private, is_interface) {
+            (true, _, _) => Self::Static,
+            (false, true, _) => Self::Special,
+            (false, false, true) => Self::Interface,
+            (false, false, false) => Self::Virtual,
+        }
+    }
+
+    pub(super) fn emit(self, code: &mut CodeBuilder, method: u16, words: i32, ret_words: i32) {
+        match self {
+            Self::Static => code.invokestatic(method, words, ret_words),
+            Self::Special => code.invokespecial(method, words, ret_words),
+            Self::Interface => code.invokeinterface(method, words, ret_words),
+            Self::Virtual => code.invokevirtual(method, words, ret_words),
+        }
+    }
+}
+
 pub(super) fn accessor_takes_receiver(access: &krusty::jvm::inline::PropertyAccess) -> bool {
     use krusty::jvm::inline::PropertyAccess;
     match access {
