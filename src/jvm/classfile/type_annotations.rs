@@ -1,7 +1,7 @@
 //! A member's `RuntimeInvisibleTypeAnnotations`: annotations written on a type used inside the
 //! member's own type, such as the `@Nullable` of `Holder<@Nullable String>`.
 
-use super::ClassWriter;
+use super::{u2, u4, ClassWriter};
 
 /// The member type a type annotation sits on (JVMS 4.7.20.1, `target_type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,5 +70,43 @@ impl ClassWriter {
             .entry(key)
             .or_default()
             .extend(encoded);
+    }
+
+    pub(super) fn type_annotations_attr_name(&mut self) -> Option<u16> {
+        (!self.type_annotations.is_empty()).then(|| self.cp.utf8("RuntimeInvisibleTypeAnnotations"))
+    }
+
+    pub(super) fn has_type_annotations(&self, name: u16, desc: u16) -> bool {
+        self.type_annotations.contains_key(&(name, desc))
+    }
+
+    pub(super) fn write_type_annotations(
+        &self,
+        out: &mut Vec<u8>,
+        attr_name: Option<u16>,
+        name: u16,
+        desc: u16,
+    ) {
+        if let Some(annotations) = self.type_annotations.get(&(name, desc)) {
+            write_annotation_attr(out, attr_name, annotations);
+        }
+    }
+}
+
+/// Write a `Runtime[In]VisibleAnnotations` attribute: `name_index`, `length`, `num_annotations`, then
+/// the pre-encoded `annotation` structures. No-op when there are no annotations.
+pub(super) fn write_annotation_attr(out: &mut Vec<u8>, name_index: Option<u16>, anns: &[Vec<u8>]) {
+    if anns.is_empty() {
+        return;
+    }
+    u2(
+        out,
+        name_index.expect("annotation attr name interned when a field carries annotations"),
+    );
+    let body_len = 2 + anns.iter().map(|a| a.len()).sum::<usize>();
+    u4(out, body_len as u32);
+    u2(out, anns.len() as u16);
+    for a in anns {
+        out.extend_from_slice(a);
     }
 }

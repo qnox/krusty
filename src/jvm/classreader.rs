@@ -93,6 +93,14 @@ pub(crate) fn visibility_of_access(access: u16) -> crate::types::Visibility {
 }
 
 impl MethodSig {
+    /// Parameter nullability without the first `count` parameters (a constructor's synthetic
+    /// enclosing instance and captured parameters).
+    pub fn parameter_nullability_after(&self, count: usize) -> &[Option<JavaNullability>] {
+        self.parameter_nullability.get(count..).unwrap_or_default()
+    }
+    pub fn type_argument_nullability_after(&self, count: usize) -> TypeArgumentQualifiers {
+        self.type_argument_nullability.skipping_parameters(count)
+    }
     /// The method's declaration visibility, from its access flags.
     pub fn visibility(&self) -> crate::types::Visibility {
         visibility_of_access(self.access)

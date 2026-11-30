@@ -43,6 +43,17 @@ pub struct TypeArgumentQualifiers {
     pub parameters: Vec<Vec<TypeArgumentQualifier>>,
 }
 
+impl TypeArgumentQualifiers {
+    /// The qualifiers without the first `count` parameters (a constructor's synthetic enclosing
+    /// instance and captured parameters).
+    pub fn skipping_parameters(&self, count: usize) -> Self {
+        Self {
+            result: self.result.clone(),
+            parameters: self.parameters.get(count..).unwrap_or_default().to_vec(),
+        }
+    }
+}
+
 /// The member types a `Runtime*TypeAnnotations` attribute qualifies at their outermost level.
 #[derive(Default)]
 pub(super) struct TypeUseNullability {

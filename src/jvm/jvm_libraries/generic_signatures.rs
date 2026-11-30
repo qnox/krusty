@@ -5,10 +5,12 @@
 //! source publishes — the field's own type, a type parameter's erasure, a generic return, a suspend
 //! function's pre-CPS result, and a class's parameters with their bounds.
 
+use super::java_nullability::java_qualified_type;
 use super::signature_parser::{
     ordinary_application, parse_formals_with, parse_type_with, ClassApplication, ClassSegment,
 };
 use super::*;
+use crate::jvm::classreader::TypeArgumentQualifiers;
 use crate::types::TyKind;
 use crate::types::TypeParameters;
 

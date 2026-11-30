@@ -404,11 +404,11 @@ impl Resolver<'_> {
         // The arguments belong to the last written segment; a package-qualified spelling
         // (`java.util.List<...>`) has segments before it. A nested classifier or an enclosing
         // type with arguments of its own is addressed by path steps the stub does not write.
-        let nested_depth = self
-            .internal_of_with_depth(&ty.name)
-            .map_or(0, |resolved| resolved.nested_depth);
-        let (Some((segment, enclosing)), 0, 0) = (ty.segments.split_last(), ty.array, nested_depth)
-        else {
+        let (Some((segment, enclosing)), 0, true) = (
+            ty.segments.split_last(),
+            ty.array,
+            self.written_through_static_members(&ty.name),
+        ) else {
             return;
         };
         if enclosing.iter().any(|segment| !segment.args.is_empty()) {
@@ -439,6 +439,31 @@ impl Resolver<'_> {
             self.collect_argument_type_annotations(argument, target, path, out);
             path.truncate(depth);
         }
+    }
+
+    /// Whether `name` reaches its classifier through static member classes only (`Api.Holder`,
+    /// not `Outer<A>.Inner`). A static member contributes no `type_path` step, so the arguments of
+    /// `Api.Holder<@Nullable String>` are addressed exactly like those of a top-level class; an
+    /// inner class would need an inner-type step the stub does not write. A classifier outside this
+    /// source set is not known to be static.
+    fn written_through_static_members(&self, name: &str) -> bool {
+        let Some(resolved) = self.internal_of_with_depth(name) else {
+            return true;
+        };
+        let mut internal = resolved.internal.as_str();
+        for _ in 0..resolved.nested_depth {
+            let Some(declaration) = self.declarations_by_internal.get(internal) else {
+                return false;
+            };
+            if semantic_declaration_access(declaration) & ACC_STATIC == 0 {
+                return false;
+            }
+            let Some(outer) = declaration.outer_internal.as_deref() else {
+                return false;
+            };
+            internal = outer;
+        }
+        true
     }
 
     fn resolved_nullability_annotation(

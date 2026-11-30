@@ -32,6 +32,7 @@ const API: &str = "import org.checkerframework.checker.nullness.qual.NonNull;\n\
     \x20   public List<? extends @Nullable String> wildcard() { return null; }\n\
     \x20   public Holder<@NonNull List<String>, String> collections() { return null; }\n\
     \x20   public java.util.List<@Nullable String> qualified() { return null; }\n\
+    \x20   public Api.Holder<@Nullable String, String> staticNested() { return null; }\n\
     }\n";
 
 const USE: &str = "fun result(api: Api<Int>): Api.Holder<String?, String> = api.result()\n\
@@ -48,7 +49,9 @@ const USE: &str = "fun result(api: Api<Int>): Api.Holder<String?, String> = api.
     fun strictWildcard(api: Api<Int>): List<String> = api.wildcard()\n\
     fun collections(api: Api<Int>): Api.Holder<List<String>, String> = api.collections()\n\
     fun qualified(api: Api<Int>): List<String?> = api.qualified()\n\
-    fun strictQualified(api: Api<Int>): List<String> = api.qualified()\n";
+    fun strictQualified(api: Api<Int>): List<String> = api.qualified()\n\
+    fun staticNested(api: Api<Int>): Api.Holder<String?, String> = api.staticNested()\n\
+    fun strictStaticNested(api: Api<Int>): Api.Holder<String, String> = api.staticNested()\n";
 
 fn assert_matches_kotlinc(result: &common::CompilerDiagnosticResult, tag: &str) {
     assert_eq!(result.krusty_code, result.reference_code, "{tag}");
@@ -64,13 +67,14 @@ fn assert_matches_kotlinc(result: &common::CompilerDiagnosticResult, tag: &str) 
     );
 }
 
-const EXPECTED_ERRORS: [&str; 6] = [
+const EXPECTED_ERRORS: [&str; 7] = [
     "Use.kt:8:63: return type mismatch: expected 'Api.Holder<String, String>', actual 'Api.Holder<String?, String>!'.",
     "Use.kt:9:78: argument type mismatch: actual type is 'Api.Holder<String, String>', but 'Api.Holder<String?, String>!' was expected.",
     "Use.kt:10:62: return type mismatch: expected 'Api.Holder<String, String>', actual 'Api.Holder<String?, String!>!'.",
     "Use.kt:11:69: return type mismatch: expected 'List<Api.Holder<String, String>>', actual '(Mutable)List<Api.Holder<String?, String!>!>!'.",
     "Use.kt:12:51: return type mismatch: expected 'List<String>', actual '(Mutable)List<out String?>!'.",
     "Use.kt:15:52: return type mismatch: expected 'List<String>', actual '(Mutable)List<String?>!'.",
+    "Use.kt:17:69: return type mismatch: expected 'Api.Holder<String, String>', actual 'Api.Holder<String?, String!>!'.",
 ];
 
 #[test]
