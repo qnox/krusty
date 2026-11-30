@@ -247,12 +247,22 @@ fn declaration_reference_identity(
             classifier,
             operation,
         } => format!(
-            "classifier_{}_{}",
+            "classifier_{}_{}_{}",
             super::super::super::symbols::c_identifier(&classifier.render()),
             match operation {
                 krusty::ir::IrClassifierCallable::EnumValueOf => "enum_value_of",
                 krusty::ir::IrClassifierCallable::SamConstructor => "sam_constructor",
-            }
+                krusty::ir::IrClassifierCallable::ArrayConstructor => "array_constructor",
+            },
+            // An array classifier's constructors are told apart by their signature, which is
+            // what kotlinc's reference equality compares.
+            super::super::super::symbols::c_identifier(&format!(
+                "{:?}",
+                (
+                    &reference.declaration_parameters,
+                    &reference.declaration_result
+                )
+            ))
         ),
     };
     Ok(ReferenceIdentity::Local(format!(

@@ -159,7 +159,6 @@ callableReference/adaptedReferences/varargFromBaseClass.kt
 callableReference/adaptedReferences/varargViewedAsArray.kt
 callableReference/adaptedReferences/varargViewedAsPrimitiveArray.kt
 callableReference/adaptedReferences/varargWithDefaultValue.kt
-callableReference/arrayConstructor.kt
 callableReference/arrayConstructorArgument.kt
 callableReference/bound/arrayConstructorArgument.kt
 callableReference/bound/arrayGetIntrinsic.kt
@@ -196,14 +195,12 @@ callableReference/function/local/extensionWithClosure.kt
 callableReference/function/local/localLocal.kt
 callableReference/function/local/withValueArguments.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
-callableReference/function/newArray.kt
 callableReference/function/referenceToStaticOrStaticLike.kt
 callableReference/function/sortListOfStrings.kt
 callableReference/function/specialCalls.kt
 callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
-callableReference/inlineArrayConstructors.kt
 callableReference/kt47988.kt
 callableReference/kt49526.kt
 callableReference/kt49526_sam.kt
