@@ -607,6 +607,14 @@ impl Emitter<'_> {
             .emit_time_machines
             .transformed(impl_fn)
             .filter(|_| suspend)
+            // A machine built over the lambda's own template names that template's calls. A body
+            // the frame placed is another copy, whose calls the caller's machine owns.
+            .filter(|machine| {
+                machine
+                    .suspensions
+                    .iter()
+                    .all(|suspension| expression_reaches(self.ir, inline_body, suspension.call))
+            })
             .zip(parameter_slots.last().map(|&(slot, _)| slot));
         let continuation_slot = continuation_read.map(|_| {
             let slot = args_size;
@@ -1190,4 +1198,19 @@ fn null_preserving(code: &mut CodeBuilder, nullable: bool, convert: impl FnOnce(
     code.pop();
     code.aconst_null();
     code.bind(done);
+}
+
+/// Whether `target` is `root` or one of its descendants.
+fn expression_reaches(ir: &krusty::ir::IrFile, root: u32, target: u32) -> bool {
+    let mut pending = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(expression) = pending.pop() {
+        if expression == target {
+            return true;
+        }
+        if seen.insert(expression) {
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+    }
+    false
 }

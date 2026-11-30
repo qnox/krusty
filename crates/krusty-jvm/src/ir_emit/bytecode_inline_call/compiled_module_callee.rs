@@ -66,7 +66,11 @@ pub(in crate::ir_emit) fn compile_inline_callees(
         // under the same names.
         let names = env.run.regenerated_object_names.snapshot();
         let machines = env.run.machine_classes.borrow().len();
+        // Compiling the callee here is not its file's emission: what that pass discovers of its
+        // machine is its own, and the emission that writes the function plans it afresh.
+        let plans = env.run.machine_plans.borrow().clone();
         let callee = compile_callee(ir, function, facade, env, opts).map(Rc::new);
+        *env.run.machine_plans.borrow_mut() = plans;
         let regenerated = env.run.machine_classes.borrow_mut().split_off(machines);
         env.run
             .compiled_inline_callees
