@@ -304,27 +304,8 @@ impl BodyLowering<'_, '_, '_> {
         }
     }
 
-    /// Initialize this file before a call of its own top-level function `function`, as a call
-    /// from another file does through its export. A class member or lifted local function calls
-    /// the same function directly, and no earlier access need have run the file.
-    pub(super) fn initialize_own_file_for_function(
-        &mut self,
-        function: FunId,
-    ) -> Result<(), Unsupported> {
-        let top_level = self
-            .file
-            .ir
-            .package_functions
-            .iter()
-            .any(|declared| declared.function == function);
-        if top_level {
-            self.initialize_own_file()?;
-        }
-        Ok(())
-    }
-
     /// Run this file's initialization, which does nothing once it has run.
-    fn initialize_own_file(&mut self) -> Result<(), Unsupported> {
+    pub(super) fn initialize_own_file(&mut self) -> Result<(), Unsupported> {
         let init = self.file.file_init.ok_or_else(|| {
             "a top-level access before its file's initializer is declared".to_string()
         })?;
@@ -334,8 +315,11 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// A block function or accessor is a static member of its class: entering one initializes
-    /// the class.
+    /// the class. Entering a top-level function initializes its file, however it was reached.
     pub(super) fn enter_block_function(&mut self, function: FunId) -> Result<(), Unsupported> {
+        if self.file.file_initialization.function_initializes(function) {
+            self.initialize_own_file()?;
+        }
         match self
             .file
             .class_statics

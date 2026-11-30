@@ -1,4 +1,3 @@
-// KOTLINC_VERSION: [2.5.0,)
 // FILE: log.kt
 var l = ""
 

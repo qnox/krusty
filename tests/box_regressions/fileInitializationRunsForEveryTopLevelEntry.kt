@@ -1,4 +1,3 @@
-// KOTLINC_VERSION: [2.5.0,)
 // FILE: log.kt
 var l = ""
 
@@ -26,6 +25,14 @@ val receiversInitialized = run {
 
 val String.answer: Int get() = 42
 
+// FILE: references.kt
+val referencesInitialized = run {
+    log("references")
+    1
+}
+
+fun referenced() {}
+
 // FILE: main.kt
 fun box(): String {
     val runner = Runner()
@@ -38,5 +45,10 @@ fun box(): String {
 
     if ("x".answer != 42) return "extension property"
     if (l != "members;receivers;") return "an extension property read: $l"
+
+    val reference = ::referenced
+    if (l != "members;receivers;") return "creating a reference: $l"
+    reference()
+    if (l != "members;receivers;references;") return "invoking a reference: $l"
     return "OK"
 }

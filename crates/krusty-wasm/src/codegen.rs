@@ -349,11 +349,10 @@ impl Backend for WasmBackend {
                 plan,
                 initialization: match file.kind {
                     krusty::backend::CheckedIrUnitKind::Source
-                        if !file.ir.checked_properties.values().any(|property| {
-                            property
-                                .annotations
-                                .contains(&krusty::types::wk::eager_initialization())
-                        }) =>
+                        if !krusty::backend::file_initialization::FileInitializationPlan::new(
+                            &file.ir,
+                        )
+                        .is_eager() =>
                     {
                         lower::FileInitialization::Lazy(file.source)
                     }

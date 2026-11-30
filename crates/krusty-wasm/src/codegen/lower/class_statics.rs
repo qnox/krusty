@@ -451,36 +451,8 @@ impl Body<'_> {
         }
     }
 
-    /// The function that initializes the file declaring top-level function `target`, when that
-    /// is another file of this module that initializes lazily.
-    pub(super) fn declaring_file_initialization(
-        &self,
-        target: krusty::fir::CallableId,
-    ) -> Option<u32> {
-        let callable = self.ir.referenced_module_callables.get(&target)?;
-        if callable.owner.is_some() {
-            return None;
-        }
-        self.class_initializers
-            .files
-            .as_ref()?
-            .others
-            .get(&callable.source.source)
-            .copied()
-    }
-
-    /// Run this file's initializer before a call of its own top-level function `function`, as
-    /// a call from another file does. A class member or lifted local function calls the same
-    /// function, and no earlier access need have run the file.
-    pub(super) fn initialize_own_file_for_function(&mut self, function: krusty::ir::FunId) {
-        let top_level = self
-            .ir
-            .package_functions
-            .iter()
-            .any(|declared| declared.function == function);
-        if !top_level {
-            return;
-        }
+    /// Run this file's initializer here unless it already ran, when the file initializes lazily.
+    pub(super) fn initialize_own_file(&mut self) {
         if let Some(files) = self
             .class_initializers
             .files
@@ -496,14 +468,7 @@ impl Body<'_> {
         match self.class_initializers.plan.access_activation(index) {
             Some(class) => self.activate_class(class, |triggers| &triggers.on_static_use),
             None => {
-                if let Some(files) = self
-                    .class_initializers
-                    .files
-                    .as_ref()
-                    .filter(|files| files.lazy)
-                {
-                    self.code.call(files.own);
-                }
+                self.initialize_own_file();
                 Ok(())
             }
         }
