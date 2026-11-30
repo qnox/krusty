@@ -5,8 +5,21 @@ use super::engine::ServerStatus;
 #[derive(Default)]
 pub(crate) struct StatusReporter {
     supported: bool,
+    /// Token the client has accepted. Progress for it may be sent.
     token: Option<String>,
     next_id: u64,
+    /// `window/workDoneProgress/create` has been sent and the begin has not. The begin is held
+    /// until the client answers that request: a begin in the same burst is dropped by clients that
+    /// register the token only while handling the create request.
+    pending: Option<PendingProgress>,
+}
+
+struct PendingProgress {
+    request_id: String,
+    token: String,
+    message: String,
+    /// The operation finished before the client accepted the token. Begin, then end.
+    end_after_begin: bool,
 }
 
 impl StatusReporter {
@@ -20,8 +33,33 @@ impl StatusReporter {
         }
         match status {
             ServerStatus::Working(message) => self.report_working(message),
-            ServerStatus::Ready => self.finish(),
+            ServerStatus::Ready => self.mark_finished(),
         }
+    }
+
+    /// The client's answer to `window/workDoneProgress/create`. Empty when `id` is not the
+    /// outstanding create request.
+    pub(crate) fn acknowledge(&mut self, id: Option<&str>) -> Vec<Value> {
+        let Some(id) = id else {
+            return Vec::new();
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_none_or(|pending| pending.request_id != id)
+        {
+            return Vec::new();
+        }
+        let pending = self.pending.take().expect("checked above");
+        self.token = Some(pending.token.clone());
+        let mut messages = vec![progress_notification(
+            &pending.token,
+            json!({ "kind": "begin", "title": "krusty", "message": pending.message }),
+        )];
+        if pending.end_after_begin {
+            messages.extend(self.end_open_token());
+        }
+        messages
     }
 
     fn report_working(&mut self, message: String) -> Vec<Value> {
@@ -31,27 +69,61 @@ impl StatusReporter {
                 json!({ "kind": "report", "message": message }),
             )];
         }
+        if let Some(pending) = &mut self.pending {
+            pending.message = message;
+            pending.end_after_begin = false;
+            return Vec::new();
+        }
 
         let token = format!("krusty/status/{}", self.next_id);
         let request_id = format!("krusty/status/{}/create", self.next_id);
         self.next_id += 1;
-        let messages = vec![
-            json!({
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "method": "window/workDoneProgress/create",
-                "params": { "token": token },
-            }),
-            progress_notification(
-                &token,
-                json!({ "kind": "begin", "title": "krusty", "message": message }),
-            ),
-        ];
-        self.token = Some(token);
+        let create = json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "window/workDoneProgress/create",
+            "params": { "token": token },
+        });
+        self.pending = Some(PendingProgress {
+            request_id,
+            token,
+            message,
+            end_after_begin: false,
+        });
+        vec![create]
+    }
+
+    /// The operation reached Ready before the client accepted the token. Hold the end until
+    /// `acknowledge`, so begin and end stay a pair the client can display.
+    fn mark_finished(&mut self) -> Vec<Value> {
+        if self.token.is_some() {
+            return self.end_open_token();
+        }
+        if let Some(pending) = &mut self.pending {
+            pending.end_after_begin = true;
+        }
+        Vec::new()
+    }
+
+    /// Session shutdown. Close a token the client may already have registered, including one
+    /// whose begin was still held for the create response.
+    pub(crate) fn finish(&mut self) -> Vec<Value> {
+        if self.token.is_some() {
+            return self.end_open_token();
+        }
+        let Some(pending) = self.pending.take() else {
+            return Vec::new();
+        };
+        self.token = Some(pending.token.clone());
+        let mut messages = vec![progress_notification(
+            &pending.token,
+            json!({ "kind": "begin", "title": "krusty", "message": pending.message }),
+        )];
+        messages.extend(self.end_open_token());
         messages
     }
 
-    pub(crate) fn finish(&mut self) -> Vec<Value> {
+    fn end_open_token(&mut self) -> Vec<Value> {
         self.token
             .take()
             .map(|token| progress_notification(&token, json!({ "kind": "end" })))
@@ -77,10 +149,17 @@ mod tests {
         let mut reporter = StatusReporter::default();
         reporter.set_supported(true);
 
-        let begin = reporter.report(ServerStatus::Working("Loading project".into()));
-        assert_eq!(begin.len(), 2);
-        assert_eq!(begin[0]["method"], "window/workDoneProgress/create");
-        assert_eq!(begin[1]["params"]["value"]["kind"], "begin");
+        let create = reporter.report(ServerStatus::Working("Loading project".into()));
+        assert_eq!(create.len(), 1);
+        assert_eq!(create[0]["method"], "window/workDoneProgress/create");
+        assert!(reporter
+            .report(ServerStatus::Working("still loading".into()))
+            .is_empty());
+
+        let begin = reporter.acknowledge(create[0]["id"].as_str());
+        assert_eq!(begin.len(), 1);
+        assert_eq!(begin[0]["params"]["value"]["kind"], "begin");
+        assert_eq!(begin[0]["params"]["value"]["message"], "still loading");
 
         let update = reporter.report(ServerStatus::Working("Analyzing 3 files".into()));
         assert_eq!(update.len(), 1);
@@ -94,11 +173,26 @@ mod tests {
     }
 
     #[test]
+    fn begin_waits_when_the_operation_finishes_first() {
+        let mut reporter = StatusReporter::default();
+        reporter.set_supported(true);
+        let create = reporter.report(ServerStatus::Working("Loading project".into()));
+        assert!(reporter.report(ServerStatus::Ready).is_empty());
+        let messages = reporter.acknowledge(create[0]["id"].as_str());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["params"]["value"]["kind"], "begin");
+        assert_eq!(messages[1]["params"]["value"]["kind"], "end");
+    }
+
+    #[test]
     fn ignores_status_without_client_support() {
         let mut reporter = StatusReporter::default();
         assert!(reporter
             .report(ServerStatus::Working("Loading project".into()))
             .is_empty());
         assert!(reporter.report(ServerStatus::Ready).is_empty());
+        assert!(reporter
+            .acknowledge(Some("krusty/status/0/create"))
+            .is_empty());
     }
 }

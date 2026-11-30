@@ -1448,11 +1448,15 @@ where
                     .is_some_and(|id| id == DIAGNOSTIC_REFRESH_REQUEST_ID)
                 {
                     self.diagnostic_refresh_pending = false;
-                    if std::mem::take(&mut self.diagnostic_refresh_queued) {
-                        return Dispatch::messages(self.diagnostic_refresh().into_iter().collect());
-                    }
                 }
-                return Dispatch::none();
+                let mut messages = self.status.acknowledge(id.as_ref().and_then(Value::as_str));
+                if std::mem::take(&mut self.diagnostic_refresh_queued) {
+                    messages.extend(self.diagnostic_refresh());
+                }
+                if messages.is_empty() {
+                    return Dispatch::none();
+                }
+                return Dispatch::messages(messages);
             }
             return Dispatch::messages(vec![rpc_error(
                 id.unwrap_or(Value::Null),
@@ -3616,15 +3620,11 @@ fn exact_analysis_request_uri<'a>(method: &str, params: &'a Value) -> Option<&'a
     params.pointer("/textDocument/uri").and_then(Value::as_str)
 }
 
-fn exact_analysis_response_bytes(method: &str) -> usize {
-    match method {
-        "textDocument/rename"
-        | "textDocument/documentSymbol"
-        | "textDocument/codeAction"
-        | "textDocument/foldingRange"
-        | "workspace/symbol" => BOUNDED_EXACT_RESPONSE_BYTES,
-        _ => MAX_RETAINED_ANALYSIS_BYTES,
-    }
+fn exact_analysis_response_bytes(_method: &str) -> usize {
+    // Every exact request is paged to at most `MAX_RESPONSE_PAGES` frames. Reserving the whole
+    // retention budget admitted one request and rejected the next, so a semantic-tokens pull
+    // on open made definition and references fail for the rest of that analysis.
+    BOUNDED_EXACT_RESPONSE_BYTES
 }
 
 fn retained_value_bytes(value: &Value) -> usize {
@@ -4141,6 +4141,7 @@ mod tests {
     use crate::server::engine::{EngineCommand, EngineEvent, ServerStatus};
 
     mod open_document_lifetime_tests;
+    mod status_progress;
 
     /// A file of any size is parsed into the project symbol index; a large generated source keeps
     /// its declarations instead of being skipped.
@@ -4552,69 +4553,6 @@ mod tests {
         service.make_analysis_retry_due();
         service.run_due_project_refresh_deferred();
         assert!(service.dispatch_pending_analysis().is_some());
-    }
-
-    #[test]
-    fn async_loop_emits_status_notifications() {
-        let backend = RecordingBackend {
-            ready: false,
-            submitted: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
-        };
-        let mut service = LspService::with_backend(backend);
-        let initialize = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "capabilities": {
-                    "window": { "workDoneProgress": true }
-                }
-            }
-        });
-        let mut out = Vec::new();
-        dispatch_messages(&mut out, service.handle(initialize)).unwrap();
-        out.clear();
-
-        let (tx, incoming) = mpsc::sync_channel::<Incoming>(1);
-        drop(tx);
-        let mut pending = VecDeque::new();
-
-        for status in [
-            ServerStatus::Working("Loading project".into()),
-            ServerStatus::Working("Analyzing 3 files".into()),
-            ServerStatus::Ready,
-        ] {
-            step_async(
-                &mut service,
-                &mut out,
-                &incoming,
-                &mut pending,
-                Incoming::Engine(EngineEvent::Status(status)),
-            )
-            .unwrap();
-        }
-
-        let messages = decode_messages(&out);
-        let shapes: Vec<(String, Option<String>)> = messages
-            .iter()
-            .map(|m| {
-                let method = m["method"].as_str().unwrap_or_default().to_string();
-                let kind = m["params"]["value"]["kind"]
-                    .as_str()
-                    .map(ToString::to_string);
-                (method, kind)
-            })
-            .collect();
-        assert_eq!(
-            shapes,
-            vec![
-                ("window/workDoneProgress/create".to_string(), None),
-                ("$/progress".to_string(), Some("begin".to_string())),
-                ("$/progress".to_string(), Some("report".to_string())),
-                ("$/progress".to_string(), Some("end".to_string())),
-            ],
-            "create, then begin/report/end in order: {messages:?}"
-        );
     }
 
     fn dump_code_action_request(id: i64, uri: &str, line: u32, character: u32) -> Value {
@@ -6181,8 +6119,36 @@ mod tests {
                 "position": {"line": 0, "character": 4}
             }
         }));
-        assert_eq!(definition.messages[0]["error"]["code"], -32802);
-        assert_eq!(service.pending_analysis_requests.len(), 1);
+        assert!(definition.messages.is_empty(), "{:?}", definition.messages);
+        assert_eq!(service.pending_analysis_requests.len(), 2);
+
+        let mut next_id = 0;
+        while service.pending_analysis_requests.len() < 8 {
+            let queued = service.handle(json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "textDocument/references",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "position": {"line": 0, "character": 0},
+                    "context": {"includeDeclaration": true}
+                }
+            }));
+            assert!(queued.messages.is_empty(), "{:?}", queued.messages);
+            next_id += 1;
+        }
+        let rejected = service.handle(json!({
+            "jsonrpc": "2.0",
+            "id": "overflow",
+            "method": "textDocument/references",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": 0, "character": 0},
+                "context": {"includeDeclaration": true}
+            }
+        }));
+        assert_eq!(rejected.messages[0]["error"]["code"], -32802);
+        assert_eq!(service.pending_analysis_requests.len(), 8);
     }
 
     #[test]
