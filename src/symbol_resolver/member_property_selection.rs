@@ -2,7 +2,8 @@
 
 use super::{
     direct_supertypes, hierarchy_projection, member_hierarchy::declared_callables,
-    member_is_inheritable, PropKind, PropertyAccess, SelectedMemberProperty, SymbolResolver, Ty,
+    member_is_inheritable, Callables, PropKind, PropertyAccess, PropertyInfo,
+    SelectedMemberProperty, SymbolResolver, Ty,
 };
 use crate::symbol_source::SymbolSource;
 use crate::types::TyKind;
@@ -339,7 +340,7 @@ impl SymbolResolver<'_> {
             return Some(resolved);
         }
         let family = self.receiver_callable_inventory(recv, name).accessible;
-        let selected = super::referenced_visible_member_property(&family, visible)?;
+        let selected = referenced_visible_member_property(&family, visible)?;
         super::build_property_reference_from_declaration(recv, name, &selected, family.properties())
     }
 
@@ -368,7 +369,7 @@ impl SymbolResolver<'_> {
         if hierarchy_projection::intersection_components(receiver.non_null()).is_some() {
             return self.declared_member_property(receiver, name, callables);
         }
-        super::referenced_member_property_from_callables(callables)
+        referenced_member_property_from_callables(callables)
     }
 
     pub(super) fn declared_member_property_for_write(
@@ -384,6 +385,27 @@ impl SymbolResolver<'_> {
         }
         super::member_property_from_callables(callables, PropertyAccess::Write)
     }
+}
+
+/// The member property of a family a reference names, with or without context parameters.
+pub(super) fn referenced_member_property_from_callables(
+    callables: &Callables,
+) -> Option<PropertyInfo> {
+    referenced_visible_member_property(callables, |_| true)
+}
+
+/// [`referenced_member_property_from_callables`] over the declarations the use site can see.
+pub(super) fn referenced_visible_member_property(
+    callables: &Callables,
+    visible: impl Fn(&PropertyInfo) -> bool,
+) -> Option<PropertyInfo> {
+    callables
+        .properties()
+        .iter()
+        .filter(|property| property.kind == PropKind::Member && property.readable())
+        .filter(|property| visible(property))
+        .min_by_key(|property| property.receiver_rank)
+        .cloned()
 }
 
 /// A Kotlin property that a Java field of the same name is selected behind (KT-56386): one on a

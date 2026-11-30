@@ -258,6 +258,31 @@ fn accessor_precedence(property: &str, getter: &str) -> u8 {
     }
 }
 
+impl super::JvmLibraries {
+    /// Inventory the accessors one Java classifier declares, a record's components included.
+    pub(super) fn classifier_accessors(
+        &self,
+        internal_name: crate::types::TypeName,
+        classifier: &crate::libraries::LibraryType,
+    ) -> AccessorInventory {
+        let methods: Vec<&str> = classifier
+            .members
+            .iter()
+            .filter(|member| !member.is_member_extension())
+            .map(|member| member.name.as_str())
+            .collect();
+        let components = self
+            .cp
+            .find_name(internal_name)
+            .and_then(|class| class.record_components.clone())
+            .unwrap_or_default();
+        AccessorInventory::from_methods(methods.iter().copied()).with_record_components(
+            components.iter().map(|name| &**name),
+            &methods.iter().copied().collect(),
+        )
+    }
+}
+
 /// Inventory every method declared through `receiver`'s hierarchy. A Java classifier's synthetic
 /// property pairs a getter and a setter wherever in its supertypes each one is declared, so the
 /// index spans the whole hierarchy rather than one declaring classifier.
