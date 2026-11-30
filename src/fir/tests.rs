@@ -2214,11 +2214,16 @@ impl TestSignatureSemantics {
 impl PostponedArgumentTransaction for TestSignatureSemantics {}
 
 impl SelectedResultPublicationSemantics for TestSignatureSemantics {
-    fn call_result_abbreviation(&self, origin: OriginId) -> Option<ResolvedTypeAbbreviation> {
+    fn call_result_abbreviations(
+        &self,
+        origin: OriginId,
+        _published: Option<ResolvedTy>,
+        _written: &[Option<ResolvedTypeAbbreviation>],
+    ) -> Option<ResolvedTypeAbbreviations> {
         self.call_abbreviation
             .as_ref()
             .filter(|(selected, _)| *selected == origin)
-            .map(|(_, abbreviation)| abbreviation.clone())
+            .map(|(_, abbreviation)| abbreviation.clone().into())
     }
 
     fn call_result_publication(
@@ -3063,7 +3068,7 @@ fn mutable_local_publication_keeps_the_declared_value_abbreviation() {
     let signature = index.signature(declaration).unwrap();
 
     assert_eq!(signature.result.get(), declared_ty);
-    assert_eq!(signature.result_abbreviation, Some(abbreviation));
+    assert_eq!(signature.result_abbreviation, Some(abbreviation.into()));
 }
 
 #[test]

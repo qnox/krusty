@@ -529,6 +529,34 @@ pub(crate) fn publish_compile_time_constants(index: &mut ResolvedModuleIndex, ta
 fn abbreviation_spelling(
     table: &SymbolTable,
     result: crate::types::Ty,
+    abbreviations: &crate::fir::ResolvedTypeAbbreviations,
+) -> Spelled {
+    abbreviations
+        .iter()
+        .map(|abbreviation| single_abbreviation_spelling(table, result, abbreviation))
+        .reduce(merge_spellings)
+        .expect("a result's abbreviations are never empty")
+}
+
+/// Two spellings of one result, each carrying alias applications at its own nodes, as one: a node
+/// takes the alias application either has, and the arguments below merge the same way.
+fn merge_spellings(first: Spelled, second: Spelled) -> Spelled {
+    let (mut base, other) = if first.alias.is_none() && second.alias.is_some() {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    let length = base.args.len().max(other.args.len());
+    base.args.resize(length, Spelled::default());
+    for (slot, other) in base.args.iter_mut().zip(other.args) {
+        *slot = merge_spellings(std::mem::take(slot), other);
+    }
+    base
+}
+
+fn single_abbreviation_spelling(
+    table: &SymbolTable,
+    result: crate::types::Ty,
     abbreviation: &crate::fir::ResolvedTypeAbbreviation,
 ) -> Spelled {
     let alias_args = abbreviation
