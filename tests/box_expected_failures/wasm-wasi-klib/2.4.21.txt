@@ -118,7 +118,6 @@ classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
-collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
 companionBlocksAndExtensions/initializersBlocksAndEnumTriggeredByBlock.kt
