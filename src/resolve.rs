@@ -37260,6 +37260,16 @@ impl<'a> Checker<'a> {
         implicit_lambda_label: Option<&str>,
     ) {
         let ParameterTypeExpectation { expected, declared } = parameter;
+        // A lambda or callable reference is written through a capture as its lower bound
+        // (`Container<in Element>.add({})` converts the lambda to an `Element`).
+        let expected = match (self.file.expr(argument), expected.non_null().kind()) {
+            (Expr::Lambda { .. } | Expr::CallableRef { .. }, TyKind::Captured(_, bounds))
+                if bounds.lower != Ty::Nothing =>
+            {
+                expected.rewrap_nullability(bounds.lower)
+            }
+            _ => expected,
+        };
         self.record_reference_type_variable_inputs(argument, declared);
         // Some selected call paths validate their arguments directly rather than through
         // `selected_argument_type` (notably source constructors). Once selection supplies a
