@@ -702,6 +702,27 @@ struct Capture {
 /// A lambda of a shape this step does not realize is recorded instead, so emitting it as an
 /// `invokedynamic`, which cannot link, is an error rather than a silent fallback. A lambda an inline
 /// call's splice consumes is recorded too: the splice emits no value for it.
+/// Give each class a fused fun interface conversion realized the reference it reflects as its
+/// `FunctionAdapter` delegate, found by the implementation that class's method is.
+pub(super) fn attach_function_delegates(
+    ir: &mut IrFile,
+    delegates: super::function_references::FunInterfaceDelegates,
+) {
+    for (implementation, identity) in delegates {
+        let class = ir
+            .classes
+            .iter_mut()
+            .find_map(|class| {
+                class
+                    .lambda
+                    .as_mut()
+                    .filter(|lambda| lambda.invoke == implementation)
+            })
+            .expect("a fused fun interface conversion is realized as a lambda class");
+        class.function_delegate = Some(Box::new(identity));
+    }
+}
+
 pub(super) fn realize(
     ir: &mut IrFile,
     classifiers: &dyn krusty::types::ClassifierFactSource,
@@ -709,6 +730,7 @@ pub(super) fn realize(
     delegates: &super::local_delegate_closures::Requirements,
     current_source: krusty::ir::IrModuleSource,
     modes: crate::ir_emit::LambdaModes,
+    fun_interface_delegates: super::function_references::FunInterfaceDelegates,
 ) -> Result<LambdaMethods, ()> {
     // Under `indy` a lambda is a class only where the runtime factory cannot build it; under
     // `class` every Kotlin function lambda is one, extending `kotlin.jvm.internal.Lambda`.
@@ -721,7 +743,8 @@ pub(super) fn realize(
         .iter()
         .filter_map(|expression| match expression {
             IrExpr::Lambda { impl_fn, sam, .. }
-                if sam.as_deref().is_none_or(factory_adaptation::sam_candidate) =>
+                if sam.as_deref().is_none_or(factory_adaptation::sam_candidate)
+                    || fun_interface_delegates.contains_key(impl_fn) =>
             {
                 Some(*impl_fn)
             }
@@ -759,8 +782,12 @@ pub(super) fn realize(
         // lambda origin: widening their root inventory would reclassify their already-selected ABI.
         // Runtime-reified copies keep the wide inventory too even if a preceding transform moved
         // their origin record.
-        let every_emitted_root =
-            ir.lambda_origins.contains_key(&fid) || runtime_reified || inline_anonymous;
+        // A fused fun interface conversion is new class realization of its own, which every
+        // initializer's reference reaches.
+        let every_emitted_root = ir.lambda_origins.contains_key(&fid)
+            || runtime_reified
+            || inline_anonymous
+            || fun_interface_delegates.contains_key(&fid);
         let values = reachable.reachable(ir, fid, every_emitted_root);
         let sam = values
             .first()
@@ -781,8 +808,9 @@ pub(super) fn realize(
                         .get_or_insert_with(|| crate::reified_operations::ReifiedBodies::new(ir))
                         .executes_in(ir, body)
                 });
-            let sam_reference = modes.sam_conversions == crate::ir_emit::LambdaMode::Class
-                && !target.function_adapter
+            let sam_reference = (modes.sam_conversions == crate::ir_emit::LambdaMode::Class
+                || fun_interface_delegates.contains_key(&fid))
+                && (!target.function_adapter || fun_interface_delegates.contains_key(&fid))
                 && !target.wraps_function_value
                 && ir.lambda_class_provenance(fid)
                     == Some(krusty::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter);
@@ -797,6 +825,7 @@ pub(super) fn realize(
                     || inline_anonymous
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
             {
                 continue;
@@ -1021,6 +1050,7 @@ pub(super) fn realize(
         }
     }
     enclose_in_lambda_classes(ir, &kotlin_lambda_sites);
+    attach_function_delegates(ir, fun_interface_delegates);
     Ok(methods)
 }
 
@@ -1591,6 +1621,7 @@ fn declare_class(
         lambda_origin,
         sam,
         sam_reference,
+        function_delegate: None,
     });
     ir.add_generated_class(class)
 }
@@ -1771,6 +1802,7 @@ mod method_domain_tests {
             lambda_origin: None,
             sam: None,
             sam_reference: false,
+            function_delegate: None,
         });
         closure.methods = vec![3, 4];
         ir.classes.push(closure);

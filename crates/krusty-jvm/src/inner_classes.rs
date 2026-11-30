@@ -212,7 +212,18 @@ impl InnerClasses {
                                 ir, class_id,
                             ),
                     );
-                    0x0008 | 0x0010 | public
+                    // A class kotlinc writes for a callable reference is synthetic, wherever it
+                    // is also the implementation of a functional interface.
+                    let reference = if class
+                        .lambda
+                        .as_ref()
+                        .is_some_and(|lambda| lambda.sam_reference)
+                    {
+                        0x1000
+                    } else {
+                        0
+                    };
+                    reference | 0x0008 | 0x0010 | public
                 } else {
                     class_access(ir, class)
                 },
@@ -869,6 +880,7 @@ mod tests {
             lambda_origin: None,
             sam: None,
             sam_reference: false,
+            function_delegate: None,
         });
         ir.add_class(closure);
         implementation
