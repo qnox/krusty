@@ -31,7 +31,7 @@ impl FileLowering<'_> {
         };
         // An interface is a membership each implementor records, so it needs the implementors'
         // evidence as well; that is the interface identity descriptors' business.
-        if fact.kind != krusty::libraries::TypeKind::Class || fact.source || fact.role.is_some() {
+        if fact.kind != krusty::libraries::TypeKind::Class || fact.source {
             return Ok(None);
         }
         if fact.klib_identity.is_none() {
