@@ -2320,3 +2320,22 @@ actual typealias Partial = JavaDefaults
     );
     assert_eq!(krusty, reference);
 }
+
+/// A rejected member of a class nested inside an actual class is listed as it was written, not as
+/// an internal error.
+#[test]
+fn a_rejected_member_of_a_nested_actual_class_is_listed() {
+    let (reference, krusty) = both_split(
+        "nested_actual_member",
+        &[(
+            "Common.kt",
+            "expect class Outer {\n    class Inner {\n        fun f(x: Int)\n    }\n}\n",
+        )],
+        &[(
+            "Platform.kt",
+            "actual class Outer {\n    actual class Inner {\n        actual fun f(x: String) {}\n    }\n}\n",
+        )],
+    );
+    assert!(!reference.is_empty(), "{reference:#?}");
+    assert_eq!(krusty, reference);
+}
