@@ -15,7 +15,7 @@ use crate::libraries::{
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrField, KlibIrFunction,
-    KlibIrMember, KlibIrStatement,
+    KlibIrMember, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{class_kind, KotlinModality};
@@ -574,17 +574,10 @@ fn own_delegation_from<'a, 'b>(
             "a secondary constructor does not delegate before its own statements",
         ));
     };
-    // A delegation to a superclass keeps the boundary. A constructor of the class shares the
-    // primary constructor's package and declaration path, and differs only in its member id.
-    let KlibIrSignature::Public(target_signature) = &access.symbol.signature else {
+    // A delegation to a superclass keeps the boundary.
+    let Some(target_signature) = constructor_of_same_class(access, primary_signature) else {
         return Ok(None);
     };
-    if access.symbol.kind != KlibIrSymbolKind::Constructor
-        || target_signature.package() != primary_signature.package()
-        || target_signature.declaration() != primary_signature.declaration()
-    {
-        return Ok(None);
-    }
     let target = KlibDependencyCallable {
         module: contract.module.clone(),
         declaration: KlibDeclarationSignature::Public(target_signature.clone()),
@@ -838,6 +831,171 @@ fn own_delegation_callees(
                 }
             })
             .chain(std::iter::once(delegation.target))
+            .collect(),
+    ))
+}
+
+/// A constructor that delegates to another constructor of its own class and then runs statements
+/// of its own, as the stdlib's `HashMap(original) = this(original.size); putAll(original)` does.
+/// For a class the target lays out itself, the target builds the instance the delegation names
+/// and every caller runs the constructor's statements on it. A constructor that only delegates,
+/// or one that delegates to a superclass constructor, is the target's construction.
+pub(super) struct DelegationWithinClass<'a, 'b> {
+    pub(super) header: ClassMemberHeader<'a, 'b>,
+    /// The constructor of the class it delegates to.
+    pub(super) target: KlibDependencyCallable,
+    /// The constructor's statements, the delegation first.
+    pub(super) statements: &'b [KlibIrStatement],
+}
+
+fn delegation_within_class<'a, 'b>(
+    selected: KlibBodyCallable<'a>,
+    bodies: &'b KlibDeclarationBodies,
+) -> Result<Option<DelegationWithinClass<'a, 'b>>, KlibBodyDeclineReason> {
+    let KlibDeclarationSignature::Public(own) = &selected.identity().declaration else {
+        return Ok(None);
+    };
+    let header = class_headers::authenticate(selected, bodies)?;
+    let Some(KlibIrBody::Block(statements)) = &header.function.body else {
+        return Ok(None);
+    };
+    let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
+        return Ok(None);
+    };
+    let KlibIrExprKind::DelegatingConstructorCall(access) = &header.arena.expr(*delegate).kind
+    else {
+        return Ok(None);
+    };
+    let Some(target) = constructor_of_same_class(access, own) else {
+        return Ok(None);
+    };
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    let target = KlibDependencyCallable {
+        module: header.contract.module.clone(),
+        declaration: KlibDeclarationSignature::Public(target.clone()),
+    };
+    Ok(Some(DelegationWithinClass {
+        header,
+        target,
+        statements,
+    }))
+}
+
+/// The constructor a delegation names when it is one of the class of the constructor `own`. A
+/// constructor of the class shares `own`'s package and declaration path, and differs only in its
+/// member id; any other target is a superclass constructor.
+fn constructor_of_same_class<'s>(
+    access: &'s KlibIrMemberAccess,
+    own: &KlibPublicIdSignature,
+) -> Option<&'s KlibPublicIdSignature> {
+    let KlibIrSignature::Public(target) = &access.symbol.signature else {
+        return None;
+    };
+    (access.symbol.kind == KlibIrSymbolKind::Constructor
+        && target.package() == own.package()
+        && target.declaration() == own.declaration())
+    .then_some(target)
+}
+
+/// Where a dependency constructor's callers would expand its body.
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorExpansionTarget<'t> {
+    /// Whether the target lays a classifier out itself.
+    pub(super) represents: &'t dyn Fn(crate::types::TypeName) -> bool,
+    pub(super) inlining: crate::ir::SameModuleInlining,
+}
+
+impl<'t> ConstructorExpansionTarget<'t> {
+    /// A dependency body unit, which expands every inline call it links in IR
+    /// (`inline_functions::expand_calls`) whatever the backend does with source inline calls.
+    pub(super) fn dependency_unit(represents: &'t dyn Fn(crate::types::TypeName) -> bool) -> Self {
+        Self {
+            represents,
+            inlining: crate::ir::SameModuleInlining::ExpandInIr,
+        }
+    }
+}
+
+/// The one decision every caller of a dependency constructor shares, the source template, both
+/// dependency prewalks and the body unit's linker: the constructor is expanded at its callers when
+/// the target expands inline bodies in IR, lays the constructor's class out itself, and the
+/// constructor delegates within its class and then runs statements of its own ([`delegation_within_class`]). kotlinc runs those
+/// statements; the target builds only the instance the delegation names.
+pub(super) fn expanded_constructor<'a, 'b>(
+    selected: KlibBodyCallable<'a>,
+    bodies: &'b KlibDeclarationBodies,
+    target: ConstructorExpansionTarget<'_>,
+) -> Result<Option<DelegationWithinClass<'a, 'b>>, KlibBodyDeclineReason> {
+    if target.inlining != crate::ir::SameModuleInlining::ExpandInIr {
+        return Ok(None);
+    }
+    Ok(delegation_within_class(selected, bodies)?
+        .filter(|delegation| (target.represents)(delegation.header.contract.classifier)))
+}
+
+/// [`expanded_constructor`] for one link of it in `role`, the question the body unit's linker and
+/// both dependency prewalks ask of every constructor call. An allocation expands the constructor.
+/// A subclass delegation to it declines: the subclass instance another constructor allocated
+/// cannot run an expansion that builds its own instance, and the target's constructor would skip
+/// the statements.
+pub(super) fn linked_constructor_expansion<'a, 'b>(
+    selected: KlibBodyCallable<'a>,
+    bodies: &'b KlibDeclarationBodies,
+    target: ConstructorExpansionTarget<'_>,
+    role: super::body_lowering::ConstructorRole,
+) -> Result<Option<DelegationWithinClass<'a, 'b>>, KlibBodyDeclineReason> {
+    let delegation = expanded_constructor(selected, bodies, target)?;
+    if delegation.is_some() && role == super::body_lowering::ConstructorRole::Delegation {
+        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a subclass delegation to a target-laid-out constructor that runs statements of its own",
+        ));
+    }
+    Ok(delegation)
+}
+
+/// The edges of the statements a caller runs for a constructor of a class the target lays out,
+/// the same [`expanded_constructor`] lowering expands. The class itself stays the target's: no
+/// unit materializes it.
+pub(super) fn target_class_delegation_callees(
+    selected: KlibBodyCallable<'_>,
+    bodies: &KlibDeclarationBodies,
+    callees: &super::KlibCalleeFacts<'_>,
+) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
+    let represents = |classifier| callees.target_represents(classifier);
+    let target = ConstructorExpansionTarget::dependency_unit(&represents);
+    let Some(delegation) = linked_constructor_expansion(
+        selected,
+        bodies,
+        target,
+        super::body_lowering::ConstructorRole::Allocation,
+    )?
+    else {
+        return Ok(None);
+    };
+    let header = &delegation.header;
+    let roots = parameter_defaults(header.function)
+        .into_iter()
+        .chain(
+            header
+                .arena
+                .statement_expression_roots(delegation.statements),
+        )
+        .collect();
+    Ok(Some(
+        header
+            .arena
+            .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
+            .into_iter()
+            .filter_map(|symbol| crate::klib_libraries::member_signature(&symbol.signature))
+            .filter_map(|signature| {
+                match bodies.linked_origin(&header.contract.module, &signature) {
+                    KlibCalleeOrigin::Exact(identity) => Some(identity),
+                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                }
+            })
+            .chain(std::iter::once(delegation.target.clone()))
             .collect(),
     ))
 }
