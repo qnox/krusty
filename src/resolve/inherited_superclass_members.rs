@@ -47,7 +47,11 @@ fn inherited_superclass_members(
         if depth == 0 || owner == crate::types::wk::any() {
             continue;
         }
-        let declaration = source.classifier(owner)?;
+        // An ancestor no provider declares is the frontend's unresolved-supertype error, not a
+        // member to forward.
+        let Some(declaration) = source.classifier(owner) else {
+            continue;
+        };
         if declaration.is_interface() {
             interfaces.push(applied);
             continue;
