@@ -488,10 +488,10 @@ impl Checker<'_> {
         false
     }
 
-    /// A secondary constructor that writes neither `this` nor `super` delegates to a superclass
-    /// constructor that can be called with no arguments. Anything else is one diagnostic: two
-    /// defaulted constructors are not an overload ambiguity, and a missing argument is not named.
-    pub(super) fn select_implicit_superclass_delegation(
+    /// A secondary constructor that writes neither `this` nor `super` is an empty superclass call.
+    /// [`Checker::select_ctor_delegation`] decides whether that call is the one constructor that
+    /// can be called with no arguments.
+    pub(super) fn delegate_omitted_superclass(
         &mut self,
         scope: &CheckerScope<'_>,
         site: CtorDelegationSite<'_>,
@@ -499,18 +499,66 @@ impl Checker<'_> {
     ) {
         let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
         let candidates = self.super_ctor_delegation_candidates(owner);
-        if !matches!(
-            self.select_source_constructor(scope, &arguments, &candidates, true),
-            SourceConstructorSelection::Selected { .. }
-        ) {
-            self.report_zero_arg_error_constructor_conflict(site.class, site.secondary);
+        self.select_ctor_delegation(scope, site, &arguments, candidates);
+    }
+
+    /// The one diagnostic an omitted superclass delegation gets when no constructor can be called
+    /// with no arguments, including the error constructor a header call introduces.
+    pub(super) fn report_omitted_superclass_failure(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+        span: Span,
+    ) {
+        self.report_zero_arg_error_constructor_conflict(class, secondary);
+        self.diags.error(
+            span,
+            "explicit 'this' or 'super' call is required. There is no constructor in the superclass that can be called without arguments.".to_string(),
+        );
+    }
+
+    /// A written `this` or `super` that no constructor accepted: the shared rejection, then the
+    /// call-shaped mapping error, then the fallback that names the delegation keyword.
+    pub(super) fn report_no_matching_ctor_delegation(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        arguments: &CtorDelegationCall,
+        candidates: &[CtorDelegationCandidate],
+        rejected: &[ConstructorCandidateRejection],
+        site: &CtorDelegationSite<'_>,
+    ) {
+        let reported = self.report_rejected_delegation(
+            scope,
+            arguments,
+            candidates,
+            rejected,
+            (site.class, site.secondary, site.span),
+        );
+        if !reported
+            && !self.report_delegation_mapping_error(
+                if site.keyword == Span::new(0, 0) {
+                    site.span
+                } else {
+                    site.keyword
+                },
+                site.class_name,
+                arguments,
+                site.argument_names,
+                if site.reporting_candidates.is_empty() {
+                    candidates
+                } else {
+                    &site.reporting_candidates
+                },
+            )
+        {
             self.diags.error(
                 site.span,
-                "explicit 'this' or 'super' call is required. There is no constructor in the superclass that can be called without arguments.".to_string(),
+                format!(
+                    "krusty: {label}(...) has no matching target constructor",
+                    label = site.label
+                ),
             );
-            return;
         }
-        self.select_ctor_delegation(scope, site, &arguments, candidates);
     }
 
     /// The delegating constructor, when `delegating` is that secondary's index.

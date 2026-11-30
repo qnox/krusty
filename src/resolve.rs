@@ -30062,33 +30062,41 @@ impl<'a> Checker<'a> {
         arguments: &CtorDelegationCall,
         candidates: Vec<CtorDelegationCandidate>,
     ) {
-        let CtorDelegationSite {
-            class,
-            secondary,
-            span,
-            delegates_to_this,
-            keyword,
-            argument_names,
-            class_name,
-            label,
-        } = site;
-        if self.note_supertype_initialization_without_primary(class, secondary) {
+        // An omitted delegation has no written keyword. It applies only when one superclass
+        // constructor can be called with no arguments; every other result is one diagnostic.
+        let omitted = !site.delegates_to_this && site.keyword == Span::new(0, 0);
+        if !omitted
+            && self.note_supertype_initialization_without_primary(site.class, site.secondary)
+        {
             return;
         }
-        let delegating = delegates_to_this.then_some(secondary);
+        let delegating = site.delegates_to_this.then_some(site.secondary);
         let selected = match self.select_source_constructor(scope, arguments, &candidates, true) {
+            SourceConstructorSelection::NoMatch { .. }
+            | SourceConstructorSelection::Ambiguous { .. }
+                if omitted =>
+            {
+                self.report_omitted_superclass_failure(site.class, site.secondary, site.span);
+                return;
+            }
             SourceConstructorSelection::Selected {
                 candidate_index,
                 resolved: selected,
             } => {
+                if omitted
+                    && self
+                        .note_supertype_initialization_without_primary(site.class, site.secondary)
+                {
+                    return;
+                }
                 if Self::selected_constructor_is_delegating(
                     &candidates,
                     candidate_index,
                     delegating,
                 ) {
                     let span = self
-                        .delegation_keyword_span(class, secondary)
-                        .unwrap_or(span);
+                        .delegation_keyword_span(site.class, site.secondary)
+                        .unwrap_or(site.span);
                     self.diags
                         .error(span, "there's a cycle in the delegation calls chain.");
                     return;
@@ -30096,40 +30104,22 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let reported = self.report_rejected_delegation(
+                self.report_no_matching_ctor_delegation(
                     scope,
                     arguments,
                     &candidates,
                     &rejected,
-                    (class, secondary, span),
+                    &site,
                 );
-                if !reported
-                    && !self.report_delegation_mapping_error(
-                        if keyword == Span::new(0, 0) {
-                            span
-                        } else {
-                            keyword
-                        },
-                        class_name,
-                        arguments,
-                        argument_names,
-                        &candidates,
-                    )
-                {
-                    self.diags.error(
-                        span,
-                        format!("krusty: {label}(...) has no matching target constructor"),
-                    );
-                }
                 return;
             }
             SourceConstructorSelection::Ambiguous { tied } => {
                 let span = self
-                    .delegation_keyword_span(class, secondary)
-                    .unwrap_or(span);
+                    .delegation_keyword_span(site.class, site.secondary)
+                    .unwrap_or(site.span);
                 self.report_ambiguous_constructor_delegation(
                     scope,
-                    class,
+                    site.class,
                     span,
                     &candidates,
                     &tied,
@@ -30138,9 +30128,9 @@ impl<'a> Checker<'a> {
             }
         };
         if let Some(receiver) = &selected.outer_receiver {
-            self.mark_selected_implicit_receiver_used(scope, receiver, class);
+            self.mark_selected_implicit_receiver_used(scope, receiver, site.class);
         }
-        if self.report_selected_delegation_diagnostic(span, &selected) {
+        if self.report_selected_delegation_diagnostic(site.span, &selected) {
             return;
         }
         for (index, ((&argument, &expected), &declared)) in arguments
@@ -30201,7 +30191,7 @@ impl<'a> Checker<'a> {
         }
         self.record_whole_array_delegation_arguments(arguments, &selected);
         self.resolved_ctor_delegations
-            .insert((class, secondary), selected);
+            .insert((site.class, site.secondary), selected);
     }
 
     /// A MODULE class declared in THIS file's package, by source name (`Wrapper`, or the dotted
@@ -34421,7 +34411,7 @@ impl<'a> Checker<'a> {
                     // There is therefore no source constructor call to select or record here.
                     CtorDelegation::None if cl.is_enum() => {}
                     CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                        c.select_implicit_superclass_delegation(
+                        c.delegate_omitted_superclass(
                             delegation_scope,
                             CtorDelegationSite {
                                 class: d,
