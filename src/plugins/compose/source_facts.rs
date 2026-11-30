@@ -13,7 +13,7 @@ use crate::types::{Ty, TyKind, TypeName};
 
 use super::applier_targets::{self, LambdaCall, TargetConstraints};
 use super::class_stability::ParameterStability;
-use super::durable_keys::{package_hash, radix_string, KeyPath};
+use super::durable_keys::KeyPath;
 use super::restart_groups::SLOTS_PER_INT;
 use super::runtime::ComposeRuntime;
 use super::{ComposeOptions, COMPOSABLE};
@@ -21,7 +21,9 @@ use super::{ComposeOptions, COMPOSABLE};
 mod call_values;
 mod inline_library_calls;
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
-use inline_library_calls::{has_result, LambdaPlacement};
+use inline_library_calls::{
+    file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
+};
 
 /// The Compose facts of one file.
 pub struct ComposeFileFacts {
@@ -176,16 +178,6 @@ pub(super) struct ComposableCallSite {
     pub(super) stability: Vec<Vec<TypeName>>,
     /// The markers the caller brackets a call of an inline library composable with a result with.
     pub(super) marker: Option<InlineCallMarker>,
-}
-
-/// The `sourceInformationMarkerStart`/`End` pair kotlinc brackets an inline library composable
-/// call with, in place of the markers of the callee's own body.
-pub(super) struct InlineCallMarker {
-    /// The call's UTF-16 start and end offsets from the start of the declaration that contains it,
-    /// which the marker's key hashes with the declaration's own key.
-    pub(super) offsets: (i32, i32),
-    /// The marker's source information: `CC(<callee>):<file>#<callee package hash>`.
-    pub(super) information: String,
 }
 
 /// What kotlinc's `argumentMetaOf` finds about one argument of a composable call.
@@ -1029,37 +1021,13 @@ refusal: true,
     }
     match ComposeRuntime::bind(runtime) {
         Ok(runtime) => {
-            // Only the runtime's `remember` with a calculation, in a function's own body, is
-            // expanded in place so far.
-            let lambda_sites = composable_lambdas.iter().flat_map(|lambda| &lambda.calls);
-            let function_sites = functions.iter().flat_map(|function| &function.calls);
-            for (site, in_function) in function_sites
-                .map(|site| (site, true))
-                .chain(lambda_sites.map(|site| (site, false)))
-            {
-                if site.marker.is_none() {
-                    continue;
-                }
-                let expanded = in_function
-                    && matches!(
-                        &ir.exprs[site.call as usize],
-                        IrExpr::Call { callee, .. }
-                            if matches!(&**callee, Callee::External { target, .. }
-                                if *target == runtime.remember.target)
-                    );
-                if !expanded {
-                    rejections.push(PluginRejection {
-                        refusal: true,
-                        span: calls
-                            .get(&site.call)
-                            .and_then(|call| call.span)
-                            .unwrap_or(crate::diag::Span::new(0, 0)),
-                        message: unsupported(
-                            "a call to a library composable function with a result",
-                        ),
-                    });
-                }
-            }
+            rejections.extend(unexpanded_marker_refusals(
+                ir,
+                &runtime,
+                &calls,
+                &functions,
+                &composable_lambdas,
+            ));
             // kotlinc memoizes a lambda once its body is transformed, so one nested in another
             // comes first: by where each ends.
             composable_lambdas.sort_by_key(|lambda| (lambda.offsets.1, lambda.offsets.0));
@@ -1218,15 +1186,6 @@ fn target_constraints(
 }
 
 /// `sourceInformation`'s location of a composable call: its line, offset and length.
-/// A file as source information names it: its name, then its package's hash unless the package is
-/// the root.
-fn file_reference(file_name: &str, package: &str) -> String {
-    match package_hash(package) {
-        0 => file_name.to_string(),
-        hash => format!("{file_name}#{}", radix_string(hash, 36)),
-    }
-}
-
 fn call_location(positions: &Utf16Offsets, span: crate::diag::Span) -> String {
     let start = positions.unit(span.lo);
     let end = positions.unit(span.hi);
@@ -2108,38 +2067,7 @@ impl BodyScope<'_> {
             _ => false,
         };
         // An inline library composable with a result is bracketed by the caller's own markers.
-        let marker = match (found.origin, &**callee) {
-            (CalleeOrigin::Library(target), Callee::External { ret, .. })
-                if !matches!(ret.kind(), TyKind::Unit)
-                    && self
-                        .source
-                        .checked
-                        .dependency_shape(target)
-                        .is_some_and(|shape| shape.inline) =>
-            {
-                self.source
-                    .checked
-                    .dependency_callable(target)
-                    .map(|declaration| InlineCallMarker {
-                        offsets: (
-                            self.positions.unit(call_span.lo) as i32
-                                - self.positions.unit(span.lo) as i32,
-                            self.positions.unit(call_span.hi) as i32
-                                - self.positions.unit(span.lo) as i32,
-                        ),
-                        // kotlinc names the caller's file by the callee's package hash.
-                        information: format!(
-                            "CC({}):{}",
-                            declaration.name,
-                            file_reference(
-                                self.source.file_name,
-                                &declaration.owner.render().replace('/', ".")
-                            )
-                        ),
-                    })
-            }
-            _ => None,
-        };
+        let marker = self.inline_call_marker(found.origin, callee, call_span, span);
         Some((
             ComposableCallSite {
                 call,
@@ -2151,115 +2079,6 @@ impl BodyScope<'_> {
             },
             call_location(self.positions, found.own_span.unwrap_or(call_span)),
         ))
-    }
-
-    /// What a call to the library composable `target` does that the pass does not cover yet.
-    fn unsupported_library_call(
-        &self,
-        ir: &IrFile,
-        call: ExprId,
-        target: crate::ir::ExternalCallableId,
-    ) -> Option<&'static str> {
-        let IrExpr::Call {
-            callee,
-            args,
-            dispatch_receiver,
-            ..
-        } = &ir.exprs[call as usize]
-        else {
-            unreachable!("a composable call is a call");
-        };
-        let Callee::External {
-            params,
-            ret,
-            extension_receiver_parameter,
-            ..
-        } = &**callee
-        else {
-            unreachable!("a library composable call selects a dependency declaration");
-        };
-        let Some(shape) = self.source.checked.dependency_shape(target) else {
-            return Some(
-                "a call to a library composable function the compilation does not declare",
-            );
-        };
-        if shape.context_parameters
-            || extension_receiver_parameter.is_some()
-            || dispatch_receiver.is_some() != shape.extension
-        {
-            Some("a call to a library composable function with a receiver")
-        } else if !(shape.inline && has_result(ir, call))
-            && (0..params.len()).any(|index| {
-                matches!(params[index].kind(), TyKind::Fun(_))
-                    && !composable_lambda_parameter(
-                        ir,
-                        self.source,
-                        callee,
-                        index as u32,
-                        self.composable,
-                    )
-            })
-        {
-            Some(
-                "a call to a library composable function with a function-typed parameter that is \
-                 not a composable function type",
-            )
-        } else if supplied_arguments(callee, args).any(|(parameter, argument)| {
-            // A placed lambda takes a receiver after its captures; value parameters of its own
-            // are not placed yet.
-            self.places_lambda(ir, call, argument)
-                && params.get(parameter as usize).is_some_and(|ty| {
-                    matches!(ty.kind(), TyKind::Fun(signature)
-                        if signature.context_count > 0
-                            || signature.params.len() > usize::from(signature.has_receiver))
-                })
-        }) {
-            Some(
-                "a call to an inline library composable function with a composable lambda that \
-                 takes parameters",
-            )
-        } else if let Some(placement) = shape
-            .inline
-            .then(|| {
-                supplied_arguments(callee, args)
-                    .filter(|&(_, argument)| {
-                        matches!(ir.exprs[argument as usize], IrExpr::Lambda { .. })
-                    })
-                    .map(|(_, argument)| self.lambda_placement(ir, call, argument))
-                    .find(|placement| {
-                        // A call with a result is expanded by its own rule, or refused later,
-                        // so a `crossinline` lambda is no reason to refuse it here.
-                        *placement != Some(LambdaPlacement::Placed)
-                            && !(has_result(ir, call)
-                                && *placement == Some(LambdaPlacement::Crossinline))
-                    })
-            })
-            .flatten()
-        {
-            Some(match placement {
-                None => {
-                    "a call to an inline library composable function that publishes no inline \
-                     facts for a lambda's parameter"
-                }
-                Some(LambdaPlacement::Crossinline) => {
-                    "a call to an inline library composable function with a lambda passed to a \
-                     `crossinline` parameter"
-                }
-                _ => {
-                    "a call to an inline library composable function with a lambda passed to a \
-                     parameter it does not inline"
-                }
-            })
-        } else if !shape.inline && !matches!(ret.kind(), TyKind::Unit) {
-            Some("a call to a library composable function with a result")
-        } else if !takes_composer_frame(&shape.synthetic_parameters, params.len(), shape.defaults) {
-            Some(
-                "a call to a library composable function whose entry does not take the composer, \
-                 `$changed` and `$default` parameters",
-            )
-        } else {
-            None
-        }
     }
 
     /// The facts of the composable lambda `argument` passes, or `None` after rejecting its body.

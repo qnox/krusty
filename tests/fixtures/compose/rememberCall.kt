@@ -2,6 +2,8 @@
 // WITH_STDLIB
 // WITH_COMPOSE
 // JVM_TARGET: 11
+// PLATFORM-SPECIFIC: the expansion is compared with kotlinc's class bytes, which only the JVM
+// backend writes.
 // A call of the runtime's `remember` with only a calculation is expanded in place, as kotlinc's
 // plugin expands it: the caller's own source-information markers bracket
 // `$composer.cache(false, calculation)`, whether the value is read directly or through a `by`
