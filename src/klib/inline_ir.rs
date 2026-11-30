@@ -121,12 +121,9 @@ pub(super) struct PreparedFunction {
 }
 
 impl PreparedFunction {
-    /// Links the function's body to the module's other files.
-    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
-        match &mut self.body {
-            Some(body) => body.link_module(module),
-            None => Some(()),
-        }
+    /// Whether the function's body links to the module's other files.
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.body.as_ref().is_none_or(|body| body.links(module))
     }
 }
 
@@ -604,18 +601,14 @@ pub(super) struct MainFile {
 }
 
 impl MainFile {
-    /// Links the file's bodies to the module's other files.
-    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
-        for function in &mut self.functions {
-            function.link_module(module)?;
-        }
-        for class in &mut self.classes {
-            class.link_module(module)?;
-        }
-        for property in &mut self.properties {
-            property.link_module(module)?;
-        }
-        Some(())
+    /// Whether the file's bodies link to the module's other files.
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.functions.iter().all(|function| function.links(module))
+            && self.classes.iter().all(|class| class.links(module))
+            && self
+                .properties
+                .iter()
+                .all(|property| property.links(module))
     }
 
     fn is_empty(&self) -> bool {
@@ -628,7 +621,13 @@ impl MainFile {
 ///
 /// kotlinc writes an `IrFile` for every source file of the module, a file declaring nothing or
 /// only type aliases included, so the ordinary component lists them all once any declares one.
-pub(super) fn artifacts(inline: &[PreparedFunction], files: &[MainFile]) -> Vec<(String, Vec<u8>)> {
+///
+/// A call between the module's files is written as the signature `module` holds for it.
+pub(super) fn artifacts(
+    inline: &[PreparedFunction],
+    files: &[MainFile],
+    module: &std::rc::Rc<ModuleFunctions>,
+) -> Vec<(String, Vec<u8>)> {
     let mut artifacts = Vec::new();
     if files.iter().any(|file| !file.is_empty()) {
         let tables = files
@@ -639,6 +638,7 @@ pub(super) fn artifacts(inline: &[PreparedFunction], files: &[MainFile]) -> Vec<
                     (&file.classes, &file.properties),
                     &file.package,
                     (&file.file_name, Component::Main),
+                    module,
                 )
             })
             .collect();
@@ -657,6 +657,7 @@ pub(super) fn artifacts(inline: &[PreparedFunction], files: &[MainFile]) -> Vec<
             (&[], &[]),
             &[],
             (PREPARED_ROOT_FILE, Component::Prepared),
+            module,
         );
         artifacts.extend(component_entries(vec![tables], Component::Prepared));
     }
@@ -693,8 +694,10 @@ fn file_tables(
     ),
     package: &[String],
     (file_name, component): (&str, Component),
+    module: &std::rc::Rc<ModuleFunctions>,
 ) -> FileTables {
     let mut writer = FileWriter::default();
+    writer.tables.module = std::rc::Rc::clone(module);
     // kotlinc lists a file's properties whose backing fields have an initializer first, the
     // file's initialization order, and then its classes and functions in source order. Each
     // property this writer writes is one of those.
@@ -1307,6 +1310,60 @@ mod tests {
         )
     }
 
+    /// The fixture function, its body returning a call of `target`.
+    fn calling(target: CallTarget) -> PreparedFunction {
+        let (mut function, _) = fixture();
+        function.prepared = None;
+        function.body = Some(returning(|body| {
+            body.push(
+                Ty::Boolean,
+                BodyKind::Call {
+                    target,
+                    type_arguments: Vec::new(),
+                    arguments: Vec::new(),
+                    origin: None,
+                },
+            )
+        }));
+        function
+    }
+
+    /// A call of another file's function links only to the signature that file publishes for
+    /// it, declared where the call's receiver says, and is then written as that signature.
+    #[test]
+    fn a_call_between_a_module_s_files_is_written_as_the_declaring_file_s_signature() {
+        let (_, callee) = fixture();
+        let function = crate::fir::CallableId::from_raw(7);
+        let module_call = calling(CallTarget::Module {
+            function,
+            receiver: None,
+        });
+        let mut module = ModuleFunctions::default();
+        assert!(!module_call.links(&module));
+        module.insert(
+            function,
+            (callee.clone(), Some(TypeName::from("fixture/Owner"))),
+        );
+        assert!(!module_call.links(&module));
+        module.insert(function, (callee.clone(), None));
+        assert!(module_call.links(&module));
+        let module = std::rc::Rc::new(module);
+        let written = |function: PreparedFunction| {
+            let file = MainFile {
+                file_name: "Probe.kt".to_owned(),
+                package: vec!["fixture".to_owned()],
+                functions: vec![function],
+                classes: Vec::new(),
+                properties: Vec::new(),
+            };
+            artifacts(&[], &[file], &module)
+        };
+        assert_eq!(
+            written(module_call),
+            written(calling(CallTarget::Public(callee)))
+        );
+    }
+
     /// A block body that returns `value`.
     fn returning(value: impl FnOnce(&mut FunctionBody) -> BodyExprId) -> FunctionBody {
         let mut body = FunctionBody::default();
@@ -1336,7 +1393,7 @@ mod tests {
             classes: Vec::new(),
             properties: Vec::new(),
         };
-        artifacts(functions, &[file])
+        artifacts(functions, &[file], &std::rc::Rc::default())
     }
 
     fn fixture() -> (PreparedFunction, KlibPublicIdSignature) {

@@ -22,6 +22,8 @@ pub(super) const PROPERTY_SYMBOL: u64 = 12;
 /// The tables of one IR file under construction.
 #[derive(Default)]
 pub(super) struct IrTables {
+    /// What the module's files publish for the calls between them.
+    pub(super) module: std::rc::Rc<super::body_tree::ModuleFunctions>,
     pub(super) strings: Vec<String>,
     pub(super) signatures: Vec<Vec<u8>>,
     pub(super) types: Vec<Vec<u8>>,
@@ -178,8 +180,11 @@ impl IrTables {
         match target {
             super::body_tree::CallTarget::Public(signature) => self.public_signature(signature),
             super::body_tree::CallTarget::Accessor(signature) => self.accessor_signature(signature),
-            super::body_tree::CallTarget::Module { .. } => {
-                unreachable!("a module call is linked before its file is written")
+            super::body_tree::CallTarget::Module { function, receiver } => {
+                let module = std::rc::Rc::clone(&self.module);
+                let signature = super::body_tree::module_signature(&module, *function, *receiver)
+                    .expect("only a body whose module calls link is written");
+                self.public_signature(signature)
             }
         }
     }

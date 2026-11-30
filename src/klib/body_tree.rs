@@ -86,23 +86,16 @@ impl FunctionBody {
         &self.exprs[id.0 as usize]
     }
 
-    /// Links each call of a function another file of the module declares to the signature that
-    /// file publishes for it; `None` when one publishes none this writer can call. A member call
-    /// links only to a member its receiver's own class declares: an inherited one is called as
-    /// the receiver class's fake override, which this writer does not name across files.
-    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
-        for expr in &mut self.exprs {
-            if let BodyKind::Call { target, .. } = &mut expr.kind {
-                if let CallTarget::Module { function, receiver } = target {
-                    let (signature, declaring) = module.get(function)?;
-                    if declaring != receiver {
-                        return None;
-                    }
-                    *target = CallTarget::Public(signature.clone());
-                }
-            }
-        }
-        Some(())
+    /// Whether each call of a function another file of the module declares links to the
+    /// signature that file publishes for it ([`module_signature`]).
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.exprs.iter().all(|expr| match &expr.kind {
+            BodyKind::Call {
+                target: CallTarget::Module { function, receiver },
+                ..
+            } => module_signature(module, *function, *receiver).is_some(),
+            _ => true,
+        })
     }
 
     fn ty(&self, id: BodyExprId) -> Ty {
@@ -130,15 +123,28 @@ pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
     (KlibPublicIdSignature, Option<crate::types::TypeName>),
 >;
 
+/// The signature the file declaring `function` publishes for it, called on a `receiver` of the
+/// given class or on none. A member call links only to a member its receiver's own class
+/// declares: an inherited one is called as the receiver class's fake override, which this writer
+/// does not name across files.
+pub(super) fn module_signature(
+    module: &ModuleFunctions,
+    function: crate::fir::CallableId,
+    receiver: Option<crate::types::TypeName>,
+) -> Option<&KlibPublicIdSignature> {
+    let (signature, declaring) = module.get(&function)?;
+    (*declaring == receiver).then_some(signature)
+}
+
 /// The callee a call names by exact signature.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallTarget {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),
     /// A function another file of this module may declare, by its checked identity, and the
-    /// class a member call's receiver has. The module links it to the signature the declaring
-    /// file publishes once every file is recorded ([`FunctionBody::link_module`]); nothing writes
-    /// it unlinked.
+    /// class a member call's receiver has. It is written as the signature the declaring file
+    /// publishes, known once every file is recorded; a body whose call does not link
+    /// ([`FunctionBody::links`]) is not written.
     Module {
         function: crate::fir::CallableId,
         receiver: Option<crate::types::TypeName>,

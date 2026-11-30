@@ -439,6 +439,30 @@ impl KlibBackend {
         package_exports.executables
     }
 
+    /// Declines a library whose executable IR is required while a call between its files does
+    /// not link, which would leave the whole module's ordinary IR unwritten.
+    fn check_links(&self, state: &KlibModule, diags: &mut DiagSink) {
+        let module = &state.module_functions;
+        let links = state
+            .inline_functions
+            .iter()
+            .all(|function| function.links(module))
+            && state
+                .ordinary
+                .iter()
+                .flatten()
+                .all(|file| file.links(module));
+        if self.requires_executable_ir && !links {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                format!(
+                    "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
+                     a call between its files to a generic or inherited function"
+                ),
+            );
+        }
+    }
+
     fn finish(&self, mut state: KlibModule, module_name: &str) -> Vec<Artifact> {
         let mut writer = KlibWriter::new(module_name, self.stamp, self.platform);
         if let Some(target) = self.native_target {
@@ -447,30 +471,28 @@ impl KlibBackend {
         for (package, fragment) in state.fragments {
             writer.add_fragment(&package, fragment);
         }
-        let module = &state.module_functions;
+        let module = std::rc::Rc::new(std::mem::take(&mut state.module_functions));
         // A prepared copy that calls another file's function it cannot name is not written, as
-        // one this writer cannot translate is not; the module's ordinary IR then holds none.
+        // one this writer cannot translate is not.
         let prepared = state.inline_functions.len();
         state
             .inline_functions
-            .retain_mut(|function| function.link_module(module).is_some());
-        let ordinary = match (prepared == state.inline_functions.len(), state.ordinary) {
-            (true, Some(mut files)) => files
-                .iter_mut()
-                .try_for_each(|file| file.link_module(module))
-                .map(|()| files),
-            _ => None,
-        };
-        // kotlinc lists a module's files sorted by their paths, whatever order its sources were
-        // given in. Every file of a module this writer names by its file name alone, the order
-        // of one directory's paths.
-        let ordinary = ordinary.map(|mut files| {
-            files.sort_by(|left, right| left.file_name.cmp(&right.file_name));
-            files
-        });
+            .retain(|function| function.links(&module));
+        let ordinary = (prepared == state.inline_functions.len())
+            .then_some(state.ordinary)
+            .flatten()
+            .filter(|files| files.iter().all(|file| file.links(&module)))
+            .map(|mut files| {
+                // kotlinc lists a module's files sorted by their paths, whatever order its sources
+                // were given in. Every file of a module this writer names by its file name alone,
+                // the order of one directory's paths.
+                files.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+                files
+            });
         let inline_ir = super::inline_ir::artifacts(
             &state.inline_functions,
             ordinary.as_deref().unwrap_or_default(),
+            &module,
         );
         // The serialized inline-function types use Kotlin built-ins, so a library that carries
         // them depends on the platform's built-ins module, the standard edge a full KLIB records.
@@ -543,6 +565,10 @@ impl Backend for KlibBackend {
         Vec::new()
     }
 
+    fn check_module(&self, state: &Self::State, diags: &mut DiagSink) {
+        self.check_links(state, diags);
+    }
+
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact> {
         self.finish(state, module_name)
     }
@@ -562,6 +588,10 @@ impl DependencyMetadata for KlibBackend {
         diags: &mut DiagSink,
     ) -> DependencyExportSignatures {
         self.record_file(file, state, diags)
+    }
+
+    fn check_module(&self, state: &Self::State, diags: &mut DiagSink) {
+        self.check_links(state, diags);
     }
 
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact> {

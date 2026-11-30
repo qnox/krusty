@@ -633,19 +633,14 @@ impl PreparedClass {
         self.source_order
     }
 
-    /// Links the bodies of the class's members to the module's other files.
-    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
-        for member in &mut self.members {
-            match member {
-                PreparedMember::Constructor(constructor) => {
-                    constructor.body.link_module(module)?;
-                }
-                PreparedMember::Property(property) => property.link_module(module)?,
-                PreparedMember::Function(function) => function.link_module(module)?,
-                PreparedMember::Initializer(body) => body.link_module(module)?,
-            }
-        }
-        Some(())
+    /// Whether the bodies of the class's members link to the module's other files.
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.members.iter().all(|member| match member {
+            PreparedMember::Constructor(constructor) => constructor.body.links(module),
+            PreparedMember::Property(property) => property.links(module),
+            PreparedMember::Function(function) => function.links(module),
+            PreparedMember::Initializer(body) => body.links(module),
+        })
     }
 }
 

@@ -191,16 +191,18 @@ impl PreparedProperty {
         self.source_order
     }
 
-    /// Links the property's initializer and accessors to the module's other files.
-    pub(super) fn link_module(&mut self, module: &ModuleFunctions) -> Option<()> {
-        if let FieldInitializer::Expression(body, _) = &mut self.field.initializer {
-            body.link_module(module)?;
-        }
-        self.getter.link_module(module)?;
-        match &mut self.setter {
-            Some(setter) => setter.link_module(module),
-            None => Some(()),
-        }
+    /// Whether the property's initializer and accessors link to the module's other files.
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        let initializer = match &self.field.initializer {
+            FieldInitializer::Expression(body, _) => body.links(module),
+            FieldInitializer::Parameter(_) => true,
+        };
+        initializer
+            && self.getter.links(module)
+            && self
+                .setter
+                .as_ref()
+                .is_none_or(|setter| setter.links(module))
     }
 
     /// Whether the primary constructor's parameter at this index initializes the backing field.
