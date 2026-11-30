@@ -275,7 +275,6 @@ impl BodyLowering<'_> {
         } = construction;
         if !self.ir.target_represents(classifier)
             || self.ir.same_module_inlining() != crate::ir::SameModuleInlining::ExpandInIr
-            || self.dependency_templates.compiler_implemented(declaration)
         {
             return Ok(None);
         }
