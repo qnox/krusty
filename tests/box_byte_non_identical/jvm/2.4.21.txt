@@ -112,7 +112,6 @@ bridges/methodWithDefaultParameter.kt
 bridges/multipleModules1.kt
 bridges/returnTypeSignature.kt
 bridges/special.kt
-bridges/substitutionInSuperClass/boundedTypeArguments.kt
 bridges/substitutionInSuperClass/delegation.kt
 bridges/test6.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
