@@ -136,6 +136,7 @@ use call_applicability::{ArgSlots, CallCandidateScore};
 mod array_type_validity;
 mod call_constraints;
 mod call_diagnostics;
+mod call_mapping_failure;
 mod call_result_constraint;
 mod call_result_templates;
 mod callable_candidate_selection;
@@ -170,8 +171,10 @@ mod cast_erasure;
 mod cast_narrowing;
 mod catch_flow;
 mod checker_module_symbols;
+mod checker_symbol_environment;
 mod scope_type_parameter_bounds;
 use checker_module_symbols::CheckerModuleSymbols;
+use checker_symbol_environment::CheckerSymbolEnvironment;
 mod checker_symbol_queries;
 mod class_body_bindings;
 mod classifier_associated;
@@ -1138,16 +1141,7 @@ pub(crate) fn map_call_sig_args_with_trailing(
     sig: &CallSig,
     trailing_lambda: bool,
 ) -> Result<Vec<Option<ExprId>>, CallArgMappingFailure> {
-    map_call_args(
-        args,
-        names,
-        &sig.param_names,
-        parameter_count,
-        sig.required,
-        &sig.param_defaults,
-        sig.vararg_index,
-        trailing_lambda,
-    )
+    crate::libraries::map_call_sig_args(args, names, parameter_count, sig, trailing_lambda)
 }
 
 /// The one mapping failure worth reporting, when every candidate failed for the SAME reason.
@@ -8390,6 +8384,16 @@ impl<'a> Checker<'a> {
                         args,
                     ) {
                         self.diags.sort_source_order_from(call_diagnostics);
+                        self.set(receiver, classifier_receiver);
+                        return Ty::Error;
+                    }
+                    if self.report_static_call_mapping_failure(
+                        scope,
+                        call,
+                        args,
+                        (&explicit_type_args, &rejected_candidates),
+                        call_diagnostics,
+                    ) {
                         self.set(receiver, classifier_receiver);
                         return Ty::Error;
                     }
@@ -23221,58 +23225,6 @@ fn make_checker<'a>(
     )
 }
 
-trait CheckerSymbolEnvironment {
-    fn libraries(&self) -> &dyn SemanticPlatform;
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins;
-    fn compilation_id(&self) -> u64;
-    fn pass_one_symbols(&self) -> Option<&SymbolTable>;
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable>;
-}
-
-impl CheckerSymbolEnvironment for SymbolTable {
-    fn libraries(&self) -> &dyn SemanticPlatform {
-        &*self.libraries
-    }
-
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
-        &self.native_plugins
-    }
-
-    fn compilation_id(&self) -> u64 {
-        self.compilation_id
-    }
-
-    fn pass_one_symbols(&self) -> Option<&SymbolTable> {
-        Some(self)
-    }
-
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
-        Some(self)
-    }
-}
-
-impl CheckerSymbolEnvironment for PassTwoSymbols {
-    fn libraries(&self) -> &dyn SemanticPlatform {
-        &*self.libraries
-    }
-
-    fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
-        &self.native_plugins
-    }
-
-    fn compilation_id(&self) -> u64 {
-        self.compilation_id
-    }
-
-    fn pass_one_symbols(&self) -> Option<&SymbolTable> {
-        None
-    }
-
-    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
-        None
-    }
-}
-
 struct CheckerIndexes<'a> {
     resolved_index: Option<&'a crate::fir::ResolvedModuleIndex>,
     active_declarations: Option<&'a crate::fir::ActiveSourceDeclarations>,
@@ -23319,6 +23271,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         source_package: source_package::identity(file.package.as_deref()),
         libraries: syms.libraries(),
         native_plugins: syms.native_plugins(),
+        session: syms.session(),
         compilation_id: syms.compilation_id(),
         demand_name: None,
         demand_call: None,
@@ -25246,6 +25199,8 @@ struct Checker<'a> {
     /// The compilation's native plugins, whose frontend checkers see each source class
     /// (`plugin_class_checks`).
     native_plugins: &'a crate::plugins::registry::NativePlugins,
+    /// The compilation session: the module name the plugin hosts see.
+    session: &'a crate::features::Session,
     /// Compilation-scoped identity used only to intern declaration-owned generic variables.
     compilation_id: u64,
     /// This compilation's declarations as a [`SymbolSource`], federated OVER the classpath by the resolver
@@ -28975,49 +28930,6 @@ impl<'a> Checker<'a> {
             .get(argument)
             .copied()
             .flatten()
-    }
-
-    fn report_call_arg_mapping_error(
-        &mut self,
-        call: ExprId,
-        args: &[ExprId],
-        failure: CallArgMappingFailure,
-    ) {
-        crate::trace_compiler!(
-            "resolve",
-            "argument mapping failure call={call:?} expression={:?} errors={:?}",
-            self.file.expr(call),
-            failure.errors,
-        );
-        // kotlinc lists one call's mapping errors in source order; where they share a position,
-        // in the order mapping found them.
-        let reported_from = self.diags.diags.len();
-        for error in failure.errors {
-            let finding = error.finding();
-            let compiler_span = match &error {
-                CallArgMappingError::NoParameterNamed { argument, .. }
-                | CallArgMappingError::AlreadyPassed { argument } => self
-                    .call_argument_name_span(call, *argument)
-                    .unwrap_or_else(|| self.call_argument_list_span(call, args)),
-                CallArgMappingError::PositionalAfterNamed { argument }
-                | CallArgMappingError::TooManyArguments { argument, .. }
-                | CallArgMappingError::TrailingLambdaOnVararg { argument } => args
-                    .get(*argument)
-                    .map(|argument| self.span(*argument))
-                    .unwrap_or_else(|| self.call_argument_list_span(call, args)),
-                CallArgMappingError::MissingRequired { .. } => self.call_callee_name_span(call),
-            };
-            if error.highlights_callee() {
-                self.diags.error_with_editor_span(
-                    compiler_span,
-                    self.call_callee_name_span(call),
-                    finding,
-                );
-            } else {
-                self.diags.report_finding(compiler_span, finding);
-            }
-        }
-        self.diags.sort_source_order_from(reported_from);
     }
 
     fn report_callable_arg_mapping_error(
@@ -38335,6 +38247,7 @@ impl<'a> Checker<'a> {
         if expected == Ty::Error || actual == Ty::Error {
             return;
         }
+        let expected = lambda_call_shapes::star_expectation_as_bound(expected);
         let declared_expected = expected;
         let declared_actual = actual;
         let expected = self.declared_function_semantic_type(expected);
@@ -47406,6 +47319,7 @@ impl<'a> Checker<'a> {
             has_receiver,
             result_constraint,
         } = shape;
+        let signature = lambda_call_shapes::projected_lambda_signature(signature);
         // A generic callable parameter can become a complete function type only after call-site
         // substitution (`listOf<Canvas.() -> Unit> { ... }`). In that case the declaration-side
         // metadata has no independently decoded input vector, but `signature` is already the exact
