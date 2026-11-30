@@ -279,7 +279,7 @@ fn applied_property_signature(
     }
 }
 
-fn function_call(
+pub(super) fn function_call(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
     receiver: Ty,
@@ -358,7 +358,7 @@ fn function_call(
     })
 }
 
-fn delegated_function_declaration(
+pub(super) fn delegated_function_declaration(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
     root: Ty,
@@ -464,7 +464,7 @@ fn delegated_function_declaration(
     })
 }
 
-fn delegated_forwarder_parameter_identities(
+pub(super) fn delegated_forwarder_parameter_identities(
     overridden: &[crate::fir::ResolvedParameterIdentity],
 ) -> Box<[crate::fir::ResolvedParameterIdentity]> {
     overridden
@@ -760,7 +760,7 @@ fn module_type_parameters(
 }
 
 /// A delegated declaration's own type parameters, as its forwarder redeclares them.
-fn delegated_type_parameters(
+pub(super) fn delegated_type_parameters(
     signature: Option<&crate::libraries::GenericSig>,
 ) -> Option<Box<[ResolvedDelegatedTypeParameter]>> {
     let Some(signature) = signature else {

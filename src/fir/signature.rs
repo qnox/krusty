@@ -1407,6 +1407,10 @@ pub struct ResolvedModuleIndex {
     /// The interface defaults each source classifier inherits without overriding, selected while
     /// the semantic hierarchy provider is live; target backends realize them without a walk.
     pub(super) inherited_defaults: HashMap<DeclarationId, Box<[super::ResolvedInheritedDefault]>>,
+    /// The dependency superclass members each source classifier inherits as implementations of
+    /// interface members it does not override.
+    pub(super) inherited_superclass_members:
+        HashMap<DeclarationId, Box<[super::ResolvedInheritedSuperclassMember]>>,
     /// The function names of each source classifier that hold more than one member slot.
     pub(super) function_slot_families:
         HashMap<DeclarationId, Box<[super::ResolvedFunctionSlotFamily]>>,
