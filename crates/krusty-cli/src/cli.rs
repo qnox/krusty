@@ -13,7 +13,7 @@ use krusty::kotlin_version::KotlinVersion;
 use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
-use krusty::plugins::registry::{Activation, NativePlugins, PluginRegistry};
+pub use krusty::plugins::command_line::PluginResolution;
 use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode};
 use krusty_jvm::JvmBackend;
 
@@ -518,16 +518,6 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     opts
 }
 
-/// What krusty does with the compiler plugins a command line requests.
-pub struct PluginResolution {
-    /// The native extensions to run in place of the requested plugin jars.
-    pub native: NativePlugins,
-    /// Printed as `info:` — a plugin krusty substitutes with its own implementation.
-    pub notes: Vec<String>,
-    /// Printed as `error:` — any one fails the compilation before it starts.
-    pub errors: Vec<String>,
-}
-
 impl Options {
     /// Report something kotlinc compiles that krusty does not implement.
     fn refuse(&mut self, refusal: String) {
@@ -535,19 +525,8 @@ impl Options {
         self.errors.push(refusal);
     }
 
-    /// Resolve the requested compiler plugins against krusty's extension registry, which alone knows
-    /// which plugins krusty implements. A jar that does not exist is kotlinc's own error; a plugin
-    /// krusty can neither substitute nor host is an error too, because ignoring it would compile
-    /// silently wrong code. This driver runs no codegen host, so a KSP request is refused as well.
+    /// Resolve the requested compiler plugins ([`krusty::plugins::command_line::resolve`]).
     pub fn resolve_plugins(&self, classpath: &[PathBuf]) -> PluginResolution {
-        let missing = plugin_jar_problems(&self.plugins);
-        if !missing.is_empty() {
-            return PluginResolution {
-                native: NativePlugins::none(),
-                notes: Vec::new(),
-                errors: missing,
-            };
-        }
         let classpath = classpath
             .iter()
             .map(|entry| entry.display().to_string())
@@ -557,46 +536,13 @@ impl Options {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
-        let resolved = PluginRegistry::with_builtins().resolve(&Activation {
-            config: &self.plugins,
-            classpath: &classpath,
-            module_name: &self.module_name,
-            codegen_host: false,
-            module_ir_host: false,
-            reproduced_releases: &reproduced_releases,
-        });
-        let (errors, notes) = resolved
-            .diagnostics
-            .iter()
-            .partition::<Vec<_>, _>(|diagnostic| diagnostic.is_error());
-        PluginResolution {
-            native: resolved.native,
-            notes: notes.iter().map(|note| note.message()).collect(),
-            errors: errors.iter().map(|error| error.message()).collect(),
-        }
+        krusty::plugins::command_line::resolve(
+            &self.plugins,
+            &classpath,
+            &self.module_name,
+            &reproduced_releases,
+        )
     }
-}
-
-/// kotlinc refuses a plugin jar that does not exist, in these words (measured on 2.4.20): the legacy
-/// syntax per entry, the modern one per plugin classpath.
-fn plugin_jar_problems(plugins: &PluginConfig) -> Vec<String> {
-    let exists = |jar: &String| std::path::Path::new(jar).exists();
-    let legacy = plugins
-        .plugin_jars
-        .iter()
-        .filter(|jar| !exists(jar))
-        .map(|jar| format!("plugin classpath entry points to a non-existent location: {jar}"));
-    let modern = plugins
-        .compiler_plugins
-        .iter()
-        .filter(|plugin| !plugin.classpath.iter().all(exists))
-        .map(|plugin| {
-            format!(
-                "no plugins found in given classpath: {}",
-                plugin.classpath.join(",")
-            )
-        });
-    legacy.chain(modern).collect()
 }
 
 impl Options {
@@ -2530,7 +2476,7 @@ mod tests {
 
     /// A jar declaring the registrar of the builtin extension `plugin_id`, as the registry records it.
     fn builtin_plugin_jar(dir: &std::path::Path, name: &str, plugin_id: &str) -> String {
-        let registry = PluginRegistry::with_builtins();
+        let registry = krusty::plugins::registry::PluginRegistry::with_builtins();
         let extension = registry
             .extensions()
             .iter()

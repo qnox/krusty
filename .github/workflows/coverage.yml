@@ -186,16 +186,6 @@ jobs:
           mkdir -p "$HOME/cross-packages"
           find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp -t "$HOME/cross-packages/" {} +
           sudo apt-get install -y "${packages[@]}"
-      - name: restore Kotlin/Native ${{ steps.max-version.outputs.version }}
-        id: kotlin-native
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/cache/kotlin-native/${{ steps.max-version.outputs.version }}
-          key: kotlin-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.max-version.outputs.version }}
-      - name: provision Native for the normal test suites
-        run: |
-          root=$(just kotlin-native "$(just max-version)")
-          echo "KRUSTY_KOTLIN_NATIVE=$root" >> "$GITHUB_ENV"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/krusty-tools/maven
@@ -211,6 +201,13 @@ jobs:
           GRADLE_USER_HOME: ${{ runner.temp }}/krusty-build-tools-gradle-user-home
         with:
           maven: 'true'
+      # The Kotlin/Native distribution comes through the same cache.
+      - name: provision Native for the normal test suites
+        run: |
+          set -euo pipefail
+          releases="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/github/JetBrains/kotlin/releases/download"
+          echo "KRUSTY_KOTLIN_NATIVE_RELEASES=$releases" >> "$GITHUB_ENV"
+          echo "KRUSTY_KOTLIN_NATIVE=$(KRUSTY_KOTLIN_NATIVE_RELEASES="$releases" just kotlin-native "$(just max-version)")" >> "$GITHUB_ENV"
       - name: coverage gate
         id: coverage
         env:

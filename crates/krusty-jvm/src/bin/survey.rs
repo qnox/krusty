@@ -1,4 +1,5 @@
 use krusty::diag::{line_col, DiagSink, Severity};
+use krusty::features::Session;
 use krusty::fx_hash::HashMap;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
@@ -130,10 +131,10 @@ fn frontend_census_error(
             .map(|(stem, content)| krusty::source::SourceInput::java(content).with_file_stem(stem)),
     );
     let platform = JvmLibraries::new(cp.clone());
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        features,
+        &Session::from(features.clone()),
         &mut diagnostics,
     );
     let census = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
@@ -200,13 +201,13 @@ fn common_lowering_error(
         .chain(java_blocks)
         .map(|(stem, _)| stem.clone())
         .collect::<Vec<_>>();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(JvmLibraries::new(cp.clone())),
-        features,
+        &Session::from(features.clone()),
         &mut diagnostics,
     );
-    krusty::compiler::lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    krusty::compiler::lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
     diagnostics.has_errors().then(|| {
         let sources = blocks
             .iter()
@@ -258,15 +259,14 @@ fn emit_frontend_dependency(
         .map(|(stem, _)| stem.clone())
         .collect::<Vec<_>>();
     let platform = JvmLibraries::new(cp.clone());
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        features,
+        &Session::new(features.clone(), module_name),
         &mut diagnostics,
     );
     let backend = krusty_jvm::JvmBackend::new(cp.clone());
-    let mut outputs =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, module_name, &mut diagnostics);
+    let mut outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     if diagnostics.has_errors() {
         let sources = blocks
             .iter()

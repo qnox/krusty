@@ -1,6 +1,6 @@
 use super::*;
 use crate::diag::DiagSink;
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::frontend::{PlatformProvider, SourceInput};
 use crate::libraries::EmptySymbolSource;
 
@@ -40,10 +40,10 @@ fn any_equals_relation_is_published_for_every_classifier_placement() {
                       }\n\
                   }\n";
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("OperatorEqualsIdentity")],
         PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(

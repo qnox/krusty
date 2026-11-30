@@ -851,7 +851,7 @@ impl BodyLowering<'_> {
                     crate::fir::FirInlineIterationTraversal::Array => {
                         self.ir.add_expr(IrExpr::Call {
                             callee: Box::new(Callee::Intrinsic {
-                                operation: crate::ir::IrIntrinsic::ArrayGet,
+                                operation: crate::ir::IrIntrinsic::array_get(),
                                 ret: element_ty.get(),
                             }),
                             dispatch_receiver: Some(receiver),
@@ -943,6 +943,7 @@ impl BodyLowering<'_> {
                 let overflow = self.external_inline_plan_call(overflow, |_, _| None)?;
                 body_statements.push(self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(negative), overflow)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 }));
             }
         }
@@ -1390,6 +1391,7 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
+                relational_operator: false,
             }),
             dispatch_receiver: receiver.map(|(receiver, _)| receiver),
             args,

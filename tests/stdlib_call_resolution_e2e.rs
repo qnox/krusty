@@ -11,7 +11,7 @@
 use super::common;
 
 use krusty::diag::DiagSink;
-use krusty::frontend::{analyze_source_set_with_features, SourceInput};
+use krusty::frontend::{analyze_source_set_in, SourceInput};
 use krusty::symbol_source::SymbolSource;
 
 /// Compile-check `src` against the shared toolchain classpath; return any error diagnostics' messages.
@@ -32,10 +32,10 @@ fn resolve_errors(src: &str) -> Option<Vec<String>> {
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
     );
     let inputs = [SourceInput::kotlin(src)];
-    let _ = analyze_source_set_with_features(
+    let _ = analyze_source_set_in(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     Some(

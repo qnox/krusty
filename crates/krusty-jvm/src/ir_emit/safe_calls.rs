@@ -21,7 +21,7 @@ impl Emitter<'_> {
                 return true;
             }
         }
-        if let IrExpr::When { branches } = node {
+        if let IrExpr::When { branches, .. } = node {
             if let [(Some(guard), null_result), (None, selector)] = branches.as_slice() {
                 let shared = matches!(self.safe_call_null_exits.get(&expression), Some((_, false)));
                 if self.ir.null_guards.contains(&expression) && !shared {
@@ -110,7 +110,7 @@ impl Emitter<'_> {
         }
         // Both guards must take the guard layout, or the shared exit would never be bound.
         let guard_shaped = |emitter: &Self, guard: u32| match emitter.ir.expr(guard) {
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 matches!(branches.as_slice(), [(Some(_), _), (None, _)]).then(|| branches.clone())
             }
             _ => None,

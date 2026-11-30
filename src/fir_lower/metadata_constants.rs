@@ -140,7 +140,7 @@ fn string_plus_operands(body: &FirBody, expression: FirExprId) -> Option<(FirExp
         return None;
     };
     let FirCallTarget::Intrinsic {
-        operation: FirIntrinsic::StringPlus,
+        operation: FirIntrinsic::StringPlus { .. },
         ..
     } = &call.target
     else {

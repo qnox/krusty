@@ -8,10 +8,11 @@
 
 use super::referenced_classifiers::{collect_classifier_names, referenced_classifier_names};
 use super::{Callee, IrExpr, IrFile, IrIntrinsic};
+use crate::kotlin_version::{KotlincPlatform, Quirk};
+use crate::types::{wk, Ty, TypeName};
 use crate::types::{
     ClassifierFactSource, ClassifierRole, CollectionKind, MappedCollection, TyKind,
 };
-use crate::types::{Ty, TypeName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TypeCheckRole {
@@ -88,6 +89,47 @@ impl IrFile {
             TyKind::Fun(signature) => {
                 function_check_arity(signature.params.len(), signature.suspend)
             }
+            _ => None,
+        }
+    }
+}
+
+impl IrFile {
+    /// The suspend function type kotlinc-native also counts a value of an ordinary function type of
+    /// `parameters` as: one whose last parameter is a `Continuation` is a `SuspendFunction` of one
+    /// parameter fewer, so an `as` to that suspend function type, which asks for its interface
+    /// there ([`Quirk::SuspendFunctionCastChecksSuspendInterface`]), accepts it. Kotlin/Wasm's
+    /// does not, and once the quirk is fixed no cast asks for the interface.
+    pub fn native_continuation_suspend_role(&self, parameters: &[Ty]) -> Option<TypeCheckRole> {
+        if !self.reference.has_on(
+            Quirk::SuspendFunctionCastChecksSuspendInterface,
+            KotlincPlatform::Native,
+        ) {
+            return None;
+        }
+        let last = parameters.last()?.non_null();
+        if last.obj_internal() != Some(wk::continuation()) {
+            return None;
+        }
+        u8::try_from(parameters.len() - 1)
+            .ok()
+            .map(TypeCheckRole::SuspendFunctionOfArity)
+    }
+
+    /// [`Self::native_continuation_suspend_role`] of a class's function supertype `ty`, written
+    /// as an arrow type or as a `FunctionN` classifier.
+    pub fn native_continuation_supertype_role(&self, ty: Ty) -> Option<TypeCheckRole> {
+        let ty = ty.non_null();
+        match ty.kind() {
+            TyKind::Fun(signature) if !signature.suspend => {
+                self.native_continuation_suspend_role(&signature.params)
+            }
+            TyKind::Obj(..) => match self.type_check_role(ty)? {
+                TypeCheckRole::FunctionOfArity(arity) => {
+                    self.native_continuation_suspend_role(ty.type_args().get(..usize::from(arity))?)
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -228,5 +270,41 @@ mod tests {
             ir.type_check_role(function(true)),
             Some(TypeCheckRole::SuspendFunctionOfArity(2))
         );
+    }
+
+    #[test]
+    fn kotlinc_native_counts_a_continuation_last_function_as_a_suspend_function() {
+        let continuation = Ty::obj_name(wk::continuation());
+        let mut ir = IrFile::default();
+        assert_eq!(
+            ir.native_continuation_suspend_role(&[Ty::Int, continuation]),
+            Some(TypeCheckRole::SuspendFunctionOfArity(1))
+        );
+        assert_eq!(
+            ir.native_continuation_suspend_role(&[Ty::nullable(continuation)]),
+            Some(TypeCheckRole::SuspendFunctionOfArity(0))
+        );
+        assert_eq!(
+            ir.native_continuation_suspend_role(&[continuation, Ty::Int]),
+            None
+        );
+        assert_eq!(ir.native_continuation_suspend_role(&[]), None);
+        let supertype = Ty::from(TyKind::Fun(intern_fnsig(FnSig {
+            params: vec![continuation],
+            ret: Ty::nullable(Ty::obj("kotlin/Any")),
+            context_count: 0,
+            has_receiver: false,
+            suspend: false,
+        })));
+        assert_eq!(
+            ir.native_continuation_supertype_role(supertype),
+            Some(TypeCheckRole::SuspendFunctionOfArity(0))
+        );
+        ir.reference = ir
+            .reference
+            .with_fixes(crate::kotlin_version::QuirkFixes::all(
+                crate::kotlin_version::QuirkKind::PlatformBehavior,
+            ));
+        assert_eq!(ir.native_continuation_suspend_role(&[continuation]), None);
     }
 }

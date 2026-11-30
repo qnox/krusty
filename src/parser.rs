@@ -37,6 +37,7 @@ mod label_syntax;
 mod lambda_literals;
 mod lexical_type_parameters;
 mod line_breaks;
+mod missing_tokens;
 mod nesting;
 mod primary_constructor_parameters;
 mod properties;
@@ -971,8 +972,7 @@ impl<'a> Parser<'a> {
         if self.eat(k) {
             true
         } else {
-            self.diags
-                .error(self.tok().span, format!("expected {what}"));
+            self.report_missing_token(what);
             false
         }
     }
@@ -6270,7 +6270,7 @@ typealias Box<@Marker T> = List<T>
         let tokens = lex(source, &mut diagnostics);
         let _ = parse(source, &tokens, &mut diagnostics);
         assert_eq!(diagnostics.diags.len(), 1);
-        assert_eq!(diagnostics.diags[0].msg, "expected '='");
+        assert_eq!(diagnostics.diags[0].msg, "syntax error: Expecting '='.");
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
             "List"

@@ -263,6 +263,8 @@ pub struct MemberExtProp {
     /// Setter function id, for a `var`.
     pub setter: Option<u32>,
     pub visibility: crate::types::Visibility,
+    /// The setter's own visibility (`private set`); the property's when it declares none.
+    pub setter_visibility: crate::types::Visibility,
     /// Declaration-owned generic parameters. Source names are metadata payload; semantic names are
     /// the stable identities used by `receiver` and `ty`.
     pub type_params: Vec<IrTypeParameter>,
@@ -285,6 +287,10 @@ pub struct IrPropertyModifiers {
     pub delegated: bool,
     pub lateinit: bool,
     pub member_kind: IrMemberKind,
+    /// The getter / setter is declared `inline` (`inline val`, or `inline` on the accessor); the
+    /// accessor flag word's `isInline` bit.
+    pub getter_inline: bool,
+    pub setter_inline: bool,
 }
 
 /// How a class member came to be, as Kotlin metadata's `MEMBER_KIND` records it.
