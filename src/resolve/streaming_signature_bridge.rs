@@ -3829,12 +3829,11 @@ pub(crate) fn finalized_streamed_signature_index(
             publication_diagnostics = recorded.len();
         }};
     }
-    let mut source_property_shapes_published = false;
-    let mut callable_headers_published = false;
+    let mut early_headers_published = false;
     #[rustfmt::skip]
-    macro_rules! publish_callable_headers {
+    macro_rules! publish_early_headers {
         () => {
-            callable_headers::publish(&mut index, headers, table, &classifier_types, &resolved_receivers, &failed, &stable_members)
+            callable_headers::publish(&mut index, headers, table, &classifier_types, &callable_headers::PublishedTypes { receivers: &resolved_receivers, backing_fields: &backing_field_types }, &failed, &stable_members)
         };
     }
     macro_rules! stop_with_failure {
@@ -3849,21 +3848,13 @@ pub(crate) fn finalized_streamed_signature_index(
             );
             drop(recorded);
             failed.push(declaration);
-            if !callable_headers_published {
-                if let Err(header) = publish_callable_headers!() {
+            if !early_headers_published {
+                if let Err(header) = publish_early_headers!() {
                     failed.push(header);
                 }
             }
             failed.sort_by_key(|declaration| declaration.raw());
             failed.dedup();
-            if !source_property_shapes_published {
-                property_shapes::publish_source_property_shapes(
-                    headers,
-                    &mut index,
-                    &resolved_receivers,
-                    &backing_field_types,
-                );
-            }
             return StreamedSignatureIndex {
                 index,
                 failures: failed,
@@ -4419,8 +4410,8 @@ pub(crate) fn finalized_streamed_signature_index(
             parameters,
         );
     }
-    callable_headers_published = true;
-    if let Err(declaration) = publish_callable_headers!() {
+    early_headers_published = true;
+    if let Err(declaration) = publish_early_headers!() {
         stop_with_failure!(declaration);
     }
     // A body-local classifier may expose a callable to an earlier-streamed ordinary body through
@@ -4557,13 +4548,6 @@ pub(crate) fn finalized_streamed_signature_index(
             },
         );
     }
-    property_shapes::publish_source_property_shapes(
-        headers,
-        &mut index,
-        &resolved_receivers,
-        &backing_field_types,
-    );
-    source_property_shapes_published = true;
     for stub in headers
         .stubs
         .iter()
