@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::Session;
 use crate::libraries::{LibraryType, ResolvedSymbols};
 use crate::symbol_source::SymbolNamespace;
 use std::sync::Arc;
@@ -85,7 +86,7 @@ fn checked_edges_without_a_provider_never_reenter_inherited_name_recovery() {
 #[test]
 fn deferred_owner_uses_its_active_declaration_formals_without_a_provider() {
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_prefix_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_prefix_in(
         &[crate::source::SourceInput::kotlin(
             "package hierarchy
 interface Parent<T>
@@ -94,7 +95,7 @@ fun scope() { typealias Alias<T> = Parent<T?>; class Local<Own> : Alias<Own> }",
         0,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -157,14 +158,14 @@ fun scope() { typealias Alias<T> = Parent<T?>; class Local<Own> : Alias<Own> }",
 #[test]
 fn a_representable_local_header_is_published_before_ordinary_body_checking() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_prefix_with_features(
+    let analysis = crate::frontend::analyze_source_set_prefix_in(
         &[crate::source::SourceInput::kotlin(
             "fun scope() { class Local<Own> }",
         )],
         0,
         1,
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

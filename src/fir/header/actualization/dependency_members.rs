@@ -21,6 +21,9 @@ pub struct InheritedDependencyMember {
     pub(crate) name: String,
     /// The value parameters of a function; empty for a property.
     pub(crate) parameters: Box<[Ty]>,
+    /// The names of those parameters, as the declaring class wrote them. Empty when the provider
+    /// published none.
+    pub(crate) parameter_names: Box<[String]>,
     /// The declared result of a function, or the type of a property.
     pub(crate) result: Ty,
     /// A property declared `var`; always false for a function.
@@ -30,6 +33,19 @@ pub struct InheritedDependencyMember {
     pub(crate) operator: bool,
     pub(crate) infix: bool,
     pub(crate) inline: bool,
+    /// A Java field. kotlinc lists one beside the members of its name but never matches it against
+    /// a property (KT-63667).
+    pub(crate) java_field: bool,
+    /// A constructor of an annotation class, with whether every one of its value parameters has a
+    /// default (a Java annotation's elements, each with or without a `default`). kotlinc lets such
+    /// a constructor implement an `expect` annotation's constructor that declares no parameters.
+    pub(crate) annotation_constructor: Option<AnnotationConstructorDefaults>,
+}
+
+/// Whether every value parameter of a dependency annotation's constructor has a default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnnotationConstructorDefaults {
+    pub(crate) every_parameter_defaulted: bool,
 }
 
 /// What the inherited members of one name prove about an `expect` member.
@@ -43,6 +59,145 @@ pub(super) enum Discharge {
     /// compare (a type with arguments or a type parameter, an inferred result, a modifier the
     /// record does not carry, a `vararg`). That is not evidence the member is missing.
     Unprovable,
+}
+
+/// Why a same-named member of the actual scope does not implement an `expect` member, as the
+/// reference compiler groups the candidates it lists.
+///
+/// Only the reasons measured against it are named; any other disagreement is `Unmeasured`, which
+/// the report refuses to render rather than guess a sentence for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IncompatibilityReason {
+    /// The same number of value parameters, at least one of a different type.
+    ParameterTypes,
+    ValueParameterCount,
+    /// An `expect` function answered by a property.
+    FunctionVersusProperty,
+    /// An `expect` property whose only answer of its name is a Java field.
+    JavaField,
+    Unmeasured,
+}
+
+/// A member of the actual scope that shares an `expect` member's name and implements it by none of
+/// its facts. `member` is absent for one the resolver could not project into a record: it is in
+/// the scope, but its shape is not stated, so its reason is always `Unmeasured`.
+#[derive(Clone, Debug)]
+pub struct IncompatibleCandidate {
+    pub reason: IncompatibilityReason,
+    pub member: Option<InheritedDependencyMember>,
+}
+
+/// The members, in the order the hierarchy published them, that carry `expect`'s name but do not
+/// implement it, each with why, followed by one unmeasured entry when the scope also holds a
+/// same-named member the resolver could not project (`unprojected`).
+pub(super) fn incompatible_candidates<'a>(
+    headers: &StreamedHeaderModule,
+    bindings: &ActualizationTypeBindings,
+    actualized_aliases: &[(crate::types::TypeName, HeaderTypeId, SourceFileId)],
+    expect: &DeclarationStub,
+    name: &str,
+    members: impl Iterator<Item = &'a InheritedDependencyMember>,
+    unprojected: bool,
+) -> Vec<IncompatibleCandidate> {
+    let mut candidates = members
+        .filter(|member| {
+            let same_kind = if expect.kind == DeclarationKind::Constructor {
+                member.kind == DeclarationKind::Constructor
+            } else {
+                member.kind != DeclarationKind::Constructor && member.name == name
+            };
+            same_kind
+                && implements(headers, bindings, actualized_aliases, expect, name, member)
+                    != Some(true)
+        })
+        .map(|member| IncompatibleCandidate {
+            reason: reason(headers, bindings, actualized_aliases, expect, member),
+            member: Some(member.clone()),
+        })
+        .collect::<Vec<_>>();
+    if unprojected {
+        candidates.push(IncompatibleCandidate {
+            reason: IncompatibilityReason::Unmeasured,
+            member: None,
+        });
+    }
+    candidates
+}
+
+fn reason(
+    headers: &StreamedHeaderModule,
+    bindings: &ActualizationTypeBindings,
+    actualized_aliases: &[(crate::types::TypeName, HeaderTypeId, SourceFileId)],
+    expect: &DeclarationStub,
+    member: &InheritedDependencyMember,
+) -> IncompatibilityReason {
+    use IncompatibilityReason::{
+        FunctionVersusProperty, JavaField, ParameterTypes, Unmeasured, ValueParameterCount,
+    };
+    if member.java_field {
+        return if expect.kind == DeclarationKind::Property && !carries_unprojected_modifier(expect)
+        {
+            JavaField
+        } else {
+            Unmeasured
+        };
+    }
+    let parameters = match headers
+        .syntax
+        .declaration(expect.id)
+        .map(|value| value.kind)
+    {
+        Some(HeaderDeclarationKind::Callable {
+            receiver: None,
+            parameters,
+            type_parameters,
+            context_count: 0,
+            ..
+        }) if headers.syntax.type_parameters(type_parameters).is_empty() => {
+            headers.syntax.parameters(parameters)
+        }
+        Some(HeaderDeclarationKind::Constructor {
+            context_parameters,
+            parameters,
+        }) if headers.syntax.parameters(context_parameters).is_empty() => {
+            headers.syntax.parameters(parameters)
+        }
+        _ => return Unmeasured,
+    };
+    if carries_unprojected_modifier(expect) {
+        return Unmeasured;
+    }
+    match (expect.kind, member.kind) {
+        (DeclarationKind::Function, DeclarationKind::Property) => FunctionVersusProperty,
+        (DeclarationKind::Function, DeclarationKind::Function)
+        | (DeclarationKind::Constructor, DeclarationKind::Constructor) => {
+            if parameters.len() != member.parameters.len() {
+                return ValueParameterCount;
+            }
+            let compared = parameters
+                .iter()
+                .zip(&member.parameters)
+                .map(|(parameter, inherited)| {
+                    if parameter.flags.is_vararg() {
+                        return None;
+                    }
+                    type_matches(
+                        headers,
+                        bindings,
+                        actualized_aliases,
+                        expect.source,
+                        parameter.ty,
+                        *inherited,
+                    )
+                })
+                .collect::<Option<Vec<_>>>();
+            match compared {
+                Some(compared) if compared.contains(&false) => ParameterTypes,
+                _ => Unmeasured,
+            }
+        }
+        _ => Unmeasured,
+    }
 }
 
 /// How the inherited members, of the one name `name`, answer for `expect`.
@@ -88,7 +243,7 @@ fn implements(
 ) -> Option<bool> {
     // A constructor is named by its class, not by a member name the record keeps.
     let named_alike = expect.kind == DeclarationKind::Constructor || member.name == name;
-    if member.kind != expect.kind || !named_alike {
+    if member.kind != expect.kind || !named_alike || member.java_field {
         return Some(false);
     }
     if carries_unprojected_modifier(expect) {
@@ -119,7 +274,19 @@ fn implements(
         (!unprovable).then_some(true)
     };
     let parameters_match = |parameters: &[crate::fir::HeaderParameter]| {
-        if parameters.len() != member.parameters.len() {
+        let counts_compatible = super::value_parameter_counts_compatible(
+            parameters.len(),
+            expect.kind == DeclarationKind::Constructor
+                && super::annotation_constructor(headers, expect.id),
+            super::ActualParameterCount {
+                count: member.parameters.len(),
+                annotation_constructor: member.annotation_constructor.is_some(),
+                every_parameter_defaulted: member
+                    .annotation_constructor
+                    .is_some_and(|defaults| defaults.every_parameter_defaulted),
+            },
+        );
+        if !counts_compatible {
             return Some(false);
         }
         all(&mut parameters
@@ -256,11 +423,18 @@ fn type_matches(
         TyKind::PlatformNullable(inner) => (inner, true),
         _ => (inherited, ty.flags.nullable() == inherited.is_nullable()),
     };
-    match inherited.non_null().kind() {
+    let inherited = inherited.non_null();
+    match inherited.kind() {
         TyKind::Unit => Some(nullability_agrees && classifier == crate::types::KOTLIN_UNIT),
         TyKind::Obj(inherited, arguments) if arguments.is_empty() => {
             Some(nullability_agrees && classifier == inherited)
         }
+        // A builtin scalar (a Java `int`, Kotlin's `Int`) is the classifier it canonically is.
+        _ if inherited.is_builtin_scalar() => Some(
+            nullability_agrees
+                && crate::types::Ty::obj_name(classifier).canonical_semantic()
+                    == inherited.canonical_semantic(),
+        ),
         _ => None,
     }
 }

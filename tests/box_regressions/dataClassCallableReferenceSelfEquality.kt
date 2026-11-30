@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: FunctionReferenceEqualityAsksItsReceiver
 var receiverEqualityCalls = 0
 
 class CountingReceiver {

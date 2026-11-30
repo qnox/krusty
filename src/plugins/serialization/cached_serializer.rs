@@ -415,6 +415,7 @@ pub(super) fn serial_info_annotations(
         array_type: Ty::obj_args("kotlin/Array", &[class_ty("kotlin/Annotation")]),
         spreads: Vec::new(),
         elements: Vec::new(),
+        spreads_read_when_filled: Default::default(),
     })
 }
 
@@ -610,6 +611,7 @@ mod tests {
                 array_type,
                 spreads,
                 elements,
+                ..
             } if *array_type == Ty::obj_args("kotlin/Array", &[class_ty("kotlin/Annotation")])
                 && spreads.is_empty()
                 && elements.is_empty()

@@ -170,6 +170,7 @@ pub(crate) fn inherited_override_inputs(inherited: &FunctionInfo) -> std::borrow
                         super::member_specialization::retain_flexible_type_arguments(
                             *declared,
                             *specialized,
+                            super::member_specialization::BoundTypeParameters::Rigid,
                         )
                     })
                     .collect(),

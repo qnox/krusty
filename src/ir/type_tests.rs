@@ -153,6 +153,7 @@ impl IrFile {
         let null = self.add_expr(IrExpr::Const(IrConst::Null));
         let result = self.add_expr(IrExpr::When {
             branches: vec![(Some(matches), cast), (None, null)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.whens.safe_casts.insert(result, nullable_target);
         self.set_logical_type(result, Ty::nullable(cast_target));
@@ -227,6 +228,7 @@ impl IrFile {
         let true_value = self.add_expr(IrExpr::Const(IrConst::Boolean(true)));
         let test = self.add_expr(IrExpr::When {
             branches: vec![(Some(null_test), true_value), (None, instance_test)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.set_logical_type(test, Ty::Boolean);
         match declaration {

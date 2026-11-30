@@ -5,7 +5,7 @@ use super::test_support::{
 use super::*;
 use crate::ast::{Decl, FunBody};
 use crate::diag::DiagSink;
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 
@@ -528,14 +528,14 @@ fn constructor_pcla_commits_nested_lambda_constraints_before_fir() {
 #[test]
 fn cross_file_generic_primary_constructor_binds_the_stable_declaration() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[
             SourceInput::kotlin("class Box<T>(val value: T)\n").with_file_stem("Box"),
             SourceInput::kotlin("fun make(): Box<String> = Box(\"answer\")\n")
                 .with_file_stem("Make"),
         ],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -652,10 +652,10 @@ fn reparsed_cross_file_constructor_retains_nullable_top_type_argument() {
             .with_file_stem("Use"),
     ];
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         |_, _| {},
         &mut diagnostics,
     );

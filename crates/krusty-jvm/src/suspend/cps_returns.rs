@@ -82,7 +82,7 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
     if !ir.null_guards.contains(&expression) {
         return None;
     }
-    let IrExpr::When { branches } = ir.exprs[expression as usize].clone() else {
+    let IrExpr::When { branches, origin } = ir.exprs[expression as usize].clone() else {
         return None;
     };
     let mut units = Vec::with_capacity(branches.len());
@@ -109,7 +109,7 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
             (condition, branch)
         })
         .collect();
-    ir.exprs[expression as usize] = IrExpr::When { branches };
+    ir.exprs[expression as usize] = IrExpr::When { branches, origin };
     Some(units)
 }
 
@@ -211,7 +211,7 @@ pub(super) fn return_tail_calls(
                 }
             }
             TailSlot::Branch(when, index) => {
-                if let IrExpr::When { branches } = &mut ir.exprs[when as usize] {
+                if let IrExpr::When { branches, .. } = &mut ir.exprs[when as usize] {
                     branches[index].1 = returned;
                 }
             }
@@ -257,7 +257,7 @@ fn collect_tail_calls(
                 recurse(statements[index], Some(slot), false, found);
             }
         }
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, .. } => {
             for (index, &(_, result)) in branches.iter().enumerate() {
                 recurse(
                     result,

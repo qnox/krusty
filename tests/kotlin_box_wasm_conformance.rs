@@ -2206,3 +2206,11 @@ fn wasm_links_a_library_s_public_inline_members_from_its_klib() {
         "wasmPublicInlineMemberNonLocalReturn",
     );
 }
+
+/// kotlinc-wasm's own program is each Wasm lane's oracle for every owned box regression.
+#[test]
+fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
+    for target in [TestTarget::WasmJs, TestTarget::WasmWasi] {
+        super::box_klib_bytes::assert_reference_program_answers(target);
+    }
+}

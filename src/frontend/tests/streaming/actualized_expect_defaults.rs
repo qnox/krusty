@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::Session;
 
 #[test]
 fn same_file_actual_keeps_expect_default_after_expect_removal_changes_sibling_ordinal() {
@@ -10,10 +11,10 @@ fn same_file_actual_keeps_expect_default_after_expect_removal_changes_sibling_or
     )
     .with_file_stem("Actual")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::from_source(inputs[0].text),
+        &Session::from(LangFeatures::from_source(inputs[0].text)),
         |_, _| {},
         &mut diagnostics,
     );
@@ -32,10 +33,10 @@ fn same_file_suspend_actual_keeps_expect_default_in_production_stream() {
                   suspend fun use() { withLimit() }\n";
     let inputs = [SourceInput::kotlin(source).with_file_stem("DefaultExpect")];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_streaming_with_features(
+    let analysis = analyze_source_set_streaming(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::from_source(source),
+        &Session::from(LangFeatures::from_source(source)),
         &mut diagnostics,
     );
 
@@ -69,10 +70,10 @@ fn actualized_declarations_keep_callable_reference_and_lambda_expect_defaults() 
         .with_file_stem("Actual"),
     ];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::from_source(inputs[0].text),
+        &Session::from(LangFeatures::from_source(inputs[0].text)),
         |_, _| {},
         &mut diagnostics,
     );
@@ -104,10 +105,10 @@ fn actualized_function_keeps_defaults_that_reference_prior_parameters() {
         .with_file_stem("Platform"),
     ];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::from_source(inputs[0].text),
+        &Session::from(LangFeatures::from_source(inputs[0].text)),
         |_, _| {},
         &mut diagnostics,
     );
@@ -145,10 +146,10 @@ fn nested_actualized_generic_member_inherits_expect_default_by_stable_ownership(
         .with_file_stem("Platform"),
     ];
     let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_with_features_and_prepare(
+    let analysis = analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::from_source(inputs[0].text),
+        &Session::from(LangFeatures::from_source(inputs[0].text)),
         |_, _| {},
         &mut diagnostics,
     );

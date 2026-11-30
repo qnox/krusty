@@ -223,7 +223,7 @@ impl Emitter<'_> {
             .invocation_result_adaptation_line(expression)
             .is_none()
             || self.transformed_result(expression).is_some()
-            || self.erased_invocations.contains(&expression)
+            || self.erased_results.contains(&expression)
         {
             return None;
         }
@@ -249,8 +249,7 @@ impl Emitter<'_> {
     ) {
         // A transformed suspension materializes its declared result when the point closes.
         // Narrowing here would checkcast the erased `Object` first.
-        if self.transformed_result(expression).is_some()
-            || self.erased_invocations.remove(&expression)
+        if self.transformed_result(expression).is_some() || self.erased_results.remove(&expression)
         {
             return;
         }
