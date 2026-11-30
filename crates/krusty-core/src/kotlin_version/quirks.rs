@@ -353,6 +353,18 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// A Kotlin/Wasm program keeps one declaration of each signature that several of its
+    /// libraries serialize, the one of the first library in its `-libraries` order, whatever the
+    /// libraries depend on, and links every reference to the signature there, inline functions'
+    /// included. A library calling its dependency's `shared.answer()` reaches an unrelated
+    /// library's `shared.answer()` listed before it. No KT issue tracks it yet. A link quirk, which
+    /// only a Wasm program's link tests.
+    LinkBindsASignatureToTheFirstLibraryDeclaringIt {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// kotlinc-native's atomicfu plugin lowers `addAndGet(delta)` as `getAndAdd(delta) + delta`
     /// with a copy of the argument, so the delta expression is evaluated a second time after the
     /// atomic update. The JVM and Wasm plugins evaluate it once.
