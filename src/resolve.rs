@@ -30062,8 +30062,6 @@ impl<'a> Checker<'a> {
         arguments: &CtorDelegationCall,
         candidates: Vec<CtorDelegationCandidate>,
     ) {
-        // An omitted delegation has no written keyword. It applies only when one superclass
-        // constructor can be called with no arguments; every other result is one diagnostic.
         let omitted = !site.delegates_to_this && site.keyword == Span::new(0, 0);
         if !omitted
             && self.note_supertype_initialization_without_primary(site.class, site.secondary)
@@ -30104,13 +30102,38 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                self.report_no_matching_ctor_delegation(
+                let reported = self.report_rejected_delegation(
                     scope,
                     arguments,
                     &candidates,
                     &rejected,
-                    &site,
+                    (site.class, site.secondary, site.span),
                 );
+                if !reported
+                    && !self.report_delegation_mapping_error(
+                        if site.keyword == Span::new(0, 0) {
+                            site.span
+                        } else {
+                            site.keyword
+                        },
+                        site.class_name,
+                        arguments,
+                        site.argument_names,
+                        if site.reporting_candidates.is_empty() {
+                            &candidates
+                        } else {
+                            &site.reporting_candidates
+                        },
+                    )
+                {
+                    self.diags.error(
+                        site.span,
+                        format!(
+                            "krusty: {}(...) has no matching target constructor",
+                            site.label
+                        ),
+                    );
+                }
                 return;
             }
             SourceConstructorSelection::Ambiguous { tied } => {

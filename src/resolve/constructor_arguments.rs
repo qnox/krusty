@@ -517,50 +517,6 @@ impl Checker<'_> {
         );
     }
 
-    /// A written `this` or `super` that no constructor accepted: the shared rejection, then the
-    /// call-shaped mapping error, then the fallback that names the delegation keyword.
-    pub(super) fn report_no_matching_ctor_delegation(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        arguments: &CtorDelegationCall,
-        candidates: &[CtorDelegationCandidate],
-        rejected: &[ConstructorCandidateRejection],
-        site: &CtorDelegationSite<'_>,
-    ) {
-        let reported = self.report_rejected_delegation(
-            scope,
-            arguments,
-            candidates,
-            rejected,
-            (site.class, site.secondary, site.span),
-        );
-        if !reported
-            && !self.report_delegation_mapping_error(
-                if site.keyword == Span::new(0, 0) {
-                    site.span
-                } else {
-                    site.keyword
-                },
-                site.class_name,
-                arguments,
-                site.argument_names,
-                if site.reporting_candidates.is_empty() {
-                    candidates
-                } else {
-                    &site.reporting_candidates
-                },
-            )
-        {
-            self.diags.error(
-                site.span,
-                format!(
-                    "krusty: {label}(...) has no matching target constructor",
-                    label = site.label
-                ),
-            );
-        }
-    }
-
     /// The delegating constructor, when `delegating` is that secondary's index.
     pub(super) fn selected_constructor_is_delegating(
         candidates: &[CtorDelegationCandidate],
