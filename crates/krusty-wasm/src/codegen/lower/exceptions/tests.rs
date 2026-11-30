@@ -23,7 +23,6 @@ fn declaration() -> BackendCallableFact {
         builtin_implementations: Box::new([]),
         member_realization: MemberRealization::Intrinsic(CompilerIntrinsic::ThrowableConstructor {
             kind: RuntimeExceptionKind::IllegalState,
-            message: true,
         }),
         params: vec![Ty::nullable(Ty::String)],
         physical_params: vec![Ty::nullable(Ty::String)],
@@ -60,19 +59,42 @@ fn declaration() -> BackendCallableFact {
     }
 }
 
+/// Each of the four constructors the stdlib declares frames with exactly its own parameters, and
+/// supplies the operands those parameters name.
 #[test]
-fn exception_constructor_frames_preserve_the_selected_owner_and_message_ordinal() {
-    let mut fact = declaration();
+fn exception_constructor_frames_preserve_the_selected_owner_and_field_ordinals() {
     let kind = RuntimeExceptionKind::IllegalState;
-    assert_eq!(
-        constructor_frame(kind.classifier(), Some(&fact.params), 1, kind, true, &fact),
-        Ok(())
-    );
-    fact.params.clear();
-    assert_eq!(
-        constructor_frame(kind.classifier(), Some(&[]), 0, kind, false, &fact),
-        Ok(())
-    );
+    let message = Ty::nullable(Ty::String);
+    let cause = Ty::nullable(Ty::obj("kotlin/Throwable"));
+    for (params, operands) in [
+        (vec![], ThrowableOperands::Nothing),
+        (vec![message], ThrowableOperands::Message),
+        (vec![cause], ThrowableOperands::Cause),
+        (vec![message, cause], ThrowableOperands::MessageAndCause),
+    ] {
+        let mut fact = declaration();
+        fact.params = params;
+        let count = fact.params.len();
+        assert_eq!(
+            constructor_frame(kind.classifier(), Some(&fact.params), count, kind, &fact),
+            Ok(())
+        );
+        assert_eq!(ThrowableOperands::of(&fact), Some(operands));
+    }
+}
+
+/// A constructor the provider did not authenticate supplies no operands, whatever its parameters.
+#[test]
+fn an_unauthenticated_constructor_supplies_no_throwable_operands() {
+    let mut fact = declaration();
+    fact.member_realization = MemberRealization::Dispatch;
+    assert_eq!(ThrowableOperands::of(&fact), None);
+    let mut reordered = declaration();
+    reordered.params = vec![
+        Ty::nullable(Ty::obj("kotlin/Throwable")),
+        Ty::nullable(Ty::String),
+    ];
+    assert_eq!(ThrowableOperands::of(&reordered), None);
 }
 
 #[test]
@@ -94,13 +116,13 @@ fn a_different_owner_or_incomplete_constructor_frame_declines() {
         (kind.classifier(), Some(parameters.as_slice()), 2),
     ] {
         assert_eq!(
-            constructor_frame(internal, selected, count, kind, true, &fact),
+            constructor_frame(internal, selected, count, kind, &fact),
             expected
         );
     }
     let non_null = [Ty::String];
     assert_eq!(
-        constructor_frame(kind.classifier(), Some(&non_null), 1, kind, true, &fact),
+        constructor_frame(kind.classifier(), Some(&non_null), 1, kind, &fact),
         expected
     );
     type Mutation = fn(&mut BackendCallableFact);
@@ -121,7 +143,7 @@ fn a_different_owner_or_incomplete_constructor_frame_declines() {
         let mut wrong = fact.clone();
         mutate(&mut wrong);
         assert_eq!(
-            constructor_frame(kind.classifier(), Some(&parameters), 1, kind, true, &wrong),
+            constructor_frame(kind.classifier(), Some(&parameters), 1, kind, &wrong),
             expected
         );
     }
