@@ -9,16 +9,19 @@
 
 use super::body_encoding::BodyEncoder;
 use super::body_tree::{
-    constructor_body, expression_body, function_body, property_accessor, supported_type,
-    BodyExprId, BodyKind, BodyScope, BodyStatement, CallTarget, FunctionBody, ValueRef,
+    constructor_body, expression_body, function_body, property_accessor, supported_type, BodyScope,
+    CallTarget, FunctionBody,
 };
 use super::inline_ir::{
     prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction,
-    PreparedParameter,
 };
 use super::ir_tables::{
-    lattice, symbol, ANONYMOUS_INITIALIZER_SYMBOL, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL,
-    PROPERTY_SYMBOL, RECEIVER_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
+    lattice, symbol, ANONYMOUS_INITIALIZER_SYMBOL, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL,
+    RECEIVER_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
+};
+use super::property_ir::{
+    default_property, write_property, ClassInitializerScope, DefaultAccessors, FieldInitializer,
+    PreparedProperty,
 };
 use crate::fir::ResolvedPropertyOverrideTarget;
 use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayout, IrProperty};
@@ -57,29 +60,6 @@ struct PreparedConstructor {
     /// are initialized from.
     primary: bool,
     body: FunctionBody,
-}
-
-struct PreparedProperty {
-    signature: KlibPublicIdSignature,
-    name: String,
-    flags: u64,
-    ty: Ty,
-    field: PreparedField,
-    getter: PreparedFunction,
-    setter: Option<PreparedFunction>,
-}
-
-struct PreparedField {
-    flags: u64,
-    initializer: FieldInitializer,
-}
-
-enum FieldInitializer {
-    /// The primary-constructor parameter a constructor-declared property is initialized from.
-    Parameter(usize),
-    /// A body property's initializer expression, evaluated with `this` and the primary
-    /// constructor's parameters in scope.
-    Expression(FunctionBody, BodyExprId),
 }
 
 /// Every class of `classes`, or `None` when one has a declaration or a body this writer does not
@@ -159,12 +139,9 @@ fn prepared_class(
     let mut body_members = Vec::new();
     for (index, property) in class.properties.iter().enumerate() {
         let prepared = prepared_property(ir, file_name, class, index, property, &scope, facts)?;
-        let parameter = match prepared.field.initializer {
-            FieldInitializer::Parameter(parameter) => Some(parameter),
-            FieldInitializer::Expression(..) => None,
-        };
+        let parameter = prepared.initializing_parameter();
         body_members.push((
-            parameter.is_none().then_some(property.source_order),
+            parameter.is_none().then_some(prepared.source_order()),
             parameter,
             PreparedMember::Property(Box::new(prepared)),
         ));
@@ -544,8 +521,6 @@ fn prepared_property(
         }
     };
     let getter_signature = accessor(false)?;
-    let signature = getter_signature.property().clone();
-    let self_type = Ty::obj_name(class.fq_name);
     let ty = property.ty;
     if !supported_type(ty, &[]) {
         return None;
@@ -557,99 +532,27 @@ fn prepared_property(
         crate::ir::IrPropertyModality::Open => 1,
         _ => return None,
     };
-    let visibility =
-        crate::metadata::declaration_flags::declaration_visibility_bits(property.visibility) << 1;
-    let accessor_flags = visibility | (modality << 4);
-    let receiver =
-        |body: &mut FunctionBody| body.push(self_type, BodyKind::GetValue(ValueRef::Parameter(0)));
-    let mut getter_body = FunctionBody::default();
-    let this = receiver(&mut getter_body);
-    let read = getter_body.push(
-        ty,
-        BodyKind::GetField {
-            property: signature.clone(),
-            receiver: Some(this),
-        },
-    );
-    let returned = getter_body.push(Ty::Nothing, BodyKind::Return(read));
-    getter_body
-        .statements
-        .push(BodyStatement::Expression(returned));
-    let accessor_function = |signature: KlibAccessorIdSignature,
-                             name: String,
-                             parameters: Vec<PreparedParameter>,
-                             result: Ty,
-                             overridden: Vec<CallTarget>,
-                             body: FunctionBody| PreparedFunction {
-        signature: CallTarget::Accessor(signature),
-        name,
-        origin: "DEFAULT_PROPERTY_ACCESSOR",
-        file_name: file_name.to_owned(),
-        flags: accessor_flags,
-        inline_only: false,
-        prepared: None,
-        dispatch_receiver: Some(self_type),
-        parameters,
-        context_count: 0,
-        extension_parameter: None,
-        result,
-        type_parameters: Vec::new(),
-        overridden,
-        source_order: None,
-        body: Some(body),
-    };
-    let getter = accessor_function(
-        getter_signature,
-        format!("<get-{}>", property.name),
-        Vec::new(),
-        ty,
-        overridden_getters,
-        getter_body,
-    );
     let setter = if property.is_var {
-        let mut body = FunctionBody::default();
-        let this = receiver(&mut body);
-        let value = body.push(ty, BodyKind::GetValue(ValueRef::Parameter(1)));
-        let write = body.push(
-            Ty::Unit,
-            BodyKind::SetField {
-                property: signature.clone(),
-                receiver: Some(this),
-                value,
-            },
-        );
-        body.statements.push(BodyStatement::Expression(write));
-        Some(accessor_function(
-            accessor(true)?,
-            format!("<set-{}>", property.name),
-            vec![PreparedParameter {
-                name: "<set-?>".to_owned(),
-                ty,
-                default_null: false,
-                vararg_element: None,
-            }],
-            Ty::Unit,
-            overridden_setters,
-            body,
-        ))
+        Some(accessor(true)?)
     } else {
         None
     };
-    let is_var = u64::from(property.is_var);
-    Some(PreparedProperty {
-        signature,
-        name: property.name.clone(),
-        // `isVar` (bit 8), `hasGetter` (bit 9) and `hasSetter` (bit 10).
-        flags: visibility | (modality << 4) | (is_var << 8) | (1 << 9) | (is_var << 10),
-        ty,
-        field: PreparedField {
-            // A backing field is private, and final unless its property is a `var`.
-            flags: (1 << 1) | ((1 - is_var) << 4),
-            initializer,
+    Some(default_property(
+        DefaultAccessors {
+            file_name,
+            owner: Some(Ty::obj_name(class.fq_name)),
+            name: &property.name,
+            ty,
+            visibility: property.visibility,
+            modality,
+            getter: getter_signature,
+            setter,
+            overridden_getters,
+            overridden_setters,
         },
-        getter,
-        setter,
-    })
+        initializer,
+        property.source_order,
+    ))
 }
 
 /// The accessors of the direct supertypes' properties that the getter and the setter of `property`
@@ -767,9 +670,14 @@ impl<'w> ClassWriter<'w> {
                     this_symbol,
                     &mut primary_parameters,
                 ),
-                PreparedMember::Property(property) => {
-                    self.property(property, this_symbol, &primary_parameters)
-                }
+                PreparedMember::Property(property) => write_property(
+                    self.writer,
+                    property,
+                    Some(&ClassInitializerScope {
+                        this_symbol,
+                        primary_parameters: &primary_parameters,
+                    }),
+                ),
                 PreparedMember::Function(function) => {
                     let (_, declaration) = self.writer.function(function, Component::Main);
                     declaration
@@ -845,69 +753,6 @@ impl<'w> ClassWriter<'w> {
         declaration.canonical().into_bytes()
     }
 
-    fn property(
-        &mut self,
-        property: &PreparedProperty,
-        this_symbol: u64,
-        primary_parameters: &[(u64, Ty)],
-    ) -> Vec<u8> {
-        let tables = &mut self.writer.tables;
-        let signature = tables.public_signature(&property.signature);
-        let mut base = Pb::new();
-        base.field_varint(1, symbol(signature, PROPERTY_SYMBOL));
-        base.field_varint(2, u64::from(tables.string("DEFINED")));
-        base.field_varint(4, property.flags);
-        let name = tables.string(&property.name);
-        let mut encoded = Pb::new();
-        encoded.field_message(1, &base);
-        encoded.field_varint(2, u64::from(name));
-
-        let field_signature = tables.field_signature(&property.signature);
-        let mut field_base = Pb::new();
-        field_base.field_varint(1, symbol(field_signature, FIELD_SYMBOL));
-        field_base.field_varint(2, u64::from(tables.string("PROPERTY_BACKING_FIELD")));
-        field_base.field_varint(4, property.field.flags);
-        let ty = tables.ty(property.ty, &[]);
-        let initializer = match &property.field.initializer {
-            FieldInitializer::Parameter(parameter) => {
-                let (parameter_symbol, parameter_ty) = primary_parameters[*parameter];
-                // The field's initializer reads the primary-constructor parameter that declares it.
-                let mut read = Pb::new();
-                read.field_varint(1, parameter_symbol);
-                read.field_varint(
-                    2,
-                    u64::from(tables.string("INITIALIZE_PROPERTY_FROM_PARAMETER")),
-                );
-                let mut initializer = Pb::new();
-                initializer.field_varint(2, u64::from(tables.ty(parameter_ty, &[])));
-                initializer.field_message(6, &read);
-                tables.body(initializer.canonical().into_bytes())
-            }
-            FieldInitializer::Expression(body, expression) => {
-                let slots = initializer_slots(this_symbol, primary_parameters);
-                BodyEncoder::new(tables, this_symbol, &slots, &[])
-                    .expression_body(body, *expression)
-            }
-        };
-        let mut field = Pb::new();
-        field.field_message(1, &field_base);
-        field.field_varint(2, lattice(name, ty));
-        field.field_varint(3, u64::from(initializer));
-        encoded.field_message(3, &field);
-
-        let getter = self
-            .writer
-            .function_message(&property.getter, Component::Main);
-        encoded.field_message(4, &getter);
-        if let Some(setter) = &property.setter {
-            let setter = self.writer.function_message(setter, Component::Main);
-            encoded.field_message(5, &setter);
-        }
-        let mut declaration = Pb::new();
-        declaration.field_message(7, &encoded);
-        declaration.canonical().into_bytes()
-    }
-
     /// An `init { … }` block as an `IrAnonymousInit`.
     fn initializer(
         &mut self,
@@ -920,7 +765,11 @@ impl<'w> ClassWriter<'w> {
         let mut base = Pb::new();
         base.field_varint(1, declaration_symbol);
         base.field_varint(2, u64::from(tables.string("DEFINED")));
-        let slots = initializer_slots(this_symbol, primary_parameters);
+        let slots = ClassInitializerScope {
+            this_symbol,
+            primary_parameters,
+        }
+        .slots();
         let body = BodyEncoder::new(tables, declaration_symbol, &slots, &[]).block_body(body);
         let mut encoded = Pb::new();
         encoded.field_message(1, &base);
@@ -929,12 +778,4 @@ impl<'w> ClassWriter<'w> {
         declaration.field_message(1, &encoded);
         declaration.canonical().into_bytes()
     }
-}
-
-/// The value slots of a property initializer or an `init` block: the class's `this` receiver,
-/// then the primary constructor's parameters.
-fn initializer_slots(this_symbol: u64, primary_parameters: &[(u64, Ty)]) -> Vec<u64> {
-    std::iter::once(this_symbol)
-        .chain(primary_parameters.iter().map(|(symbol, _)| *symbol))
-        .collect()
 }
