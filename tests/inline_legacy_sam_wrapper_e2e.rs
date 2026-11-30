@@ -41,26 +41,31 @@ fn access_flags_offset(class: &[u8]) -> usize {
     at
 }
 
-/// A copy of `source` whose `$sam$` classes are no longer synthetic.
+/// A copy of the library directory `source` whose `$sam$` classes are no longer synthetic.
 fn with_plain_sam_wrappers(source: &Path) -> PathBuf {
     let dest = common::scratch_dir().expect("scratch directory");
-    let package = dest.join("lib");
-    std::fs::create_dir_all(&package).expect("create package directory");
-    for entry in std::fs::read_dir(source).expect("read directory") {
+    copy_with_plain_sam_wrappers(source, &dest);
+    dest
+}
+
+fn copy_with_plain_sam_wrappers(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create directory");
+    for entry in std::fs::read_dir(from).expect("read directory") {
         let entry = entry.expect("directory entry");
-        if !entry.file_type().expect("file type").is_file() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_with_plain_sam_wrappers(&entry.path(), &target);
             continue;
         }
-        let mut bytes = std::fs::read(entry.path()).expect("read class file");
+        let mut bytes = std::fs::read(entry.path()).expect("read file");
         if entry.file_name().to_string_lossy().contains("$sam$") {
             let at = access_flags_offset(&bytes);
             let flags = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
             assert_ne!(flags & ACC_SYNTHETIC, 0, "the fixture wrapper is synthetic");
             bytes[at..at + 2].copy_from_slice(&(flags & !ACC_SYNTHETIC).to_be_bytes());
         }
-        std::fs::write(package.join(entry.file_name()), bytes).expect("write class file");
+        std::fs::write(target, bytes).expect("write file");
     }
-    dest
 }
 
 #[test]
@@ -83,19 +88,74 @@ fn a_plain_public_sam_wrapper_is_copied_under_the_calling_class() {
         "krusty rejected the library: {}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    let wrappers = lib.join("lib");
-    let lib = with_plain_sam_wrappers(&wrappers);
-    let classpath = [lib, stdlib];
+    let lib = with_plain_sam_wrappers(&lib);
     let jdk = common::jdk_modules();
-    let classes = common::compile_in_process(MAIN, "Main", &classpath, Some(jdk.as_path()))
+    let classpath = [lib.clone(), stdlib.clone()];
+    let output = common::compile_and_run_box(MAIN, "Main", &classpath, Some(jdk.as_path()))
+        .expect("the call compiles and runs");
+    assert_eq!(output, "OK");
+    let mut ours = common::compile_in_process(MAIN, "Main", &classpath, Some(jdk.as_path()))
         .expect("the call compiles");
-    let mut names: Vec<&str> = classes.iter().map(|(name, _)| name.as_str()).collect();
-    names.sort_unstable();
+    let mut theirs = reference_classes(&lib, &stdlib);
+    ours.sort_by(|a, b| a.0.cmp(&b.0));
+    theirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let names = |classes: &[(String, Vec<u8>)]| {
+        classes
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        names,
+        names(&theirs),
         [
             "MainKt",
             "MainKt$inlined$sam$i$java_util_function_Supplier$0"
-        ]
+        ],
+        "kotlinc copies the wrapper under the calling class"
     );
+    assert_eq!(names(&ours), names(&theirs), "the emitted class set");
+    // The copied wrapper and the caller that constructs it are kotlinc's, byte for byte.
+    for ((name, ours), (_, theirs)) in ours.iter().zip(&theirs) {
+        assert_eq!(ours, theirs, "{name} differs from kotlinc's");
+    }
+}
+
+/// The classes `kotlinc` writes for `MAIN` against `lib`.
+fn reference_classes(lib: &Path, stdlib: &Path) -> Vec<(String, Vec<u8>)> {
+    let work = common::scratch_dir().expect("scratch directory");
+    let source = work.join("Main.kt");
+    let output = work.join("out");
+    std::fs::create_dir_all(&output).expect("create output");
+    std::fs::write(&source, MAIN).expect("write caller");
+    let args = vec![
+        "-d".to_string(),
+        output.to_string_lossy().into_owned(),
+        "-nowarn".to_string(),
+        "-no-reflect".to_string(),
+        "-classpath".to_string(),
+        format!("{}:{}", lib.display(), stdlib.display()),
+        source.to_string_lossy().into_owned(),
+    ];
+    let (code, stderr) = common::kotlinc_compile(&args).expect("reference compiler unavailable");
+    assert_eq!(code, 0, "kotlinc rejected the caller: {stderr}");
+    let mut classes = Vec::new();
+    collect_classes(&output, &output, &mut classes);
+    classes
+}
+
+fn collect_classes(root: &Path, dir: &Path, classes: &mut Vec<(String, Vec<u8>)>) {
+    for entry in std::fs::read_dir(dir).expect("read output") {
+        let path = entry.expect("output entry").path();
+        if path.is_dir() {
+            collect_classes(root, &path, classes);
+        } else if path.extension().and_then(|extension| extension.to_str()) == Some("class") {
+            let name = path
+                .strip_prefix(root)
+                .expect("class below output root")
+                .with_extension("")
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            classes.push((name, std::fs::read(&path).expect("read class")));
+        }
+    }
 }
