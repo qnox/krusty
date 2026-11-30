@@ -1237,12 +1237,12 @@ impl JvmBackend {
             // A failure inside a call's inline lowering names that call and its source offset. The
             // callee follows the category on a second line, so survey buckets (which read the first
             // line) stay stable.
-            let site = run.inline_bail_site();
+            let site = run.inline_failure.site();
             let offset = site
                 .and_then(|call| ir.position(call).start_offset)
                 .unwrap_or(0);
             let callee = site
-                .and_then(|call| crate::ir_emit::inline_call_identity(&ir, call))
+                .and_then(|call| crate::ir_emit::inline_failure::call_identity(&ir, call))
                 .map(|callee| format!("\n  while inlining {callee}"))
                 .unwrap_or_default();
             if let Some(reason) = run.inline_bail() {

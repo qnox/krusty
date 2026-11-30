@@ -1060,10 +1060,11 @@ mod tests {
         let (ir, run, emitted) = emit_box_calling_run(host, false, false);
         assert!(!emitted);
         let site = run
-            .inline_bail_site()
+            .inline_failure
+            .site()
             .expect("the failing call is recorded");
         assert_eq!(
-            crate::ir_emit::inline_call_identity(&ir, site).as_deref(),
+            crate::ir_emit::inline_failure::call_identity(&ir, site).as_deref(),
             Some("lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V"),
         );
     }
