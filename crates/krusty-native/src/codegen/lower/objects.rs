@@ -874,9 +874,15 @@ impl<'a> FileLowering<'a> {
                 self.import_data(&symbol)?
             }
             (None, None) => {
-                match model::external_base(self.ir.classes[class as usize].superclass) {
+                let parent = self.ir.classes[class as usize].superclass;
+                match model::external_base(parent) {
                     Some(base) => self.import_data(base.descriptor)?,
-                    None => self.import_data("kt_type_any")?,
+                    // A library superclass the runtime does not name (`kotlin.Enum` below an enum)
+                    // is still on this class's chain, by its declared identity.
+                    None => match self.nominal_descriptor(Ty::obj_name(parent))? {
+                        Some(descriptor) => descriptor,
+                        None => self.import_data("kt_type_any")?,
+                    },
                 }
             }
         };
