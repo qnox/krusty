@@ -28,8 +28,8 @@ pub struct UnactualizableRedeclaration {
     pub classifier: TypeName,
     /// The `unique_name` of the library module declaring the classifier a common fragment sees.
     pub library: String,
-    /// The class declaration in the platform fragment's source, when it has a recorded one.
-    pub span: Option<crate::diag::Span>,
+    /// The class declaration in the platform fragment's source.
+    pub span: crate::diag::Span,
 }
 
 impl SeparateActualization {
@@ -57,7 +57,7 @@ impl SeparateActualization {
             return Ok(());
         }
         for class in &ir.classes {
-            if class.is_anonymous_object || class.is_local_class {
+            if class.is_anonymous_object || class.is_local_class || !class.is_source_declared {
                 continue;
             }
             let Some(library) = classifiers.redeclared_dependency_module(class.fq_name) else {
@@ -66,7 +66,8 @@ impl SeparateActualization {
             if self.common_libraries.contains(&library) {
                 let span = ir
                     .class_id_by_name(class.fq_name)
-                    .and_then(|id| ir.class_diagnostic_span(id));
+                    .and_then(|id| ir.class_diagnostic_span(id))
+                    .expect("a source-declared class has its recorded declaration span");
                 return Err(UnactualizableRedeclaration {
                     classifier: class.fq_name,
                     library,

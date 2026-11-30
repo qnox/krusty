@@ -527,6 +527,7 @@ impl BodyLowering<'_> {
                 substitutions: super::checked::lower_substitutions(substitutions),
                 defaults,
                 extension_receiver_parameter,
+                relational_operator: false,
             }),
             dispatch_receiver: receiver,
             args,
@@ -769,6 +770,7 @@ impl BodyLowering<'_> {
                         substitutions: Vec::new(),
                         defaults: Vec::new(),
                         extension_receiver_parameter: None,
+                        relational_operator: false,
                     }),
                     dispatch_receiver: Some(receiver),
                     args: vec![default],
@@ -932,6 +934,7 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_parameter,
+                relational_operator: false,
             }),
             dispatch_receiver,
             args: append_args,
@@ -1516,6 +1519,7 @@ impl BodyLowering<'_> {
                     array_type: *array_type,
                     spreads,
                     elements,
+                    spreads_read_when_filled: Default::default(),
                 }))
             }
             FirAnnotationDefaultValue::Annotation {

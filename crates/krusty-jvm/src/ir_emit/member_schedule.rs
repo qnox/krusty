@@ -569,6 +569,14 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
     lambdas.sort_by(|left, right| {
         body_rank(left)
             .cmp(&body_rank(right))
+            // A parameter default moves into the function's `$default` stub, lifted after the
+            // function's own body.
+            .then_with(|| {
+                site(left)
+                    .1
+                    .in_parameter_default
+                    .cmp(&site(right).1.in_parameter_default)
+            })
             .then_with(|| popup_body_order(&site(left).1.path, &site(right).1.path))
     });
     for (slot, function) in slots

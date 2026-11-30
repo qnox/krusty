@@ -51,7 +51,14 @@ impl<'checker, 'source> StablePathRead<'checker, 'source> {
                 {
                     return None;
                 }
-                local.ty
+                // A write below a smart-cast shadow leaves its read fact on the current edge. A
+                // value known to be null proves nothing about its type: a later proof starts from
+                // the declaration (`b = null; if (b != null) b.length` reads `String`).
+                match self.checker.local_narrowing(scope, &name) {
+                    Some(fact) if fact.non_null() == Ty::Nothing => local.declared_ty,
+                    Some(fact) => fact,
+                    None => local.ty,
+                }
             }
             // A top-level property at the root of a longer path re-enters its accessor.
             PathRoot::TopLevel(property) => {

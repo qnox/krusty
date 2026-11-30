@@ -27,6 +27,20 @@ pub struct NativeKlibInputs {
     modules: Vec<(PathBuf, String)>,
 }
 
+/// How a program compiled under `profile` links a signature several of its libraries declare: as
+/// kotlinc-native does, to the last library declaring it
+/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), or to the
+/// declaration each call was bound to.
+pub fn signature_link(
+    profile: krusty::kotlin_version::ReferenceProfile,
+) -> krusty::klib_libraries::KlibSignatureLink {
+    if profile.has(krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt) {
+        krusty::klib_libraries::KlibSignatureLink::LastLibrary
+    } else {
+        krusty::klib_libraries::KlibSignatureLink::DeclaringModule
+    }
+}
+
 impl NativeKlibInputs {
     /// Open `inputs` once for `target`, for a program that links a signature several of them
     /// serialize as `link` says, refusing malformed declarations or Native link facts.

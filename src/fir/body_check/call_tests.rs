@@ -1340,7 +1340,7 @@ fn nullable_string_plus_is_a_checked_fir_intrinsic() {
     assert!(matches!(
         call.target,
         FirCallTarget::Intrinsic {
-            operation: FirIntrinsic::StringPlus,
+            operation: FirIntrinsic::StringPlus { .. },
             receiver: Some(receiver),
             result,
             ..

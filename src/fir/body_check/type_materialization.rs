@@ -246,6 +246,13 @@ impl BodyFirChecker<'_> {
                     BodyCheckFailureKind::UnpublishableType(crate::fir::UnpublishableType::Error),
                 )
             })?
+        } else if let Some(declared) = self.unnarrowed_top_level_read(source, &kind) {
+            self.resolved_type(
+                self.file
+                    .expr_span(source)
+                    .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
+                declared,
+            )?
         } else {
             self.expression_type(source)?
         };
@@ -256,6 +263,15 @@ impl BodyFirChecker<'_> {
             self.body.record_source_form(expression, form);
         }
         Ok(expression)
+    }
+
+    /// The declared type a smart-cast top-level property read keeps where the checker classified
+    /// it before its smart cast, as an equality operand.
+    fn unnarrowed_top_level_read(&self, source: ExprId, kind: &FirExprKind) -> Option<Ty> {
+        (matches!(kind, FirExprKind::PropertyRead { .. })
+            && matches!(self.file.expr(source), crate::ast::Expr::Name(_)))
+        .then(|| self.info.unnarrowed_dispatch_calls.get(&source).copied())
+        .flatten()
     }
 
     /// The source form of `source` that checking it to `kind` does not show: a constant that is

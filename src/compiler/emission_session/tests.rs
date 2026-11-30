@@ -1,7 +1,7 @@
 use super::*;
 use crate::backend::{Backend, CheckedIrFile};
 use crate::compilation_target::CompilationTarget;
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::klib::backend::KlibBackend;
 use crate::klib::write::{KlibPlatform, KlibStamp};
 use crate::libraries::EmptySymbolSource;
@@ -54,15 +54,20 @@ impl Backend for RecordingTarget {
     }
 }
 
-fn analysis(source: &str, stem: &str, diags: &mut DiagSink) -> StreamingSourceSetAnalysis {
+fn analysis(
+    source: &str,
+    stem: &str,
+    module_name: &str,
+    diags: &mut DiagSink,
+) -> StreamingSourceSetAnalysis {
     let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
-    crate::frontend::analyze_source_set_with_features(
+    crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::new(
             CompilationTarget::Native,
             Box::new(EmptySymbolSource),
         ),
-        &LangFeatures::new(),
+        &Session::new(crate::features::LangFeatures::new(), module_name),
         diags,
     )
     .into()
@@ -113,11 +118,11 @@ fn emit_two_modules(backend: &RecordingTarget) {
             analysis(
                 "package demo\nfun answer(value: Int): Int = value",
                 "Lib",
+                "lib",
                 &mut lib_diags,
             ),
             &["Lib".to_string()],
             &metadata(),
-            "lib",
             &mut lib_diags,
         )
         .expect("lib emits");
@@ -131,11 +136,11 @@ fn emit_two_modules(backend: &RecordingTarget) {
             analysis(
                 "package demo\nfun box(): String = \"OK\"",
                 "App",
+                "app",
                 &mut app_diags,
             ),
             &["App".to_string()],
             &metadata(),
-            "app",
             &mut app_diags,
         )
         .expect("app emits");

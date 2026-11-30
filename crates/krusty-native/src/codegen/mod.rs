@@ -310,7 +310,7 @@ impl Backend for CraneliftBackend {
                 actualization.check_file(file.source.raw(), &file.ir, &file.classifiers)
             {
                 diags.error_kind(
-                    redeclared.span.unwrap_or(krusty::diag::Span::new(0, 0)),
+                    redeclared.span,
                     krusty::diag::DiagnosticKind::Actualization,
                     redeclared.message(file.module_name),
                 );
@@ -342,6 +342,9 @@ impl Backend for CraneliftBackend {
             return Vec::new();
         }
         krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
+        // The common realizations above add type operations; record what each KLIB platform
+        // checks on them.
+        file.ir.record_klib_checks();
         // A local or anonymous classifier arrives with an opaque identity; this target names it
         // from its provenance as Kotlin/Native does. There is no facade class here, so a
         // classifier local to a top-level function starts in the package: `box$MyLocalObject`,

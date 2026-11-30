@@ -11,7 +11,7 @@ use krusty::backend::{
 };
 use krusty::compiler::emit_analyzed;
 use krusty::diag::DiagSink;
-use krusty::features::LangFeatures;
+use krusty::features::Session;
 use krusty::fir::{ExternalCallableId, ExternalPropertyId};
 use krusty::jvm::classpath::Classpath;
 use krusty::libraries::ExternalCallableKind;
@@ -375,13 +375,13 @@ fn analyze(
 ) -> krusty::frontend::SourceSetAnalysis {
     let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
     let stems = [stem.to_string()];
-    krusty::frontend::analyze_source_set_with_features_and_prepare(
+    krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         diagnostics,
     )
@@ -400,13 +400,13 @@ fn analyze_many(
         .iter()
         .map(|(_, stem)| (*stem).to_string())
         .collect::<Vec<_>>();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::new(krusty::features::LangFeatures::new(), "lib"),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         diagnostics,
     );
@@ -426,7 +426,6 @@ fn compile_library() -> std::path::PathBuf {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "lib",
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -478,7 +477,6 @@ fn frozen_facts(program: &str) -> Frozen {
         analysis,
         &["Program".to_string()],
         &recorder,
-        "main",
         &mut diagnostics,
     );
     std::fs::remove_dir_all(library).expect("remove the library class directory");
@@ -715,6 +713,7 @@ fn an_identity_its_provider_cannot_answer_is_an_internal_error() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -746,6 +745,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: Some(receiver),
         args: Vec::new(),
@@ -763,6 +763,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: Some(inherited_receiver),
         args: Vec::new(),
@@ -888,6 +889,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: None,
         args: Vec::new(),

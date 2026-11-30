@@ -100,7 +100,14 @@ impl Emitter<'_> {
     ) {
         if takes_receiver {
             self.emit_value(receiver, code);
-            self.narrow_on_stack(self.value_ty(receiver), *expected, code);
+            let bound_slot = expected
+                .non_null()
+                .obj_internal()
+                .and_then(|owner| self.bound_receiver_slot(receiver, owner));
+            match bound_slot {
+                Some(slot) => self.coerce_reference_on_stack(self.value_ty(receiver), slot, code),
+                None => self.narrow_on_stack(self.value_ty(receiver), *expected, code),
+            }
             return;
         }
         // A companion property is looked up on the companion but physically stored on its outer
