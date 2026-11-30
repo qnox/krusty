@@ -18,6 +18,13 @@ use super::super::super::laid_out_classes::DependencyImplementation;
 #[cfg(test)]
 mod property_identity_tests;
 
+/// One member of a dependency's interface a converted lambda implements, as the checker froze it.
+pub(super) struct SamDependencyMember {
+    pub(super) identity: Vec<u8>,
+    pub(super) parameters: Vec<Ty>,
+    pub(super) result: Ty,
+}
+
 impl FileLowering<'_> {
     /// Record, for the link, which function stands at each number of `itable`, the interface
     /// table of the type `descriptor` describes: see `native::interface_calls`. A number the type
@@ -300,8 +307,8 @@ impl FileLowering<'_> {
     pub(super) fn sam_dependency_members(
         &self,
         target: &krusty::ir::IrSamTarget,
-    ) -> Vec<(Vec<u8>, Vec<Ty>, Ty)> {
-        let mut members: Vec<(Vec<u8>, Vec<Ty>, Ty)> = Vec::new();
+    ) -> Result<Vec<SamDependencyMember>, Unsupported> {
+        let mut members: Vec<SamDependencyMember> = Vec::new();
         let method = match target.method_target {
             krusty::ir::IrSamMethod::Module(method) => method,
             // A dependency's own `fun interface`: every declaration of the method's override
@@ -316,15 +323,22 @@ impl FileLowering<'_> {
                         .callable(method)
                         .and_then(|fact| fact.member_slot_identity())
                     else {
-                        continue;
+                        return Err(declined!(
+                            "a dependency's functional interface member without its KLIB identity (`{}`)",
+                            target.classifier.render()
+                        ));
                     };
-                    if !members.iter().any(|(known, _, _)| *known == identity) {
-                        members.push((identity, frame.parameters.clone(), frame.result));
+                    if !members.iter().any(|known| known.identity == identity) {
+                        members.push(SamDependencyMember {
+                            identity,
+                            parameters: frame.parameters.clone(),
+                            result: frame.result,
+                        });
                     }
                 }
-                return members;
+                return Ok(members);
             }
-            krusty::ir::IrSamMethod::FunctionTypeInvoke => return members,
+            krusty::ir::IrSamMethod::FunctionTypeInvoke => return Ok(members),
         };
         for edge in self
             .ir
@@ -349,16 +363,16 @@ impl FileLowering<'_> {
                 continue;
             };
             let identity = member_identity(identity);
-            if members.iter().any(|(known, _, _)| *known == identity) {
+            if members.iter().any(|known| known.identity == identity) {
                 continue;
             }
-            members.push((
+            members.push(SamDependencyMember {
                 identity,
-                edge.declared_parameters.clone(),
-                edge.declared_result,
-            ));
+                parameters: edge.declared_parameters.clone(),
+                result: edge.declared_result,
+            });
         }
-        members
+        Ok(members)
     }
 
     /// The bridges of a class no instance of which is made here, which a class of another module

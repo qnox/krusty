@@ -39,17 +39,87 @@ pub(crate) fn function_input_types(
     }
 }
 
-/// The inputs a lambda argument takes for `sig`: a function type's parameters, or else the
-/// parameters of a functional interface's method, partially substituted the same way. The SAM
-/// shape comes from the interface's declaration, whichever provider declared the callable.
-pub(crate) fn lambda_input_types(source: &dyn SymbolSource, sig: Ty, binds: &GSigBinds) -> Vec<Ty> {
-    let inputs = function_input_types(source, sig, binds);
-    if !inputs.is_empty() {
-        return inputs;
+/// The callable shape a lambda argument is checked against: a function type's own, or else the
+/// single abstract method of a functional interface. The SAM shape comes from the interface's
+/// declaration, whichever provider declared the callable.
+pub(crate) struct LambdaShape {
+    /// Context receivers, then the receiver, then the value parameters.
+    pub(crate) params: Vec<Ty>,
+    pub(crate) ret: Ty,
+    pub(crate) context_count: usize,
+    pub(crate) has_receiver: bool,
+    pub(crate) suspend: bool,
+    /// The shape is a functional interface's method: the lambda is converted to the interface.
+    pub(crate) sam_conversion: bool,
+}
+
+impl LambdaShape {
+    /// The parameters a lambda arrow declares: no context receivers, no receiver.
+    pub(crate) fn value_arity(&self) -> usize {
+        self.params.len()
+            - self.context_count.min(self.params.len())
+            - usize::from(self.has_receiver)
     }
-    semantic_sam_signature(source, sig)
-        .map(|sam| {
-            sam.params
+
+    /// The function type this shape denotes.
+    pub(crate) fn function_type(&self) -> Ty {
+        Ty::fun_with_shape(
+            self.params.clone(),
+            self.ret,
+            self.context_count,
+            self.has_receiver,
+            self.suspend,
+        )
+    }
+
+    /// The context receiver types, the receiver, and the value parameters.
+    pub(crate) fn split(&self) -> (Vec<Ty>, Option<Ty>, Vec<Ty>) {
+        let contexts = self.context_count.min(self.params.len());
+        let value_start = if self.has_receiver {
+            (contexts + 1).min(self.params.len())
+        } else {
+            contexts
+        };
+        (
+            self.params[..contexts].to_vec(),
+            self.has_receiver
+                .then(|| self.params.get(contexts).copied())
+                .flatten(),
+            self.params[value_start..].to_vec(),
+        )
+    }
+}
+
+/// The one operation behind "a function type's inputs, otherwise the functional interface's
+/// method parameters".
+pub(crate) fn lambda_shape(source: &dyn SymbolSource, target: Ty) -> Option<LambdaShape> {
+    let target = target.non_null();
+    match target.kind() {
+        TyKind::Fun(signature) => Some(LambdaShape {
+            params: signature.params.clone(),
+            ret: signature.ret,
+            context_count: signature.context_count,
+            has_receiver: signature.has_receiver,
+            suspend: signature.suspend,
+            sam_conversion: false,
+        }),
+        _ => semantic_sam_signature(source, target).map(|sam| LambdaShape {
+            params: sam.params,
+            ret: sam.ret,
+            context_count: sam.context_count,
+            has_receiver: sam.has_receiver,
+            suspend: sam.suspend,
+            sam_conversion: true,
+        }),
+    }
+}
+
+/// The inputs a lambda argument takes for `sig`, partially substituted: see [`lambda_shape`].
+pub(crate) fn lambda_input_types(source: &dyn SymbolSource, sig: Ty, binds: &GSigBinds) -> Vec<Ty> {
+    lambda_shape(source, sig)
+        .map(|shape| {
+            shape
+                .params
                 .iter()
                 .map(|parameter| {
                     instantiate_slot(

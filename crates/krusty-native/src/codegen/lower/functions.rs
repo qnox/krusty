@@ -22,6 +22,7 @@
 
 use super::super::super::captures::carried_parameters;
 use super::super::ReferenceDeclaration;
+use super::interface_records::SamDependencyMember;
 use super::*;
 use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
 use krusty::backend::class_tables::module_slots::PlanKey;
@@ -924,7 +925,12 @@ impl<'a> FileLowering<'a> {
         captures: &CaptureStorage,
     ) -> Result<Vec<(Vec<u8>, FuncId)>, Unsupported> {
         let mut implemented = Vec::new();
-        for (identity, parameters, result) in self.sam_dependency_members(target) {
+        for SamDependencyMember {
+            identity,
+            parameters,
+            result,
+        } in self.sam_dependency_members(target)?
+        {
             let mut signature = vec![any()];
             signature.extend(parameters.iter().copied());
             let name = format!("{base}_dependency_{}", implemented.len());

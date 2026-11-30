@@ -645,10 +645,7 @@ pub(super) fn generic_member_lambda_params(
 ) -> Option<Vec<Ty>> {
     let shape = *plan.method.signature.params.get(parameter)?;
     let target = apply_inference_bindings(shape, &plan.call_bindings);
-    match target.non_null().kind() {
-        TyKind::Fun(signature) => Some(signature.params.clone()),
-        _ => crate::symbol_resolver::semantic_sam_signature(source, target).map(|sam| sam.params),
-    }
+    crate::symbol_resolver::lambda_shape(source, target).map(|shape| shape.params)
 }
 
 pub(super) fn module_member_lambda_params(
@@ -657,20 +654,18 @@ pub(super) fn module_member_lambda_params(
     parameter: usize,
 ) -> Option<Vec<Ty>> {
     let param = *member.params.get(parameter)?;
-    match param.kind() {
-        TyKind::Fun(function) => Some(
-            member
-                .call_sig
-                .lambda_param_types
-                .get(parameter)
-                .cloned()
-                .unwrap_or_else(|| function.params.clone()),
-        ),
-        // A functional-interface parameter contributes its single abstract method's value-parameter
-        // shape. `LibraryMember` is already the federated semantic form, so declaration origin does
-        // not enter this fallback.
-        _ => crate::symbol_resolver::semantic_sam_signature(source, param).map(|sam| sam.params),
-    }
+    let shape = crate::symbol_resolver::lambda_shape(source, param)?;
+    // A function-type parameter keeps the decoded lambda inputs when the library recorded them;
+    // a functional interface's method shape is already the federated semantic form.
+    Some(
+        member
+            .call_sig
+            .lambda_param_types
+            .get(parameter)
+            .filter(|_| !shape.sam_conversion)
+            .cloned()
+            .unwrap_or(shape.params),
+    )
 }
 
 impl ClassSig {
