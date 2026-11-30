@@ -22,6 +22,9 @@ class Registry {
     val viaSafeCall = source?.values<Handler<Int>>()
 
     fun fresh() = mutableListOf<Names>()
+
+    val fallback = source?.values<Handler<Int>>() ?: source!!.values<Handler<Int>>()
+    val forced = source!!.values<Handler<Int>>()
 }
 
 fun box(): String {
@@ -34,6 +37,7 @@ fun box(): String {
     if (registry.both.first("ab") != 2 || registry.both.second != listOf("x")) return "both"
     if (registry.echoed("ab") != 3) return "echoed"
     if (registry.viaSafeCall?.isEmpty() != true) return "safe call"
+    if (registry.fallback.isNotEmpty() || registry.forced.isNotEmpty()) return "elvis or bang"
     val names = registry.fresh()
     names.add(listOf("a"))
     if (names.single() != listOf("a")) return "fresh"

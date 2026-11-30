@@ -185,12 +185,10 @@ impl CompactSelectedResultPublication {
             path: &mut Vec<u32>,
             out: &mut Vec<(Box<[u32]>, bool)>,
         ) {
+            let is_formal = |ty: Ty| matches!(ty.kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal);
             match ty.kind() {
-                TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal => {
-                    out.push((path.as_slice().into(), false));
-                }
-                TyKind::Nullable(inner) if matches!(inner.kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal) =>
-                {
+                _ if is_formal(ty) => out.push((path.as_slice().into(), false)),
+                TyKind::Nullable(inner) if is_formal(inner) => {
                     out.push((path.as_slice().into(), true));
                 }
                 TyKind::Obj(_, arguments) => {

@@ -2185,13 +2185,6 @@ impl TestSignatureSemantics {
         }
     }
 
-    fn with_call_abbreviation(origin: OriginId, abbreviation: ResolvedTypeAbbreviation) -> Self {
-        Self {
-            call_abbreviation: Some((origin, abbreviation)),
-            ..Self::new()
-        }
-    }
-
     pub(super) fn with_call_publication(origin: OriginId, publication: Ty) -> Self {
         Self {
             call_publication: Some((origin, ResolvedTy::new(publication).unwrap())),
@@ -3060,8 +3053,10 @@ fn mutable_local_publication_keeps_the_declared_value_abbreviation() {
         OriginId::from_raw(0),
     );
 
-    let semantics =
-        TestSignatureSemantics::with_call_abbreviation(declared_origin, abbreviation.clone());
+    let semantics = TestSignatureSemantics {
+        call_abbreviation: Some((declared_origin, abbreviation.clone())),
+        ..TestSignatureSemantics::new()
+    };
     let index = SignatureSolver::new(graph, [declaration])
         .finalize(&ResolverBackedSignatureEvaluator::new(&semantics))
         .unwrap();
