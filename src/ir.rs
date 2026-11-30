@@ -1996,6 +1996,9 @@ pub struct IrFile {
     pub fn_source_names: crate::fx_hash::HashMap<u32, String>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
+    /// Bodyless dependency functions the target stdlib authenticated as one scalar operation; the
+    /// target emitter replaces each ordinary call of one with that operation.
+    pub target_operations: crate::fx_hash::HashMap<FunId, crate::libraries::TargetOperation>,
     /// The same, for a CLASS HEADER (supertypes, primary-constructor parameters, type-parameter
     /// bounds), keyed by the class's fully-qualified name.
     pub class_declared_spellings:

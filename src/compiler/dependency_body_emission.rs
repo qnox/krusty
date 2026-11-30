@@ -1408,6 +1408,13 @@ fn prepare_bodyless_externals(
                 }
             }
             if intrinsics.get(&callee).is_some() {
+                // A file-private one has no provider handle: its calls carry the operation.
+                if matches!(
+                    callee.declaration,
+                    crate::libraries::KlibDeclarationSignature::FileLocal { .. }
+                ) {
+                    continue;
+                }
                 // An authenticated intrinsic retains its existing provider-handle realization.
                 let Some(external) = provider_external(platform, &callee, diags) else {
                     return false;

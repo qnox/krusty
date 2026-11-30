@@ -9,7 +9,9 @@
 //! operation its source operator form lowers to, by the mapping common IR owns.
 
 use super::*;
-use krusty::libraries::{CompilerIntrinsic, ScalarClass, ScalarComparison, ScalarInstruction};
+use krusty::libraries::{
+    CompilerIntrinsic, ScalarClass, ScalarComparison, ScalarInstruction, TargetOperation,
+};
 
 impl Body<'_> {
     /// The scalar operation the provider authenticated as `target`'s implementation.
@@ -73,6 +75,28 @@ impl Body<'_> {
             .into_iter()
             .chain(args.iter().copied())
             .collect::<Vec<_>>();
+        let operation = match operation {
+            CompilerIntrinsic::ScalarInstruction(instruction) => {
+                TargetOperation::Scalar(instruction)
+            }
+            CompilerIntrinsic::ReinterpretBits => TargetOperation::ReinterpretBits,
+            other => {
+                return Err(format!(
+                    "the operation {other:?} is not one scalar instruction"
+                ))
+            }
+        };
+        self.scalar_operation(operation, &params, ret, &operands)
+    }
+
+    /// Emit the scalar `operation` over `operands` of the types `params`, producing `ret`.
+    pub(super) fn scalar_operation(
+        &mut self,
+        operation: TargetOperation,
+        params: &[Ty],
+        ret: Ty,
+        operands: &[u32],
+    ) -> Result<(), Unsupported> {
         let malformed = || {
             format!(
                 "a call of the scalar operation {operation:?} with parameters {} and result {}",
@@ -88,8 +112,8 @@ impl Body<'_> {
             return Err(malformed());
         };
         let arity = match operation {
-            CompilerIntrinsic::ScalarInstruction(instruction) => instruction.arity(),
-            _ => 1,
+            TargetOperation::Scalar(instruction) => instruction.arity(),
+            TargetOperation::ReinterpretBits => 1,
         };
         if params.len() != arity
             || operands.len() != params.len()
@@ -98,11 +122,11 @@ impl Body<'_> {
             return Err(malformed());
         }
         let opcode = match operation {
-            CompilerIntrinsic::ScalarInstruction(instruction) => opcode(instruction, operand, ret),
-            _ => reinterpret_opcode(operand, ret).map(Opcode::Plain),
+            TargetOperation::Scalar(instruction) => opcode(instruction, operand, ret),
+            TargetOperation::ReinterpretBits => reinterpret_opcode(operand, ret).map(Opcode::Plain),
         }
         .ok_or_else(malformed)?;
-        for value in operands {
+        for &value in operands {
             self.value(value, operand)?;
         }
         match opcode {

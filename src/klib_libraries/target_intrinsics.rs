@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::libraries::{
     AdjacentDirection, AtomicOperation, CompilerIntrinsic, ExternalCallableKind,
     KlibDeclarationSignature, KlibDependencyCallable, ScalarClass, ScalarComparison,
-    ScalarInstruction, SurrogateHalf,
+    ScalarInstruction, SurrogateHalf, TargetOperation,
 };
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
@@ -26,9 +26,11 @@ mod char_array_text;
 mod ir_annotation_arguments;
 mod unchecked_array_elements;
 mod wasm_imports;
+mod wasm_scalar_instructions;
 
 use ir_annotation_arguments::ir_string_annotation;
 pub(crate) use wasm_imports::wasm_import;
+use wasm_scalar_instructions::wasm_scalar_instruction;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TargetIntrinsicPlatform {
@@ -54,6 +56,10 @@ pub struct KlibIntrinsicCallable {
     receiver: Option<Ty>,
     params: Vec<Ty>,
     ret: Ty,
+    /// The one instruction the declaration's `WasmOp` names, when it is a scalar instruction or a
+    /// bit reinterpretation: the fact a target replaces a call of a bodyless file-private
+    /// declaration with.
+    target_operation: Option<TargetOperation>,
 }
 
 impl KlibIntrinsicCallable {
@@ -63,6 +69,10 @@ impl KlibIntrinsicCallable {
 
     pub(crate) fn operation(&self) -> CompilerIntrinsic {
         self.operation
+    }
+
+    pub(crate) fn target_operation(&self) -> Option<TargetOperation> {
+        self.target_operation
     }
 
     pub(crate) fn kind(&self) -> ExternalCallableKind {
@@ -132,20 +142,23 @@ impl KlibIntrinsicFacts {
                 receiver: shape.receiver,
                 params: shape.params.clone(),
                 ret: shape.ret,
+                target_operation: None,
             },
         );
     }
 
     /// Authenticate compiler-owned operations from the exact target-stdlib IR declaration. An
-    /// `internal` declaration can carry a linkable public signature. A private declaration's
-    /// file-local identity cannot prove the package that owns the operation, so it is never
-    /// authenticated or published into body lowering here.
+    /// `internal` declaration carries a linkable public signature, which names its package. A
+    /// declaration private to its file has a file-local identity instead: `file_package` is the
+    /// package of the serialized file it is a top-level declaration of, `None` for any other
+    /// file-local function, which is never authenticated.
     pub(super) fn insert_ir(
         &mut self,
         module: &str,
         platform: Option<TargetIntrinsicPlatform>,
         arena: &KlibIrArena,
         function: &KlibIrFunction,
+        file_package: Option<&[String]>,
     ) {
         for (authenticate, accesses) in [
             (
@@ -171,15 +184,34 @@ impl KlibIntrinsicFacts {
                 return;
             }
         }
-        let Some(shape) = authenticate_ir(platform, arena, function) else {
-            return;
+        let declaration = match &function.base.symbol.signature {
+            KlibIrSignature::Public(signature) => {
+                let package = signature.package();
+                if signature.declaration().segments().len() != 1
+                    || signature.member_id().is_none()
+                    || !is_wasm_operation_package(package.segments().iter().map(|s| s.as_ref()))
+                {
+                    return;
+                }
+                KlibDeclarationSignature::Public(signature.clone())
+            }
+            &KlibIrSignature::FileLocal { file, slot } => {
+                let Some(package) = file_package else {
+                    return;
+                };
+                if !is_wasm_operation_package(package.iter().map(String::as_str)) {
+                    return;
+                }
+                KlibDeclarationSignature::FileLocal { file, slot }
+            }
+            _ => return,
         };
-        let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
+        let Some((shape, target_operation)) = authenticate_ir(platform, arena, function) else {
             return;
         };
         let identity = KlibDependencyCallable {
             module: module.to_owned(),
-            declaration: KlibDeclarationSignature::Public(signature.clone()),
+            declaration,
         };
         self.callables.insert(
             identity.clone(),
@@ -190,6 +222,7 @@ impl KlibIntrinsicFacts {
                 receiver: shape.receiver,
                 params: shape.params,
                 ret: shape.ret,
+                target_operation,
             },
         );
     }
@@ -375,21 +408,12 @@ fn authenticate_ir(
     platform: Option<TargetIntrinsicPlatform>,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
-) -> Option<KlibIntrinsicShape> {
+) -> Option<(KlibIntrinsicShape, Option<TargetOperation>)> {
     // The Wasm stdlib spells these declarations as ordinary bodyful functions whose body returns
-    // `implementedAsIntrinsic`; the compiler contract is the trusted WasmOp annotation plus the
-    // complete semantic shape below, not the absence of serialized IR.
-    let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
-        // A file-local signature carries no package identity, so it cannot authenticate a
-        // compiler operation whose declaring package is part of the contract.
-        return None;
-    };
+    // `implementedAsIntrinsic`; the compiler contract is the trusted WasmOp annotation in one of
+    // the stdlib's operation packages, which the caller proved, plus the complete semantic shape
+    // below, not the absence of serialized IR.
     if platform != Some(TargetIntrinsicPlatform::Wasm)
-        || !WASM_OPERATION_PACKAGES
-            .iter()
-            .any(|package| signature.package().segments().iter().eq(package.iter()))
-        || signature.declaration().segments().len() != 1
-        || signature.member_id().is_none()
         || function.base.symbol.kind != KlibIrSymbolKind::Function
         || function.constructor
         || !function.type_parameters.is_empty()
@@ -410,12 +434,11 @@ fn authenticate_ir(
         .chain(&function.regular_parameters)
         .map(|parameter| ir_semantic_type(arena, parameter.ty))
         .collect::<Option<Vec<_>>>()?;
-    wasm_shape(
-        operation,
-        function.extension_receiver.is_some(),
-        operands,
-        ir_semantic_type(arena, function.return_type)?,
-    )
+    let extension = function.extension_receiver.is_some();
+    let result = ir_semantic_type(arena, function.return_type)?;
+    let target_operation = wasm_target_operation(operation, extension, &operands, result);
+    let shape = wasm_shape(operation, extension, operands, result)?;
+    Some((shape, target_operation))
 }
 
 /// The packages whose `WasmOp` declarations the Wasm stdlib realizes as one instruction: the
@@ -424,15 +447,15 @@ fn authenticate_ir(
 /// shared builtin operators and are realized there.
 const WASM_OPERATION_PACKAGES: [&[&str]; 2] = [&["kotlin"], &["kotlin", "wasm", "internal"]];
 
-/// The compiler operation a `WasmOp` names, if `operands` (an extension receiver first) and
-/// `result` are exactly the operation's shape.
-fn wasm_shape(
+/// The one instruction a `WasmOp` names when it is a bit reinterpretation or a scalar instruction
+/// over exactly the shape the operation declares, read from the opcode alone.
+fn wasm_target_operation(
     operation: &str,
     extension: bool,
-    operands: Vec<Ty>,
+    operands: &[Ty],
     result: Ty,
-) -> Option<KlibIntrinsicShape> {
-    let intrinsic = match operation {
+) -> Option<TargetOperation> {
+    match operation {
         "I32_REINTERPRET_F32"
         | "I64_REINTERPRET_F64"
         | "F32_REINTERPRET_I32"
@@ -443,11 +466,30 @@ fn wasm_shape(
                 "F32_REINTERPRET_I32" => (Ty::Int, Ty::Float),
                 _ => (Ty::Long, Ty::Double),
             };
-            if extension || operands != [parameter] || result != expected {
-                return None;
-            }
-            CompilerIntrinsic::ReinterpretBits
+            (!extension && operands == [parameter] && result == expected)
+                .then_some(TargetOperation::ReinterpretBits)
         }
+        _ => {
+            let (instruction, class) = wasm_scalar_instruction(operation)?;
+            let operand = *operands.first()?;
+            (operands.len() == instruction.arity()
+                && operands.iter().all(|ty| *ty == operand)
+                && ScalarClass::of(operand) == Some(class)
+                && instruction.admits(operand, result))
+            .then_some(TargetOperation::Scalar(instruction))
+        }
+    }
+}
+
+/// The compiler operation a `WasmOp` names, if `operands` (an extension receiver first) and
+/// `result` are exactly the operation's shape.
+fn wasm_shape(
+    operation: &str,
+    extension: bool,
+    operands: Vec<Ty>,
+    result: Ty,
+) -> Option<KlibIntrinsicShape> {
+    let intrinsic = match operation {
         _ if !extension
             && let Some(memory) = crate::libraries::LinearMemoryOperation::of_wasm_op(
                 operation, &operands, result,
@@ -455,18 +497,12 @@ fn wasm_shape(
         {
             CompilerIntrinsic::LinearMemory(memory)
         }
-        _ => {
-            let (instruction, class) = wasm_scalar_instruction(operation)?;
-            let operand = *operands.first()?;
-            if operands.len() != instruction.arity()
-                || operands.iter().any(|ty| *ty != operand)
-                || ScalarClass::of(operand) != Some(class)
-                || !instruction.admits(operand, result)
-            {
-                return None;
+        _ => match wasm_target_operation(operation, extension, &operands, result)? {
+            TargetOperation::ReinterpretBits => CompilerIntrinsic::ReinterpretBits,
+            TargetOperation::Scalar(instruction) => {
+                CompilerIntrinsic::ScalarInstruction(instruction)
             }
-            CompilerIntrinsic::ScalarInstruction(instruction)
-        }
+        },
     };
     Some(KlibIntrinsicShape {
         operation: intrinsic,
@@ -481,137 +517,11 @@ fn wasm_shape(
     })
 }
 
-/// The scalar instruction a `WasmOp` entry names, with the class of its operands. The entry
-/// spells the result's class first, as the Wasm instruction does.
-fn wasm_scalar_instruction(operation: &str) -> Option<(ScalarInstruction, ScalarClass)> {
-    use ScalarClass::{Float32, Float64, Integral32, Integral64};
-    use ScalarInstruction::*;
-    Some(match operation {
-        "I32_CLZ" => (CountLeadingZeros, Integral32),
-        "I32_CTZ" => (CountTrailingZeros, Integral32),
-        "I32_POPCNT" => (PopulationCount, Integral32),
-        "I32_ADD" => (Add, Integral32),
-        "I32_SUB" => (Subtract, Integral32),
-        "I32_MUL" => (Multiply, Integral32),
-        "I32_DIV_S" => (Divide, Integral32),
-        "I32_DIV_U" => (DivideUnsigned, Integral32),
-        "I32_REM_S" => (Remainder, Integral32),
-        "I32_REM_U" => (RemainderUnsigned, Integral32),
-        "I32_AND" => (And, Integral32),
-        "I32_OR" => (Or, Integral32),
-        "I32_XOR" => (Xor, Integral32),
-        "I32_SHL" => (ShiftLeft, Integral32),
-        "I32_SHR_S" => (ShiftRight, Integral32),
-        "I32_SHR_U" => (ShiftRightUnsigned, Integral32),
-        "I32_ROTL" => (RotateLeft, Integral32),
-        "I32_ROTR" => (RotateRight, Integral32),
-        "I32_EQ" => (Compare(ScalarComparison::Equal), Integral32),
-        "I32_NE" => (Compare(ScalarComparison::NotEqual), Integral32),
-        "I32_LT_S" => (Compare(ScalarComparison::Less), Integral32),
-        "I32_LT_U" => (Compare(ScalarComparison::LessUnsigned), Integral32),
-        "I32_GT_S" => (Compare(ScalarComparison::Greater), Integral32),
-        "I32_GT_U" => (Compare(ScalarComparison::GreaterUnsigned), Integral32),
-        "I32_LE_S" => (Compare(ScalarComparison::LessOrEqual), Integral32),
-        "I32_LE_U" => (Compare(ScalarComparison::LessOrEqualUnsigned), Integral32),
-        "I32_GE_S" => (Compare(ScalarComparison::GreaterOrEqual), Integral32),
-        "I32_GE_U" => (
-            Compare(ScalarComparison::GreaterOrEqualUnsigned),
-            Integral32,
-        ),
-        "I64_CLZ" => (CountLeadingZeros, Integral64),
-        "I64_CTZ" => (CountTrailingZeros, Integral64),
-        "I64_POPCNT" => (PopulationCount, Integral64),
-        "I64_ADD" => (Add, Integral64),
-        "I64_SUB" => (Subtract, Integral64),
-        "I64_MUL" => (Multiply, Integral64),
-        "I64_DIV_S" => (Divide, Integral64),
-        "I64_DIV_U" => (DivideUnsigned, Integral64),
-        "I64_REM_S" => (Remainder, Integral64),
-        "I64_REM_U" => (RemainderUnsigned, Integral64),
-        "I64_AND" => (And, Integral64),
-        "I64_OR" => (Or, Integral64),
-        "I64_XOR" => (Xor, Integral64),
-        "I64_SHL" => (ShiftLeft, Integral64),
-        "I64_SHR_S" => (ShiftRight, Integral64),
-        "I64_SHR_U" => (ShiftRightUnsigned, Integral64),
-        "I64_ROTL" => (RotateLeft, Integral64),
-        "I64_ROTR" => (RotateRight, Integral64),
-        "I64_EQ" => (Compare(ScalarComparison::Equal), Integral64),
-        "I64_NE" => (Compare(ScalarComparison::NotEqual), Integral64),
-        "I64_LT_S" => (Compare(ScalarComparison::Less), Integral64),
-        "I64_LT_U" => (Compare(ScalarComparison::LessUnsigned), Integral64),
-        "I64_GT_S" => (Compare(ScalarComparison::Greater), Integral64),
-        "I64_GT_U" => (Compare(ScalarComparison::GreaterUnsigned), Integral64),
-        "I64_LE_S" => (Compare(ScalarComparison::LessOrEqual), Integral64),
-        "I64_LE_U" => (Compare(ScalarComparison::LessOrEqualUnsigned), Integral64),
-        "I64_GE_S" => (Compare(ScalarComparison::GreaterOrEqual), Integral64),
-        "I64_GE_U" => (
-            Compare(ScalarComparison::GreaterOrEqualUnsigned),
-            Integral64,
-        ),
-        "F32_ABS" => (Absolute, Float32),
-        "F32_NEG" => (Negate, Float32),
-        "F32_CEIL" => (Ceiling, Float32),
-        "F32_FLOOR" => (Floor, Float32),
-        "F32_TRUNC" => (Truncate, Float32),
-        "F32_NEAREST" => (Nearest, Float32),
-        "F32_SQRT" => (SquareRoot, Float32),
-        "F32_ADD" => (Add, Float32),
-        "F32_SUB" => (Subtract, Float32),
-        "F32_MUL" => (Multiply, Float32),
-        "F32_DIV" => (Divide, Float32),
-        "F32_MIN" => (Minimum, Float32),
-        "F32_MAX" => (Maximum, Float32),
-        "F32_COPYSIGN" => (CopySign, Float32),
-        "F32_EQ" => (Compare(ScalarComparison::Equal), Float32),
-        "F32_NE" => (Compare(ScalarComparison::NotEqual), Float32),
-        "F32_LT" => (Compare(ScalarComparison::Less), Float32),
-        "F32_GT" => (Compare(ScalarComparison::Greater), Float32),
-        "F32_LE" => (Compare(ScalarComparison::LessOrEqual), Float32),
-        "F32_GE" => (Compare(ScalarComparison::GreaterOrEqual), Float32),
-        "F64_ABS" => (Absolute, Float64),
-        "F64_NEG" => (Negate, Float64),
-        "F64_CEIL" => (Ceiling, Float64),
-        "F64_FLOOR" => (Floor, Float64),
-        "F64_TRUNC" => (Truncate, Float64),
-        "F64_NEAREST" => (Nearest, Float64),
-        "F64_SQRT" => (SquareRoot, Float64),
-        "F64_ADD" => (Add, Float64),
-        "F64_SUB" => (Subtract, Float64),
-        "F64_MUL" => (Multiply, Float64),
-        "F64_DIV" => (Divide, Float64),
-        "F64_MIN" => (Minimum, Float64),
-        "F64_MAX" => (Maximum, Float64),
-        "F64_COPYSIGN" => (CopySign, Float64),
-        "F64_EQ" => (Compare(ScalarComparison::Equal), Float64),
-        "F64_NE" => (Compare(ScalarComparison::NotEqual), Float64),
-        "F64_LT" => (Compare(ScalarComparison::Less), Float64),
-        "F64_GT" => (Compare(ScalarComparison::Greater), Float64),
-        "F64_LE" => (Compare(ScalarComparison::LessOrEqual), Float64),
-        "F64_GE" => (Compare(ScalarComparison::GreaterOrEqual), Float64),
-        "I32_WRAP_I64" => (Wrap, Integral64),
-        "I64_EXTEND_I32_S" => (Extend, Integral32),
-        "I64_EXTEND_I32_U" => (ExtendUnsigned, Integral32),
-        "F32_CONVERT_I32_S" => (ConvertToFloating, Integral32),
-        "F32_CONVERT_I32_U" => (ConvertUnsignedToFloating, Integral32),
-        "F32_CONVERT_I64_S" => (ConvertToFloating, Integral64),
-        "F32_CONVERT_I64_U" => (ConvertUnsignedToFloating, Integral64),
-        "F64_CONVERT_I32_S" => (ConvertToFloating, Integral32),
-        "F64_CONVERT_I32_U" => (ConvertUnsignedToFloating, Integral32),
-        "F64_CONVERT_I64_S" => (ConvertToFloating, Integral64),
-        "F64_CONVERT_I64_U" => (ConvertUnsignedToFloating, Integral64),
-        "I32_TRUNC_SAT_F32_S" => (TruncateSaturating, Float32),
-        "I32_TRUNC_SAT_F32_U" => (TruncateSaturatingUnsigned, Float32),
-        "I32_TRUNC_SAT_F64_S" => (TruncateSaturating, Float64),
-        "I32_TRUNC_SAT_F64_U" => (TruncateSaturatingUnsigned, Float64),
-        "I64_TRUNC_SAT_F32_S" => (TruncateSaturating, Float32),
-        "I64_TRUNC_SAT_F32_U" => (TruncateSaturatingUnsigned, Float32),
-        "I64_TRUNC_SAT_F64_S" => (TruncateSaturating, Float64),
-        "I64_TRUNC_SAT_F64_U" => (TruncateSaturatingUnsigned, Float64),
-        "F32_DEMOTE_F64" => (Demote, Float64),
-        "F64_PROMOTE_F32" => (Promote, Float32),
-        _ => return None,
-    })
+/// Whether the package `segments` spell is one the Wasm stdlib declares its operations in.
+fn is_wasm_operation_package<'a>(segments: impl Iterator<Item = &'a str> + Clone) -> bool {
+    WASM_OPERATION_PACKAGES
+        .iter()
+        .any(|package| segments.clone().eq(package.iter().copied()))
 }
 
 /// Whether the serialized function `function` is bound to a Kotlin/Native runtime entry by its
@@ -1676,7 +1586,7 @@ mod tests {
         }
     }
 
-    fn wasm_annotation(operation: &str) -> AnnotationApplication {
+    pub(super) fn wasm_annotation(operation: &str) -> AnnotationApplication {
         AnnotationApplication {
             identity: type_name("kotlin/wasm/internal/WasmOp"),
             arguments: vec![(
