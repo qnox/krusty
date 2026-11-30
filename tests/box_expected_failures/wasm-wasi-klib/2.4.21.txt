@@ -118,7 +118,6 @@ classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
-closures/kt11634_4.kt
 collectionLiterals/stdlibSequence.kt
 collections/clashWithInternalMapMethod.kt
 companionBlocksAndExtensions/initializersBlocksAndEnum.kt
@@ -382,8 +381,6 @@ inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/Int.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
-initializers/files/globalNotInitedAfterAccessingClassInternals.kt
-initializers/object.kt
 initializers/static_arrays.kt
 initializers/throw2.kt
 inline/crossModuleTypeOf.kt
@@ -468,8 +465,6 @@ localClasses/closureWithSelfInstantiation.kt
 localClasses/kt4174.kt
 localClasses/kt45383.kt
 lower/forLoopsLowering/withIndex.kt
-mangling/internalOverrideSuperCall.kt
-mangling/publicOverrideSuperCall.kt
 multiplatform/k2/anonymousObjectAndSpecificImplementationInDeserializedIr.kt
 multiplatform/k2/basic/delegatedByExpectExtensionProperty.kt
 multiplatform/k2/basic/expectActualFakeOverrides2.kt
@@ -522,13 +517,9 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
 properties/complexPropertyInitializer.kt
 properties/eagerInitializationGlobal2.kt
-properties/generalAccess.kt
 properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-properties/lazyInitialization.kt
-properties/lazyInitializationCyclicImports.kt
-properties/lazyInitializationSplitPerModule.kt
 propertyCallableReference/dynamicReceiver.kt
 ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/inComparableRange.kt
@@ -544,7 +535,6 @@ ranges/forInUntil/forInUntilChar.kt
 ranges/forInUntil/forInUntilInt.kt
 ranges/forInUntil/forInUntilLong.kt
 ranges/kt47492.kt
-reflection/noReflectAtRuntime/methodsFromAny/delegatedProperty.kt
 reflection/typeOf/definitelyNotNullType.kt
 reflection/typeOf/inNestedInline.kt
 reflection/typeOf/ktype1_anonymousObject.kt
@@ -611,9 +601,6 @@ strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt
 strings/kt13213a.kt
 strings/kt86478_stringBuilderSetLength.kt
-super/basicproperty.kt
-super/enclosedVar.kt
-super/innerClassLabeledSuperProperty.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt
@@ -621,8 +608,6 @@ super/interfaceHashCode.kt
 super/kt14243_prop.kt
 super/kt3492ClassProperty.kt
 super/kt3492TraitProperty.kt
-super/traitproperty.kt
-super/unqualifiedSuper.kt
 super/unqualifiedSuperWithDeeperHierarchies.kt
 suspendConversion/chainedFunSuspendConversionForSimpleExpression.kt
 suspendConversion/suspendAndFunConversionInDisabledMode.kt

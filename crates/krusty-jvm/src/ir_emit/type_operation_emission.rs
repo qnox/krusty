@@ -694,13 +694,22 @@ impl Emitter<'_> {
             emit_num_conv(physical_arg, target, code);
         } else {
             let cast_at = code.bytes.len();
-            implicit_reference_coercion::emit(
+            let restored_line = matches!(self.ir.expr(arg), IrExpr::Block { .. })
+                .then(|| self.ir.source_line(arg))
+                .flatten()
+                .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
+                .map(|line| self.mapped_expression_line(arg, line));
+            let restored = implicit_reference_coercion::emit(
                 self.ir.expr(arg),
                 physical_arg,
                 target,
+                restored_line,
                 self.cw,
                 code,
             );
+            if restored {
+                self.inline_coercions.note_call_line_restored();
+            }
             let regenerated =
                 super::local_variable_representation::initializer_constructs_regenerated_anonymous(
                     self.ir, arg,

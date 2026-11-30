@@ -93,6 +93,7 @@ impl<'a> FileLowering<'a> {
         if actual != export.signature {
             return Err("a dependency export changed its frozen function signature".into());
         }
+        let file_init = export.initializes_file.then_some(file_init);
         if export.defines_body {
             self.define_export_with_params(
                 file_init,
@@ -178,12 +179,12 @@ impl<'a> FileLowering<'a> {
     ) -> Result<(), Unsupported> {
         let declared = &self.ir.functions[function as usize];
         let params = declared.params.clone();
-        self.define_export_with_params(file_init, function, symbol, params)
+        self.define_export_with_params(Some(file_init), function, symbol, params)
     }
 
     fn define_export_with_params(
         &mut self,
-        file_init: FuncId,
+        file_init: Option<FuncId>,
         function: u32,
         symbol: &str,
         params: Vec<Ty>,
@@ -194,11 +195,11 @@ impl<'a> FileLowering<'a> {
         self.define_trampoline(file_init, target, function, symbol, params)
     }
 
-    /// Export `symbol`, which runs the file's initializer and then calls `target` with its own
-    /// operands, returning what `function` returns.
+    /// Export `symbol`, which runs the file's initializer, when its entry is one that triggers it,
+    /// and then calls `target` with its own operands, returning what `function` returns.
     fn define_trampoline(
         &mut self,
-        file_init: FuncId,
+        file_init: Option<FuncId>,
         target: FuncId,
         function: u32,
         symbol: &str,
@@ -211,10 +212,12 @@ impl<'a> FileLowering<'a> {
             .declare_function(symbol, Linkage::Export, &signature)
             .map_err(|error| format!("declaring `{symbol}` ({error})"))?;
         self.emit_function(id, signature, ret, symbol, &mut |body, arguments| {
-            let init = body.func_ref(file_init);
-            body.emit_call(init, &[])?;
-            if body.terminated {
-                return Ok(());
+            if let Some(file_init) = file_init {
+                let init = body.func_ref(file_init);
+                body.emit_call(init, &[])?;
+                if body.terminated {
+                    return Ok(());
+                }
             }
             let target = body.func_ref(target);
             let call = body.emit_call(target, arguments)?;

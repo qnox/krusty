@@ -49,6 +49,8 @@ pub struct ResolvedSuperCall {
     /// still the exact accessor target used by FIR; editor/navigation consumers use this identity
     /// to reach the source property rather than its generated getter or setter.
     pub property_declaration: Option<crate::fir::DeclarationId>,
+    /// The Kotlin property a selected Java field is hidden behind; reported by the checker only.
+    pub shadowing_kotlin_property: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
     pub source_member: Option<crate::libraries::SourceMember>,
     /// Exact semantic dependency property when this selection came from property syntax. The
     /// callable identity remains available for ordinary accessor calls, but checked FIR uses this
@@ -109,6 +111,7 @@ impl ResolvedSuperCall {
             stable_declaration,
             external_declaration,
             property_declaration: None,
+            shadowing_kotlin_property: None,
             source_member,
             external_property,
             suspend,
@@ -154,6 +157,7 @@ impl ResolvedSuperCall {
             stable_declaration: selected.stable_declaration,
             external_declaration: callable.external_identity,
             property_declaration,
+            shadowing_kotlin_property: None,
             source_member: selected.source_member,
             external_property: callable.external_property_identity,
             suspend: false,
@@ -349,15 +353,18 @@ impl Checker<'_> {
                 .property
                 .as_ref()
                 .and_then(|property| property.stable_declaration);
+            let shadowing_kotlin_property = selected.shadowing_kotlin_property;
             if setter {
                 let setter = selected.setter()?;
-                ResolvedSuperCall::selected_setter(
+                let mut target = ResolvedSuperCall::selected_setter(
                     receiver.clone(),
                     owner,
                     interface,
                     setter,
                     property_declaration,
-                )
+                )?;
+                target.shadowing_kotlin_property = shadowing_kotlin_property;
+                Some(target)
             } else {
                 let member = selected.read(applied_owner)?;
                 if member.member.is_abstract() {
@@ -366,6 +373,7 @@ impl Checker<'_> {
                 let mut target =
                     ResolvedSuperCall::selected(receiver.clone(), owner, interface, member.member)?;
                 target.property_declaration = property_declaration;
+                target.shadowing_kotlin_property = shadowing_kotlin_property;
                 Some(target)
             }
         };
