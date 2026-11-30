@@ -645,7 +645,43 @@ pub(super) fn local_class_sibling_declarations(
             Decl::Property(property) => record_property(property, &mut result),
         }
     }
+    inherit_enclosing_anonymous_siblings(file, &mut result);
     result
+}
+
+/// A classifier nested inside an anonymous object (its supertype-constructor arguments, member
+/// bodies, or property initializers) is hoisted out of the function body that declared the local
+/// classes, so its own body walk never sees them. It sees exactly what its enclosing anonymous
+/// object sees, followed transitively through every nesting level.
+fn inherit_enclosing_anonymous_siblings(
+    file: &File,
+    result: &mut HashMap<DeclId, Vec<(String, DeclId)>>,
+) {
+    let scope = super::anonymous_lexical_class_scope(file);
+    let nested = scope
+        .owners
+        .iter()
+        .filter(|(_, owner)| scope.declarations.contains(owner))
+        .map(|(&nested, &owner)| (nested, owner))
+        .collect::<Vec<_>>();
+    loop {
+        let mut changed = false;
+        for &(nested_declaration, owner) in &nested {
+            let Some(inherited) = result.get(&owner).cloned() else {
+                continue;
+            };
+            let visible = result.entry(nested_declaration).or_default();
+            for sibling in inherited {
+                if !visible.contains(&sibling) {
+                    visible.push(sibling);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 pub(super) fn local_class_sibling_names(file: &File) -> HashMap<DeclId, Vec<(String, TypeName)>> {
