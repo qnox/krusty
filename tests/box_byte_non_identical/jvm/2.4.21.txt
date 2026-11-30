@@ -159,7 +159,6 @@ callableReference/adaptedReferences/varargFromBaseClass.kt
 callableReference/adaptedReferences/varargViewedAsArray.kt
 callableReference/adaptedReferences/varargViewedAsPrimitiveArray.kt
 callableReference/adaptedReferences/varargWithDefaultValue.kt
-callableReference/arrayConstructor.kt
 callableReference/arrayConstructorArgument.kt
 callableReference/bound/arrayConstructorArgument.kt
 callableReference/bound/arrayGetIntrinsic.kt
@@ -196,14 +195,12 @@ callableReference/function/local/extensionWithClosure.kt
 callableReference/function/local/localLocal.kt
 callableReference/function/local/withValueArguments.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
-callableReference/function/newArray.kt
 callableReference/function/referenceToStaticOrStaticLike.kt
 callableReference/function/sortListOfStrings.kt
 callableReference/function/specialCalls.kt
 callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
-callableReference/inlineArrayConstructors.kt
 callableReference/kt47988.kt
 callableReference/kt49526.kt
 callableReference/kt49526_sam.kt
@@ -347,7 +344,6 @@ contextParameters/functionalType.kt
 contextParameters/inlineAnonymousParameter.kt
 contextParameters/invokeMultipleContextParametersOfSameType.kt
 contextParameters/kt51290.kt
-contextParameters/kt51475.kt
 contextParameters/kt52213.kt
 contextParameters/kt52373.kt
 contextParameters/kt52967.kt
@@ -357,7 +353,6 @@ contextParameters/kt63430.kt
 contextParameters/kt65953.kt
 contextParameters/kt66368.kt
 contextParameters/propertyCompoundAssignment.kt
-contextParameters/sameExtensionContextAndDispatchReceiver.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
 contextParameters/unaryOperators.kt
@@ -859,7 +854,6 @@ delegation/kt30102_comparable.kt
 delegation/kt44199.kt
 delegation/smartCastedDelegation.kt
 destructuringDeclInLambdaParam/extensionComponents.kt
-destructuringDeclInLambdaParam/stdlibUsages.kt
 destructuringDeclInLambdaParam/withIndexed.kt
 devirtualization/anonymousObject.kt
 devirtualization/lateinitInterface.kt
@@ -1009,7 +1003,6 @@ fullValueClasses/interopWithInlineClasses.kt
 fullValueClasses/kt70461.kt
 fullValueClasses/lateinit.kt
 fullValueClasses/nestedEquals.kt
-fullValueClasses/nonFinalSecondaryConstructorSideEffects.kt
 fullValueClasses/recursive.kt
 fullValueClasses/reservedNames.kt
 fullValueClasses/vararg.kt
@@ -1114,7 +1107,6 @@ inference/pcla/issues/kt47744.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt49160a.kt
 inference/pcla/issues/kt49160b.kt
-inference/pcla/issues/kt49887.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt60291c.kt
 inference/pcla/issues/kt63840b.kt
@@ -1949,7 +1941,6 @@ regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
 regressions/conditionalArgumentBranchView.kt
 regressions/constructorReferenceDeclaredSignature.kt
-regressions/contextArgumentWithinTypeVariableBound.kt
 regressions/crossFileAccessorProperties.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
@@ -1963,7 +1954,6 @@ regressions/emptyArrayOfConstructorDelegation.kt
 regressions/enumEntryPropertyCustomSetter.kt
 regressions/enumEntryPropertyReceiverWrites.kt
 regressions/enumEntryReceiverFunctionProperty.kt
-regressions/explicitContextArgumentReceiverOrder.kt
 regressions/finallyOnEveryExit.kt
 regressions/finallyValueAndKotlinThrow.kt
 regressions/floatingSign.kt

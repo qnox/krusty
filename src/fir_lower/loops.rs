@@ -445,7 +445,7 @@ impl BodyLowering<'_> {
                     FirBuiltinIterableKind::String => {
                         (IrIntrinsic::StringLength, IrIntrinsic::StringGet)
                     }
-                    _ => (IrIntrinsic::ArraySize, IrIntrinsic::ArrayGet),
+                    _ => (IrIntrinsic::ArraySize, IrIntrinsic::array_get()),
                 };
                 let receiver = self.ir.add_expr(self.ir.expr(receiver_leaf).clone());
                 let size = self.ir.add_expr(IrExpr::Call {

@@ -465,6 +465,7 @@ fn extension_vararg_reference_packs_the_declaration_array() {
             array_type,
             elements,
             spreads,
+            ..
         } => Some((*array_type, elements.len(), spreads.clone())),
         _ => None,
     });
@@ -1643,10 +1644,10 @@ fn module_member_callable(
     parameter: Ty,
 ) -> crate::fir::CallableId {
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(source).with_file_stem(stem)],
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &crate::features::Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

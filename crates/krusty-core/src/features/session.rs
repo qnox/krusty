@@ -12,6 +12,10 @@ pub struct Session {
 }
 
 impl Session {
+    /// kotlinc's default `-module-name`, and what a diagnostic naming the module says when the
+    /// caller states none.
+    pub const DEFAULT_MODULE_NAME: &'static str = "main";
+
     pub fn new(features: LangFeatures, module_name: &str) -> Self {
         Self {
             features,
@@ -33,5 +37,19 @@ impl Session {
     /// resolution.
     pub fn module_name(&self) -> &str {
         &self.module_name
+    }
+}
+
+/// The default module compiling under `features`.
+impl From<LangFeatures> for Session {
+    fn from(features: LangFeatures) -> Self {
+        Self::new(features, Self::DEFAULT_MODULE_NAME)
+    }
+}
+
+/// The default module compiling under the default features.
+impl Default for Session {
+    fn default() -> Self {
+        LangFeatures::default().into()
     }
 }

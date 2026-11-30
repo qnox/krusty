@@ -194,6 +194,7 @@ fn factory_call_with_names(
         array_type: Ty::obj_args("kotlin/Array", &[Ty::nullable(class_ty("kotlin/String"))]),
         spreads: vec![false; names.len()],
         elements: names,
+        spreads_read_when_filled: Default::default(),
     });
     // Other entry/class annotations are a separate retained-annotation materialization gap. Keep
     // their array slots explicit rather than fabricating values from source spellings.
@@ -211,6 +212,7 @@ fn factory_call_with_names(
         ),
         spreads: vec![false; entry_annotations.len()],
         elements: entry_annotations,
+        spreads_read_when_filled: Default::default(),
     });
     let class_annotations = ir.add_expr(IrExpr::Const(IrConst::Null));
     let call = ir.add_expr(IrExpr::Call {

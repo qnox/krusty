@@ -1,9 +1,12 @@
 //! `String.subSequence(Int, Int)`: the characters of a string between two indices, itself a string.
 //!
-//! One function checks the range as Kotlin does, throwing `IndexOutOfBoundsException` unless
+//! One function checks the range as a string does, throwing `IndexOutOfBoundsException` unless
 //! `0 <= start <= end <= length`, then copies the units into a new array; a module carries it only
-//! once a call needs it. A direct call, the `CharSequence` dispatch entry of a string and that of
-//! the runtime's `StringBuilder` all reach it, so no route can skip the check.
+//! once a call needs it. A direct call and the `CharSequence` dispatch entry of a string reach it.
+//! The runtime's `StringBuilder` reaches it too. Where it reproduces kotlinc-wasm's library
+//! (`Quirk::StringBuilderReversedRangeIsIllegalArgument`), it first checks its range as that
+//! builder does (`AbstractList.checkBoundsIndexes`): an index outside the units in use is an
+//! `IndexOutOfBoundsException`, and a start past the end an `IllegalArgumentException`.
 
 use super::*;
 use krusty::backend::BackendClassifierSource;
@@ -17,9 +20,95 @@ impl Runtime {
         self.string_sub_sequence
     }
 
-    /// The range-checked copy of units in use, once a call or an implementation has defined it.
-    pub(crate) fn defined_units_sub_sequence(&self) -> Option<u32> {
-        self.units_sub_sequence
+    /// The function a `StringBuilder` slices its units in use with, defined on first use: its own
+    /// range check where kotlinc-wasm's library has it
+    /// (`StringBuilderReversedRangeIsIllegalArgument`), otherwise a string's.
+    pub(crate) fn builder_slice(
+        &mut self,
+        module: &mut Module,
+        source: &dyn BackendClassifierSource,
+    ) -> Result<u32, String> {
+        if self.library.builder_reversed_range_is_illegal_argument {
+            self.builder_sub_sequence(module, source)
+        } else {
+            self.units_sub_sequence(module, source)
+        }
+    }
+
+    /// The builder's slice [`Self::builder_slice`] defined, once its implementation has.
+    pub(crate) fn defined_builder_slice(&self) -> Option<u32> {
+        if self.library.builder_reversed_range_is_illegal_argument {
+            self.builder_sub_sequence
+        } else {
+            self.units_sub_sequence
+        }
+    }
+
+    /// The function `(units: chars, length: Int, start: Int, end: Int) -> String` a
+    /// `StringBuilder` slices with: `IndexOutOfBoundsException` unless `0 <= start` and
+    /// `end <= length`, then `IllegalArgumentException` when `start > end`, defined on first use.
+    fn builder_sub_sequence(
+        &mut self,
+        module: &mut Module,
+        source: &dyn BackendClassifierSource,
+    ) -> Result<u32, String> {
+        if let Some(function) = self.builder_sub_sequence {
+            return Ok(function);
+        }
+        let slice = self.units_sub_sequence(module, source)?;
+        let out_of_bounds = self.exception_class(
+            module,
+            source,
+            RuntimeExceptionKind::IndexOutOfBounds.classifier(),
+        )?;
+        let reversed = self.exception_class(
+            module,
+            source,
+            RuntimeExceptionKind::IllegalArgument.classifier(),
+        )?;
+        let chars = ValType::reference(self.chars);
+        let result = ValType::reference(self.string);
+        let ty = module.func_type(
+            vec![chars, ValType::I32, ValType::I32, ValType::I32],
+            vec![result],
+        );
+        let (units, length, start, end) = (0, 1, 2, 3);
+        let mut code = Code::default();
+        // `start < 0 || end > length`, the bounds of the units in use.
+        code.local_get(start)
+            .i32_const(0)
+            .op(LT_S32)
+            .local_get(end)
+            .local_get(length)
+            .op(GT_S32)
+            .op(OR32)
+            .if_(BlockType::Empty);
+        self.exceptions
+            .construct_class(&mut code, out_of_bounds, None, self.string)?;
+        code.throw(self.exceptions.tag).end();
+        code.local_get(start)
+            .local_get(end)
+            .op(GT_S32)
+            .if_(BlockType::Empty);
+        self.exceptions
+            .construct_class(&mut code, reversed, None, self.string)?;
+        code.throw(self.exceptions.tag).end();
+        code.local_get(units)
+            .local_get(length)
+            .local_get(start)
+            .local_get(end)
+            .call(slice);
+        let function = module.declare();
+        module.define(
+            function,
+            Function {
+                ty,
+                locals: Vec::new(),
+                code,
+            },
+        );
+        self.builder_sub_sequence = Some(function);
+        Ok(function)
     }
 
     /// The function `(units: chars, length: Int, start: Int, end: Int) -> String` copying

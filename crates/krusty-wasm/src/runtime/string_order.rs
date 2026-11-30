@@ -1,8 +1,11 @@
 //! `String.compareTo(String)`: the lexicographic order of two strings' UTF-16 code units.
 //!
-//! The answer is the difference of the first two units that differ, or of the lengths when one
-//! string is a prefix of the other, which is the value every target's `compareTo` returns and a
-//! program may print. A module carries the function only once a call needs it.
+//! On `wasm-wasi` the answer is the difference of the first two units that differ, or of the
+//! lengths when one string is a prefix of the other, as the stdlib's Kotlin body computes it and a
+//! program may print. On `wasm-js` the stdlib asks the host, and kotlinc-wasm's answer is only that
+//! difference's sign, which a module reproducing kotlinc-wasm
+//! (`Quirk::StringCompareToAnswersOnlyTheSign`) answers too. A module carries the function only
+//! once a call needs it.
 
 use super::*;
 
@@ -17,6 +20,21 @@ impl Runtime {
         let ty = module.func_type(vec![string, string], vec![ValType::I32]);
         let (a, b, left, right, left_length, right_length, length, index, difference) =
             (0, 1, 2, 3, 4, 5, 6, 7, 8);
+        let sign_only = self.string_order_is_sign;
+        // Return the difference on the stack, or its sign where the target answers only that.
+        let answer = |code: &mut Code| {
+            if sign_only {
+                code.local_set(difference)
+                    .local_get(difference)
+                    .i32_const(0)
+                    .op(GT_S32)
+                    .local_get(difference)
+                    .i32_const(0)
+                    .op(LT_S32)
+                    .op(SUB32);
+            }
+            code.return_();
+        };
         let mut code = Code::default();
         code.local_get(a)
             .struct_get(self.string, 0)
@@ -43,9 +61,9 @@ impl Runtime {
         code.if_(BlockType::Empty)
             .local_get(left_length)
             .local_get(right_length)
-            .op(SUB32)
-            .return_()
-            .end();
+            .op(SUB32);
+        answer(&mut code);
+        code.end();
         code.local_get(left)
             .local_get(index)
             .array_get_u(self.chars)
@@ -55,9 +73,9 @@ impl Runtime {
             .op(SUB32)
             .local_tee(difference)
             .if_(BlockType::Empty)
-            .local_get(difference)
-            .return_()
-            .end();
+            .local_get(difference);
+        answer(&mut code);
+        code.end();
         code.local_get(index)
             .i32_const(1)
             .op(ADD32)

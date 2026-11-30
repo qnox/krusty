@@ -196,7 +196,7 @@ impl BodyLowering<'_, '_, '_> {
             IrExpr::Const(_)
             | IrExpr::UnitInstance
             | IrExpr::TypeOp { .. }
-            | IrExpr::StringConcat(_)
+            | IrExpr::StringConcat(..)
             | IrExpr::PrimitiveNeg { .. }
             | IrExpr::Equality { .. }
             | IrExpr::New { .. }

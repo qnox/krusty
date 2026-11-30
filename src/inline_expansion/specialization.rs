@@ -178,7 +178,7 @@ fn specialize_typed_expression(
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }
@@ -206,6 +206,7 @@ fn specialize_typed_expression(
         | IrExpr::ReifiedTypeOp { .. }
         | IrExpr::Lambda { sam: None, .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }
@@ -368,7 +369,7 @@ fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
         | IrIntrinsic::GeneratedPropertyArrayToString { ty: operand }
         | IrIntrinsic::TypeOf { ty: operand } => Some(operand),
         IrIntrinsic::Assert { .. }
-        | IrIntrinsic::ArrayGet
+        | IrIntrinsic::ArrayGet { .. }
         | IrIntrinsic::ArraySet
         | IrIntrinsic::ArraySize
         | IrIntrinsic::StringGet

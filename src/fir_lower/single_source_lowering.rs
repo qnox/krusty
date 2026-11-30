@@ -2,6 +2,7 @@
 //! into the `IrFile` a lowering test inspects. Built for this crate's tests and, under the
 //! `test-support` feature, for the backend crates' tests.
 
+use crate::features::Session;
 use crate::fir::{DeclarationId, FirBody};
 use crate::ir::IrFile;
 
@@ -44,10 +45,10 @@ fn lower_single_source_into(
     mut ir: IrFile,
 ) -> IrFile {
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(source).with_file_stem(stem)],
         crate::frontend::PlatformProvider::jvm(platform),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -140,10 +141,10 @@ pub fn lower_source_from_set(sources: &[(&str, &str)], active_source: usize) -> 
         .map(|(source, stem)| crate::source::SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

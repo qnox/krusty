@@ -63,10 +63,10 @@ mod tests {
     fn equal_property_ordinals_and_types_do_not_alias_declared_entry_owners() {
         let source = "enum class Choice { X { val value: String = \"X\" }, Y { val value: String = \"Y\" } }";
         let mut diagnostics = crate::diag::DiagSink::new();
-        let mut analysis = crate::frontend::analyze_source_set_with_features(
+        let mut analysis = crate::frontend::analyze_source_set_in(
             &[crate::source::SourceInput::kotlin(source)],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

@@ -1307,6 +1307,7 @@ fn carrier_expression(
             array_type: Ty::array(any),
             spreads: vec![false; elements.len()],
             elements,
+            spreads_read_when_filled: Default::default(),
         })
     });
     match (contexts, receiver) {

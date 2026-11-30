@@ -755,8 +755,10 @@ impl Body<'_> {
         if call.params.len() != args.len() {
             return Err("a call whose arguments do not match its parameters".into());
         }
-        self.runtime
-            .null_receiver_throws(self.module, self.classifiers)?;
+        if !self.ir.null_receiver_is_unchecked.wasm {
+            self.runtime
+                .null_receiver_throws(self.module, self.classifiers)?;
+        }
         self.value(receiver, any())?;
         for (arg, param) in args.iter().zip(&call.params) {
             self.argument(*arg, *param)?;
@@ -1486,10 +1488,16 @@ impl Body<'_> {
     /// `x as C`: the value, cast to the classifier `C` — a class or an interface of the module or
     /// of a library, an array type, `String` or `Any`, tested as `is C` tests it. Kotlin checks
     /// the cast, so a value that is no `C` throws the runtime `ClassCastException` through the
-    /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws the Kotlin
-    /// NPE as any other cast to a non-null type does. A cast to a class with a physical layout or
-    /// to `String` then reads the checked reference as that structure.
-    pub(super) fn cast(&mut self, arg: u32, target: Ty, non_null: bool) -> Result<(), Unsupported> {
+    /// Kotlin exception tag instead of trapping, and, with `non_null`, a null throws as any other
+    /// cast to a non-null type does. A cast to a class with a physical layout or to `String` then
+    /// reads the checked reference as that structure.
+    pub(super) fn cast(
+        &mut self,
+        arg: u32,
+        target: Ty,
+        null: super::exceptions::NullOperand,
+    ) -> Result<(), Unsupported> {
+        let non_null = null != super::exceptions::NullOperand::Passes;
         let tested = target.non_null();
         let structure = if tested.is_array() {
             // An array's values are its array form's objects, even where a library also
@@ -1508,9 +1516,7 @@ impl Body<'_> {
         self.reference_type_test(tested, true)?;
         self.throw_class_cast_unless()?;
         self.code.local_get(value);
-        if non_null {
-            self.require_nonnull_reference(REFERENCE)?;
-        }
+        self.reject_null(REFERENCE, null)?;
         if let Some(structure) = structure {
             self.code.ref_cast(!non_null, HeapType::Concrete(structure));
         } else if tested == Ty::String {

@@ -233,6 +233,20 @@ pub(super) fn select_recorded_exact<'a>(
         })
         .map(|(candidate, parameters)| (parameters.clone(), *candidate))
         .collect::<Vec<_>>();
+    // A vararg twin whose expanded parameters match is exact only by that expansion. A fixed-arity
+    // declaration of the same arity that does not match as exactly (a Java parameter is the
+    // platform `E!` where the element is the plain `E`) is as applicable and as specific, so the
+    // whole comparison decides, and it prefers the declaration without a vararg.
+    if !applicable.is_empty()
+        && applicable
+            .iter()
+            .all(|(_, candidate)| candidate.call_sig.vararg_index.is_some())
+        && candidates.iter().any(|(candidate, parameters)| {
+            candidate.call_sig.vararg_index.is_none() && parameters.len() == args.len()
+        })
+    {
+        return CandidateSelectionWithTies::None;
+    }
     declaration_specificity::retain_equivalent_applicable_extensions(
         source,
         &mut applicable,
@@ -1136,7 +1150,7 @@ pub(super) fn generic_bounds_admit(
 /// `@OnlyInputTypes` are both declaration-owned constraints and must be decided before overload
 /// ranking; otherwise a synthesized common supertype can make an inapplicable member/extension win
 /// and the checker discovers the mismatch only after committing the wrong target.
-fn generic_function_call_admits(
+pub(super) fn generic_function_call_admits(
     src: &dyn SymbolSource,
     overload: &FunctionInfo,
     receiver: Ty,

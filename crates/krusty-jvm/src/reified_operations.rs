@@ -514,7 +514,7 @@ fn realize_type_operation(
 /// Take the original operand and target from the guard of a checked safe-cast group.
 fn safe_cast_target(ir: &IrFile, expression: ExprId) -> Option<(ExprId, Ty)> {
     let nullable = *ir.whens.safe_casts.get(&expression)?;
-    let IrExpr::When { branches } = ir.expr(expression) else {
+    let IrExpr::When { branches, .. } = ir.expr(expression) else {
         return None;
     };
     let [(Some(guard), _), (None, _)] = branches.as_slice() else {

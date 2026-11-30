@@ -88,7 +88,7 @@ impl Emitter<'_> {
         if let Some(result) = self.ir.when_result_type(expression) {
             return ir_ty_to_jvm(&result);
         }
-        let IrExpr::When { branches } = self.ir.expr(expression) else {
+        let IrExpr::When { branches, .. } = self.ir.expr(expression) else {
             unreachable!("only a `when` has a when result");
         };
         if branches.iter().any(|(condition, _)| condition.is_none()) {
@@ -238,7 +238,7 @@ impl Emitter<'_> {
     /// position the joined `Unit` is popped (`PopBackwardPropagation` drops both where the method
     /// is small enough for it).
     pub(super) fn is_unit_switch(&self, expression: u32) -> bool {
-        let IrExpr::When { branches } = self.ir.expr(expression) else {
+        let IrExpr::When { branches, .. } = self.ir.expr(expression) else {
             return false;
         };
         let has_else = branches.iter().any(|(c, _)| c.is_none());
@@ -254,7 +254,7 @@ impl Emitter<'_> {
     /// last statement of a block, whose `Unit` value kotlinc discards after the block's locals
     /// end.
     pub(super) fn emit_unit_switch_value(&mut self, expression: u32, code: &mut CodeBuilder) {
-        let IrExpr::When { branches } = self.ir.expr(expression).clone() else {
+        let IrExpr::When { branches, .. } = self.ir.expr(expression).clone() else {
             unreachable!("a unit switch is a `when`");
         };
         self.emit_when_as(expression, &branches, true, true, code);

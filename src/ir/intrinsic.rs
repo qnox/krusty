@@ -12,7 +12,12 @@ pub enum IrIntrinsic {
     Assert {
         mode: crate::types::AssertionMode,
     },
-    ArrayGet,
+    /// An array element read. Where `element_null_is_class_cast` holds for a platform, the read
+    /// casts the element to the array's non-null element type, rejecting `null` with
+    /// `ClassCastException` ([`crate::ir::IrFile::record_klib_checks`]).
+    ArrayGet {
+        element_null_is_class_cast: crate::ir::IrKlibChecks<bool>,
+    },
     ArraySet,
     ArraySize,
     StringGet,
@@ -96,6 +101,7 @@ pub enum IrIntrinsic {
         ty: Ty,
     },
 }
+
 impl IrIntrinsic {
     /// The enum whose constants `enumValueOf`, `enumValues` or `enumEntries` reads. In a reified
     /// declaration's own template it is still that declaration's parameter.
@@ -105,6 +111,13 @@ impl IrIntrinsic {
             | Self::EnumValues { classifier }
             | Self::EnumEntries { classifier } => Some(classifier),
             _ => None,
+        }
+    }
+
+    /// An array element read whose KLIB checks are yet to be recorded.
+    pub fn array_get() -> Self {
+        Self::ArrayGet {
+            element_null_is_class_cast: crate::ir::IrKlibChecks::default(),
         }
     }
 }

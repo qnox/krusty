@@ -50,6 +50,7 @@ impl BodyLowering<'_> {
         )?;
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), fallback), (None, present)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir.whens.elvises.insert(when, 0); // Serialized bodies supply no source line.
         self.ir.set_logical_type(when, ty);

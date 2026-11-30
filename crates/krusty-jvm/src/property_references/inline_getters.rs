@@ -131,7 +131,7 @@ pub(super) fn realize_own_get(
                 )));
                 let element = ir.add_expr(IrExpr::Call {
                     callee: Box::new(krusty::ir::Callee::Intrinsic {
-                        operation: krusty::ir::IrIntrinsic::ArrayGet,
+                        operation: krusty::ir::IrIntrinsic::array_get(),
                         ret: any,
                     }),
                     dispatch_receiver: Some(held),

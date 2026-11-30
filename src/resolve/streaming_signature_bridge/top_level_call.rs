@@ -37,14 +37,11 @@ impl super::ProductionSignatureSemantics<'_> {
         names: &[Option<String>],
         trailing_lambda: bool,
     ) -> Option<(Vec<Option<usize>>, Vec<usize>)> {
-        let slots = crate::libraries::map_call_args(
+        let slots = crate::libraries::map_call_sig_args(
             source_indices,
             Some(names),
-            &candidate.call_sig.param_names,
             candidate.params.len(),
-            candidate.call_sig.required,
-            &candidate.call_sig.param_defaults,
-            candidate.call_sig.vararg_index,
+            &candidate.call_sig,
             trailing_lambda,
         )
         .ok()?;

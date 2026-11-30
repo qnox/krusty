@@ -122,13 +122,13 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
     ])
     .expect("read the atomicfu dependency declarations");
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &[krusty::source::SourceInput::kotlin(&consumer).with_file_stem(&consumer_stem)],
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::new(),
+        &krusty::features::Session::new(krusty::features::LangFeatures::new(), "consumer"),
         &mut diags,
     );
     let target = krusty_native::NativeTarget::host().expect("host Native target");
@@ -139,7 +139,6 @@ fn atomicfu_consumer_runs(producer_arguments: &[&str]) {
         analysis,
         std::slice::from_ref(&consumer_stem),
         &backend,
-        "consumer",
         &mut diags,
     );
     assert_eq!(
