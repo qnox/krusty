@@ -142,7 +142,7 @@ fn formal_bounds(classifier: &LibraryType, arguments: &[Ty]) -> Vec<Ty> {
                 .type_param_bounds()
                 .get(index)
                 .and_then(|bounds| bounds.first())
-                .map(|&bound| crate::symbol_resolver::ty_subst_keep_unbound(bound, &bindings))
+                .map(|&bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
                 .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
         })
         .collect()
