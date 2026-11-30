@@ -1451,6 +1451,20 @@ fn an_inline_library_composable_declines_a_lambda_with_parameters() {
     );
 }
 
+/// A call of an inline library composable with a result is expanded in place only for the
+/// runtime's `remember` of a calculation; another one is refused, and the module left to kotlinc.
+#[test]
+fn an_inline_library_composable_with_a_result_is_refused_unless_it_is_remember() {
+    assert_inline_library_call_rejects(
+        "compose-inline-result",
+        "@Composable inline fun Pick(): Int = 1\n",
+        "import lib.Pick\n@Composable fun Screen() {\nval picked = Pick()\nprintln(picked)\n}\n",
+        "5:14: error: krusty's Compose compiler plugin does not support a call to a library \
+         composable function with a result yet",
+        6,
+    );
+}
+
 /// An inline library composable whose content lambda has a receiver (`RowScope.() -> Unit`, the
 /// shape of foundation-layout's `Row`) places the lambda in its caller too: the receiver is a value
 /// the placed body reads, and the class is the one kotlinc emits.

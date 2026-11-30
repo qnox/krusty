@@ -14,6 +14,15 @@ pub(super) enum LambdaPlacement {
     Value,
 }
 
+/// Whether `call` is a call of a dependency function with a result.
+pub(super) fn has_result(ir: &IrFile, call: ExprId) -> bool {
+    matches!(
+        &ir.exprs[call as usize],
+        IrExpr::Call { callee, .. }
+            if matches!(&**callee, Callee::External { ret, .. } if !matches!(ret.kind(), TyKind::Unit))
+    )
+}
+
 impl BodyScope<'_> {
     /// Whether `lambda`, an argument of `call`, is placed in its caller.
     pub(super) fn places_lambda(&self, ir: &IrFile, call: ExprId, lambda: ExprId) -> bool {
@@ -65,6 +74,31 @@ impl BodyScope<'_> {
         } else {
             LambdaPlacement::Placed
         })
+    }
+
+    /// The lambdas the `direct` calls pass to parameters their inline library callees inline, other
+    /// than the composable ones `passed` already answers: they run in place and are never emitted.
+    pub(super) fn inlined_lambdas(
+        &self,
+        ir: &IrFile,
+        direct: &[ExprId],
+        passed: &[LambdaArgument],
+    ) -> crate::fx_hash::HashSet<ExprId> {
+        let mut lambdas = crate::fx_hash::HashSet::default();
+        for &call in direct {
+            let IrExpr::Call { args, .. } = &ir.exprs[call as usize] else {
+                continue;
+            };
+            lambdas.extend(args.iter().copied().filter(|&argument| {
+                matches!(ir.exprs[argument as usize], IrExpr::Lambda { .. })
+                    && !passed.iter().any(|passed| passed.lambda == argument)
+                    && (self.places_lambda(ir, call, argument)
+                        || (has_result(ir, call)
+                            && self.lambda_placement(ir, call, argument)
+                                == Some(LambdaPlacement::Crossinline)))
+            }));
+        }
+        lambdas
     }
 
     /// The facts of the composable lambda `argument` an inline library composable places in its
@@ -130,7 +164,9 @@ impl BodyScope<'_> {
             .copied()
             .filter(|statement| self.calls.contains_key(statement))
             .collect::<Vec<_>>();
-        if let Some(what) = unsupported_body_expression(ir, *template, &[], &[]) {
+        if let Some(what) =
+            unsupported_body_expression(ir, *template, &[], &[], &Default::default())
+        {
             reject(what);
             return None;
         }

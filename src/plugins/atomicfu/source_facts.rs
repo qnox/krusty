@@ -649,6 +649,7 @@ refusal: false,
     ) -> Option<BoundRuntimeFunction> {
         let owner = match function.declaration {
             RuntimeDeclaration::Package(owner)
+            | RuntimeDeclaration::PackageExtension(owner)
             | RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::Static(owner) => owner,
         };

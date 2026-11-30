@@ -21,7 +21,7 @@ use super::{ComposeOptions, COMPOSABLE};
 mod call_values;
 mod inline_library_calls;
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
-use inline_library_calls::LambdaPlacement;
+use inline_library_calls::{has_result, LambdaPlacement};
 
 /// The Compose facts of one file.
 pub struct ComposeFileFacts {
@@ -174,6 +174,18 @@ pub(super) struct ComposableCallSite {
     /// For each argument, the classes whose `$stable` the callee's `$changed` takes the argument's
     /// stability from, when its type's stability is decided when the caller runs.
     pub(super) stability: Vec<Vec<TypeName>>,
+    /// The markers the caller brackets a call of an inline library composable with a result with.
+    pub(super) marker: Option<InlineCallMarker>,
+}
+
+/// The `sourceInformationMarkerStart`/`End` pair kotlinc brackets an inline library composable
+/// call with, in place of the markers of the callee's own body.
+pub(super) struct InlineCallMarker {
+    /// The call's UTF-16 start and end offsets from the start of the declaration that contains it,
+    /// which the marker's key hashes with the declaration's own key.
+    pub(super) offsets: (i32, i32),
+    /// The marker's source information: `CC(<callee>):<file>#<callee package hash>`.
+    pub(super) information: String,
 }
 
 /// What kotlinc's `argumentMetaOf` finds about one argument of a composable call.
@@ -254,10 +266,7 @@ pub(super) fn record(
     }
     let positions = Utf16Offsets::new(source.text);
     let package = ir.package.clone().unwrap_or_default().replace('/', ".");
-    let file_reference = match package_hash(&package) {
-        0 => source.file_name.to_string(),
-        hash => format!("{}#{}", source.file_name, radix_string(hash, 36)),
-    };
+    let file_reference = file_reference(source.file_name, &package);
     let singletons = singletons_class(ir, source.file_name);
     // The class's source name, which a lambda's trace string spells.
     let singletons_name = singletons.render().replace('/', ".");
@@ -421,8 +430,11 @@ pub(super) fn record(
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
+        let inlined = scope.inlined_lambdas(ir, &direct, &lambda_arguments);
         if let Some(what) = (!plain)
-            .then(|| unsupported_body_expression(ir, body.block, &lambda_arguments, &lambdas))
+            .then(|| {
+                unsupported_body_expression(ir, body.block, &lambda_arguments, &lambdas, &inlined)
+            })
             .flatten()
         {
             rejections.push(PluginRejection {
@@ -444,6 +456,14 @@ pub(super) fn record(
         let relocated = lambda_arguments
             .iter()
             .map(|argument| argument.implementation)
+            .chain(
+                inlined
+                    .iter()
+                    .filter_map(|&lambda| match ir.exprs[lambda as usize] {
+                        IrExpr::Lambda { impl_fn, .. } => Some(impl_fn),
+                        _ => None,
+                    }),
+            )
             .collect::<Vec<_>>();
         if ir.lifts_other_than(&lifting, &relocated) {
             rejections.push(PluginRejection {
@@ -509,6 +529,7 @@ refusal: true,
                     library_mask: false,
                     receiver: false,
                     stability: Vec::new(),
+                    marker: None,
                 });
                 locations.push(call_location(&positions, call_span));
                 continue;
@@ -1008,6 +1029,37 @@ refusal: true,
     }
     match ComposeRuntime::bind(runtime) {
         Ok(runtime) => {
+            // Only the runtime's `remember` with a calculation, in a function's own body, is
+            // expanded in place so far.
+            let lambda_sites = composable_lambdas.iter().flat_map(|lambda| &lambda.calls);
+            let function_sites = functions.iter().flat_map(|function| &function.calls);
+            for (site, in_function) in function_sites
+                .map(|site| (site, true))
+                .chain(lambda_sites.map(|site| (site, false)))
+            {
+                if site.marker.is_none() {
+                    continue;
+                }
+                let expanded = in_function
+                    && matches!(
+                        &ir.exprs[site.call as usize],
+                        IrExpr::Call { callee, .. }
+                            if matches!(&**callee, Callee::External { target, .. }
+                                if *target == runtime.remember.target)
+                    );
+                if !expanded {
+                    rejections.push(PluginRejection {
+                        refusal: true,
+                        span: calls
+                            .get(&site.call)
+                            .and_then(|call| call.span)
+                            .unwrap_or(crate::diag::Span::new(0, 0)),
+                        message: unsupported(
+                            "a call to a library composable function with a result",
+                        ),
+                    });
+                }
+            }
             // kotlinc memoizes a lambda once its body is transformed, so one nested in another
             // comes first: by where each ends.
             composable_lambdas.sort_by_key(|lambda| (lambda.offsets.1, lambda.offsets.0));
@@ -1166,6 +1218,15 @@ fn target_constraints(
 }
 
 /// `sourceInformation`'s location of a composable call: its line, offset and length.
+/// A file as source information names it: its name, then its package's hash unless the package is
+/// the root.
+fn file_reference(file_name: &str, package: &str) -> String {
+    match package_hash(package) {
+        0 => file_name.to_string(),
+        hash => format!("{file_name}#{}", radix_string(hash, 36)),
+    }
+}
+
 fn call_location(positions: &Utf16Offsets, span: crate::diag::Span) -> String {
     let start = positions.unit(span.lo);
     let end = positions.unit(span.hi);
@@ -1253,6 +1314,7 @@ fn unsupported_body_expression(
     block: ExprId,
     passed: &[LambdaArgument],
     lambdas: &[Option<u32>],
+    inlined: &crate::fx_hash::HashSet<ExprId>,
 ) -> Option<&'static str> {
     let mut pending = vec![block];
     while let Some(expression) = pending.pop() {
@@ -1275,6 +1337,8 @@ fn unsupported_body_expression(
                     }
                 }
             }
+            // A lambda an inline library composable inlines runs in place and is never emitted.
+            IrExpr::Lambda { .. } if inlined.contains(&expression) => {}
             IrExpr::Lambda { .. } => return Some("a lambda in a composable function"),
             _ => crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child)),
         }
@@ -2001,7 +2065,11 @@ impl BodyScope<'_> {
                 // A composable lambda is memoized, the same value in every execution.
                 if matches!(ir.exprs[argument as usize], IrExpr::Lambda { .. }) {
                     // The body an inline call places is no value the callee can compare.
-                    if self.places_lambda(ir, call, argument) {
+                    if self.places_lambda(ir, call, argument)
+                        || (has_result(ir, call)
+                            && self.lambda_placement(ir, call, argument)
+                                == Some(LambdaPlacement::Crossinline))
+                    {
                         return Some(ArgumentState::Uncertain);
                     }
                     return composable_lambda_parameter(
@@ -2039,6 +2107,39 @@ impl BodyScope<'_> {
                 .is_some_and(|shape| shape.defaults),
             _ => false,
         };
+        // An inline library composable with a result is bracketed by the caller's own markers.
+        let marker = match (found.origin, &**callee) {
+            (CalleeOrigin::Library(target), Callee::External { ret, .. })
+                if !matches!(ret.kind(), TyKind::Unit)
+                    && self
+                        .source
+                        .checked
+                        .dependency_shape(target)
+                        .is_some_and(|shape| shape.inline) =>
+            {
+                self.source
+                    .checked
+                    .dependency_callable(target)
+                    .map(|declaration| InlineCallMarker {
+                        offsets: (
+                            self.positions.unit(call_span.lo) as i32
+                                - self.positions.unit(span.lo) as i32,
+                            self.positions.unit(call_span.hi) as i32
+                                - self.positions.unit(span.lo) as i32,
+                        ),
+                        // kotlinc names the caller's file by the callee's package hash.
+                        information: format!(
+                            "CC({}):{}",
+                            declaration.name,
+                            file_reference(
+                                self.source.file_name,
+                                &declaration.owner.render().replace('/', ".")
+                            )
+                        ),
+                    })
+            }
+            _ => None,
+        };
         Some((
             ComposableCallSite {
                 call,
@@ -2046,6 +2147,7 @@ impl BodyScope<'_> {
                 library_mask,
                 receiver: receiver.is_some() || file_receiver,
                 stability: Vec::new(),
+                marker,
             },
             call_location(self.positions, found.own_span.unwrap_or(call_span)),
         ))
@@ -2086,16 +2188,18 @@ impl BodyScope<'_> {
             || dispatch_receiver.is_some() != shape.extension
         {
             Some("a call to a library composable function with a receiver")
-        } else if (0..params.len()).any(|index| {
-            matches!(params[index].kind(), TyKind::Fun(_))
-                && !composable_lambda_parameter(
-                    ir,
-                    self.source,
-                    callee,
-                    index as u32,
-                    self.composable,
-                )
-        }) {
+        } else if !(shape.inline && has_result(ir, call))
+            && (0..params.len()).any(|index| {
+                matches!(params[index].kind(), TyKind::Fun(_))
+                    && !composable_lambda_parameter(
+                        ir,
+                        self.source,
+                        callee,
+                        index as u32,
+                        self.composable,
+                    )
+            })
+        {
             Some(
                 "a call to a library composable function with a function-typed parameter that is \
                  not a composable function type",
@@ -2122,7 +2226,13 @@ impl BodyScope<'_> {
                         matches!(ir.exprs[argument as usize], IrExpr::Lambda { .. })
                     })
                     .map(|(_, argument)| self.lambda_placement(ir, call, argument))
-                    .find(|placement| *placement != Some(LambdaPlacement::Placed))
+                    .find(|placement| {
+                        // A call with a result is expanded by its own rule, or refused later,
+                        // so a `crossinline` lambda is no reason to refuse it here.
+                        *placement != Some(LambdaPlacement::Placed)
+                            && !(has_result(ir, call)
+                                && *placement == Some(LambdaPlacement::Crossinline))
+                    })
             })
             .flatten()
         {
@@ -2140,7 +2250,7 @@ impl BodyScope<'_> {
                      parameter it does not inline"
                 }
             })
-        } else if !matches!(ret.kind(), TyKind::Unit) {
+        } else if !shape.inline && !matches!(ret.kind(), TyKind::Unit) {
             Some("a call to a library composable function with a result")
         } else if !takes_composer_frame(&shape.synthetic_parameters, params.len(), shape.defaults) {
             Some(
@@ -2252,7 +2362,9 @@ impl BodyScope<'_> {
         // Composable lambdas the body passes are keyed under this lambda's path, and a capturing
         // one is remembered in the composition this lambda's group opens.
         let nested = lambda_arguments(ir, self.source, &direct, self.composable);
-        if let Some(what) = unsupported_body_expression(ir, body.block, &nested, &[]) {
+        if let Some(what) =
+            unsupported_body_expression(ir, body.block, &nested, &[], &Default::default())
+        {
             reject(rejections, what);
             return None;
         }
