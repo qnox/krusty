@@ -363,6 +363,44 @@ fn a_class_with_a_custom_parceler_companion_is_refused() {
     );
 }
 
+const PARCELER_BY_SUB_INTERFACE: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parceler
+import kotlinx.parcelize.Parcelize
+
+interface Counting<T> : Parceler<T>
+
+@Parcelize
+class Counted(val id: Int) : Parcelable {
+    companion object : Counting<Counted> {
+        override fun create(parcel: Parcel): Counted = Counted(parcel.readInt() + 1)
+        override fun Counted.write(parcel: Parcel, flags: Int) = parcel.writeInt(id - 1)
+    }
+}
+"#;
+
+/// A companion reaches `Parceler` through a sub-interface of it just the same.
+#[test]
+fn a_companion_that_is_a_parceler_through_a_sub_interface_is_refused() {
+    let fixture = PluginFixture::new("parcelize-sub-interface-parceler");
+    let sources = [("Counted.kt", PARCELER_BY_SUB_INTERFACE)];
+    assert_eq!(
+        fixture.krusty_refuses(
+            "main",
+            &sources,
+            &android_classpath(),
+            &parcelize_switches()
+        ),
+        "<fixture>/main/src/Counted.kt:11:1: error: krusty's Parcelize compiler plugin does not \
+         support a parcelized class whose companion object is a custom Parceler yet; compile \
+         this module with kotlinc\n\
+         class Counted(val id: Int) : Parcelable {\n\
+         ^\n"
+    );
+}
+
 const RAW_VALUE: &str = r#"package demo
 
 import android.os.Parcelable
