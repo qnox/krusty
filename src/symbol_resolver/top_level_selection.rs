@@ -363,11 +363,18 @@ impl SymbolResolver<'_> {
                     if argument.is_omitted_default() {
                         return None;
                     }
+                    // Arguments after the vararg's elements fill the parameters declared after
+                    // it (`vararg keys, calculation`), counted from the end.
+                    let trailing = |vararg: usize| value_count.saturating_sub(vararg + 1);
                     let value_parameter = match o.call_sig.vararg_index {
                         Some(vararg)
                             if argument_index >= vararg.saturating_sub(o.context_count) =>
                         {
-                            vararg.saturating_sub(o.context_count)
+                            let vararg = vararg.saturating_sub(o.context_count);
+                            match args.len().saturating_sub(argument_index) {
+                                from_end if from_end <= trailing(vararg) => value_count - from_end,
+                                _ => vararg,
+                            }
                         }
                         _ if argument_index < value_count => argument_index,
                         _ => return None,

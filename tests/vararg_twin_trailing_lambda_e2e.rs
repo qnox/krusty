@@ -1,0 +1,9 @@
+//! A fixed-arity overload beats its vararg twin for a lone trailing lambda, also where the call's
+//! declaration has an inferred result, as kotlinc selects.
+use super::common;
+
+#[test]
+fn a_fixed_arity_overload_beats_its_vararg_twin_for_a_trailing_lambda_in_an_inferred_result() {
+    let source = include_str!("box_regressions/varargTwinWithTrailingLambdaInInferredResult.kt");
+    common::expect_box_ok_with_stdlib(source, "VarargTwinWithTrailingLambdaInInferredResult");
+}
