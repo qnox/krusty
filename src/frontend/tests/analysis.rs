@@ -72,6 +72,7 @@ impl ExistingLibrary {
                     "marker".to_string(),
                     Callables::Properties(PropertySet {
                         overloads: vec![PropertyInfo {
+                            stores_backing_field: false,
                             return_value_status: None,
                             name: "marker".to_string(),
                             kind: PropKind::Member,
@@ -260,6 +261,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             return std::rc::Rc::new(ResolvedSymbols {
                 callables: Callables::Properties(PropertySet {
                     overloads: vec![PropertyInfo {
+                        stores_backing_field: false,
                         return_value_status: None,
                         name: name.to_string(),
                         kind: PropKind::TopLevel,
@@ -389,6 +391,7 @@ impl ExistingLibrary {
         (internal.matches("fixture/CollisionEnum") && name == "ANY").then(|| {
             let ty = Ty::obj_name(internal);
             crate::libraries::PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_string(),
                 kind: crate::libraries::PropKind::TopLevel,

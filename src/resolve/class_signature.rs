@@ -291,6 +291,8 @@ pub struct DeclaredPropertySig {
     /// different value than an earlier proof, so flow narrowing (smart casts) must skip it
     /// (kotlinc: "smart cast is impossible, because the property has a custom getter").
     pub has_custom_getter: bool,
+    /// The declaration stores a backing field of its own, decided once from declaration flags.
+    pub stores_backing_field: bool,
     /// The property declares no accessor implementation. Providers carry this semantic modality
     /// beside the accessor handles so consumers never infer a body from source/classpath origin.
     pub is_abstract: bool,

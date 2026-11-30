@@ -126,6 +126,29 @@ fn an_inherited_protected_field_read_and_written_without_a_receiver_is_reported(
     );
 }
 
+/// A Kotlin property with no backing field does not clash with the Java field.
+#[test]
+fn a_property_without_a_backing_field_does_not_shadow_the_field() {
+    let kotlin = "class Derived : BaseJava() {\n\
+                  \x20   private val a: String get() = \"computed\"\n\
+                  }\n\
+                  \n\
+                  fun read(d: Derived): String = d.a\n";
+    let result = common::compiler_diagnostics(&[BASE, ("Main.kt", kotlin)], &[]);
+    assert_eq!(
+        errors(&result.reference_stderr),
+        Vec::<ObservedError>::new(),
+        "kotlinc's diagnostics"
+    );
+    let mut krusty_errors = errors(&result.krusty_stderr);
+    krusty_errors.extend(errors(&result.krusty_stdout));
+    assert_eq!(
+        krusty_errors,
+        Vec::<ObservedError>::new(),
+        "krusty's diagnostics"
+    );
+}
+
 /// With the feature enabled the access is the field's, as kotlinc compiles it.
 #[test]
 fn the_enabled_feature_accepts_the_access() {

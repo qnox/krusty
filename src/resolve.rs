@@ -4443,10 +4443,7 @@ impl<'a> Checker<'a> {
             self.silent_error_exprs.insert(expression);
         }
         if let PropertyReadSelection::Member(member) = &selection {
-            if let Some(shadowing) = member.shadowing_kotlin_property {
-                let span = self.member_name_span(expression, &member.name);
-                self.report_java_field_shadowed(&member.name, shadowing, span);
-            }
+            self.report_shadowed_member(member.shadowing_kotlin_property, &member.name, expression);
             if let Some((visibility, owner)) = member.access {
                 let span = self.member_name_span(expression, &member.name);
                 self.report_companion_protected_subclass_use(
@@ -14056,9 +14053,11 @@ impl<'a> Checker<'a> {
                     match property {
                         PropertyWriteSelection::Implicit(resolution) => {
                             self.mark_extension_receiver_stmt_used(s, resolution.receiver);
-                            if let Some(shadowing) = resolution.shadowing_kotlin_property {
-                                self.report_java_field_shadowed(&name, shadowing, target_span);
-                            }
+                            self.report_shadowed_assignment(
+                                resolution.shadowing_kotlin_property,
+                                &name,
+                                s,
+                            );
                             self.report_companion_protected_property_write(
                                 &resolution,
                                 target_span,
@@ -14196,10 +14195,7 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 };
-                if let Some(shadowing) = target.shadowing_kotlin_property {
-                    let target_span = self.assignment_target_span(s);
-                    self.report_java_field_shadowed(&name, shadowing, target_span);
-                }
+                self.report_shadowed_assignment(target.shadowing_kotlin_property, &name, s);
                 let expected = target.params.last().copied().unwrap_or(Ty::Error);
                 let actual = self.expr_expected(scope, value, expected);
                 self.expect_assignable(
@@ -14354,13 +14350,10 @@ impl<'a> Checker<'a> {
             self.report_accessor_ambiguity(self.assignment_target_span(s), candidates);
             return;
         }
-        if let Some(shadowing) = selected_member_property
+        let shadowing = selected_member_property
             .as_ref()
-            .and_then(|selected| selected.shadowing_kotlin_property)
-        {
-            let target_span = self.assignment_target_span(s);
-            self.report_java_field_shadowed(&name, shadowing, target_span);
-        }
+            .and_then(|selected| selected.shadowing_kotlin_property);
+        self.report_shadowed_assignment(shadowing, &name, s);
         let accessor_member_property = selected_member_property.as_ref().and_then(|selected| {
             let property = selected.property.as_ref()?;
             Some((selected.owner, selected.interface, property.clone()))
@@ -17871,6 +17864,7 @@ fun box(): String {
                         getter.external_property_identity =
                             Some(crate::fir::ExternalPropertyId::from_raw(1));
                         let property = crate::libraries::PropertyInfo {
+                            stores_backing_field: false,
                             return_value_status: None,
                             name: "prop".to_string(),
                             kind: crate::libraries::PropKind::MemberExtension,
@@ -23817,6 +23811,7 @@ fn install_anonymous_object_captures(
                 class.declared_props.insert(
                     capture.name.clone(),
                     DeclaredPropertySig {
+                        stores_backing_field: false,
                         ty: capture.ty,
                         storage_ty: None,
                         visibility: Visibility::Private,
@@ -43342,10 +43337,7 @@ impl<'a> Checker<'a> {
                         &name,
                         false,
                     ) {
-                        if let Some(shadowing) = target.shadowing_kotlin_property {
-                            let span = self.member_name_span(e, &name);
-                            self.report_java_field_shadowed(&name, shadowing, span);
-                        }
+                        self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);
