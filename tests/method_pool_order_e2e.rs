@@ -779,3 +779,17 @@ class Window(source: ListIterator<String>) : ListIterator<String> by source
         &["Cursor", "View", "Window"],
     );
 }
+
+/// The inherited run is ordered by the Java class's own methods, joined by name and erased
+/// descriptor: `previous` returns `String` here but `Object` in `ListIterator`, and its bridge follows
+/// it. A `MutableCollection`, `MutableList` or `MutableMap` face also carries the annotations of the
+/// members it forwards, so those faces are pinned with the annotation carry-over.
+#[test]
+fn a_mutable_list_iterator_delegation_joins_the_java_class_by_signature() {
+    assert_identical_with_stdlib(
+        "MappedCollectionDelegationOrder",
+        r#"class Walker(source: MutableListIterator<String>) : MutableListIterator<String> by source
+"#,
+        &["Walker"],
+    );
+}

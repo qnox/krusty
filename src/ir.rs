@@ -231,17 +231,21 @@ pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
 
-/// What checking decided about a context argument's evaluation, recorded with the argument so a copy
-/// of the call keeps it.
 /// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IrInterfaceDelegationOrigin {
     /// The delegated interface, as the class declares it.
     pub interface: TypeName,
     /// The class's delegations in declaration order.
     pub delegation: u32,
+    /// The interface itself declares the forwarded member; otherwise a supertype does.
+    pub declared_by_interface: bool,
+    /// How the forwarded member is realized on its platform.
+    pub platform: crate::fir::PlatformMember,
 }
 
+/// What checking decided about a context argument's evaluation, recorded with the argument so a copy
+/// of the call keeps it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IrContextArgumentRole {
     /// A value argument, or a context argument written as an ordinary source argument.

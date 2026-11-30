@@ -7,7 +7,7 @@
 //! Java order is a platform fact, read here from the class file, so common resolution never sees it.
 
 use krusty::fx_hash::HashMap;
-use krusty::ir::{IrClass, IrFile};
+use krusty::ir::IrFile;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_class_map::{jvm_collection_to_kotlin_mutable_type_name, to_jvm_type_name};
 use krusty::types::TypeName;
@@ -20,10 +20,10 @@ pub(crate) struct MappedDelegationOrder {
 
 /// Rank every forwarder of a delegation whose interface is a mutable mapped collection face:
 /// `0` for a member the Kotlin interface declares, else one past the member's place in the Java class.
-/// A member the Java class has no method for follows the ones it has.
+/// The place is the Java method with the forwarder's platform name and descriptor; a member the Java
+/// class has no such method for follows the ones it has.
 pub(crate) fn select(ir: &IrFile, classpath: &Classpath) -> MappedDelegationOrder {
-    let mut java_positions: HashMap<TypeName, HashMap<String, usize>> = HashMap::default();
-    let mut declared_names: HashMap<TypeName, krusty::fx_hash::HashSet<String>> =
+    let mut java_positions: HashMap<TypeName, HashMap<(String, String), usize>> =
         HashMap::default();
     let mut plan = MappedDelegationOrder::default();
     for class in &ir.classes {
@@ -35,47 +35,35 @@ pub(crate) fn select(ir: &IrFile, classpath: &Classpath) -> MappedDelegationOrde
             if jvm_collection_to_kotlin_mutable_type_name(java) != Some(origin.interface) {
                 continue;
             }
-            let declared = declared_names.entry(origin.interface).or_insert_with(|| {
-                classpath
-                    .decoded_builtin_members_name(origin.interface)
-                    .into_iter()
-                    .map(|member| member.source_name)
-                    .collect()
-            });
-            let name = member_name(ir, class, function);
-            let rank = if name.is_some_and(|name| declared.contains(name)) {
+            let rank = if origin.declared_by_interface {
                 0
             } else {
                 let positions = java_positions.entry(java).or_insert_with(|| {
                     let mut positions = HashMap::default();
                     if let Some(info) = classpath.find_name(java) {
                         for (position, method) in info.methods.iter().enumerate() {
-                            positions.entry(method.name.clone()).or_insert(position);
+                            positions
+                                .entry((method.name.clone(), method.descriptor.clone()))
+                                .or_insert(position);
                         }
                     }
                     positions
                 });
-                1 + name
-                    .and_then(|name| positions.get(name).copied())
+                // The Java method the forwarded member is realized by, named by its erased
+                // signature: the forwarder's own result may be narrower than the member's.
+                let descriptor = krusty::jvm::method_descriptors::ir_method_desc(
+                    &origin.platform.parameters,
+                    &origin.platform.result,
+                );
+                1 + positions
+                    .get(&(origin.platform.name.to_string(), descriptor))
+                    .copied()
                     .unwrap_or(usize::MAX - 1)
             };
             plan.ranks.insert(function, (origin.delegation, rank));
         }
     }
     plan
-}
-
-/// The Kotlin name of the member a forwarder realizes: a function's own name, or the property an
-/// accessor belongs to.
-fn member_name<'a>(ir: &'a IrFile, class: &'a IrClass, function: u32) -> Option<&'a str> {
-    match class
-        .properties
-        .iter()
-        .find(|property| property.getter == Some(function) || property.setter == Some(function))
-    {
-        Some(property) => Some(property.name.as_str()),
-        None => ir.functions.get(function as usize).map(|f| f.name.as_str()),
-    }
 }
 
 impl MappedDelegationOrder {
