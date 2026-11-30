@@ -22,6 +22,15 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receivers: &mut [ImplicitReceiver],
     ) {
+        // A flow fact about an enclosing receiver (`if (this == null) return`) still holds inside a
+        // receiver lambda that pushed a nearer one: `this@ext` is stable, so each rung is read at
+        // the type proved for its own identity.
+        for receiver in receivers.iter_mut().filter(|receiver| !receiver.current) {
+            let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
+            if let Some(narrowed) = self.lookup_path_narrowing(scope, &path) {
+                receiver.ty = narrowed;
+            }
+        }
         let Some(narrowed) = self.actual_this_narrow(scope) else {
             return;
         };
