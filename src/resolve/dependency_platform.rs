@@ -812,6 +812,7 @@ mod tests {
             setter
         });
         PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: "value".to_string(),
             kind: PropKind::Member,
