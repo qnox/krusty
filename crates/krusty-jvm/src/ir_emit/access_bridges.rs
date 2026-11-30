@@ -348,16 +348,10 @@ fn exported_source_property_bridge(
     } else {
         property.getter
     };
-    let lateinit = property
-        .backing_field
-        .and_then(|field| class.fields.get(field as usize))
-        .is_some_and(|field| field.is_lateinit());
     let backing_field = (declaring == caller
         && declared_accessor.is_none()
         && property.delegate_field.is_none()
-        && !property.is_open
-        && !lateinit
-        && (write || property.storage_ty.is_none()))
+        && !super::declared_property_access::keeps_accessor_in_class(class, property, write))
     .then_some(property.backing_field)
     .flatten()
     .map(|field| super::instance_field_names::backing_field_name(ir, declaring, field as usize));
