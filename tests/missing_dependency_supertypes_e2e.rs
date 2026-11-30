@@ -316,8 +316,8 @@ fn assert_sam_like_kotlinc_rc(
     ];
     command_line.extend(arguments.iter().map(|argument| argument.to_string()));
     let (kotlinc_code, kotlinc_stderr) =
-        common::kotlinc_server::kotlinc_compile_for_release("2.5.0-RC2", &command_line)
-            .expect("the 2.5.0-RC2 kotlinc is available");
+        common::kotlinc_server::kotlinc_compile_for_release(&RC.to_string(), &command_line)
+            .expect("the reference kotlinc of the release is available");
 
     let settings = krusty::language_settings::LanguageSettings::for_release(
         RC,
@@ -325,7 +325,7 @@ fn assert_sam_like_kotlinc_rc(
         None,
         features,
     )
-    .expect("2.5.0-RC2 language settings");
+    .expect("language settings of the release");
     let mut classpath_entries: Vec<PathBuf> = std::env::split_paths(&classpath).collect();
     classpath_entries.push(common::stdlib_jar());
     let jdk = common::jdk_modules();
