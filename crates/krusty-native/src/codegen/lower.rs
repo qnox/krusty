@@ -1433,6 +1433,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     }
                     _ => return Err("a default completion of a non-reference result".into()),
                 }
+                self.terminate();
             }
             IrExpr::Return(value) => {
                 match (value, self.result) {
