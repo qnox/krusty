@@ -18,6 +18,9 @@ object Labels {
 
     @JvmField
     val count = 3
+
+    @JvmField
+    val make: (String) -> Label = { Label(it) }
 }
 
 // MODULE: main(lib)
@@ -28,11 +31,17 @@ fun firstText() = Labels.first.text
 
 fun firstUpper() = Labels.first.upper().length
 
+fun madeText() = Labels.make("made").text
+
+fun madeUpper() = Labels.make("made").upper()
+
 fun countText() = Labels.count.toString()
 
 fun box(): String {
     if (firstText() != "first") return "fail text: ${firstText()}"
     if (firstUpper() != 5) return "fail upper: ${firstUpper()}"
+    if (madeText() != "made") return "fail made text: ${madeText()}"
+    if (madeUpper() != "MADE") return "fail made upper: ${madeUpper()}"
     if (countText() != "3") return "fail count: ${countText()}"
     return "OK"
 }
