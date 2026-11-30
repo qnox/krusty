@@ -70,9 +70,10 @@ pub(super) fn launch_from(
 
 /// The text the editor shows when repository resolution failed.
 pub(super) fn repository_resolve_message(result: &InstallResult) -> Option<String> {
-    result.error.as_ref().map(|error| {
-        format!("krusty: repository libraries were not resolved: {error}")
-    })
+    result
+        .error
+        .as_ref()
+        .map(|error| format!("krusty: repository libraries were not resolved: {error}"))
 }
 
 pub(super) struct RepositoryJob {
@@ -88,9 +89,10 @@ pub(super) fn repository_job(sync: &ProjectSync) -> Option<RepositoryJob> {
         return None;
     }
     let model = sync.model()?;
-    let missing = model.repository_libraries.iter().any(|library| {
-        library.jars.iter().any(|jar| !jar.is_file())
-    });
+    let missing = model
+        .repository_libraries
+        .iter()
+        .any(|library| library.jars.iter().any(|jar| !jar.is_file()));
     if !missing {
         return None;
     }
@@ -140,7 +142,10 @@ impl RepositoryResolveSlot {
         install: impl FnOnce(&RepositoryJob) -> InstallResult + Send + 'static,
     ) {
         let generation = {
-            let mut shared = self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut shared = self
+                .shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             shared.generation = shared.generation.wrapping_add(1);
             shared.finished = None;
             shared.generation
@@ -159,7 +164,9 @@ impl RepositoryResolveSlot {
                     ..InstallResult::default()
                 }
             });
-            let mut shared = shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut shared = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if shared.generation == generation {
                 shared.finished = Some(result);
             }
@@ -167,7 +174,10 @@ impl RepositoryResolveSlot {
     }
 
     pub(super) fn take(&mut self) -> Option<InstallResult> {
-        let mut shared = self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let finished = shared.finished.take()?;
         if shared.generation != self.generation {
             return None;
@@ -212,10 +222,10 @@ pub(super) fn republish_libraries(
     if let Some(text) = &resolve_message {
         logs.push(text.clone());
     }
-    let missing = krusty_lsp::project::classpath_presence::missing_classpath_warning(
-        &classpath,
-        |entry| entry.exists(),
-    );
+    let missing =
+        krusty_lsp::project::classpath_presence::missing_classpath_warning(&classpath, |entry| {
+            entry.exists()
+        });
     if let Some(warning) = &missing {
         logs.push(warning.clone());
     }
@@ -246,15 +256,12 @@ pub(super) fn republish_libraries(
             };
         }
     };
-    if let Err(error) = host.worker.reconfigure(
-        &classpath,
-        jdk_home.as_deref(),
-        host.options.no_jdk(),
-    ) {
-        let (retry_at, backoff) = next_worker_reconfigure_retry(
-            host.now_ms(),
-            host.worker_reconfigure_retry_backoff_ms,
-        );
+    if let Err(error) =
+        host.worker
+            .reconfigure(&classpath, jdk_home.as_deref(), host.options.no_jdk())
+    {
+        let (retry_at, backoff) =
+            next_worker_reconfigure_retry(host.now_ms(), host.worker_reconfigure_retry_backoff_ms);
         host.worker_reconfigure_retry_at_ms = Some(retry_at);
         host.worker_reconfigure_retry_backoff_ms = backoff;
         return ProjectFeedback {
@@ -358,10 +365,7 @@ mod tests {
 
     #[test]
     fn launch_from_publishes_the_jar_the_resolver_has_written() {
-        let root = std::env::temp_dir().join(format!(
-            "krusty-launch-from-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("krusty-launch-from-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let jar = root.join("annotations-26.0.2.jar");
@@ -382,10 +386,8 @@ mod tests {
 
     #[test]
     fn a_gradle_model_does_not_schedule_jps_resolution() {
-        let root = std::env::temp_dir().join(format!(
-            "krusty-launch-gradle-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("krusty-launch-gradle-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let jar = root.join("missing.jar");
         let sync = opened(&root, &jar, ProviderKind::Gradle);

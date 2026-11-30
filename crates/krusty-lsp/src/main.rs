@@ -415,7 +415,11 @@ fn run_parity_command(args: &[String]) -> bool {
             "krusty-lsp parity: resolved {} named Maven libraries, {} still missing{}",
             fetched.installed,
             fetched.failed,
-            fetched.error.as_deref().map(|error| format!(": {error}")).unwrap_or_default()
+            fetched
+                .error
+                .as_deref()
+                .map(|error| format!(": {error}"))
+                .unwrap_or_default()
         );
     }
     let scratch = ParityScratch::create().unwrap_or_else(|error| {
@@ -1252,8 +1256,7 @@ impl WorkerHost {
                 self.scan_incomplete_inventory = false;
                 let (classpath, jdk_home) =
                     project_launch::launch_from(sync, &self.options, &self.runner);
-                self.libraries
-                    .start(project_launch::repository_job(sync));
+                self.libraries.start(project_launch::repository_job(sync));
                 let language =
                     match sync.project_language_settings(self.options.language_arguments()) {
                         Ok(language) => language,
@@ -1985,10 +1988,7 @@ impl krusty_lsp::Analysis for WorkerHost {
         if self.sync.is_none() {
             return ProjectFeedback::default();
         }
-        let project_refresh_due = self
-            .sync
-            .as_mut()
-            .is_some_and(|sync| sync.take_due(now));
+        let project_refresh_due = self.sync.as_mut().is_some_and(|sync| sync.take_due(now));
         if !project_refresh_due && !worker_retry_due {
             return self
                 .libraries
@@ -2724,7 +2724,6 @@ mod tests {
         assert_eq!(remaps, [(1, 1), (2, u32::MAX), (3, u32::MAX - 1)]);
         assert_eq!(next_discarded, u32::MAX - 2);
     }
-
 
     #[test]
     fn interrupted_analysis_remains_pending() {
