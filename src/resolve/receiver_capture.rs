@@ -15,7 +15,9 @@ use crate::libraries::LibraryType;
 use crate::types::{CaptureId, Ty, TyKind};
 
 use super::scope::PathRoot;
-use super::{Checker, ExprId};
+use crate::ast::Expr;
+
+use super::{Checker, CheckerScope, ExprId};
 
 /// What one capture is the capture of: the value a stable access path names, or one evaluation
 /// of a receiver expression that has no stable path.
@@ -69,6 +71,37 @@ impl Checker<'_> {
     /// stable value, so every member selected through it shares one capture.
     pub(super) fn capture_implicit_receiver(&self, identity: (usize, usize), ty: Ty) -> Ty {
         self.capture_projected_arguments(&CaptureSite::Stable(PathRoot::Receiver(identity)), ty)
+    }
+
+    /// A call argument's value is captured where it is evaluated: each occurrence of an argument
+    /// expression (the same `w` twice in one call) has capture types of its own, so two of them
+    /// are unrelated unless inference relates them. A value typed by a capture already, and one
+    /// without a projected argument, keep their type.
+    pub(super) fn capture_call_argument(&mut self, scope: &CheckerScope<'_>, argument: ExprId) {
+        let ty = self.expr_types[argument.0 as usize];
+        self.expr_types[argument.0 as usize] = self.capture_value(scope, argument, ty);
+    }
+
+    /// `ty`, the type one evaluation of the expression `value` has, with its projected arguments
+    /// captured for that evaluation.
+    pub(super) fn capture_value(&self, scope: &CheckerScope<'_>, value: ExprId, ty: Ty) -> Ty {
+        // A call's result is the solution of a constraint system it shares with the call that
+        // takes it as an argument; its open variables are solved there, so capturing the result
+        // before that would close them. A value that still names a variable of a call being
+        // solved is left to that system as well.
+        // Inside a postponed lambda the argument may fix a variable of the call that owns the
+        // lambda, and that variable's solution is approximated, never a capture.
+        if ty.is_captured()
+            || !self.postponed_call_constraints.is_empty()
+            || matches!(
+                self.file.expr(value),
+                Expr::Call { .. } | Expr::SafeCall { .. }
+            )
+            || !Self::type_is_lexically_fixed(scope, ty)
+        {
+            return ty;
+        }
+        self.capture_projected_arguments(&CaptureSite::Expression(value), ty)
     }
 
     fn capture_projected_arguments(&self, site: &CaptureSite, ty: Ty) -> Ty {

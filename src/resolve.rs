@@ -37169,6 +37169,8 @@ impl<'a> Checker<'a> {
         implicit_lambda_label: Option<&str>,
     ) {
         let ParameterTypeExpectation { expected, declared } = parameter;
+        // The argument's value is captured where it is evaluated, as selection saw it.
+        let actual = self.capture_value(scope, argument, actual);
         // A lambda or callable reference is written through a capture as its lower bound
         // (`Container<in Element>.add({})` converts the lambda to an `Element`).
         let expected = match (self.file.expr(argument), expected.non_null().kind()) {
@@ -39188,6 +39190,7 @@ impl<'a> Checker<'a> {
             {
                 self.expr(scope, arg);
             }
+            self.capture_call_argument(scope, arg);
         }
         args.iter()
             .map(|&arg| self.call_arg_kind(scope, arg))
