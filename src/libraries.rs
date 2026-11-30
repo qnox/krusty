@@ -332,6 +332,8 @@ pub struct LibraryMember {
     /// Annotation class identities declared on this member. Consumers decide which annotations affect
     /// resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// See [`LibraryCallable::annotation_applications`].
+    pub annotation_applications: Vec<crate::types::ResolvedAnnotation>,
     /// See [`LibraryCallable::deprecation`].
     pub deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
     /// Declared contract effects from metadata.
@@ -816,6 +818,7 @@ impl LibraryMember {
             call_sig,
             context_count: 0,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             contract: None,
             equality_bound: None,
             return_value_status: None,
@@ -1005,6 +1008,10 @@ pub struct LibraryCallable {
     /// Annotation class identities declared on this callable. Consumers decide which annotations
     /// affect resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations as typed applications, arguments included, for the providers that
+    /// decode them. A declaration that is copied rather than inherited (a delegation forwarder)
+    /// carries these; empty where the provider records identities only.
+    pub annotation_applications: Vec<crate::types::ResolvedAnnotation>,
     /// See [`LibraryMember::is_signature_polymorphic`]: the JVM resolves a call to this declaration
     /// against the call site's descriptor.
     pub signature_polymorphic: bool,
@@ -1756,6 +1763,7 @@ impl FunctionInfo {
         member.inline_body_plan = self.callable.inline_body_plan.clone();
         member.reified = self.flags.reified;
         member.annotations = self.callable.annotations.clone();
+        member.annotation_applications = self.callable.annotation_applications.clone();
         member.deprecation = self.callable.deprecation.clone();
         member.visibility = self.visibility;
         member.set_suspend(self.flags.suspend);

@@ -247,101 +247,110 @@ fn annotation_application(
     strings: &[String],
     qnames: &[QName],
 ) -> Result<metadata::AnnotationApplication, PackageFragmentDecodeError> {
-    let identity = annotation_identity(body, strings, qnames)?;
-    let mut cursor = Cursor::new(body, 0);
-    let mut arguments = Vec::new();
-    while !cursor.at_end() {
-        let (number, wire) = field(&mut cursor, "annotation")?;
-        if (number, wire) != (2, 2) {
-            cursor.skip(wire, "annotation")?;
-            continue;
-        }
-        let argument = cursor.length_delimited("annotation argument")?.0;
-        let mut argument = Cursor::new(argument, 0);
-        let mut name = None;
-        let mut value = metadata::AnnotationArgument::Other;
-        while !argument.at_end() {
-            let (number, wire) = field(&mut argument, "annotation argument")?;
-            match (number, wire) {
-                (1, 0) => name = Some(argument.varint("annotation argument name")?),
-                (2, 2) => {
-                    let body = argument.length_delimited("annotation argument value")?.0;
-                    value = annotation_argument(body, strings, qnames)?;
-                }
-                (_, wire) => argument.skip(wire, "annotation argument")?,
-            }
-        }
-        let name = semantic_string(
-            strings,
-            name.ok_or_else(|| semantic_error("annotation argument has no name"))?,
-            "annotation argument",
-        )?;
-        arguments.push((name, value));
-    }
+    // The identity pass validates the whole message shape before the typed bind reads it.
+    annotation_identity(body, strings, qnames)?;
+    let annotation = crate::metadata::decode::parse_annotation(body)
+        .ok_or_else(|| semantic_error("annotation is malformed"))?;
+    bind_application(&annotation, strings, qnames)
+}
+
+fn bind_application(
+    annotation: &crate::metadata::decode::TypeAnnotation,
+    strings: &[String],
+    qnames: &[QName],
+) -> Result<metadata::AnnotationApplication, PackageFragmentDecodeError> {
+    let class = annotation
+        .class_id()
+        .ok_or_else(|| semantic_error("annotation has no class identity"))?;
+    let identity =
+        crate::types::type_name(&semantic_qname(strings, qnames, class, "annotation class")?);
+    let arguments = annotation
+        .arguments()
+        .iter()
+        .map(|argument| {
+            let name = semantic_string(
+                strings,
+                argument
+                    .name_id
+                    .ok_or_else(|| semantic_error("annotation argument has no name"))?,
+                "annotation argument",
+            )?;
+            Ok((name, bind_argument(&argument.value, strings, qnames)?))
+        })
+        .collect::<Result<Vec<_>, PackageFragmentDecodeError>>()?;
     Ok(metadata::AnnotationApplication {
         identity,
         arguments,
     })
 }
 
-/// `Annotation.Argument.Value`: `type` (1) STRING = 8 names `string_value` (5), ENUM = 10 names
-/// `class_id` (6) and `enum_value_id` (7), and ARRAY = 12 repeats `array_element` (9).
-/// [`validate_annotation_value`] has already checked the rest of the shape.
-fn annotation_argument(
-    body: &[u8],
+/// `Annotation.Argument.Value`: strings, enum entries and arrays keep their dedicated shapes; every
+/// other kind is the common typed value a source application of it folds to.
+fn bind_argument(
+    value: &crate::metadata::decode::AnnotationArgumentValue,
     strings: &[String],
     qnames: &[QName],
 ) -> Result<metadata::AnnotationArgument, PackageFragmentDecodeError> {
-    let mut cursor = Cursor::new(body, 0);
-    let mut kind = None;
-    let mut string = None;
-    let mut class = None;
-    let mut entry = None;
-    let mut elements = Vec::new();
-    while !cursor.at_end() {
-        let (number, wire) = field(&mut cursor, "annotation value")?;
-        match (number, wire) {
-            (1, 0) => kind = Some(cursor.varint("annotation value kind")?),
-            (5, 0) => {
-                let id = cursor.varint("annotation string value")?;
-                string = Some(semantic_string(strings, id, "annotation string value")?);
+    use crate::types::AnnotationValue;
+    let missing = |what: &str| semantic_error(format!("annotation value has no {what}"));
+    Ok(match value.kind {
+        8 => metadata::AnnotationArgument::String(semantic_string(
+            strings,
+            value.string_id.ok_or_else(|| missing("string"))?,
+            "annotation string value",
+        )?),
+        9 => {
+            let class = semantic_qname(
+                strings,
+                qnames,
+                value.class_id.ok_or_else(|| missing("class"))?,
+                "annotation class value",
+            )?;
+            let mut represented = crate::types::Ty::obj_name(crate::types::type_name(&class));
+            for _ in 0..value.array_dimensions {
+                represented =
+                    crate::types::Ty::obj_args_name(crate::types::wk::array(), &[represented]);
             }
-            (6, 0) => {
-                let id = cursor.varint("annotation class value")?;
-                class = Some(semantic_qname(
-                    strings,
-                    qnames,
-                    id,
-                    "annotation class value",
-                )?);
-            }
-            (7, 0) => {
-                let id = cursor.varint("annotation enum value")?;
-                entry = Some(semantic_string(strings, id, "annotation enum value")?);
-            }
-            (9, 2) => {
-                let element = cursor.length_delimited("annotation array element")?.0;
-                elements.push(annotation_argument(element, strings, qnames)?);
-            }
-            (_, wire) => cursor.skip(wire, "annotation value")?,
+            metadata::AnnotationArgument::Value(AnnotationValue::Class(represented))
         }
-    }
-    Ok(match (kind, string, class, entry) {
-        (Some(8), Some(value), _, _) => metadata::AnnotationArgument::String(value),
-        (Some(8), None, _, _) => {
-            return Err(semantic_error("string annotation value has no value"))
-        }
-        (Some(10), _, Some(class), Some(entry)) => metadata::AnnotationArgument::Enum {
-            class: crate::types::type_name(&class),
-            entry,
+        10 => metadata::AnnotationArgument::Enum {
+            class: crate::types::type_name(&semantic_qname(
+                strings,
+                qnames,
+                value.class_id.ok_or_else(|| missing("enum class"))?,
+                "annotation enum class",
+            )?),
+            entry: semantic_string(
+                strings,
+                value.enum_value_id.ok_or_else(|| missing("enum entry"))?,
+                "annotation enum entry",
+            )?,
         },
-        (Some(10), _, _, _) => {
-            return Err(semantic_error(
-                "enum annotation value has no class or entry",
-            ))
-        }
-        (Some(12), _, _, _) => metadata::AnnotationArgument::Array(elements),
-        _ => metadata::AnnotationArgument::Other,
+        11 => metadata::AnnotationArgument::Annotation(Box::new(bind_application(
+            value
+                .annotation
+                .as_deref()
+                .ok_or_else(|| missing("annotation"))?,
+            strings,
+            qnames,
+        )?)),
+        12 => metadata::AnnotationArgument::Array(
+            value
+                .elements
+                .iter()
+                .map(|element| bind_argument(element, strings, qnames))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        _ => metadata::AnnotationArgument::Value(
+            crate::metadata::annotation_value::primitive_annotation_value(value).ok_or_else(
+                || {
+                    semantic_error(format!(
+                        "annotation value kind {} with flags {} is not representable",
+                        value.kind, value.flags
+                    ))
+                },
+            )?,
+        ),
     })
 }
 

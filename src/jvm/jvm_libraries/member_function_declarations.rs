@@ -302,6 +302,7 @@ impl JvmLibraries {
                         let callable = LibraryCallable {
                             return_value_status: m.return_value_status,
                             annotations: m.annotations.clone(),
+                            annotation_applications: m.annotation_applications.clone(),
                             signature_polymorphic: m.is_signature_polymorphic(),
                             deprecation: m.deprecation.clone(),
                             reflection_name: Some(m.name.clone()),
