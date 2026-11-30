@@ -38,8 +38,6 @@ associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
 associatedObjects/findAssociatedObjectAndDCE.kt
 associatedObjects/findAssociatedObjectLazyness.kt
-basics/k42000_1.kt
-basics/k42000_crossmodule.kt
 basics/kt7972.kt
 basics/statements0.kt
 basics/superGetterCall.kt
@@ -146,7 +144,6 @@ controlStructures/forInCharSequenceWithIndex/forInStringWithIndexNameBasedDestru
 controlStructures/forInIterableWithIndex/forInListWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/forInSequenceWithIndex/forInSequenceWithIndexNameBasedDestructuringShortForm.kt
 controlStructures/kt416.kt
-controlStructures/kt628.kt
 controlflow/for_loops.kt
 controlflow/for_loops_array_break_continue.kt
 controlflow/for_loops_array_indices.kt
@@ -310,13 +307,6 @@ coroutines/tryFinallyWithHandleResult.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt75926.kt
-dataClasses/hashCode/byte.kt
-dataClasses/hashCode/char.kt
-dataClasses/hashCode/double.kt
-dataClasses/hashCode/float.kt
-dataClasses/hashCode/int.kt
-dataClasses/hashCode/long.kt
-dataClasses/hashCode/short.kt
 dataClasses/toString/primitiveArrays.kt
 dataClasses/unitComponent.kt
 defaultArguments/useThisInLambda.kt
@@ -520,8 +510,6 @@ package/packageLocalClassNotImportedWithDefaultImport.kt
 platformTypes/primitives/rangeTo.kt
 primitiveTypes/kt2269.kt
 primitiveTypes/kt2269NotOptimizable.kt
-primitiveTypes/kt2275.kt
-primitiveTypes/kt248.kt
 primitiveTypes/kt36952_identityEqualsWithBooleanInLocalFunction.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
