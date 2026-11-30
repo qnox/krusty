@@ -19,3 +19,12 @@ fn contract_parameter_index_leaves_out_context_parameters_as_kotlinc_does() {
     );
     common::expect_box_same_as_kotlinc(SOURCE, "ContextParameterContractIndexRun");
 }
+
+const CALL_SITES: &str = include_str!("box_regressions/contextParameterContractCallSites.kt");
+
+/// The same numbering at a call site: an effect about a value parameter narrows or initializes
+/// the argument bound to it, not the context argument that happens to come first.
+#[test]
+fn contract_effects_at_a_call_site_follow_the_value_first_numbering() {
+    common::expect_box_same_as_kotlinc(CALL_SITES, "ContextParameterContractCallSites");
+}
