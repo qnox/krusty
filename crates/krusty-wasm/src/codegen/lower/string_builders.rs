@@ -58,6 +58,12 @@ enum Member {
     AppendRangeOf(Ty),
     Length,
     Get,
+    /// `setLength(newLength)`: a shorter count drops units, a longer one appends NUL units.
+    SetLength,
+    /// `toString()`: the units in use, as a string.
+    ToString,
+    /// `reverse()`: the builder's units in the opposite order, its surrogate pairs kept whole.
+    Reverse,
 }
 
 /// The parameter type an `append` overload declares, as what it appends.
@@ -100,6 +106,9 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         }
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
+        ("reverse", []) if fact.ret == builder_type() => Some(Member::Reverse),
+        ("setLength", [Ty::Int]) if fact.ret == Ty::Unit => Some(Member::SetLength),
+        ("toString", []) if fact.ret == Ty::String => Some(Member::ToString),
         _ => None,
     }
 }
@@ -186,11 +195,14 @@ impl Body<'_> {
         }
         self.value(receiver, builder_type())?;
         let builders = &self.runtime.string_builders;
-        let (append_string, append_char, length, get) = (
+        let (append_string, append_char, length, get, reverse, set_length, to_string) = (
             builders.append_string,
             builders.append_char,
             builders.length,
             builders.get,
+            builders.reverse,
+            builders.set_length,
+            builders.to_string,
         );
         match (member, args) {
             (Member::Append(Appended::String), [value]) => {
@@ -247,6 +259,39 @@ impl Body<'_> {
             }
             (Member::Length, []) => {
                 self.code.call(length);
+            }
+            (Member::Reverse, []) => {
+                self.code.call(reverse);
+            }
+            (Member::ToString, []) => {
+                self.code.call(to_string);
+            }
+            (Member::SetLength, [new_length]) => {
+                // A negative length is `IllegalArgumentException`, thrown before the builder
+                // changes.
+                let exception = self.runtime.exception_class(
+                    self.module,
+                    self.classifiers,
+                    RuntimeExceptionKind::IllegalArgument.classifier(),
+                )?;
+                let requested = self.local(ValType::I32);
+                self.value(*new_length, Ty::Int)?;
+                self.code
+                    .local_tee(requested)
+                    .i32_const(0)
+                    .op(LT_S32)
+                    .if_(BlockType::Empty);
+                self.runtime.exceptions.construct_class(
+                    &mut self.code,
+                    exception,
+                    None,
+                    self.runtime.string,
+                )?;
+                self.code
+                    .throw(self.runtime.exceptions.tag)
+                    .end()
+                    .local_get(requested)
+                    .call(set_length);
             }
             (Member::Get, [index]) => {
                 // `StringBuilder.get` throws for an index outside the units in use.

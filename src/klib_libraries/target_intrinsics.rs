@@ -21,6 +21,7 @@ use crate::types::{type_name, Ty, TypeName};
 
 use super::declaration_signatures::SignedFunction;
 
+mod array_fill;
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
@@ -724,8 +725,8 @@ pub(super) fn authenticate(
     {
         return None;
     }
-    // Past the continuation intrinsics above, only `wasm_array_copy` and `interceptedIntrinsic`
-    // are generic: the one type parameter is the GC array type both operands share, or the
+    // Past the continuation intrinsics above, only `wasm_array_copy`, `interceptedIntrinsic` and
+    // Native's `arrayFill` are generic: the one type parameter is the GC array type both operands share, or the
     // continuation's result type.
     match (platform?, declaration.formals.is_empty()) {
         (TargetIntrinsicPlatform::Native, true) => native(placement, declaration),
@@ -734,7 +735,7 @@ pub(super) fn authenticate(
         }
         (TargetIntrinsicPlatform::Wasm, false) => wasm_array_copy(placement, declaration)
             .or_else(|| wasm_intercepted_continuation(placement, declaration)),
-        (TargetIntrinsicPlatform::Native, false) => None,
+        (TargetIntrinsicPlatform::Native, false) => array_fill::generic(placement, declaration),
     }
 }
 
@@ -1337,6 +1338,9 @@ fn native(
                     Ty::Double,
                     KotlinType::class("kotlin/DoubleArray"),
                 )
+            }
+            callee if array_fill::primitive_element(callee).is_some() => {
+                return array_fill::primitive(placement, declaration, callee)
             }
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),
             "Kotlin_Long_toStringRadix" => {

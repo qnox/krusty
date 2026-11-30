@@ -1,8 +1,7 @@
-// Kotlin's answers for `comparable_range_members.c`: `ComparableRange`'s `equals`, `hashCode` and
-// `toString` over a program's own `Comparable`, each line the answer (or the exception it stopped
-// at) and the exact calls it made into the program. `V` is the program class the driver builds a
-// stand-in for; `throws` names its members that throw: 'c' compareTo, 'e' equals, 'h' hashCode,
-// 's' toString.
+// `ComparableRange`'s `equals`, `hashCode` and `toString` over a program's own `Comparable`: each
+// line is the answer (or the exception it stopped at) and the exact calls it made into the program.
+// `V` is the program class; `throws` names its members that throw: 'c' compareTo, 'e' equals,
+// 'h' hashCode, 's' toString.
 val log = StringBuilder()
 
 class Boom(tag: String) : RuntimeException(tag)
@@ -33,7 +32,7 @@ class V(val n: Int, val tag: String, val throws: String = "") : Comparable<V> {
     }
 }
 
-fun box(): String = buildString {
+fun report(): String = buildString {
     fun show(label: String, block: () -> Any?) {
         val answer = try { block().toString() } catch (b: Boom) { "threw ${b.message}" }
         appendLine("$label = $answer | $log")
@@ -61,4 +60,34 @@ fun box(): String = buildString {
     show("startHashThrows.hash") { (V(1, "m", "h")..V(3, "n", "h")).hashCode() }
     show("startStrThrows.str") { (V(1, "o", "s")..V(3, "y", "s")).toString() }
     show("endStrThrows.str") { (V(1, "z")..V(3, "zz", "s")).toString() }
+}
+
+// kotlinc's answers, one line per member call.
+val expected = listOf(
+    "a==same = true | cmp(a,b) eq(a) eq(b) ",
+    "a==empty1 = false | cmp(a,b) eq(a) ",
+    "empty1==empty2 = true | cmp(e,f) cmp(g,h) ",
+    "empty1==a = false | cmp(e,f) cmp(a,b) eq(e) ",
+    "a==other = false | cmp(a,b) eq(a) eq(b) ",
+    "a.hash = 34 | cmp(a,b) hash(a) hash(b) ",
+    "empty1.hash = -1 | cmp(e,f) ",
+    "a.str = V1..V3 | str(a) str(b) ",
+    "empty1.str = V5..V2 | str(e) str(f) ",
+    "cmpThrows==a = threw cmp:p | cmp(p,q) ",
+    "empty1==emptyOtherThrows = threw cmp:r | cmp(e,f) cmp(r,s) ",
+    "eqThrows==same = threw eq:t | cmp(t,u) eq(t) ",
+    "endEqThrows==same = threw eq:w | cmp(v,w) eq(v) eq(w) ",
+    "endHashThrows.hash = threw hash:l | cmp(k,l) hash(k) hash(l) ",
+    "startHashThrows.hash = threw hash:m | cmp(m,n) hash(m) ",
+    "startStrThrows.str = threw str:o | str(o) ",
+    "endStrThrows.str = threw str:zz | str(z) str(zz) ",
+)
+
+fun box(): String {
+    val actual = report().trimEnd('\n').split('\n')
+    for (i in expected.indices) {
+        if (actual.getOrNull(i) != expected[i]) return "fail line $i: ${actual.getOrNull(i)}"
+    }
+    if (actual.size != expected.size) return "fail size ${actual.size}"
+    return "OK"
 }
