@@ -3830,10 +3830,20 @@ pub(crate) fn finalized_streamed_signature_index(
         }};
     }
     let mut early_headers_published = false;
-    #[rustfmt::skip]
     macro_rules! publish_early_headers {
         () => {
-            callable_headers::publish(&mut index, headers, table, &classifier_types, &callable_headers::PublishedTypes { receivers: &resolved_receivers, backing_fields: &backing_field_types }, &failed, &stable_members)
+            callable_headers::publish(
+                &mut index,
+                headers,
+                table,
+                &classifier_types,
+                &callable_headers::PublishedTypes {
+                    receivers: &resolved_receivers,
+                    backing_fields: &backing_field_types,
+                },
+                &failed,
+                &stable_members,
+            )
         };
     }
     macro_rules! stop_with_failure {
