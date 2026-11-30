@@ -862,11 +862,30 @@ impl Checker<'_> {
                 || fixed_expectation_formals.contains(formal)
         });
         if let Some(expected) = result_constraint.expected() {
-            for (formal, actual) in self
+            let contextual = self
                 .contextual_lambda_result_bindings(&result_semantic, expected)
-                .ok()?
+                .ok()?;
+            let mut evidence = self.mapped_generic_call_bindings(
+                overload,
+                receiver,
+                (args, arg_tys),
+                argument_map,
+                whole_array_varargs,
+                type_args,
+            );
+            for (formal, proven) in
+                self.postponed_producer_evidence(&semantic, argument_map, args, &contextual)
             {
+                evidence.entry(formal).or_insert(proven);
+            }
+            let proven = self.result_upper_bounds_proven_by_arguments(
+                &result_semantic,
+                &evidence,
+                &contextual,
+            );
+            for (formal, actual) in contextual {
                 if !fixed_expectation_formals.contains(&formal) {
+                    let actual = proven.get(formal.as_str()).copied().unwrap_or(actual);
                     binds.insert(formal, actual);
                     expectation_binds.insert(formal, actual);
                     fixed_expectation_formals.insert(formal);
@@ -1191,6 +1210,113 @@ impl Checker<'_> {
                 .as_ref()
                 .is_some_and(|items| items.iter().any(Option::is_some)))
         .then_some(shape)
+    }
+
+    /// The type a postponed generic producer argument takes under the expected result of the call
+    /// it feeds, for a parameter that is a bare formal: `mutableMapOf()` against an upper bound
+    /// `Map<K, V>` is a `MutableMap<K, V>`, the producer's own classifier at the bound's arguments.
+    pub(super) fn postponed_producer_evidence(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        parameter_indices: &[usize],
+        args: &[ExprId],
+        contextual: &crate::symbol_resolver::GSigBinds,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let mut evidence = crate::symbol_resolver::GSigBinds::default();
+        for (&parameter, &argument) in parameter_indices.iter().zip(args) {
+            let Some(TyKind::TyParam(formal, _)) = signature
+                .params
+                .get(parameter)
+                .map(|declared| declared.non_null().kind())
+            else {
+                continue;
+            };
+            let Some(&upper) = contextual.get(formal.as_str()) else {
+                continue;
+            };
+            let Some(producer) = self.unbound_contextual_result_signature(argument) else {
+                continue;
+            };
+            let Some(producer_bindings) =
+                crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
+                    &self.fed_source(),
+                    &producer,
+                    upper,
+                    |actual, bound| self.receiver_is_assignable(actual, bound),
+                )
+            else {
+                continue;
+            };
+            let produced = crate::types::ty_subst(producer.ret, &producer_bindings);
+            if !produced.mentions_ty_param() {
+                evidence.entry(formal).or_insert(produced);
+            }
+        }
+        evidence
+    }
+
+    /// A producer's own result shape (`MutableMap<K, V>` with `K` and `V` still open) specialized
+    /// by the upper bound it must satisfy (`Map<String, Int>`): its arguments are those the bound
+    /// forces through the producer's applied supertype.
+    fn specialized_under_upper_bound(&self, produced: Ty, upper: Ty) -> Option<Ty> {
+        let applied =
+            crate::assignable::applied_supertype(self, produced.non_null(), upper.non_null())?;
+        let mut bindings = crate::symbol_resolver::GSigBinds::default();
+        for (&open, &fixed) in applied
+            .non_null()
+            .type_args()
+            .iter()
+            .zip(upper.non_null().type_args())
+        {
+            if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = open.kind() {
+                bindings.entry(name).or_insert(fixed);
+            }
+        }
+        let specialized = crate::types::ty_subst(produced, &bindings);
+        (!specialized.mentions_ty_param()).then_some(specialized)
+    }
+
+    /// The formals whose value arguments already prove a type under the expected result.
+    ///
+    /// A result occurrence that only produces the formal bounds it from above, so a proper
+    /// argument type that satisfies the bound fixes the formal at its own type:
+    /// `run(mutableMapOf<K, V>()) { it[k] = v }` expected as `Map<K, V>` still gives the lambda a
+    /// `MutableMap`. An argument the bound does not admit, such as an integer literal that adapts
+    /// to the expected type, leaves the expectation to decide.
+    pub(super) fn result_upper_bounds_proven_by_arguments(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        evidence: &crate::symbol_resolver::GSigBinds,
+        contextual: &crate::symbol_resolver::GSigBinds,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let mut proven_bindings = crate::symbol_resolver::GSigBinds::default();
+        for (formal, &upper) in contextual {
+            let Some(proven) = evidence.get(formal.as_str()).copied() else {
+                continue;
+            };
+            let proven = if proven.mentions_ty_param() {
+                self.specialized_under_upper_bound(proven, upper)
+            } else {
+                Some(proven)
+            };
+            let Some(proven) = proven else {
+                continue;
+            };
+            // The bottom types (`Nothing`, `Nothing?`, the `null` literal) carry no classifier to keep.
+            if proven.non_null() != Ty::Nothing
+                && proven != Ty::Null
+                && !proven.mentions_ty_param()
+                && crate::symbol_resolver::formal_variance_in_type(
+                    &self.fed_source(),
+                    signature.ret,
+                    formal.as_str(),
+                ) == Some(crate::types::TypeVariance::Out)
+                && self.receiver_is_assignable(proven, upper)
+            {
+                proven_bindings.insert(*formal, proven);
+            }
+        }
+        proven_bindings
     }
 
     pub(super) fn contextual_lambda_result_bindings(

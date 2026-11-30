@@ -5644,7 +5644,30 @@ impl<'a> Checker<'a> {
                     else {
                         continue;
                     };
+                    let evidence = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+                        &self.fed_source(),
+                        &signature,
+                        indices
+                            .iter()
+                            .zip(partial)
+                            .filter_map(|(&parameter, actual)| {
+                                Some((parameter, (*actual)?, false))
+                            }),
+                        candidate.call_sig.vararg_index,
+                    );
+                    let mut evidence = evidence;
+                    for (formal, proven) in
+                        self.postponed_producer_evidence(&signature, &indices, args, &contextual)
+                    {
+                        evidence.entry(formal).or_insert(proven);
+                    }
+                    let proven = self.result_upper_bounds_proven_by_arguments(
+                        &signature,
+                        &evidence,
+                        &contextual,
+                    );
                     for (formal, actual) in contextual {
+                        let actual = proven.get(formal.as_str()).copied().unwrap_or(actual);
                         bindings.entry(formal).or_insert(actual);
                     }
                 }
@@ -10377,6 +10400,31 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
+                    let argument_inferred = toplevel_partial.as_ref().map(|partial| {
+                        let vararg_index = known_sig
+                            .as_ref()
+                            .and_then(|signature| signature.vararg_index);
+                        crate::symbol_resolver::infer_generic_call_bindings(
+                            generic,
+                            partial.iter().enumerate().filter_map(|(argument, actual)| {
+                                let actual = (*actual)?;
+                                let parameter = known_argument_parameters
+                                    .as_ref()
+                                    .and_then(|parameters| parameters.get(argument))
+                                    .copied()
+                                    .unwrap_or(argument);
+                                let whole_array = vararg_index == Some(parameter)
+                                    && args.get(argument).is_some_and(|expression| {
+                                        self.file.is_spread_arg(*expression)
+                                            || self
+                                                .resolved_whole_array_vararg_args
+                                                .contains(expression)
+                                    });
+                                Some((parameter, actual, whole_array))
+                            }),
+                            vararg_index,
+                        )
+                    });
                     if let Some(expected) = expected {
                         let result_bindings =
                             match self.contextual_lambda_result_bindings(generic, expected) {
@@ -10396,7 +10444,31 @@ impl<'a> Checker<'a> {
                                     return self.set(call, Ty::Error);
                                 }
                             };
+                        let mut evidence = argument_inferred.clone().unwrap_or_default();
+                        let parameters = (0..args.len())
+                            .map(|argument| {
+                                known_argument_parameters
+                                    .as_ref()
+                                    .and_then(|parameters| parameters.get(argument))
+                                    .copied()
+                                    .unwrap_or(argument)
+                            })
+                            .collect::<Vec<_>>();
+                        for (formal, proven) in self.postponed_producer_evidence(
+                            generic,
+                            &parameters,
+                            args,
+                            &result_bindings,
+                        ) {
+                            evidence.entry(formal).or_insert(proven);
+                        }
+                        let proven = self.result_upper_bounds_proven_by_arguments(
+                            generic,
+                            &evidence,
+                            &result_bindings,
+                        );
                         for (formal, actual) in result_bindings {
+                            let actual = proven.get(formal.as_str()).copied().unwrap_or(actual);
                             bindings.entry(formal).or_insert(actual);
                         }
                     }
@@ -10413,33 +10485,8 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                    if let Some(partial) = toplevel_partial.as_ref() {
-                        let vararg_index = known_sig
-                            .as_ref()
-                            .and_then(|signature| signature.vararg_index);
-                        let inferred = crate::symbol_resolver::infer_generic_call_bindings(
-                            generic,
-                            partial.iter().enumerate().filter_map(|(argument, actual)| {
-                                let actual = (*actual)?;
-                                let parameter = known_argument_parameters
-                                    .as_ref()
-                                    .and_then(|parameters| parameters.get(argument))
-                                    .copied()
-                                    .unwrap_or(argument);
-                                let whole_array = vararg_index == Some(parameter)
-                                    && args.get(argument).is_some_and(|expression| {
-                                        self.file.is_spread_arg(*expression)
-                                            || self
-                                                .resolved_whole_array_vararg_args
-                                                .contains(expression)
-                                    });
-                                Some((parameter, actual, whole_array))
-                            }),
-                            vararg_index,
-                        );
-                        for (formal, actual) in inferred {
-                            bindings.entry(formal).or_insert(actual);
-                        }
+                    for (formal, actual) in argument_inferred.into_iter().flatten() {
+                        bindings.entry(formal).or_insert(actual);
                     }
                     bindings
                 } else {
