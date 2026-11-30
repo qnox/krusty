@@ -47,6 +47,7 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
+        relational_operator: false,
     };
     let physical = crate::ir::Callee::External {
         target,
@@ -56,6 +57,7 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
+        relational_operator: false,
     };
     assert_eq!(
         authenticate_dependency_coroutine_call(&source, &physical, source_result, &signature),
@@ -129,6 +131,7 @@ fn checked_call(
         substitutions,
         defaults: Vec::new(),
         extension_receiver_parameter: None,
+        relational_operator: false,
     }
 }
 

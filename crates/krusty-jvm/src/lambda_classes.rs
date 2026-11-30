@@ -271,9 +271,16 @@ pub(super) struct Site {
 
 /// The one expression that builds `fid`'s lambda value, when the lambda can compile to a class of
 /// its own: a plain Kotlin function value the source's naming walk named, not one an inline call's
-/// splice consumes, nor a SAM conversion.
+/// splice consumes, nor a SAM conversion. A lambda written in this file's inline function is also
+/// built by each same-file caller that inlines the function; the declaration's node is the site and
+/// every copy builds the same class.
 pub(super) fn site(ir: &IrFile, fid: FunId) -> Option<Site> {
-    site_in_roots(ir, fid, true, None, None).filter(|site| {
+    let inline_declaration = (reachable_lambdas(ir, fid, true).len() > 1)
+        .then(|| inline_scope::InlineScopes::new(ir).inline_scope(ir, fid))
+        .flatten()
+        .filter(|scope| !scope.foreign)
+        .map(|scope| scope.node);
+    site_in_roots(ir, fid, true, inline_declaration, None).filter(|site| {
         matches!(
             ir.exprs[site.node as usize],
             IrExpr::Lambda { sam: None, .. }
@@ -618,6 +625,7 @@ pub(super) fn realize(
         .map(|(_, function)| function)
         .collect::<krusty::fx_hash::HashSet<_>>();
     let mut reachable = ReachableLambdaIndex::default();
+    let mut reified_bodies = None;
     for fid in lambdas {
         let runtime_reified = ir.runtime_reified_lambda_implementations.contains(&fid);
         let inline_anonymous = ir.inline_anonymous_lambdas.contains(&fid);
@@ -649,6 +657,18 @@ pub(super) fn realize(
                 _ => None,
             });
         if let Some(target) = sam {
+            // A SAM lambda an inline function declares is a class when its body executes a
+            // reified operation, as kotlinc writes `Owner$function$1`: the call site regenerates
+            // that class with its own type arguments.
+            let reified_class = inline_scoped
+                && delegate_source.is_none()
+                && inline_default.is_none()
+                && ir.lambda_origins.contains_key(&fid)
+                && ir.functions[fid as usize].body.is_some_and(|body| {
+                    reified_bodies
+                        .get_or_insert_with(|| crate::reified_operations::ReifiedBodies::new(ir))
+                        .executes_in(ir, body)
+                });
             let sam_reference = modes.sam_conversions == crate::ir_emit::LambdaMode::Class
                 && !target.function_adapter
                 && !target.wraps_function_value
@@ -657,14 +677,15 @@ pub(super) fn realize(
             // A SAM conversion is a class exactly where `LambdaMetafactory` cannot adapt the
             // lambda to the interface method. Lambdas an inline function or a delegate owns keep
             // their own realization.
-            if delegate_source.is_some()
-                || inline_default.is_some()
-                || inline_scoped
-                || runtime_reified
-                || inline_anonymous
-                || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
-                || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
-                    && !factory_adaptation::sam_conflict(ir, classifiers, &target))
+            if !reified_class
+                && (delegate_source.is_some()
+                    || inline_default.is_some()
+                    || inline_scoped
+                    || runtime_reified
+                    || inline_anonymous
+                    || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
+                    || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
             {
                 continue;
             }
@@ -681,7 +702,16 @@ pub(super) fn realize(
             } else {
                 None
             };
-            match class_shape(ir, fid, every_emitted_root, None, false, None) {
+            match class_shape(
+                ir,
+                fid,
+                every_emitted_root,
+                inline_scope
+                    .filter(|_| reified_class)
+                    .map(|scope| scope.node),
+                reified_class,
+                None,
+            ) {
                 Ok((site, body, captures)) => realize_class(
                     ir,
                     fid,
@@ -695,6 +725,7 @@ pub(super) fn realize(
                         lambda_origin,
                         sam_reference,
                         sam: Some(target),
+                        scope: inline_scope.filter(|_| reified_class),
                         ..ClassRole::default()
                     },
                 ),
@@ -967,6 +998,19 @@ fn implementation_result(ir: &IrFile, fid: FunId, signature: &krusty::types::FnS
         .unwrap_or(signature.ret)
 }
 
+/// The result an inline template's lambda declares in terms of the template's type parameter, for a
+/// call-site copy of that lambda. kotlinc regenerates the copy from the template class, so the
+/// method keeps the template's erased result while the generic `Signature` names the substituted
+/// one.
+pub(crate) fn template_result(ir: &IrFile, fid: FunId) -> Option<Ty> {
+    let source = specialization_source(ir, fid);
+    if source == fid {
+        return None;
+    }
+    let declared = ir.functions[source as usize].ret;
+    declared.mentions_ty_param().then_some(declared)
+}
+
 /// Whether the class's `FunctionN` supertype is written raw, without the generic `Signature`.
 /// kotlinc's `IrTypeMapper.writeGenericType` skips the generics when
 /// `hasNothingInNonContravariantPosition(supertype)` holds (`KotlinTypeMapper.kt`): an argument
@@ -1104,15 +1148,17 @@ fn realize_class(
     // method's). A value class stays its carrier, which the bridge boxes. kotlinc types it by the
     // body's INFERRED result, which a `Nothing`/`Nothing?` body pins to `Void` even when the
     // selected function type's return is wider.
-    let result = match implementation_result(ir, fid, signature) {
-        inferred if matches!(inferred.non_null(), Ty::Nothing | Ty::Null) => {
+    let template_result = template_result(ir, fid);
+    let result = match (template_result, implementation_result(ir, fid, signature)) {
+        (Some(template), _) => template,
+        (None, inferred) if matches!(inferred.non_null(), Ty::Nothing | Ty::Null) => {
             if inferred.admits_null() {
                 Ty::nullable(Ty::Nothing)
             } else {
                 Ty::Nothing
             }
         }
-        _ => match signature.ret {
+        (None, _) => match signature.ret {
             ret if sam.as_deref().is_some_and(|target| {
                 std::iter::once(target.declared_result)
                     .chain(target.overridden_results.iter().copied())
@@ -1162,6 +1208,7 @@ fn realize_class(
                 value,
                 result,
             ));
+            ir.copy_position(expression, boxed);
             ir.exprs[expression as usize] = IrExpr::Return(Some(boxed));
         }
     }
@@ -1169,7 +1216,7 @@ fn realize_class(
         .as_deref()
         .map_or_else(|| "invoke".to_string(), |target| target.method.clone());
     become_invoke(ir, fid, class, captures.len(), result, method);
-    if site.function_type.mentions_ty_param() {
+    if site.function_type.mentions_ty_param() || template_result.is_some() {
         // The class captures the enclosing declaration's type parameters; its specialized
         // `invoke` does not redeclare them, but its method Signature still names those exact
         // identities.
@@ -1565,6 +1612,7 @@ mod method_domain_tests {
                         container: sequence.container.clone(),
                         path: path.into_boxed_slice(),
                         lifted: true,
+                        in_parameter_default: false,
                     },
                 ),
             );

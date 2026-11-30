@@ -7,13 +7,15 @@ use crate::features::LangFeatures;
 /// declaration-unit reparsing must project the feature set through this one operation; otherwise a
 /// Pass-2 unit can resolve the same source under different language rules than Pass 1.
 pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
-    file.reference = features.reference();
+    file.language.reference = features.reference();
     file.language.assertions = features.assertions();
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
     file.language.callable_references_to_contextual =
         features.has("CallableReferencesToContextual");
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
+    file.language.proper_field_access_behind_kotlin_property =
+        features.has("ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty");
     file.language
         .context_sensitive_resolution_using_expected_type =
         features.has("ContextSensitiveResolutionUsingExpectedType");

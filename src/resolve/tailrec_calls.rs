@@ -130,7 +130,7 @@ impl Checker<'_> {
         body: ExprId,
         modifier: Span,
     ) {
-        let profile = self.file.reference;
+        let profile = self.file.language.reference;
         let mut walk = Walk {
             checker: self,
             function,

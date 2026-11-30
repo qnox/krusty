@@ -16,7 +16,7 @@ pub(crate) fn flatten_to_string_operands(ir: &mut IrFile) {
     let roles = CallRoles::new(ir);
     let mut rewrites = Vec::new();
     for (index, expression) in ir.exprs.iter().enumerate() {
-        let IrExpr::StringConcat(parts) = expression else {
+        let IrExpr::StringConcat(parts, ..) = expression else {
             continue;
         };
         if !parts
@@ -31,7 +31,7 @@ pub(crate) fn flatten_to_string_operands(ir: &mut IrFile) {
             match roles.to_string_receiver(ir, part) {
                 Some(receiver) => match ir.expr(receiver) {
                     // A concatenation receiver contributes its own parts, as kotlinc collects them.
-                    IrExpr::StringConcat(inner) => pending.extend(inner.iter().rev().copied()),
+                    IrExpr::StringConcat(inner, ..) => pending.extend(inner.iter().rev().copied()),
                     _ => pending.push(receiver),
                 },
                 None => flattened.push(part),
@@ -40,7 +40,7 @@ pub(crate) fn flatten_to_string_operands(ir: &mut IrFile) {
         rewrites.push((index, flattened));
     }
     for (index, parts) in rewrites {
-        ir.exprs[index] = IrExpr::StringConcat(parts);
+        ir.exprs[index] = IrExpr::StringConcat(parts, krusty::ir::IrConcatForm::Template);
     }
 }
 

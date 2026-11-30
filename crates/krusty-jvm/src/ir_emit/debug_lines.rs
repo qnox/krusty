@@ -217,6 +217,7 @@ impl Emitter<'_> {
     ) -> Option<u32> {
         if self.ir.callable_scopes.contains(&expression)
             || self.ir.dispatch_line(expression).is_some()
+            || crate::line_numbers::is_offsetless_empty_factory_array(self.ir, expression)
         {
             return None;
         }
@@ -280,7 +281,15 @@ impl Emitter<'_> {
         }
     }
 
-    fn mapped_expression_line(&mut self, expression: ExprId, line: u32) -> u32 {
+    /// The call line of the outermost same-module expansion `expression` was copied under.
+    pub(super) fn outermost_inline_call_line(&self, expression: ExprId) -> Option<u16> {
+        self.ir
+            .inline_copy_provenance(expression)
+            .and_then(|provenance| provenance.iter().rev().find_map(|frame| frame.call_line))
+            .and_then(|line| u16::try_from(line).ok())
+    }
+
+    pub(super) fn mapped_expression_line(&mut self, expression: ExprId, line: u32) -> u32 {
         // A line of an external inline declaration's own body maps through the class's SMAP under
         // the call that expanded it (kotlinc's `mapLineNumber` for the inline interval).
         if let Some(frame) = self.ir.external_frame_lines.get(&expression).cloned() {

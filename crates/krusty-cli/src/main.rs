@@ -124,7 +124,7 @@ fn main() {
     }
     if let Some(report) = error_report(&opts) {
         eprint!("{report}");
-        std::process::exit(if fails_kotlinc_too(&opts) { 1 } else { 2 });
+        std::process::exit(opts.error_exit_status());
     }
     eprint!("{}", parse_report(&opts));
     if opts.sources.is_empty() && !opts.allow_no_source_files {
@@ -246,7 +246,7 @@ fn run_refusals(argv: Vec<String>) {
 fn refusals(opts: &cli::Options) -> Result<Vec<String>, String> {
     let invalid = argument_error_report(opts)
         .or_else(|| {
-            fails_kotlinc_too(opts)
+            opts.fails_kotlinc_too()
                 .then(|| error_report(opts))
                 .flatten()
         })
@@ -613,15 +613,6 @@ fn argument_error_report(opts: &cli::Options) -> Option<String> {
     Some(report)
 }
 
-/// Whether an option error is kotlinc's own rather than a refusal of something kotlinc compiles.
-/// kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any error, so such a
-/// command line exits 1 here too; one whose every error is a refusal exits 2.
-fn fails_kotlinc_too(opts: &cli::Options) -> bool {
-    opts.errors
-        .iter()
-        .any(|error| !opts.refusals.contains(error))
-}
-
 /// The options krusty reports and exits on before compiling: invalid ones, as kotlinc's `error:`
 /// lines, and ones krusty refuses, as `krusty: error:` lines.
 fn error_report(opts: &cli::Options) -> Option<String> {
@@ -805,11 +796,12 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
         .collect::<Vec<_>>();
     // The module name reaches diagnostics that spell it (an `expect` with no `actual` names the
     // module it looked in), never resolution.
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+    let session =
+        krusty::features::Session::new(opts.language_settings.features.clone(), &opts.module_name);
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
         platform,
-        &opts.language_settings.features,
-        &opts.module_name,
+        &session,
         &mut diags,
     );
 
@@ -820,19 +812,15 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     // module; nothing reaches `-d` unless the compilation succeeds.
     let mut output = StagedOutput::new(&opts.dest);
     let mut emitted = 0;
-    krusty::compiler::emit_analyzed_to(
-        analysis,
-        &stems,
-        &backend,
-        &opts.module_name,
-        &mut diags,
-        &mut |(rel, bytes)| {
-            if rel.ends_with(".class") {
-                emitted += 1;
-            }
-            output.write(&rel, &bytes);
-        },
-    );
+    krusty::compiler::emit_analyzed_to(analysis, &stems, &backend, &mut diags, &mut |(
+        rel,
+        bytes,
+    )| {
+        if rel.ends_with(".class") {
+            emitted += 1;
+        }
+        output.write(&rel, &bytes);
+    });
 
     // Render each diagnostic against ITS OWN source file (by `Diagnostic::file`), once — not the
     // whole list against every file, which mis-attributed multi-file errors to the wrong source.
@@ -887,12 +875,8 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
                 .module_diagnostics
                 .retain(|diagnostic| diagnostic.severity == krusty::diag::Severity::Error);
         }
-        let errors = diags.error_count();
         return Err(CompileError {
-            report: format!(
-                "{}krusty: {errors} error(s)\n",
-                diags.render_all(&rendered, opts.diagnostic_names)
-            ),
+            report: diags.render_all(&rendered, opts.diagnostic_names),
             plugin_refusal,
         });
     }

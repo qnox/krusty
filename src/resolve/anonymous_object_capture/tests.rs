@@ -7,10 +7,10 @@ use crate::types::{CapturedContextKind, Ty};
 fn retained_inline_body(source: &str) -> FirBody {
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("PublishedCapture")];
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &crate::features::Session::default(),
         |_, _| {},
         &mut diagnostics,
     );

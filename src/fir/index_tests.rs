@@ -1,5 +1,5 @@
 use crate::diag::{DiagSink, Span};
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 use crate::types::Visibility;
@@ -38,10 +38,10 @@ fn published_inherited_defaults(
     classifiers: &[&str],
 ) -> Vec<Vec<ResolvedInheritedDefault>> {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem(stem)],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -300,13 +300,13 @@ class PrivateOnly : PrivateDecoy(), C
 #[test]
 fn member_source_order_interleaves_functions_and_properties() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "class C {\n    fun before() = 1\n    var value = \"x\"\n    fun after() = value.length\n}\n",
         )
         .with_file_stem("Members")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -349,13 +349,13 @@ fn member_source_order_interleaves_functions_and_properties() {
 #[test]
 fn generated_data_members_follow_every_declared_member() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[
             SourceInput::kotlin("data class D(val x: Int) {\n    fun declared(): Int = x\n}\n")
                 .with_file_stem("DataOrder"),
         ],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -394,13 +394,13 @@ fn generated_data_members_follow_every_declared_member() {
 #[test]
 fn resolved_index_owns_semantic_classifier_graph_without_header_syntax() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "package sample\nopen class Parent<T>\nclass Child : Parent<String>()\nval answer: Int = 42\nfun make(): Child = Child()\nfun String.ext(value: Int): Int = value\n",
         )
         .with_file_stem("Hierarchy")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -492,7 +492,7 @@ fn resolved_index_owns_semantic_classifier_graph_without_header_syntax() {
 #[test]
 fn property_override_edges_are_exact_pending_free_pass_one_facts() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "open class Base<T> { open var value: T? = null }\n\
              class Child : Base<String>() { override var value: String? = null }\n\
@@ -505,7 +505,7 @@ fn property_override_edges_are_exact_pending_free_pass_one_facts() {
         )
         .with_file_stem("Overrides")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -572,7 +572,7 @@ fn anonymous_object_inferred_override_stays_deferred_until_its_checked_body() {
     };
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "import kotlin.coroutines.*\n\
              fun make(): Continuation<Any?> = object : Continuation<Any?> {\n\
@@ -585,7 +585,7 @@ fn anonymous_object_inferred_override_stays_deferred_until_its_checked_body() {
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -627,7 +627,7 @@ fn anonymous_object_inferred_override_stays_deferred_until_its_checked_body() {
 #[test]
 fn superclass_function_override_edge_precedes_backend_erasure() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "open class Base<T> { open fun choose(value: T): T = value }\n\
              class Child : Base<String>() {\n\
@@ -636,7 +636,7 @@ fn superclass_function_override_edge_precedes_backend_erasure() {
         )
         .with_file_stem("FunctionOverrides")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -691,7 +691,7 @@ fn superclass_function_override_edge_precedes_backend_erasure() {
 #[test]
 fn interface_function_override_edge_precedes_backend_erasure() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "interface Matcher<T> { fun matches(value: T): T }\n\
              class StringMatcher : Matcher<String> {\n\
@@ -700,7 +700,7 @@ fn interface_function_override_edge_precedes_backend_erasure() {
         )
         .with_file_stem("InterfaceOverrides")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -739,7 +739,7 @@ fn interface_function_override_edge_precedes_backend_erasure() {
 #[test]
 fn enum_entry_override_edge_is_owned_by_the_stable_entry() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "interface Action<T> { fun apply(value: T): String }\n\
              enum class EntryEnum : Action<String> {\n\
@@ -748,7 +748,7 @@ fn enum_entry_override_edge_is_owned_by_the_stable_entry() {
         )
         .with_file_stem("EnumEntryOverrides")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -805,7 +805,7 @@ fn enum_entry_override_edge_is_owned_by_the_stable_entry() {
 #[test]
 fn inherited_interface_implementation_is_published_before_backend_lowering() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "interface Matcher<T> { fun matches(value: T): T }\n\
              open class StringBase { fun matches(value: String): String = value }\n\
@@ -813,7 +813,7 @@ fn inherited_interface_implementation_is_published_before_backend_lowering() {
         )
         .with_file_stem("InheritedInterfaceOverrides")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -850,7 +850,7 @@ fn inherited_interface_implementation_is_published_before_backend_lowering() {
 #[test]
 fn inherited_interface_property_is_published_before_backend_lowering() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "interface Valued<T> { val value: T }\n\
              open class StringBase { val value: String = \"OK\" }\n\
@@ -858,7 +858,7 @@ fn inherited_interface_property_is_published_before_backend_lowering() {
         )
         .with_file_stem("InheritedInterfaceProperties")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -902,7 +902,7 @@ fn mapped_interface_override_publishes_external_declaration_identity() {
     };
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "abstract class Ints : MutableList<Int> {\n\
                  override fun removeAt(index: Int): Int = index\n\
@@ -913,7 +913,7 @@ fn mapped_interface_override_publishes_external_declaration_identity() {
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -971,7 +971,7 @@ fn a_dependency_property_publishes_its_kotlin_name() {
     };
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
-    let _ = crate::frontend::analyze_source_set_with_features(
+    let _ = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "fun f(r: UIntRange): UInt = r.start\n\
              fun e(r: UIntRange): UInt = r.endInclusive\n\
@@ -982,7 +982,7 @@ fn a_dependency_property_publishes_its_kotlin_name() {
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1057,7 +1057,7 @@ fn a_dependency_extension_publishes_its_kotlin_name() {
     };
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
-    let _ = crate::frontend::analyze_source_set_with_features(
+    let _ = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "fun d(a: UInt, b: UInt): UIntProgression = a downTo b\n\
              fun u(a: UInt, b: UInt): UIntRange = a until b\n\
@@ -1069,7 +1069,7 @@ fn a_dependency_extension_publishes_its_kotlin_name() {
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1121,7 +1121,7 @@ fn language_function_classifier_retains_external_invoke_override_edge() {
     let provider = crate::klib_libraries::KlibLibraries::from_packages(Vec::new())
         .expect("the language-owned function classifiers need no serialized KLIB");
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[
             // The language-owned `Function1` names `kotlin.Function` as its supertype, which a
             // real classpath's builtins declare and an empty provider does not.
@@ -1135,7 +1135,7 @@ fn language_function_classifier_retains_external_invoke_override_edge() {
             .with_file_stem("LanguageFunctionInvokeOverride"),
         ],
         crate::frontend::PlatformProvider::jvm(Box::new(provider)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1190,7 +1190,7 @@ fn value_class_override_publishes_the_generic_interface_edge() {
     };
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "@JvmInline\n\
              value class InlinedComparable<T : Int>(val value: T) :\n\
@@ -1203,7 +1203,7 @@ fn value_class_override_publishes_the_generic_interface_edge() {
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1309,7 +1309,7 @@ fn dependency_superclass_publishes_its_dispatch_shape() {
     };
     let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
             "import kotlin.coroutines.AbstractCoroutineContextElement\n\
              import kotlin.coroutines.CoroutineContext\n\
@@ -1322,7 +1322,7 @@ fn dependency_superclass_publishes_its_dispatch_shape() {
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

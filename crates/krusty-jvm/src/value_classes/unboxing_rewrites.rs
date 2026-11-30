@@ -84,7 +84,7 @@ fn safe_cast_branches(ir: &IrFile, id: ExprId, x: TypeName) -> Option<(Vec<ExprI
         at = *value;
         chain.push(at);
     }
-    let Some(IrExpr::When { branches }) = ir.exprs.get(at as usize) else {
+    let Some(IrExpr::When { branches, .. }) = ir.exprs.get(at as usize) else {
         return None;
     };
     let mut casts = Vec::new();

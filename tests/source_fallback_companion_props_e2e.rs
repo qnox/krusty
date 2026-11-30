@@ -4,7 +4,7 @@
 //!
 //! The dependent file is checked while the dependency file is only parsed + signature-collected —
 //! the provisioning the LSP gives a workspace dependency — so these go through the same frontend
-//! entry point (`analyze_source_set_prefix_with_features`) instead of an LSP round trip.
+//! entry point (`analyze_source_set_prefix_in`) instead of an LSP round trip.
 //!
 //! Known limitations of the fallback projection (each is a separate future fix):
 //! - a companion `var` WRITE through the fallback does not resolve (the projection serves the
@@ -29,12 +29,12 @@ fn fallback_diagnostics(checked: &str, dependency: &str) -> Vec<String> {
         krusty::frontend::SourceInput::kotlin(dependency),
     ];
     let mut diags = krusty::diag::DiagSink::new();
-    let _ = krusty::frontend::analyze_source_set_prefix_with_features(
+    let _ = krusty::frontend::analyze_source_set_prefix_in(
         &inputs,
         1,
         1,
         krusty::frontend::PlatformProvider::jvm(platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         &mut diags,
     );
     diags

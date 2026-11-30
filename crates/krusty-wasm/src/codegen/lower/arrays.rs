@@ -109,13 +109,20 @@ impl Body<'_> {
         array: Ty,
         spreads: &[bool],
         elements: &[u32],
+        reads_when_filled: bool,
     ) -> Result<(), Unsupported> {
         let (form, element_ty) = self.array_form(array)?;
         if spreads.len() != elements.len() {
             return Err("a malformed array literal's spread inventory".into());
         }
         if spreads.contains(&true) {
-            return self.spread_array_literal(form, element_ty, spreads, elements);
+            return self.spread_array_literal(
+                form,
+                element_ty,
+                spreads,
+                elements,
+                reads_when_filled,
+            );
         }
         for &element in elements {
             self.value(element, element_ty)?;
@@ -128,15 +135,19 @@ impl Body<'_> {
     }
 
     /// An array literal with spreads (`arrayOf(*a, x, *b)`). Each operand is evaluated in source
-    /// order, and a spread array's elements are taken when it is reached, as the JVM's spread builder
-    /// takes them: a later operand that writes to an earlier spread array does not change the result.
-    /// The result is then allocated at the summed length and filled from those parts.
+    /// order, and the result is then allocated at the summed length and filled from those parts.
+    /// Where common lowering recorded that the literal reads its spreads when filled
+    /// ([`krusty::ir::IrExpr::Vararg::spreads_read_when_filled`]), a spread array's elements are
+    /// taken after the last operand: a later operand that writes to an earlier spread array
+    /// changes the result. Otherwise they are taken when the spread is reached, as the JVM's spread
+    /// builder takes them.
     fn spread_array_literal(
         &mut self,
         form: ArrayForm,
         element_ty: Ty,
         spreads: &[bool],
         elements: &[u32],
+        reads_when_filled: bool,
     ) -> Result<(), Unsupported> {
         let storage = form.storage;
         let element_carrier =
@@ -158,11 +169,15 @@ impl Body<'_> {
                 ));
             }
             let source = self.local(ValType::nullable(storage));
-            let taken = self.local(ValType::nullable(storage));
             self.value(element, array)?;
             self.array_storage(spread_form);
+            self.code.local_set(source);
+            if reads_when_filled {
+                parts.push((source, true));
+                continue;
+            }
+            let taken = self.local(ValType::nullable(storage));
             self.code
-                .local_set(source)
                 .local_get(source)
                 .ref_as_non_null()
                 .array_len()
@@ -363,7 +378,15 @@ impl Body<'_> {
         Ok(())
     }
 
-    pub(super) fn array_get(&mut self, receiver: u32, index: u32) -> Result<(), Unsupported> {
+    /// `array[index]`. Where common lowering recorded that the read casts the element to the
+    /// array's non-null element type, as kotlinc-wasm reads it, a `null` that an unchecked cast let
+    /// into the array is a `ClassCastException` here.
+    pub(super) fn array_get(
+        &mut self,
+        receiver: u32,
+        index: u32,
+        element_null_is_class_cast: bool,
+    ) -> Result<(), Unsupported> {
         let (array, form, stored) = self.array_operand(receiver)?;
         let element = array
             .non_null()
@@ -384,7 +407,13 @@ impl Body<'_> {
         // A reference array's physical element is eqref, even when the checked read's type is
         // String or a scalar. Preserve that distinction so the ordinary coercion emits the
         // required concrete GC cast or unboxing.
-        self.coerce_emitted_value(stored, element)
+        self.coerce_emitted_value(stored, element)?;
+        match carrier(element)? {
+            Some(reference @ ValType::Ref { .. }) if element_null_is_class_cast => {
+                self.reject_null(reference, super::exceptions::NullOperand::ClassCast)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `array[index] = value`. The receiver, the index and the value are all evaluated, in that

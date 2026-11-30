@@ -612,6 +612,7 @@ fn build_resume_with(ir: &mut IrFile, contract: ResumeContract) -> Result<u32, R
     });
     let not_pending = ir.add_expr(IrExpr::When {
         branches: vec![(Some(pending), pending_body), (None, success_body)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.set_logical_type(not_pending, Ty::Unit);
     let body = ir.add_expr(IrExpr::Block {
@@ -653,6 +654,7 @@ fn failure_result(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: None,
         args: vec![exception],
@@ -713,6 +715,7 @@ fn notify_completion(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: Some(completion),
         args: vec![result],

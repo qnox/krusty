@@ -951,15 +951,9 @@ impl BodyLowering<'_> {
             &reified_bindings,
         )?;
         // A lambda or anonymous class the copied body declares is specialized per call site under
-        // the declaration that declares it. A dependency template declares no lambda: one whose
-        // plan would specialize a lambda is not a template this expansion understands. The
-        // anonymous objects a template builds were lowered into this file with it, and are
-        // specialized below as a same-module callee's are.
-        if matches!(frame.callee, crate::ir::IrInlineCallee::Dependency(_))
-            && !escaping_lambda_plan.is_empty()
-        {
-            return None;
-        }
+        // the declaration that declares it, a dependency template's as a module declaration's:
+        // kotlinc regenerates `compareBy`'s `Comparator` lambda at each call, with the call's
+        // crossinline `selector` inlined into it.
         // A function-value conversion between an inline parameter and its lambda is a
         // callable reference stored in a local. The invocation reads that local, so the
         // splice below never sees the lambda. Retarget the invocation when that local is
@@ -1002,29 +996,24 @@ impl BodyLowering<'_> {
         // declaration implementations onto clones the plan never specializes, and the call-site
         // lambda would keep the reified marker. The plan commits without declining; a malformed
         // anonymous object below is a lowering failure, not a decline that leaves the call executable.
-        let inlined_escaping_implementations = match frame.source() {
-            Some((source_owner, callee_source)) => escaping_lambda::apply(
-                self.ir,
-                escaping_lambda_plan,
-                &bindings,
-                &reified_bindings,
-                escaping_lambda::EscapingLambdaCaller {
-                    declaration: caller_declaration,
-                    enclosure: self.expansion_enclosure,
-                    is_default: self.in_default_argument,
-                    source_name: &caller_source_name,
-                },
-                escaping_lambda::EscapingInlineTemplate {
-                    function,
-                    owner: source_owner,
-                    source: callee_source,
-                    callee: frame.callee,
-                    callee_source_name: &callee,
-                },
-            ),
-            // The plan is empty: a dependency template declares no lambda.
-            _ => Default::default(),
-        };
+        let inlined_escaping_implementations = escaping_lambda::apply(
+            self.ir,
+            escaping_lambda_plan,
+            &bindings,
+            &reified_bindings,
+            escaping_lambda::EscapingLambdaCaller {
+                declaration: caller_declaration,
+                enclosure: self.expansion_enclosure,
+                is_default: self.in_default_argument,
+                source_name: &caller_source_name,
+            },
+            escaping_lambda::EscapingInlineTemplate {
+                function,
+                source: frame.source(),
+                callee: frame.callee,
+                callee_source_name: &callee,
+            },
+        );
         // An anonymous object's methods are not children of the inlined template. Cloning only the
         // `new` reuses the declaration class, whose reified parameter is erased. This is the final
         // fallible specialization: both lambda transformations above have already been preflighted,

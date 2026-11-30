@@ -558,15 +558,22 @@ impl Parser<'_> {
                 let e = *e;
                 trailing = Some(e);
                 stmts.pop();
-                if let Some(mut annotations) = self.file.statement_annotations.remove(&last) {
-                    if let Some(own) = self.file.expression_annotations.remove(&e) {
-                        annotations.extend(own);
-                    }
-                    self.file.expression_annotations.insert(e, annotations);
-                }
+                self.move_statement_annotations_to_value(last, e);
             }
         }
         self.file.add_expr(Expr::Block { stmts, trailing }, span)
+    }
+
+    /// The annotations written on expression statement `statement` (`@OptIn(M::class) call()`)
+    /// annotate `value`, the expression the statement holds, once that expression is a block's or a
+    /// branch's value and the statement itself is gone.
+    pub(super) fn move_statement_annotations_to_value(&mut self, statement: StmtId, value: ExprId) {
+        if let Some(mut annotations) = self.file.statement_annotations.remove(&statement) {
+            if let Some(own) = self.file.expression_annotations.remove(&value) {
+                annotations.extend(own);
+            }
+            self.file.expression_annotations.insert(value, annotations);
+        }
     }
 
     /// kotlinc's assignment plugin resolves `target = value` on an annotated `val` as the call

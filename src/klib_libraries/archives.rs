@@ -111,6 +111,9 @@ struct LibraryRecord<'a> {
 pub struct OpenedKlibLibraries<'a> {
     records: Vec<LibraryRecord<'a>>,
     platform_module: Option<String>,
+    /// Every input's path and manifest module, including a dependency the designated platform
+    /// archive replaced because it names the same module.
+    input_modules: Vec<(PathBuf, String)>,
     /// How the program links a signature several of these libraries serialize.
     signature_link: super::KlibSignatureLink,
 }
@@ -190,6 +193,17 @@ impl KlibLibraries {
     pub fn open(libraries: &[KlibLibraryInput]) -> Result<Self, KlibLibrariesOpenError> {
         OpenedKlibLibraries::open(libraries)?.into_libraries()
     }
+
+    /// [`Self::open`] for a program that links each signature several of its libraries serialize
+    /// by `link`, its libraries in the order the program lists them.
+    pub fn open_linked(
+        libraries: &[KlibLibraryInput],
+        link: super::KlibSignatureLink,
+    ) -> Result<Self, KlibLibrariesOpenError> {
+        OpenedKlibLibraries::open(libraries)?
+            .linking_signatures(link)
+            .into_libraries()
+    }
 }
 
 impl<'a> OpenedKlibLibraries<'a> {
@@ -266,6 +280,10 @@ impl<'a> OpenedKlibLibraries<'a> {
         // snapshot channel is published. The compilation-designated platform archive owns its
         // manifest module identity; a dependency or friend cannot contribute another facet of
         // that module merely because it appears before or after the platform input.
+        let input_modules = records
+            .iter()
+            .map(|record| (record.input.path.clone(), record.module.clone()))
+            .collect();
         let records = records
             .into_iter()
             .filter(|record| {
@@ -276,6 +294,7 @@ impl<'a> OpenedKlibLibraries<'a> {
         Ok(Self {
             records,
             platform_module,
+            input_modules,
             signature_link: super::KlibSignatureLink::default(),
         })
     }
@@ -285,6 +304,14 @@ impl<'a> OpenedKlibLibraries<'a> {
     pub fn linking_signatures(mut self, link: super::KlibSignatureLink) -> Self {
         self.signature_link = link;
         self
+    }
+
+    /// Every input's path and manifest module, including a dependency the designated platform
+    /// archive replaced because it names the same module.
+    pub fn input_modules(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.input_modules
+            .iter()
+            .map(|(path, module)| (path.as_path(), module.as_str()))
     }
 
     /// The selected archive paths and their frozen contents, in compiler input order.
@@ -299,6 +326,7 @@ impl<'a> OpenedKlibLibraries<'a> {
         let Self {
             records,
             platform_module,
+            input_modules: _,
             signature_link,
         } = self;
         let mut packages = Vec::new();

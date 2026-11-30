@@ -8,7 +8,7 @@
 //! member's receiver, an extension or context property's declared operands, then a setter's
 //! value) to them under the indices the module's files share for the property.
 
-use krusty::backend::class_tables::SlotKey;
+use krusty::backend::class_tables::{receiver_property_dispatches, AccessorRole};
 use krusty::backend::receiver_property_accessors::{self, ReceiverAccessors};
 use krusty::fir::ResolvedPropertyOverrideTarget;
 use krusty::ir::IrLocalPropertyLayout;
@@ -143,14 +143,21 @@ pub(super) fn define_receiver_member(
         };
         let mut code = Code::default();
         forward(&mut code, parameters.len());
-        let key = if setter {
-            SlotKey::Setter(target)
+        let role = if setter {
+            AccessorRole::Setter
         } else {
-            SlotKey::Getter(target)
+            AccessorRole::Getter
         };
-        let slot = (!context.ir.classes[class as usize].is_value)
-            .then(|| classes.tables.slot(class, &key))
-            .flatten();
+        let slot = if receiver_property_dispatches(context.ir, layout) {
+            Some(
+                classes
+                    .tables
+                    .slot(class, &role.key(target))
+                    .ok_or("a dispatched module member property with no table slot")?,
+            )
+        } else {
+            None
+        };
         match slot {
             Some(slot) => super::objects::emit_module_property_dispatch(
                 classes, runtime, class, slot, &mut code,

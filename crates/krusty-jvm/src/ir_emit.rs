@@ -992,7 +992,7 @@ pub(crate) fn emit_all_with_checked_classifiers(
     run: &EmitRun,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let metadata = facts.metadata.facade;
-    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run);
+    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run, ir.reference);
     let env = facts.environment(ir, (facade_class, facade), &bodies, opts, run);
     emit_all_with_class_meta(ir, facade, &env, metadata, opts, &|_| None)
 }
@@ -1970,7 +1970,7 @@ fn emit_class(
         method_access::primary_constructor_access(ir, c, is_continuation, value_param_ctor);
     let ctor_signature = method_signatures::written_signature(
         ctor_access,
-        false,
+        method_signatures::SignatureKeeping::default(),
         &primary_ctor_descriptor(ir, c),
         ctor_signature,
     );
@@ -2484,42 +2484,31 @@ fn emit_class(
         &mut cw,
         env,
     );
-    for member in lifted {
+    // kotlinc writes the no-argument constructor an all-default primary constructor gets before
+    // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
+    let default_constructor_slot = member_schedule::default_constructor_slot(ir, &lifted);
+    for (index, member) in lifted.into_iter().enumerate() {
         if script_main
             && matches!(member, SourceOrderedMember::Function(function) if ir.lifted_functions.contains_key(&function))
         {
             script_main::emit(&fq_name, opts.param_assertions, &mut cw);
             script_main = false;
         }
+        if default_constructor_slot == Some(index) {
+            jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
+        }
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
     if script_main {
         script_main::emit(&fq_name, opts.param_assertions, &mut cw);
     }
-    jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
-    // The child-serializer cache follows both constructors (kotlinc's order), outside the schedule.
-    let deferred = accessor_emission_order::deferred_cache_accessor(ir, c);
-    for &fid in c
-        .methods
-        .iter()
-        .filter(|fid| ir.serialization_cache_methods.contains(fid) && Some(**fid) != deferred)
-    {
-        let f = &ir.functions[fid as usize];
-        if f.body.is_some() {
-            emit_method(
-                ir,
-                fid,
-                MethodSlot {
-                    static_owner: StaticOwner::Class(c.fq_name),
-                    instance: !f.is_static,
-                },
-                &fq_name,
-                facade,
-                &mut cw,
-                env,
-            );
-        }
+    if default_constructor_slot.is_none() {
+        jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
     }
+    // The child-serializer cache follows both constructors (kotlinc's order), outside the schedule.
+    accessor_emission_order::emit_serialization_cache_methods(
+        ir, c, &fq_name, facade, env, &mut cw,
+    );
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
     // `-jvm-default=disable`: an inherited body gets an explicit override forwarding to the holder,
     // or every inherited call is an `AbstractMethodError`. kotlinc adds them before the bridges, and
@@ -3831,7 +3820,10 @@ fn emit_placed_method(
     ));
     let reserved_sig = method_signatures::written_signature(
         access,
-        method_signatures::keeps_signature_when_synthetic(ir, fid),
+        method_signatures::SignatureKeeping {
+            when_synthetic: method_signatures::keeps_signature_when_synthetic(ir, fid),
+            descriptor_spelling: method_signatures::keeps_signature_spelling_descriptor(ir, fid),
+        },
         &reserved_desc,
         reserved_sig,
     );
@@ -4356,8 +4348,8 @@ struct Emitter<'a> {
     /// The declarations that read a suspend lambda's parameters from their fields, in the
     /// `invokeSuspend` being emitted. Each is marked for the transformer.
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
-    /// Function-value invocations whose consumer takes `invoke`'s erased `Object` as it is.
-    erased_invocations: HashSet<krusty::ir::ExprId>,
+    /// Invocations and block-value coercions whose consumer takes the erased `Object` as it is.
+    erased_results: HashSet<krusty::ir::ExprId>,
     /// Signature-polymorphic calls being emitted as statements, which the JVM resolves against a
     /// `void` result.
     discarded_polymorphic_calls: HashSet<krusty::ir::ExprId>,
@@ -4431,6 +4423,10 @@ struct Emitter<'a> {
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
+    /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
+    /// declares it inside the guard's null-test condition, so its initializer is emitted with
+    /// `isInsideCondition` set.
+    guard_receiver_declaration: Option<ExprId>,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
@@ -4538,7 +4534,7 @@ impl<'a> Emitter<'a> {
             discarded_inline_results: HashSet::default(),
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
-            erased_invocations: HashSet::default(),
+            erased_results: HashSet::default(),
             discarded_polymorphic_calls: HashSet::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
@@ -4565,6 +4561,7 @@ impl<'a> Emitter<'a> {
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
+            guard_receiver_declaration: None,
             copied_operand_binding: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
@@ -5304,7 +5301,7 @@ impl<'a> Emitter<'a> {
             // The multi-part `StringConcat` itself spills branchy parts internally, so as a whole it
             // leaves only its `String` result — but a parent operand sequence still must treat it as
             // branchy if any part is (it builds the StringBuilder mid-stack otherwise).
-            IrExpr::StringConcat(parts) => parts.iter().any(|&p| self.emits_control_flow(p)),
+            IrExpr::StringConcat(parts, ..) => parts.iter().any(|&p| self.emits_control_flow(p)),
             IrExpr::Equality { .. } | IrExpr::PrimitiveBinOp { .. } => {
                 self.comparison_emits_control_flow(e)
             }
@@ -5629,7 +5626,7 @@ impl<'a> Emitter<'a> {
             return jvm_declared_ty(&result);
         }
         match self.ir.expr(e) {
-            IrExpr::StringConcat(_) => Ty::String,
+            IrExpr::StringConcat(..) => Ty::String,
             // A JVM class literal is a reference, so equality uses reference comparison.
             IrExpr::ClassConst { .. } => Ty::obj("java/lang/Class"),
             IrExpr::KClassLiteral { .. } => Ty::obj("kotlin/reflect/KClass"),

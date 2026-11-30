@@ -1,5 +1,5 @@
 use crate::diag::DiagSink;
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 
@@ -29,10 +29,10 @@ fun make(): Any {
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("DeferredLocalCaptureConstructor")];
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);

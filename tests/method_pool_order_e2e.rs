@@ -667,6 +667,48 @@ fun test() {
     );
 }
 
+/// The no-argument constructor of an all-default primary constructor precedes the lambdas the
+/// class lifts, which a later lowering appends.
+#[test]
+fn a_no_argument_constructor_precedes_the_lifted_lambdas() {
+    assert_identical_with_stdlib(
+        "DefaultCtorLambdas",
+        r#"class A(val a: String = "d ") {
+    fun use(): String {
+        var temp = ""
+        val set = { temp = a + a }
+        set()
+        return temp
+    }
+}
+"#,
+        &["A"],
+    );
+}
+
+/// A lifted local function's continuation re-enters through an `access$` bridge that kotlinc
+/// writes in the order it lifts the functions: the deepest local function first.
+#[test]
+fn nested_local_suspend_functions_write_their_bridges_deepest_first() {
+    assert_identical_with_stdlib(
+        "NestedLocalBridges",
+        r#"suspend fun callLocal(): String {
+    suspend fun local(): String {
+        suspend fun local(): String {
+            suspend fun local(): String {
+                return "OK"
+            }
+            return local()
+        }
+        return local()
+    }
+    return local()
+}
+"#,
+        &["NestedLocalBridgesKt"],
+    );
+}
+
 /// Overloads share one `$lambda$N` sequence, but each one's lambdas are lifted with its own
 /// declaration: the lambdas of an overload declared after `test1Nested` follow its nested ones.
 #[test]
@@ -692,5 +734,111 @@ fun Array<Array<Double>>.test1(): Array<Array<Double>> {
 }
 "#,
         &["OverloadLambdasKt"],
+    );
+}
+
+/// A lambda a parameter default writes belongs to the function's `$default` stub, so it is lifted
+/// after the lambdas the function's own body writes, whatever their source order.
+#[test]
+fn a_parameter_default_lambda_is_lifted_after_the_body_lambdas() {
+    assert_identical_with_stdlib(
+        "DefaultLambdaOrder",
+        r#"class Builder {
+    var out = ""
+    fun text(value: String) {
+        out += value
+    }
+}
+
+fun build(block: Builder.() -> Unit): String {
+    val builder = Builder()
+    builder.block()
+    return builder.out
+}
+
+fun withDefault(
+    text: Builder.() -> Unit,
+    placeholder: Builder.() -> Unit = { text("p") },
+): String = build {
+    text()
+    placeholder()
+}
+"#,
+        &["DefaultLambdaOrderKt"],
+    );
+}
+
+/// A function value a parameter-default lambda adapts to a Java SAM is lifted with that default,
+/// in the postfix order of the defaults' lambdas.
+#[test]
+fn a_sam_adapter_in_a_parameter_default_follows_the_default_order() {
+    assert_identical_with_stdlib(
+        "DefaultSamAdapter",
+        r#"fun withDefaults(
+    f: (Int) -> Unit,
+    a: () -> Unit = {},
+    b: () -> Unit = { listOf(1).stream().forEach(f) },
+): String = "x"
+"#,
+        &["DefaultSamAdapterKt"],
+    );
+}
+
+/// A class's initializers are lowered into its constructor, which kotlinc visits before the
+/// class's member functions, so their private accessors come first whatever the source order.
+#[test]
+fn an_initializer_accessor_precedes_the_members_accessors_of_its_class() {
+    assert_identical(
+        "InitializerAccessorOrder",
+        r#"private var state = 0
+private fun check(value: Int) {}
+
+class Holder {
+    fun run() {
+        check(0)
+    }
+
+    init {
+        state = 1
+    }
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["InitializerAccessorOrderKt"],
+    );
+}
+
+/// A class with only secondary constructors has no primary constructor to visit first: its
+/// initializers run in each constructor, which keeps its declaration position, so their accessors
+/// stay in source order.
+#[test]
+fn a_secondary_constructor_only_class_keeps_its_accessors_in_source_order() {
+    assert_identical(
+        "SecondaryOnlyAccessorOrder",
+        r#"private fun first() {}
+private fun second() {}
+
+class Holder {
+    fun run() {
+        first()
+    }
+
+    init {
+        second()
+    }
+
+    constructor()
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["SecondaryOnlyAccessorOrderKt"],
     );
 }

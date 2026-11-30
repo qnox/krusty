@@ -86,6 +86,7 @@ pub(super) fn box_wrap_nullable(
     // `UIntArray?` names the erased `int[]` carrier, never its `kotlin/UIntArray` box.
     let when = ir.add_expr(IrExpr::When {
         branches: vec![(Some(is_null), null2), (None, boxed)],
+        origin: krusty::ir::IrWhenOrigin::Synthesized,
     });
     ir.set_physical_type(when, Ty::obj_name(x));
     ir.null_guards.insert(when);

@@ -74,7 +74,10 @@ impl BodyLowering<'_> {
             IrShortCircuitKind::And => vec![(Some(lhs), rhs), (None, constant)],
             IrShortCircuitKind::Or => vec![(Some(lhs), constant), (None, rhs)],
         };
-        let when = self.ir.add_expr(IrExpr::When { branches });
+        let when = self.ir.add_expr(IrExpr::When {
+            branches,
+            origin: crate::ir::IrWhenOrigin::Synthesized,
+        });
         self.ir.short_circuits.insert(when, kind);
         self.ir.set_logical_type(when, Ty::Boolean);
         Ok(when)
@@ -143,7 +146,10 @@ impl BodyLowering<'_> {
             }
             lowered.push((None, result?));
         }
-        let when = self.ir.add_expr(IrExpr::When { branches: lowered });
+        let when = self.ir.add_expr(IrExpr::When {
+            branches: lowered,
+            origin: crate::ir::IrWhenOrigin::Synthesized,
+        });
         if otherwise.is_some() || proven_exhaustive {
             self.ir.whens.exhaustive.insert(when, ty);
         }
@@ -202,6 +208,7 @@ impl BodyLowering<'_> {
         for (index, (condition, result)) in lowered.into_iter().enumerate().rev() {
             let conditional = self.ir.add_expr(IrExpr::When {
                 branches: vec![(Some(condition), result), (None, otherwise)],
+                origin: crate::ir::IrWhenOrigin::Synthesized,
             });
             // The checker records a `Unit` `if` as an exhaustive statement, whether or not it has
             // an `else`.
