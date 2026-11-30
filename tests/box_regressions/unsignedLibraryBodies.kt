@@ -10,6 +10,10 @@ fun box(): String {
     if (ulongArrayOf(18446744073709551615uL).toList().toString() != "[18446744073709551615]") {
         return "fail ULong toList"
     }
+    val indexed = u.withIndex().toList().toString()
+    if (indexed != "[IndexedValue(index=0, value=4294967295), IndexedValue(index=1, value=1)]") {
+        return "fail withIndex: $indexed"
+    }
 
     var sum = 0u
     for (i in 0u until 4u) sum += i
