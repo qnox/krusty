@@ -578,15 +578,7 @@ fn published_classifiers(path: &Path, features: &[String]) -> Vec<krusty::types:
     for feature in features {
         enabled.enable(feature);
     }
-    let mut diagnostics = krusty::diag::DiagSink::new();
-    let module = krusty::fir::stream_file_stub_inventory(
-        std::slice::from_ref(&input),
-        &enabled,
-        &mut diagnostics,
-        |_, _, _| {},
-    );
-    module
-        .source_classifiers()
+    crate::compiler_analysis::published_classifiers(std::slice::from_ref(&input), &enabled)
         .into_iter()
         .map(|(name, _)| name)
         .collect()

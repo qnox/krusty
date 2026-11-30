@@ -4,6 +4,7 @@ mod completion;
 mod document_symbols;
 mod folding_ranges;
 pub mod java;
+mod kotlin_classifiers;
 mod navigation;
 mod rendering;
 mod semantic;
@@ -31,6 +32,7 @@ pub(crate) use folding_ranges::{
     FOLDING_KIND_REGION, TEXT_BLOCK_COMMENT, TEXT_BRACES, TEXT_IMPORTS, TEXT_KDOC,
     TEXT_PARENTHESES, TEXT_RAW_STRING, TEXT_REGION_LABEL,
 };
+pub(crate) use kotlin_classifiers::published_classifiers;
 pub use krusty::frontend::{FrontendSymbols, FrontendTypeInfo};
 pub use navigation::{DefinitionOccurrence, DefinitionSymbols, DefinitionTarget, LibraryRef};
 pub(crate) use rendering::render_ty;
