@@ -5,9 +5,11 @@
 //! `// JVM_PLATFORM_BEHAVIOR: NameA, NameB` for platform behaviors and
 //! `// FIX_KOTLINC_DEFECTS: NameA, NameB` for defects. Every krusty lane applies them, through
 //! [`crate::features::LangFeatures::from_source_in_environment`]. The reference kotlinc has no
-//! such flags, so the directives never become kotlinc arguments.
+//! such flags, so they never become kotlinc arguments, and an oracle that runs a platform's kotlinc
+//! against the JVM's answer skips a program that fixes a quirk of that platform's kotlinc
+//! ([`QuirkFixes::changes_answer_on`]).
 
-use super::{QuirkFixes, QuirkKind};
+use super::{KotlincPlatform, Quirk, QuirkFixes, QuirkKind};
 
 /// Each directive and the kind of quirk it fixes.
 const DIRECTIVES: [(&str, QuirkKind); 2] = [
@@ -22,6 +24,13 @@ fn payload<'a>(line: &'a str, name: &str) -> Option<&'a str> {
         .trim_start()
         .strip_prefix(name)?
         .strip_prefix(':')
+}
+
+/// Whether `line` is one of the quirk directives.
+fn is_directive(line: &str) -> bool {
+    DIRECTIVES
+        .iter()
+        .any(|(name, _)| payload(line, name).is_some())
 }
 
 impl QuirkFixes {
@@ -49,12 +58,51 @@ impl QuirkFixes {
         }
         Ok(fixes)
     }
+
+    /// Whether a test program fixes a quirk that `platform`'s kotlinc has: its answer there is
+    /// the JVM's, which that kotlinc does not give. A directive that names no quirk of its kind
+    /// counts, since the program cannot compile without it.
+    pub fn changes_answer_on(src: &str, platform: KotlincPlatform) -> bool {
+        Self::from_test_directives(src).map_or(true, |fixes| {
+            Quirk::ALL
+                .iter()
+                .any(|&quirk| fixes.fixes(quirk) && quirk.platforms().contains(&platform))
+        })
+    }
+
+    /// `src` without its quirk directives, so a compiler reproduces every quirk, as kotlinc does.
+    pub fn without_test_directives(src: &str) -> String {
+        src.lines()
+            .filter(|line| !is_directive(line))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kotlin_version::Quirk;
+
+    const PLATFORMS: &[KotlincPlatform] = &[
+        KotlincPlatform::Jvm,
+        KotlincPlatform::Native,
+        KotlincPlatform::WasmJs,
+        KotlincPlatform::WasmWasi,
+    ];
+
+    #[test]
+    fn a_program_without_its_directives_keeps_everything_else() {
+        let src = "// JVM_PLATFORM_BEHAVIOR: NativeClassInitializesAlone\n\
+                   // LANGUAGE: +CompanionBlocks\n\
+                   \x20 // FIX_KOTLINC_DEFECTS: NullFunctionValueConvertsToAdapter\n\
+                   fun box() = \"OK\"\n";
+        let stripped = QuirkFixes::without_test_directives(src);
+        assert_eq!(
+            stripped,
+            "// LANGUAGE: +CompanionBlocks\nfun box() = \"OK\"\n"
+        );
+        assert!(!stripped.lines().any(is_directive));
+    }
 
     #[test]
     fn a_program_without_directives_fixes_nothing() {
@@ -63,6 +111,9 @@ mod tests {
             QuirkFixes::from_test_directives(source),
             Ok(QuirkFixes::NONE)
         );
+        for &platform in PLATFORMS {
+            assert!(!QuirkFixes::changes_answer_on(source, platform));
+        }
     }
 
     #[test]
@@ -85,6 +136,39 @@ mod tests {
                 Quirk::JavaRenamedBuiltinEntryOverridesJavaMember,
             ]
         );
+        let changed = PLATFORMS
+            .iter()
+            .copied()
+            .filter(|&platform| QuirkFixes::changes_answer_on(source, platform))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            changed,
+            [
+                KotlincPlatform::Jvm,
+                KotlincPlatform::Native,
+                KotlincPlatform::WasmJs,
+                KotlincPlatform::WasmWasi,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_program_changes_the_answer_only_where_kotlinc_has_a_quirk_it_fixes() {
+        let source = "// JVM_PLATFORM_BEHAVIOR: NullCastToNonNullTypeIsClassCast\n\
+                      fun box() = \"OK\"\n";
+        let changed = PLATFORMS
+            .iter()
+            .copied()
+            .filter(|&platform| QuirkFixes::changes_answer_on(source, platform))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            changed,
+            [KotlincPlatform::WasmJs, KotlincPlatform::WasmWasi]
+        );
+        assert!(QuirkFixes::changes_answer_on(
+            "// JVM_PLATFORM_BEHAVIOR: NoSuchQuirk\n",
+            KotlincPlatform::Jvm
+        ));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: ArrayLiteralReadsSpreadsWhenFilled
 class Tag(val text: String)
 
 var trace = ""

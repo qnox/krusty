@@ -132,7 +132,7 @@ impl Emitter<'_> {
     /// The clauses of a branch condition: the leaves of an `||` chain, or the condition itself.
     fn switch_clauses(&self, condition: u32, clauses: &mut Vec<u32>) {
         if self.ir.short_circuits.get(&condition) == Some(&krusty::ir::IrShortCircuitKind::Or) {
-            if let IrExpr::When { branches } = self.ir.expr(condition) {
+            if let IrExpr::When { branches, .. } = self.ir.expr(condition) {
                 if let [(Some(first), _), (None, rest)] = branches.as_slice() {
                     self.switch_clauses(*first, clauses);
                     self.switch_clauses(*rest, clauses);

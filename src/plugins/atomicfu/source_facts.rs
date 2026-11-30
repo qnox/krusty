@@ -266,6 +266,7 @@ impl AtomicValue {
                 let zero = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(0)));
                 let stored = ir.add_expr(IrExpr::When {
                     branches: vec![(Some(value), one), (None, zero)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 ir.set_logical_type(stored, Ty::Int);
                 stored

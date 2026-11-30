@@ -709,9 +709,11 @@ impl DependencyBodyUnit {
     }
 
     /// Consume the closed dependency-body unit after its roots and all reachable callees have
-    /// lowered successfully.
+    /// lowered successfully, with what each KLIB platform checks recorded on its operations.
     pub fn into_ir(self) -> IrFile {
-        self.ir
+        let mut ir = self.ir;
+        ir.record_klib_checks();
+        ir
     }
 
     /// Whether `identity` is a member of a class this unit installed with all of its members.
@@ -1947,6 +1949,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
+                    relational_operator: false,
                 },
                 receiver: intrinsic.receiver(),
                 params: intrinsic.params().to_vec(),
@@ -2011,6 +2014,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     defaults: Vec::new(),
                     extension_receiver_parameter: extension_receiver
                         .then_some(context_count as u32),
+                    relational_operator: false,
                 },
                 receiver,
                 params: params.to_vec(),
@@ -2287,6 +2291,7 @@ impl<'s> Linker<'_, 's> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
+                relational_operator: false,
             },
             receiver,
             params: params.to_vec(),

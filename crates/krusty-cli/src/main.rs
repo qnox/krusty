@@ -821,19 +821,15 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     // module; nothing reaches `-d` unless the compilation succeeds.
     let mut output = StagedOutput::new(&opts.dest);
     let mut emitted = 0;
-    krusty::compiler::emit_analyzed_to(
-        analysis,
-        &stems,
-        &backend,
-        session.module_name(),
-        &mut diags,
-        &mut |(rel, bytes)| {
-            if rel.ends_with(".class") {
-                emitted += 1;
-            }
-            output.write(&rel, &bytes);
-        },
-    );
+    krusty::compiler::emit_analyzed_to(analysis, &stems, &backend, &mut diags, &mut |(
+        rel,
+        bytes,
+    )| {
+        if rel.ends_with(".class") {
+            emitted += 1;
+        }
+        output.write(&rel, &bytes);
+    });
 
     // Render each diagnostic against ITS OWN source file (by `Diagnostic::file`), once — not the
     // whole list against every file, which mis-attributed multi-file errors to the wrong source.

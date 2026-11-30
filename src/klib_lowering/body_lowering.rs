@@ -1323,12 +1323,12 @@ impl<'a> BodyLowering<'a> {
                     return widened;
                 }
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, origin } => {
                 let branches = branches
                     .into_iter()
                     .map(|(condition, result)| (condition, self.declared_value(result, target)))
                     .collect();
-                self.ir.exprs[value as usize] = IrExpr::When { branches };
+                self.ir.exprs[value as usize] = IrExpr::When { branches, origin };
                 self.ir.set_logical_type(value, target);
                 if self.ir.whens.exhaustive.contains_key(&value) {
                     self.ir.whens.exhaustive.insert(value, target);

@@ -148,9 +148,10 @@ fn program_deadline() -> Duration {
     ))
 }
 
-/// Run a kotlinc-native executable to completion within the program deadline.
-pub(crate) fn run_program_bounded(executable: &Path) -> Output {
-    run_bounded(Command::new(executable), program_deadline())
+/// Run a reference program to completion within the program deadline: a kotlinc-native
+/// executable, or Node.js over a Kotlin/Wasm program.
+pub(crate) fn run_program_bounded(program: Command) -> Output {
+    run_bounded(program, program_deadline())
 }
 
 fn run_bounded(mut command: Command, deadline: Duration) -> Output {

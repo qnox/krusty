@@ -444,9 +444,15 @@ impl Emitter<'_> {
                     this.erased_reference_result(operand),
                     Some(super::operand_representation::ErasedResult::Coerced { .. })
                 );
+                // A type parameter's value erased to another bound than the one the member was
+                // selected through is cast to the class the call names, as kotlinc does.
+                let bound_view = this
+                    .bound_receiver_slot(operand, krusty::types::type_name(owner))
+                    .is_some();
                 let target = if !property_reference
                     && !annotation_implementation
                     && !erased_bound
+                    && !bound_view
                     && source.is_reference()
                     && !super::jvm_is_erased_top(super::ir_ty_to_jvm(&source))
                 {

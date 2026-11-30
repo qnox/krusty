@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use krusty::features::Session;
 use krusty::jvm::classpath::Classpath;
 use krusty::ksp_round::KspLibraries;
 use krusty_plugin_host::{
@@ -89,14 +90,16 @@ fn compile(runtime: &KspRuntime, source: &Path, out: &Path) {
     let inputs = [krusty::source::SourceInput::kotlin(&text).with_file_stem(&stem)];
     let stems = [stem.clone()];
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         platform(runtime, &[]),
-        &krusty::features::LangFeatures::from_source_in_environment(&text),
+        &Session::from(krusty::features::LangFeatures::from_source_in_environment(
+            &text,
+        )),
         &mut diags,
     );
     let backend = krusty_jvm::JvmBackend::new(classpath(runtime, &[]));
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
     assert!(
         !diags.has_errors(),
@@ -178,12 +181,12 @@ fn run_in_module(
             .map(|text| krusty::source::SourceInput::kotlin(text))
             .collect();
         let mut diags = krusty::diag::DiagSink::new();
-        let analysis = krusty::frontend::analyze_source_set_prefix_with_features(
+        let analysis = krusty::frontend::analyze_source_set_prefix_in(
             &inputs,
             0,
             inputs.len(),
             platform(runtime, dependencies),
-            &krusty::features::LangFeatures::from_environment(),
+            &Session::from(krusty::features::LangFeatures::from_environment()),
             &mut diags,
         );
         let paths: Vec<String> = sources
