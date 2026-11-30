@@ -1,7 +1,11 @@
 # The kotlinx.serialization compiler plugin's box corpus descriptor. See
-# src/conformance/plugin_corpus.rs for the format. The plugin is native and always on, so the
-# descriptor names no directive.
+# src/conformance/plugin_corpus.rs for the format. The plugin is native in krusty; the directive
+# makes a whole-program regression compile with the reference distribution's plugin jar on kotlinc
+# and activates krusty's own plugin on every lane, against the runtime of that lane's target.
 plugin = serialization
-upstream = plugins/kotlinx-serialization/testData/boxIr
+directive = WITH_SERIALIZATION
+plugin-jar = dist:kotlinx-serialization-compiler-plugin.jar
 runtime = dist:kotlinx-serialization-core-jvm.jar | maven:org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.9.0
 runtime = dist:kotlinx-serialization-json-jvm.jar | maven:org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.9.0
+klib-runtime = org.jetbrains.kotlinx:kotlinx-serialization-core:1.9.0
+klib-runtime = org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0

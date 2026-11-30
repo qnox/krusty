@@ -259,27 +259,33 @@ fn stdlib_platform(
     })
 }
 
-/// The atomicfu compiler plugin for a `// WITH_ATOMICFU` native or wasm case. The JVM lane
-/// selects that plugin through its own `-Xplugin` argument. These lanes have no plugin switch, so
-/// without one their runtime library bodies are lowered. The plugin lowers the target's atomic
-/// representation: wasm value fields, or native atomic operations.
-fn atomicfu_plugins(
+/// The compiler plugins a case's directives enable (`// WITH_ATOMICFU`, `// WITH_SERIALIZATION`)
+/// for a native or wasm case. The JVM lane selects them through its own `-Xplugin` arguments.
+/// These lanes have no plugin switch, so without one the plugin's work is never done: atomicfu's
+/// runtime bodies are lowered, and serialization's serializers are not generated.
+fn directive_plugins(
     directive_source: &str,
     target: krusty::compilation_target::CompilationTarget,
 ) -> krusty::plugins::registry::NativePlugins {
     use krusty::compilation_target::CompilationTarget;
-    use krusty::plugins::cli::{PluginConfig, ATOMICFU_PLUGIN_ID};
+    use krusty::plugins::cli::PluginConfig;
     use krusty::plugins::registry::{Activation, PluginRegistry};
-    if !krusty::conformance::directive(directive_source, "WITH_ATOMICFU") {
-        return krusty::plugins::registry::NativePlugins::none();
-    }
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
         return krusty::plugins::registry::NativePlugins::none();
     }
-    let jar = krusty::toolchain::atomicfu_compiler_plugin_jar()
-        .unwrap_or_else(|| panic!("cannot provision the atomicfu compiler plugin"));
+    let corpora = krusty::conformance::plugin_corpus::enabled_by(directive_source)
+        .filter(|corpus| corpus.plugin_jar.is_some())
+        .collect::<Vec<_>>();
+    if corpora.is_empty() {
+        return krusty::plugins::registry::NativePlugins::none();
+    }
     let mut config = PluginConfig::none();
-    config.plugin_jars.push(jar.display().to_string());
+    for corpus in &corpora {
+        let jar = corpus
+            .plugin_jar()
+            .unwrap_or_else(|| panic!("cannot provision the {} compiler plugin", corpus.plugin));
+        config.plugin_jars.push(jar.display().to_string());
+    }
     let supported = krusty::kotlin_version::KotlinVersion::supported()
         .iter()
         .map(ToString::to_string)
@@ -300,13 +306,14 @@ fn atomicfu_plugins(
         .map(|diagnostic| diagnostic.message())
         .collect::<Vec<_>>();
     if !errors.is_empty() {
-        panic!("atomicfu compiler plugin: {}", errors.join("\n"));
+        panic!("compiler plugins: {}", errors.join("\n"));
     }
-    let native = resolved.native;
-    if !native.plugin_ids().contains(&ATOMICFU_PLUGIN_ID) {
-        panic!("atomicfu compiler plugin was not activated");
-    }
-    native
+    assert!(
+        resolved.native.plugin_ids().len() >= corpora.len(),
+        "a compiler plugin a directive enables was not activated: {:?}",
+        resolved.native.plugin_ids()
+    );
+    resolved.native
 }
 
 /// Directive-selected KLIBs for a native or wasm case, the same libraries the KLIB reference
@@ -452,7 +459,7 @@ pub fn compile_with_features<B: Backend>(
         krusty_native::signature_link(features.reference()),
     );
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
-        .with_native_plugins(atomicfu_plugins(directive_source, compilation_target));
+        .with_native_plugins(directive_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
@@ -575,7 +582,7 @@ pub fn analyze_module(
         krusty_native::signature_link(features.reference()),
     );
     let platform = krusty::frontend::PlatformProvider::new(backend_target, semantics)
-        .with_native_plugins(atomicfu_plugins(directive_source, backend_target));
+        .with_native_plugins(directive_plugins(directive_source, backend_target));
     let diagnostics_start = diags.diags.len();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
