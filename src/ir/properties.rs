@@ -370,6 +370,10 @@ pub struct IrProperty {
     pub is_var: bool,
     /// Non-final: the accessor a backend emits for it must be overridable.
     pub is_open: bool,
+    /// Whether an access dispatches on its receiver's class: the declaration is open, abstract,
+    /// an override or an interface member, and its owner is not a value class (whose properties
+    /// are final). The checker decides it; a backend only maps it onto its own dispatch slots.
+    pub dispatched: bool,
     pub modifiers: IrPropertyModifiers,
     /// Index into [`IrClass::fields`] of a delegated property's `x$delegate` field, which Kotlin
     /// metadata names as the property's JVM field.
@@ -423,6 +427,7 @@ impl IrProperty {
             backing_field: Some(field),
             is_var: false,
             is_open: false,
+            dispatched: false,
             modifiers: Default::default(),
             delegate_field: None,
             is_private: false,

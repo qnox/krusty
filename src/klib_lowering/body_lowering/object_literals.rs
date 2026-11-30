@@ -1169,6 +1169,9 @@ fn property_declaration(
         backing_field: None,
         is_var: setter.is_some(),
         is_open: modality != crate::ir::IrPropertyModality::Final,
+        // An object literal's class is final and never a value class: only an open member
+        // dispatches.
+        dispatched: modality != crate::ir::IrPropertyModality::Final,
         modifiers: crate::ir::IrPropertyModifiers {
             modality,
             declared_getter: true,

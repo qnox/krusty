@@ -65,7 +65,7 @@ use crate::ir::{ClassId, FunId, IrFile};
 use crate::types::{Ty, TypeName};
 
 pub use member_access::{
-    dispatched_accessor, member_property_access, AccessorRole, MemberPropertyAccess,
+    member_property_access, receiver_property_dispatches, AccessorRole, MemberPropertyAccess,
 };
 pub use members::{function_key, local_property_target};
 

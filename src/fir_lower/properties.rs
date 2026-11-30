@@ -705,6 +705,7 @@ fn materialize_member_extension_property(
             receiver,
             ty: property.ty,
             context_parameters,
+            dispatched: member_property_dispatches(&ir.classes[class_id as usize], property.flags),
         },
     );
     Ok(())
@@ -1507,6 +1508,7 @@ fn materialize_member_property(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
+    let dispatched = member_property_dispatches(&ir.classes[class_id as usize], property.flags);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: if property.flags.has(DeclarationFlags::CAPTURE_STORAGE) {
             crate::ir::IrPropertyOrigin::CaptureStorage
@@ -1534,6 +1536,7 @@ fn materialize_member_property(
         backing_field,
         is_var: property.flags.has(DeclarationFlags::MUTABLE),
         is_open: property.flags.has(DeclarationFlags::OPEN),
+        dispatched,
         modifiers: member_property_modifiers(
             property.flags,
             class_flags.has(DeclarationFlags::INTERFACE),
@@ -1772,6 +1775,20 @@ fn add_abstract_accessor_function(
 }
 
 /// What Kotlin metadata records about how a member property is declared.
+/// Whether an access to a member property of `class` dispatches on its receiver's class: the
+/// declaration is open, abstract or an override, or an interface declares it. A value class's
+/// properties are final, whatever it implements.
+pub(super) fn member_property_dispatches(
+    owner: &crate::ir::IrClass,
+    flags: crate::fir::DeclarationFlags,
+) -> bool {
+    !owner.is_value
+        && (owner.is_interface
+            || flags.has(DeclarationFlags::OPEN)
+            || flags.has(DeclarationFlags::ABSTRACT)
+            || flags.has(DeclarationFlags::OVERRIDE))
+}
+
 pub(super) fn member_property_modifiers(
     flags: crate::fir::DeclarationFlags,
     in_interface: bool,
