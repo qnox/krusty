@@ -15,6 +15,7 @@ use super::{ClassSig, Signature, SymbolTable};
 mod bound_local_alias_templates;
 mod call_argument_kinds;
 mod callable_references;
+mod capture_storage;
 mod classifier_associated;
 mod classifier_identities;
 mod classifier_parents;
@@ -31,6 +32,7 @@ mod delegates;
 mod demanded_source_call;
 mod diagnostics;
 use diagnostics::ProductionSignatureDiagnostic;
+mod enum_entry_headers;
 mod file_import_scopes;
 mod generated_member_header;
 mod header_projection;
@@ -3802,6 +3804,16 @@ pub(crate) fn finalized_streamed_signature_index(
         failed.sort_by_key(|declaration| declaration.raw());
         failed.dedup();
     }
+    // Enum-entry methods are read while checking the entry, which still runs when a later
+    // capture or generated member cannot be published. Record their callable headers before any
+    // of those failures returns.
+    enum_entry_headers::publish_callable_headers(
+        &mut index,
+        headers,
+        table,
+        &classifier_types,
+        &resolved_receivers,
+    );
     // Classifier publication resolves supertype headers after the solver's report; what it records
     // joins the same module report on every exit from publication.
     // Publication appends diagnostics monotonically. Advance this cursor after every publication
@@ -3972,59 +3984,15 @@ pub(crate) fn finalized_streamed_signature_index(
     for declaration in suppressed_generated_callables.iter().copied() {
         index.suppress_generated_callable(declaration);
     }
-    // Capture discovery synthesized retained inline/default capture properties after extraction;
-    // publish their resolved types directly for same-Pass-1 checked-FIR construction.
-    for stub in headers.stubs.iter().filter(|stub| {
-        stub.kind == DeclarationKind::Property
-            && stub
-                .flags
-                .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
-    }) {
-        // A capture a builder lambda recorded before its call was solved takes that solution.
-        let Some((parameters, result, receiver)) = stable_members.property(stub.id) else {
-            stop_with_failure!(stub.id);
-        };
-        let Some(result) = semantics.complete_postponed_variables(result) else {
-            stop_with_failure!(stub.id);
-        };
-        if receiver.is_some()
-            || !parameters.is_empty()
-            || index
-                .publish_signature(stub.id, parameters, result)
-                .is_err()
-        {
-            stop_with_failure!(stub.id);
-        }
-        let mutable = headers
-            .declarations
-            .anchor(stub.id)
-            .and_then(|anchor| anchor.owner)
-            .and_then(|owner| classifier_types.get(&owner))
-            .and_then(|classifier| {
-                table
-                    .anonymous_object_types
-                    .iter()
-                    .find_map(|(source, candidate)| {
-                        (*candidate == *classifier && source.0 == stub.source.raw())
-                            .then_some(source)
-                    })
-            })
-            .and_then(|source| table.anonymous_object_captures.get(source))
-            .and_then(|captures| {
-                let name = stub
-                    .lookup_name
-                    .and_then(|name| headers.lookup_names.get(name))?;
-                captures
-                    .iter()
-                    .find(|capture| capture.name == name)
-                    .map(|capture| capture.shared_cell)
-            })
-            .unwrap_or(false);
-        let property = crate::fir::PropertyId::from_raw(stub.id.raw());
-        index.publish_property_shape(property, stub.id, 0, 0, None, mutable);
-        index.publish_property_source_hidden(property);
-        index.publish_property_parameter_identities(property, std::iter::empty(), None);
-    }
+    capture_storage::publish(
+        &mut index,
+        headers,
+        table,
+        &classifier_types,
+        &stable_members,
+        &semantics,
+        &mut failed,
+    );
     // Publish classifier headers after the full declaration inventory so source order is irrelevant.
     'classifier_publication: for stub in deferred_local_headers::classifiers(headers) {
         macro_rules! skip_classifier {
@@ -4413,7 +4381,7 @@ pub(crate) fn finalized_streamed_signature_index(
     for stub in headers.stubs.iter().filter(|stub| {
         stub.kind == DeclarationKind::Function && failed_declarations.contains(&stub.id)
     }) {
-        if index.signature(stub.id).is_some() {
+        if index.signature(stub.id).is_some() || index.callable_for_declaration(stub.id).is_some() {
             continue;
         }
         let Some(name) = stub
@@ -4476,6 +4444,9 @@ pub(crate) fn finalized_streamed_signature_index(
         let callable = crate::fir::CallableId::from_raw(stub.id.raw());
         match stub.kind {
             DeclarationKind::Function => {
+                if index.callable_for_declaration(stub.id).is_some() {
+                    continue;
+                }
                 let name = stub
                     .lookup_name
                     .and_then(|name| headers.lookup_names.get(name))
