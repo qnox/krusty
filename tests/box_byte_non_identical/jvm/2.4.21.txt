@@ -227,7 +227,6 @@ casts/functions/reifiedSafeAsFunKSmall.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
-casts/kt54802.kt
 casts/kt82732.kt
 casts/mutableCollections/asWithMutable.kt
 casts/mutableCollections/isWithMutable.kt
@@ -306,7 +305,6 @@ collections/addCollectionStubWithCovariantOverride.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
-companion/genericLambdaOnStringCompanion.kt
 companionBlocksAndExtensions/callableReferences_block.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
 companionBlocksAndExtensions/companionExtensionsWithContext.kt
@@ -1403,7 +1401,6 @@ inlineEvaluationOrder/lambdaPropertyExtracted.kt
 inlineEvaluationOrder/logicalAnd.kt
 inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
 inlineEvaluationOrder/logicalOr.kt
-inlineEvaluationOrder/methodDecomposedWithBind.kt
 inlineEvaluationOrder/propertiesInitializationOrder.kt
 inlineSizeReduction/propertyReassignment.kt
 innerClass/inCallableReferenceLHSclassReference.kt
@@ -2272,7 +2269,6 @@ vararg/boxingArgumentsForVararg.kt
 vararg/doNotCopyImmediatelyCreatedArrays.kt
 vararg/evaluationOrder.kt
 vararg/referenceToContainsFromVarargParameter.kt
-vararg/spreadCopiesArray.kt
 vararg/varargInTailrec.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/emptyWhen.kt
