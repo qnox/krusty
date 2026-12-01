@@ -39,6 +39,7 @@ macro_rules! releases {
 
 releases! {
     V2_4_21 => "2.4.21",
+    V2_5_0_RC2 => "2.5.0-RC2",
 }
 
 /// The vendored table text a supported release reads, for comparison with a fresh dump.

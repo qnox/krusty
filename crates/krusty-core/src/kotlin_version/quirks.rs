@@ -232,6 +232,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// kotlinc's Parcelize plugin appends the `CREATOR` field to the parcelized class, after its
+    /// other declarations: it follows the class's own fields and initializes after the companion
+    /// object. From 2.5 it inserts `CREATOR` before every declaration, so it leads the field table
+    /// and initializes before the companion object.
+    ParcelizeCreatorIsLastDeclaration {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still
