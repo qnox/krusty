@@ -828,7 +828,33 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        let linked = self.linker.link(self.ir, callee)?;
+        let mut linked = self.linker.link(self.ir, callee)?;
+        // An override inherits the defaults of the declaration it overrides: a call leaving one
+        // out takes the default entry of the declaration that declares it.
+        let leaves_undeclared = arguments(access)
+            .into_iter()
+            .skip(usize::from(linked.receiver.is_some()))
+            .enumerate()
+            .any(|(index, argument)| {
+                argument.is_none() && linked.parameter_defaults.get(index).copied() != Some(true)
+            });
+        if leaves_undeclared {
+            if let Some(supplier) = self.linker.defaults_supplier(callee)? {
+                let supplied = self.linker.link(self.ir, &supplier)?;
+                // The override stays the selected callee, with its own result and parameters;
+                // the supplier only provides the default entry the omitted arguments go through.
+                if let (
+                    Callee::External {
+                        default_provider, ..
+                    },
+                    Callee::External { target, .. },
+                ) = (&mut linked.callee, &supplied.callee)
+                {
+                    *default_provider = Some(*target);
+                    linked.parameter_defaults = supplied.parameter_defaults;
+                }
+            }
+        }
         self.linked_call(linked, access, ty)
     }
 
@@ -911,12 +937,33 @@ impl BodyLowering<'_> {
         // the call carries its supplied arguments and the omitted parameters, as a source call
         // of a function of its own file does.
         if !operands.omitted.is_empty() {
-            let Callee::Local(function) = callee else {
-                unreachable!("only a unit function declares defaults a call may leave to");
-            };
-            callee = Callee::LocalWithDefaults {
-                function,
-                defaults: operands.omitted.into_boxed_slice(),
+            callee = match callee {
+                Callee::Local(function) => Callee::LocalWithDefaults {
+                    function,
+                    defaults: operands.omitted.into_boxed_slice(),
+                },
+                // A dependency another unit emitted publishes the entry that fills the omitted
+                // arguments in, which the target realizes.
+                Callee::External {
+                    target,
+                    default_provider,
+                    params,
+                    ret,
+                    substitutions,
+                    extension_receiver_parameter,
+                    relational_operator,
+                    ..
+                } => Callee::External {
+                    target,
+                    default_provider,
+                    params,
+                    ret,
+                    substitutions,
+                    defaults: operands.omitted,
+                    extension_receiver_parameter,
+                    relational_operator,
+                },
+                _ => unreachable!("only a unit function or a dependency declares defaults"),
             };
         }
         let (dispatch_receiver, args) = (operands.receiver, operands.args);

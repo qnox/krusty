@@ -235,6 +235,9 @@ pub struct FileInput<'a> {
     /// KLIB identity the dependency provider attaches to `Callee::External`.
     pub dependency_symbols:
         &'a HashMap<krusty::backend::KlibDependencyCallable, super::DependencyExport>,
+    /// The default-argument entries of preceding modules' bodyless members, by the same identity.
+    pub dependency_default_entries:
+        &'a HashMap<krusty::backend::KlibDependencyCallable, super::DependencyExport>,
     /// The exported entry answering each object instance and enum constant another file
     /// realizes.
     pub dependency_instances: &'a HashMap<krusty::backend::instance_links::InstanceEntry, String>,
@@ -283,6 +286,7 @@ pub fn lower_file(
         dependency_exports,
         dependency_signatures,
         dependency_symbols,
+        dependency_default_entries,
         dependency_instances,
         dependency_interface_numbers,
         unimplementable_interface_members,
@@ -406,6 +410,7 @@ pub fn lower_file(
         unit_kind,
         dependency_signatures,
         dependency_symbols,
+        dependency_default_entries,
         dependency_interface_calls: Vec::new(),
         dependency_interface_numbers,
         unimplementable_interface_members,
@@ -695,6 +700,9 @@ struct FileLowering<'a> {
     /// Exact declaration-identity join to code and retained ABI facts emitted for preceding source
     /// modules.
     dependency_symbols:
+        &'a HashMap<krusty::backend::KlibDependencyCallable, super::DependencyExport>,
+    /// The default-argument entries of preceding modules' bodyless members.
+    dependency_default_entries:
         &'a HashMap<krusty::backend::KlibDependencyCallable, super::DependencyExport>,
     /// Dependency interface members this file calls, numbered after the module's own interfaces.
     /// The identity bytes are what a dependent implementation records itself under.

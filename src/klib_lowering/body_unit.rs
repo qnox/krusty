@@ -44,6 +44,7 @@ mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
+mod inherited_defaults;
 pub(crate) use fake_overrides::emitted_body;
 #[cfg(test)]
 mod initializer_capability_tests;
@@ -1180,6 +1181,13 @@ struct Linker<'u, 's> {
 }
 
 impl<'s> CallLinker for Linker<'_, 's> {
+    fn defaults_supplier(
+        &mut self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Option<KlibPublicIdSignature>, KlibBodyDeclineReason> {
+        self.inherited_defaults_supplier(callee)
+    }
+
     fn is_suspend_callable(&self, target: ExternalCallableId) -> bool {
         self.external_is_suspend(target)
     }
@@ -1985,7 +1993,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     .and_then(|selected| selected.generic_signature())
                     .map(|signature| signature.formal_bounds.clone()),
                 class_type_parameters,
-                parameter_defaults: Vec::new(),
+                parameter_defaults: parameter_defaults(declaration),
                 edge: if emitted.is_target_member() {
                     self.external_member_edge(&identity)
                         .map_err(callee_declined)?

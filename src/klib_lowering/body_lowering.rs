@@ -156,6 +156,17 @@ pub(super) trait CallLinker {
         false
     }
 
+    /// The declaration `callee` overrides that supplies the defaults `callee` itself does not
+    /// declare, which a call leaving such a parameter out goes through: an override inherits its
+    /// overridden declaration's defaults. `None` when `callee` or no declaration it overrides
+    /// declares a default.
+    fn defaults_supplier(
+        &mut self,
+        _callee: &KlibPublicIdSignature,
+    ) -> Lowered<Option<KlibPublicIdSignature>> {
+        Ok(None)
+    }
+
     /// The same authenticated primitive call shape that dependency planning treats as a leaf.
     /// Template linkers retain their ordinary checked external-call boundary by default.
     fn common_primitive(

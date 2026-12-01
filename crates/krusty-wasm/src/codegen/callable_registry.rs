@@ -581,7 +581,12 @@ impl CallableRegistry {
                             callable.name
                         )));
                     }
-                    let index = self.dependencies.get(identity).copied().ok_or_else(|| {
+                    // A bodyless member has no code to name: the call goes through its entry.
+                    let bodyless_entry = default_entry.filter(|_| {
+                        !self.dependencies.contains_key(identity)
+                            && provider_identity == Some(identity)
+                    });
+                    let index = self.dependencies.get(identity).copied().or(bodyless_entry).ok_or_else(|| {
                         krusty::trace_compiler!(
                             "lower",
                             "wasm dependency target not emitted: expression={expression} target={target:?} identity={identity:?} dispatch={dispatch_receiver:?} checked_receiver={:?} receiver_node={:?} selected_source_receiver={:?} operation={:?} semantic_role={:?} call_edge_semantic_role={:?} declaration_owner={:?} kind={:?} declaration_receiver={:?} params={:?} ret={:?} call_params={params:?} overridden={:?}",
@@ -740,6 +745,50 @@ impl CallableRegistry {
                     }
                     _ => {}
                 }
+            }
+        }
+        self.publish_bodyless_default_entries(ir, exports, functions)
+    }
+
+    /// A bodyless member, such as an abstract interface function, exports no code of its own. When
+    /// it declares a default its entry is still published: a call leaving the argument out
+    /// evaluates the default there and dispatches on the receiver.
+    fn publish_bodyless_default_entries(
+        &mut self,
+        ir: &IrFile,
+        exports: &DependencyExportSignatures,
+        functions: &[Option<u32>],
+    ) -> Result<(), Unsupported> {
+        let exported = exports
+            .callables()
+            .map(|(function, _)| function)
+            .collect::<HashSet<_>>();
+        for (function, declared) in ir.functions.iter().enumerate() {
+            let function = krusty::ir::FunId::try_from(function).expect("too many functions");
+            if declared.body.is_some() || exported.contains(&function) {
+                continue;
+            }
+            let (Some(identity), Some(&entry)) = (
+                exports.member_declaration(function),
+                ir.default_entries.get(&function),
+            ) else {
+                continue;
+            };
+            let entry = functions
+                .get(entry as usize)
+                .copied()
+                .flatten()
+                .ok_or_else(|| "a default-argument entry without its function".to_string())?;
+            let signature = DependencyFunctionSignature::from_ir(
+                ir,
+                function,
+                exports.member_receiver(function),
+            )
+            .map_err(str::to_owned)?;
+            self.dependency_defaults.insert(identity.clone(), entry);
+            self.signatures.insert(identity.clone(), signature);
+            if let Some(receiver) = exports.member_receiver(function) {
+                self.member_receivers.insert(identity.clone(), receiver);
             }
         }
         Ok(())
