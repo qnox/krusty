@@ -131,9 +131,6 @@ fn floating_range_symbol(
     Some(match (signature.name, signature.params, signature.ret) {
         ("contains", [_], Ty::Boolean) => ("kt_floating_range_contains", Ty::Boolean),
         ("isEmpty", [], Ty::Boolean) => ("kt_floating_range_is_empty", Ty::Boolean),
-        ("lessThanOrEquals", [_, _], Ty::Boolean) => {
-            ("kt_floating_range_less_than_or_equals", Ty::Boolean)
-        }
         _ => return None,
     })
 }
@@ -156,47 +153,6 @@ fn closed_range_element(ty: Ty) -> Option<Ty> {
         Some(element @ (Ty::Int | Ty::Long | Ty::Char | Ty::UInt | Ty::ULong)) => Some(element),
         _ => None,
     }
-}
-
-/// A range the runtime makes, which an object typed by a closed-range interface may be: the
-/// descriptor its instances carry, the element it holds, and whether its bounds are floating.
-///
-/// The interface is also worn by classes of the program, so a member called through it asks the
-/// object which it is before taking the runtime's answer.
-#[derive(Clone, Copy)]
-pub(super) struct RuntimeRange {
-    descriptor: &'static str,
-    element: Ty,
-    floating: bool,
-}
-
-/// The runtime range an object of this closed-range type may be, when its element is one the
-/// runtime keeps ranges of.
-pub(super) fn runtime_range(ty: Ty) -> Option<RuntimeRange> {
-    if let Some((kind, element)) = floating_range(ty) {
-        let descriptor = match kind {
-            "double" => "kt_type_double_range",
-            _ => "kt_type_float_range",
-        };
-        return Some(RuntimeRange {
-            descriptor,
-            element,
-            floating: true,
-        });
-    }
-    let element = closed_range_element(ty)?;
-    let descriptor = match element {
-        Ty::Int => "kt_type_int_range",
-        Ty::Long => "kt_type_long_range",
-        Ty::Char => "kt_type_char_range",
-        Ty::UInt => "kt_type_uint_range",
-        _ => "kt_type_ulong_range",
-    };
-    Some(RuntimeRange {
-        descriptor,
-        element,
-        floating: false,
-    })
 }
 
 /// Whether this names text the runtime walks by UTF-16 unit.
@@ -574,116 +530,14 @@ impl BodyLowering<'_, '_, '_> {
         args: &[u32],
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
-        let object = self.reference(receiver)?;
-        let Some(operands) = self.evaluated_operands(args)? else {
-            return Ok(None);
-        };
-        self.closed_range_call_on(symbol, carried, element, object, &operands, ret)
-    }
-
-    /// [`Self::closed_range_call`] over a receiver and operands already evaluated.
-    fn closed_range_call_on(
-        &mut self,
-        symbol: &str,
-        carried: Ty,
-        element: Ty,
-        object: Value,
-        operands: &[(Value, Option<Ty>)],
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
         if carried != Ty::Long {
-            return self.range_call_on(symbol, carried, element, object, operands, ret);
+            return self.range_call(symbol, carried, element, receiver, args, ret);
         }
-        let Some(produced) =
-            self.range_call_on(symbol, carried, element, object, operands, element)?
+        let Some(produced) = self.range_call(symbol, carried, element, receiver, args, element)?
         else {
             return Ok(None);
         };
         self.convert(produced, Some(element), ret)
-    }
-
-    /// One member of a runtime range reached through the closed-range interface, on an object and
-    /// operands already evaluated: `answer` when the object is a runtime range of `range`'s kind,
-    /// and `otherwise` for every other object. A member the runtime has no function for declines,
-    /// since an object of its own range could be the one asked.
-    pub(super) fn runtime_range_member(
-        &mut self,
-        range: RuntimeRange,
-        signature: super::super::super::intrinsics::FunctionSignature<'_>,
-        object: Value,
-        operands: &[(Value, Option<Ty>)],
-        ret: Ty,
-        otherwise: impl FnOnce(&mut Self) -> Result<Option<Value>, Unsupported>,
-    ) -> Result<Option<Value>, Unsupported> {
-        let symbol = if range.floating {
-            floating_range_symbol(signature)
-        } else {
-            range_symbol(signature)
-        };
-        let Some((symbol, carried)) = symbol else {
-            return Err(declined!(
-                "the member `{}.{}` of the runtime's range",
-                signature
-                    .owner
-                    .semantic_classifier()
-                    .map_or_else(String::new, |owner| owner.render().replace('/', ".")),
-                signature.name
-            ));
-        };
-        let merge = self.builder.create_block();
-        let result = self.carrier(ret);
-        if let Some(clif) = result.clif() {
-            self.builder.append_block_param(merge, clif);
-        }
-        let descriptor = self.file.import_data(range.descriptor)?;
-        let type_address = self.data_address(descriptor);
-        let matches = self
-            .runtime_call(
-                "kt_is_instance",
-                &[any(), any()],
-                Ty::Boolean,
-                &[object, type_address],
-            )?
-            .expect("`kt_is_instance` returns a Boolean");
-        let made = self.builder.create_block();
-        let rest = self.builder.create_block();
-        self.builder.ins().brif(matches, made, &[], rest, &[]);
-
-        self.continue_in(made);
-        self.builder.seal_block(made);
-        let produced = if range.floating {
-            self.floating_range_call_on(symbol, carried, range.element, object, operands, ret)?
-        } else {
-            self.closed_range_call_on(symbol, carried, range.element, object, operands, ret)?
-        };
-        self.jump_to_merge(merge, result, produced);
-        self.continue_in(rest);
-        self.builder.seal_block(rest);
-        let produced = otherwise(self)?;
-        self.jump_to_merge(merge, result, produced);
-
-        self.builder.switch_to_block(merge);
-        self.builder.seal_block(merge);
-        Ok(result.clif().map(|_| self.builder.block_params(merge)[0]))
-    }
-
-    /// The operands of a call evaluated in order, each with the type it is physically held at.
-    /// `None` once evaluation left the block.
-    fn evaluated_operands(
-        &mut self,
-        args: &[u32],
-    ) -> Result<Option<Vec<(Value, Option<Ty>)>>, Unsupported> {
-        let mut operands = Vec::with_capacity(args.len());
-        for argument in args {
-            let Some(value) = self.expression(*argument)? else {
-                return Ok(None);
-            };
-            if self.terminated {
-                return Ok(None);
-            }
-            operands.push((value, self.physical_type(*argument)));
-        }
-        Ok(Some(operands))
     }
 
     /// `a..b` on a floating-point receiver: the range object, built at the width the result names.
@@ -724,32 +578,19 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(receiver)?;
-        let Some(operands) = self.evaluated_operands(args)? else {
-            return Ok(None);
-        };
-        self.floating_range_call_on(symbol, answer, element, object, &operands, ret)
-    }
-
-    /// [`Self::floating_range_call`] over a receiver and operands already evaluated.
-    fn floating_range_call_on(
-        &mut self,
-        symbol: &str,
-        answer: Ty,
-        element: Ty,
-        object: Value,
-        operands: &[(Value, Option<Ty>)],
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
         let mut params = vec![any()];
-        let mut arguments = vec![object];
-        for &(value, source) in operands {
-            let Some(converted) = self.convert(value, source, Ty::Double)? else {
+        let mut operands = vec![object];
+        for argument in args {
+            let Some(value) = self.coerce(*argument, Ty::Double)? else {
                 return Ok(None);
             };
             params.push(Ty::Double);
-            arguments.push(converted);
+            operands.push(value);
         }
-        let Some(produced) = self.runtime_call(symbol, &params, answer, &arguments)? else {
+        if self.terminated {
+            return Ok(None);
+        }
+        let Some(produced) = self.runtime_call(symbol, &params, answer, &operands)? else {
             return Ok(None);
         };
         // A bound is answered at `Double` whatever the range's width, and the ELEMENT is what the
@@ -1074,30 +915,14 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let object = self.reference(receiver)?;
-        let Some(operands) = self.evaluated_operands(args)? else {
-            return Ok(None);
-        };
-        self.range_call_on(symbol, carried, element, object, &operands, ret)
-    }
-
-    /// [`Self::range_call`] over a receiver and operands already evaluated.
-    fn range_call_on(
-        &mut self,
-        symbol: &str,
-        carried: Ty,
-        element: Ty,
-        object: Value,
-        operands: &[(Value, Option<Ty>)],
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
         let mut params = vec![any()];
         let mut arguments = vec![object];
-        for &(operand, source) in operands {
-            // Converted to the element type, then widened to the runtime's 64 bits with the
+        for argument in args {
+            // `coerce` to the element type, then widen to the runtime's 64 bits with the
             // element's OWN signedness — which is what the runtime reads the bounds back with.
             // `Char` and the unsigned types zero-extend; getting that wrong makes `4294967295u`
             // arrive as `-1` and sit outside every range it belongs to.
-            let Some(value) = self.convert(operand, source, element)? else {
+            let Some(value) = self.coerce(*argument, element)? else {
                 return Ok(None);
             };
             let signed = element != Ty::Char && !element.is_unsigned();
@@ -1109,6 +934,9 @@ impl BodyLowering<'_, '_, '_> {
             );
             params.push(Ty::Long);
             arguments.push(widened);
+        }
+        if self.terminated {
+            return Ok(None);
         }
         let Some(answer) = self.runtime_call(symbol, &params, carried, &arguments)? else {
             return Ok(None);

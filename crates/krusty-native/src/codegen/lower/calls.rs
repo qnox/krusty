@@ -620,17 +620,7 @@ impl BodyLowering<'_, '_, '_> {
                             .map(Ty::non_null)
                             .and_then(|ty| ty.obj_internal())
                         {
-                            // A closed-range interface is worn by the runtime's ranges and by
-                            // any class laid out elsewhere (`ComparableRange`, a class of this
-                            // file), so a call through it asks the object which it is.
-                            let implemented = self.file.implements_dependency(internal);
-                            let range_interface = !implemented
-                                && realization.owner_is_interface
-                                && self
-                                    .checked_type(receiver)
-                                    .and_then(super::ranges::runtime_range)
-                                    .is_some();
-                            if (implemented || range_interface)
+                            if self.file.implements_dependency(internal)
                                 && !super::super::super::intrinsics::is_any_runtime_member(
                                     signature,
                                 )
@@ -675,12 +665,10 @@ impl BodyLowering<'_, '_, '_> {
                                 ) {
                                     return realized;
                                 }
-                                if implemented {
-                                    return Err(declined!(
-                                        "the member `{}.{name}` of a type this file implements itself",
-                                        internal.render().replace('/', ".")
-                                    ));
-                                }
+                                return Err(declined!(
+                                    "the member `{}.{name}` of a type this file implements itself",
+                                    internal.render().replace('/', ".")
+                                ));
                             }
                         }
                         // `x.isNaN()` and its two siblings are one comparison each. Realizing them

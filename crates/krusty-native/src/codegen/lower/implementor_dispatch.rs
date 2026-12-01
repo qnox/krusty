@@ -24,19 +24,6 @@ struct InterfaceStub<'a> {
     ret: Ty,
 }
 
-/// What stands behind a dependency interface call besides the classes of this file: the classes
-/// the runtime makes that implement the member, the runtime function for a collection's, and the
-/// runtime range a closed-range interface's may be.
-#[derive(Default)]
-struct RuntimeArms<'a> {
-    implementations: &'a [(&'static str, &'static str)],
-    collection: Option<(&'static str, Vec<Ty>, Ty)>,
-    range: Option<(
-        super::ranges::RuntimeRange,
-        super::super::super::intrinsics::FunctionSignature<'a>,
-    )>,
-}
-
 /// A class of this file that implements a dependency declaration, and the slot it does it in.
 /// A class of another file of the module is an arm too: an arm names its class by descriptor.
 pub(super) struct ImplementorArm {
@@ -509,7 +496,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     /// Whether `internal`'s member stays with the runtime, rather than a direct implementor call.
     ///
-    /// A collection is worn by both, so its member is dispatched below: each class of this
+    /// A closed range is worn by objects the runtime builds, and nothing in this file is one of
+    /// them. A collection is worn by both, so its member is dispatched below: each class of this
     /// file, then the runtime function that realizes the member on a runtime collection. A special
     /// bridge whose answer is `Boolean` or `Int` (`contains`, `remove`, `indexOf`) is dispatched
     /// the same way, and an argument that is not the override's element answers the bridge's
@@ -520,6 +508,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         internal: krusty::types::TypeName,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
     ) -> bool {
+        if super::classifier_shapes::is_closed_range(internal)
+            || super::classifier_shapes::is_closed_floating_range(internal)
+        {
+            return true;
+        }
         let ty = Ty::obj_name(internal);
         let bridge = self
             .file
@@ -548,7 +541,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .class_id_by_name(internal)
             .filter(|&class| !self.file.ir.classes[class as usize].is_interface)?;
         let arm = self.external_override_slot(class, target, signature.params)?;
-        Some(self.dependency_interface_dispatch(&[arm], RuntimeArms::default(), call, false, None))
+        Some(self.dependency_interface_dispatch(&[arm], &[], call, false, None, None))
     }
 
     /// Dispatch one dependency interface member by the exact override edge each implementor
@@ -608,20 +601,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             super::lists::collection_runtime_member(self.file, ty, signature, call.physical)
                 .filter(|(_, carried, _)| carried.len() == call.args.len() + 1)
         });
-        // A closed range is worn by the runtime's own ranges as well as by this file's classes.
-        let range = self
-            .checked_type(call.receiver)
-            .and_then(super::ranges::runtime_range)
-            .map(|range| (range, signature));
         Some(self.dependency_interface_dispatch(
             &implementors,
-            RuntimeArms {
-                implementations: &runtime,
-                collection,
-                range,
-            },
+            &runtime,
             call,
             bridge,
+            collection,
             stub.map(|(number, params)| (number, params, signature.ret)),
         ))
     }
@@ -654,16 +639,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     fn dependency_interface_dispatch(
         &mut self,
         implementors: &[ImplementorArm],
-        runtime: RuntimeArms<'_>,
+        runtime: &[(&'static str, &'static str)],
         call: InterfaceMemberCall<'_>,
         bridge: bool,
+        collection: Option<(&'static str, Vec<Ty>, Ty)>,
         stub: Option<(u32, Vec<Ty>, Ty)>,
     ) -> Result<Option<Value>, Unsupported> {
-        let RuntimeArms {
-            implementations: runtime,
-            collection,
-            range,
-        } = runtime;
         let object = self.reference(call.receiver)?;
         if self.terminated {
             return Ok(None);
@@ -718,32 +699,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     &runtime_operands,
                     call.ret,
                     |body| {
-                        let through_stub = |body: &mut Self| {
-                            let Some((number, params, declared_ret)) = stub else {
-                                // No source class and no runtime function realizes this member.
-                                body.runtime_call("kt_abstract_method_called", &[], Ty::Unit, &[])?;
-                                return Ok(None);
-                            };
-                            body.dispatch_through_stub(
-                                object,
-                                number,
-                                &runtime_operands,
-                                &params,
-                                declared_ret,
-                                call.ret,
-                            )
+                        let Some((number, params, declared_ret)) = stub else {
+                            // No source class and no runtime function realizes this member.
+                            body.runtime_call("kt_abstract_method_called", &[], Ty::Unit, &[])?;
+                            return Ok(None);
                         };
-                        match range {
-                            Some((range, signature)) => body.runtime_range_member(
-                                range,
-                                signature,
-                                object,
-                                &runtime_operands,
-                                call.ret,
-                                through_stub,
-                            ),
-                            None => through_stub(body),
-                        }
+                        body.dispatch_through_stub(
+                            object,
+                            number,
+                            &runtime_operands,
+                            &params,
+                            declared_ret,
+                            call.ret,
+                        )
                     },
                 )
             },
@@ -991,12 +959,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.runtime_call("kt_unit", &[], any(), &[])
     }
 
-    pub(super) fn jump_to_merge(
-        &mut self,
-        merge: Block,
-        carried: Carrier,
-        produced: Option<Value>,
-    ) {
+    fn jump_to_merge(&mut self, merge: Block, carried: Carrier, produced: Option<Value>) {
         if self.terminated {
             return;
         }

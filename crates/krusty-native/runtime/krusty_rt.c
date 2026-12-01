@@ -3029,13 +3029,6 @@ kt_boolean kt_floating_range_contains(KRef range, kt_double value) {
     return value >= self->start && value <= self->end;
 }
 
-/* `ClosedFloatingPointRange.lessThanOrEquals`: both widths compare as IEEE doubles, a `Float`
-   widening exactly. The range itself takes no part. */
-kt_boolean kt_floating_range_less_than_or_equals(KRef range, kt_double a, kt_double b) {
-    (void)range;
-    return a <= b;
-}
-
 kt_double kt_floating_range_start(KRef range) {
     return ((const KFloatingRange *)range)->start;
 }
