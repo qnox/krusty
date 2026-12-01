@@ -86,6 +86,18 @@ impl FunctionBody {
         &self.exprs[id.0 as usize]
     }
 
+    /// Whether each call of a function another file of the module declares links to the
+    /// signature that file publishes for it ([`module_signature`]).
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.exprs.iter().all(|expr| match &expr.kind {
+            BodyKind::Call {
+                target: CallTarget::Module { function, receiver },
+                ..
+            } => module_signature(module, *function, *receiver).is_some(),
+            _ => true,
+        })
+    }
+
     fn ty(&self, id: BodyExprId) -> Ty {
         self.expr(id).ty
     }
@@ -103,11 +115,40 @@ pub(super) enum ValueRef {
     },
 }
 
+/// The signatures the files of a module publish for their non-generic functions, each with the
+/// class declaring a member, by checked identity: what a call from another file of the module
+/// links to.
+pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
+    crate::fir::CallableId,
+    (KlibPublicIdSignature, Option<crate::types::TypeName>),
+>;
+
+/// The signature the file declaring `function` publishes for it, called on a `receiver` of the
+/// given class or on none. A member call links only to a member its receiver's own class
+/// declares: an inherited one is called as the receiver class's fake override, which this writer
+/// does not name across files.
+pub(super) fn module_signature(
+    module: &ModuleFunctions,
+    function: crate::fir::CallableId,
+    receiver: Option<crate::types::TypeName>,
+) -> Option<&KlibPublicIdSignature> {
+    let (signature, declaring) = module.get(&function)?;
+    (*declaring == receiver).then_some(signature)
+}
+
 /// The callee a call names by exact signature.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallTarget {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),
+    /// A function another file of this module may declare, by its checked identity, and the
+    /// class a member call's receiver has. It is written as the signature the declaring file
+    /// publishes, known once every file is recorded; a body whose call does not link
+    /// ([`FunctionBody::links`]) is not written.
+    Module {
+        function: crate::fir::CallableId,
+        receiver: Option<crate::types::TypeName>,
+    },
 }
 
 /// Kotlin's `IrTypeOperator`, as it is numbered on the wire.
@@ -989,7 +1030,7 @@ impl Translation<'_, '_> {
                 // The `compareTo` convention call the operator selected carries its origin.
                 if let IrExpr::Call { callee, .. } = ir.expr(lhs) {
                     if let Callee::External {
-                        relational_operator: true,
+                        operator: Some(crate::ir::IrCallOperator::Relational),
                         ..
                     } = &**callee
                     {
@@ -1154,6 +1195,40 @@ impl Translation<'_, '_> {
                 }
                 (call_target(fact)?, *ret)
             }
+            // Another file's function is linked once the module's files are recorded; a vararg
+            // argument, which needs the callee's parameters, is not written yet.
+            Callee::Module {
+                target,
+                params,
+                ret,
+                ..
+            } if dispatch_receiver.is_none() && params.len() == args.len() => (
+                CallTarget::Module {
+                    function: *target,
+                    receiver: None,
+                },
+                *ret,
+            ),
+            // A member of a class of this module called on a receiver of exactly that class.
+            Callee::Virtual {
+                owner,
+                params: Some((params, ret)),
+                module_target: Some(target),
+                ..
+            } if params.len() == args.len()
+                && matches!(
+                    ir.logical_type(dispatch_receiver?).map(|ty| ty.kind()),
+                    Some(TyKind::Obj(class, arguments)) if class == *owner && arguments.is_empty()
+                ) =>
+            {
+                (
+                    CallTarget::Module {
+                        function: *target,
+                        receiver: Some(*owner),
+                    },
+                    *ret,
+                )
+            }
             Callee::Intrinsic {
                 operation:
                     IrIntrinsic::PrimitiveCompare {
@@ -1242,6 +1317,7 @@ impl Translation<'_, '_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
+            CallTarget::Module { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1251,6 +1327,7 @@ impl Translation<'_, '_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
+            CallTarget::Module { .. } => return None,
         })
     }
 

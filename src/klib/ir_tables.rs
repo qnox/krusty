@@ -22,6 +22,8 @@ pub(super) const PROPERTY_SYMBOL: u64 = 12;
 /// The tables of one IR file under construction.
 #[derive(Default)]
 pub(super) struct IrTables {
+    /// What the module's files publish for the calls between them.
+    pub(super) module: std::rc::Rc<super::body_tree::ModuleFunctions>,
     pub(super) strings: Vec<String>,
     pub(super) signatures: Vec<Vec<u8>>,
     pub(super) types: Vec<Vec<u8>>,
@@ -171,6 +173,20 @@ impl IrTables {
         let mut encoded = Pb::new();
         encoded.field_message(1, &common);
         self.signature(encoded.canonical().into_bytes())
+    }
+
+    /// The signature a call or reference of `target` names.
+    pub(super) fn target_signature(&mut self, target: &super::body_tree::CallTarget) -> u32 {
+        match target {
+            super::body_tree::CallTarget::Public(signature) => self.public_signature(signature),
+            super::body_tree::CallTarget::Accessor(signature) => self.accessor_signature(signature),
+            super::body_tree::CallTarget::Module { function, receiver } => {
+                let module = std::rc::Rc::clone(&self.module);
+                let signature = super::body_tree::module_signature(&module, *function, *receiver)
+                    .expect("only a body whose module calls link is written");
+                self.public_signature(signature)
+            }
+        }
     }
 
     /// A property accessor's identity: its property's public signature, its own name, and its
@@ -352,15 +368,26 @@ pub(super) fn declaration_table(declarations: &[(u32, Vec<u8>)]) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn per_file(file: Vec<u8>) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(8 + file.len());
-    bytes.extend_from_slice(&1u32.to_be_bytes());
+/// One IR table of several files: their count, each file's size, then each file's data, in the
+/// order the component lists its files.
+pub(super) fn per_files(files: Vec<Vec<u8>>) -> Vec<u8> {
+    let data = files.iter().map(Vec::len).sum::<usize>();
+    let mut bytes = Vec::with_capacity(4 + 4 * files.len() + data);
     bytes.extend_from_slice(
-        &u32::try_from(file.len())
-            .expect("per-file data fits u32")
+        &u32::try_from(files.len())
+            .expect("file count fits u32")
             .to_be_bytes(),
     );
-    bytes.extend(file);
+    for file in &files {
+        bytes.extend_from_slice(
+            &u32::try_from(file.len())
+                .expect("per-file data fits u32")
+                .to_be_bytes(),
+        );
+    }
+    for file in files {
+        bytes.extend(file);
+    }
     bytes
 }
 

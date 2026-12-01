@@ -43,6 +43,7 @@ mod inline_body_plan;
 mod inline_capability;
 mod interface_holders;
 use interface_holders::{attach_interface_holder, interface_holder_method};
+mod java_field_types;
 mod java_nullability;
 mod java_operator_convention;
 mod mapped_builtin_member_status;
@@ -79,8 +80,9 @@ use generic_signatures::{
 };
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
+use java_field_types::parse_declared_concrete_field_gsig;
 use java_nullability::{
-    java_field_type, java_result_enhancement, java_type_nullability, supertype_template_nullability,
+    java_result_enhancement, java_type_nullability, supertype_template_nullability,
 };
 use mapped_builtin_member_status::{
     mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
@@ -2950,32 +2952,16 @@ impl JvmLibraries {
                 .filter(|field| !field.is_private() || overloads.is_empty())
             {
                 let erased_ty = declared_desc_to_ty(&field.descriptor);
-                let field_ty = field
-                    .signature
-                    .as_deref()
-                    .and_then(|signature| {
-                        parse_field_gsig(
-                            signature,
-                            &field.descriptor,
-                            &self.member_class_formal_bounds(&ci),
-                        )
-                        .map(|(ty, _)| self.semanticize_jvm_type(ty))
-                    })
-                    .unwrap_or(erased_ty);
                 let metadata = self.metadata_property_for_field(cn, &field.name, &field.descriptor);
-                let field_ty = metadata
-                    .as_ref()
-                    .and_then(|property| static_properties::declared_property_ty(property, None))
-                    .unwrap_or(field_ty);
                 let field_ty = if ci.meta.is_present() {
-                    field_ty
+                    metadata
+                        .as_ref()
+                        .and_then(|property| {
+                            static_properties::declared_property_ty(property, None)
+                        })
+                        .unwrap_or_else(|| self.kotlin_field_signature_type(field, erased_ty, &ci))
                 } else {
-                    self.java_raw_occurrences(java_field_type(
-                        field_ty,
-                        field.access,
-                        field.nullability,
-                        &field.type_argument_nullability,
-                    ))
+                    self.java_instance_field_type(field, erased_ty, &ci)
                 };
                 let visibility = super::classreader::visibility_of_access(field.access);
                 let getter_source_name = name.to_string();
@@ -5087,7 +5073,7 @@ mod tests {
                 .select_member_property(Ty::obj_args("sample/Holder", &[Ty::String]), "values")
                 .map(|property| property.ty),
             Some(Ty::platform_nullable(Ty::obj_args(
-                "kotlin/collections/List",
+                "kotlin/collections/MutableList",
                 &[Ty::String]
             ))),
             "the property type must be substituted through the receiver hierarchy"

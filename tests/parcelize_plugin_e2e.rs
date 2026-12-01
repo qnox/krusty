@@ -359,3 +359,146 @@ fn a_runtime_type_annotation_is_refused_at_its_property() {
          \x20   ^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }
+
+const TAGGED: &str = r#"package demo
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Tagged(val label: String, val count: Int) : Parcelable
+"#;
+
+/// The names of a class file's fields, in declaration order.
+fn field_names(class: &[u8]) -> Vec<String> {
+    krusty::jvm::classreader::parse_class(class)
+        .expect("a readable class")
+        .fields
+        .iter()
+        .map(|field| field.name.to_string())
+        .collect()
+}
+
+/// Every class krusty writes for `TAGGED` with the Parcelize plugin of `release`'s distribution,
+/// under that release's language settings.
+fn krusty_classes(
+    release: krusty::kotlin_version::KotlinVersion,
+    lib: &std::path::Path,
+    classpath: &[PathBuf],
+) -> Vec<(String, Vec<u8>)> {
+    use krusty::plugins::cli::PluginConfig;
+    use krusty::plugins::registry::{Activation, PluginRegistry};
+    let mut config = PluginConfig::none();
+    config
+        .plugin_jars
+        .push(lib.join("parcelize-compiler.jar").display().to_string());
+    let releases = [release.to_string()];
+    let reproduced_releases = releases.iter().map(String::as_str).collect::<Vec<_>>();
+    let resolved = PluginRegistry::with_builtins().resolve(&Activation {
+        config: &config,
+        classpath: &[],
+        module_name: "main",
+        codegen_host: false,
+        module_ir_host: false,
+        reproduced_releases: &reproduced_releases,
+    });
+    assert!(
+        !resolved.has_errors(),
+        "the Parcelize plugin of {release} is reproduced: {:?}",
+        resolved
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message())
+            .collect::<Vec<_>>()
+    );
+    let settings = krusty::language_settings::LanguageSettings::for_release(
+        release,
+        krusty::language_version::LanguageVersion::default_for(release),
+        None,
+        &[],
+    )
+    .expect("release settings");
+    let mut jars = classpath.to_vec();
+    jars.push(common::stdlib_jar());
+    let cp = common::cached_classpath(&jars, Some(common::jdk_modules().as_path()));
+    let platform =
+        Box::new(krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"));
+    let inputs = [krusty::source::SourceInput::kotlin(TAGGED).with_file_stem("Tagged")];
+    let stems = ["Tagged".to_string()];
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        krusty::frontend::PlatformProvider::new(
+            krusty::compilation_target::CompilationTarget::Jvm,
+            platform,
+        )
+        .with_native_plugins(resolved.native),
+        &krusty::features::Session::from(settings.features.clone()),
+        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut diags,
+    );
+    let backend = krusty_jvm::JvmBackend::new(cp)
+        .with_pre_release_metadata(settings.features.is_pre_release())
+        .with_metadata_version(None)
+        .with_class_major(None);
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert!(!diags.has_errors(), "krusty compiles the source");
+    outputs
+        .into_iter()
+        .map(|(path, bytes)| (path.trim_end_matches(".class").to_string(), bytes))
+        .collect()
+}
+
+/// `Tagged`'s field table as kotlinc `release` writes it and as krusty writes it under that
+/// release's language settings.
+fn creator_field_tables(
+    release: krusty::kotlin_version::KotlinVersion,
+) -> (Vec<String>, Vec<String>) {
+    let name = release.to_string();
+    let lib = common::kotlinc_server::kotlinc_lib_for_release(&name)
+        .unwrap_or_else(|| panic!("kotlinc {name} is provisioned"));
+    let scratch = common::scratch_dir().expect("a scratch directory");
+    let main = scratch.join("Tagged.kt");
+    std::fs::write(&main, TAGGED).expect("write the source");
+    let out = scratch.join("kotlinc");
+    let classpath = android_classpath();
+    let joined = classpath
+        .iter()
+        .map(|entry| entry.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+    let arguments = vec![
+        format!("-Xplugin={}", lib.join("parcelize-compiler.jar").display()),
+        "-cp".to_string(),
+        joined,
+        "-d".to_string(),
+        out.display().to_string(),
+        main.display().to_string(),
+    ];
+    let (code, diagnostics) =
+        common::kotlinc_server::kotlinc_compile_for_release(&name, &arguments)
+            .unwrap_or_else(|| panic!("kotlinc {name} runs"));
+    assert_eq!(code, 0, "kotlinc {name} rejected the source: {diagnostics}");
+    let reference =
+        field_names(&std::fs::read(out.join("demo/Tagged.class")).expect("Tagged.class"));
+
+    let files = krusty_classes(release, &lib, &classpath);
+    let (_, class) = files
+        .iter()
+        .find(|(name, _)| name == "demo/Tagged")
+        .expect("krusty writes Tagged");
+    (reference, field_names(class))
+}
+
+/// The 2.5 plugin inserts `CREATOR` before every declaration of the parcelized class, so its field
+/// leads the field table, ahead of the `Companion` field; the 2.4 plugin appends it.
+#[test]
+fn creator_leads_the_field_table_from_2_5_and_trails_it_before() {
+    let (reference, krusty) =
+        creator_field_tables(krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
+    assert_eq!(krusty, reference);
+    assert_eq!(reference.first().map(String::as_str), Some("CREATOR"));
+    let (reference, krusty) = creator_field_tables(krusty::kotlin_version::KotlinVersion::V2_4_21);
+    assert_eq!(krusty, reference);
+    assert_eq!(reference.last().map(String::as_str), Some("CREATOR"));
+}

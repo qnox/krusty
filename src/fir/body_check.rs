@@ -729,7 +729,6 @@ impl BodyFirChecker<'_> {
             | FirExprKind::TypeOperation { .. }
             | FirExprKind::NullablePrimitiveComparison { .. }
             | FirExprKind::NullableNumericComparison { .. }
-            | FirExprKind::InRange { .. }
             | FirExprKind::IndicesContainment { .. }
             | FirExprKind::SafeCall { .. }
             | FirExprKind::Elvis { .. }
@@ -1504,9 +1503,9 @@ impl BodyFirChecker<'_> {
                     let mut values = Vec::with_capacity(parts.len());
                     for part in parts {
                         values.push(match part {
-                            TemplatePart::Expr(value) => {
-                                let value_type = self.expression_type(*value)?;
-                                let value = self.expression(*value)?;
+                            TemplatePart::Expr(source) => {
+                                let value_type = self.expression_type(*source)?;
+                                let value = self.expression(*source)?;
                                 if value_type.get().is_unsigned() {
                                     let origin = self.origins.synthetic(
                                         cause,
@@ -1537,7 +1536,7 @@ impl BodyFirChecker<'_> {
                                         }),
                                     })
                                 } else {
-                                    value
+                                    self.concatenation_operand(*source, value)
                                 }
                             }
                             TemplatePart::Str(value) => {
@@ -1747,24 +1746,11 @@ impl BodyFirChecker<'_> {
                             )?,
                             negated: *negated,
                         }
-                    } else if selected_range || selected_contains {
+                    } else {
                         return Err(self.failure(
                             self.file.expr_span(expression),
                             BodyCheckFailureKind::UnsupportedExpression(ExpressionForm::InRange),
                         ));
-                    } else {
-                        let (provenance, comparison, unsigned_compare) =
-                            self.in_range_comparison(expression)?;
-                        FirExprKind::InRange {
-                            operation: Self::range_operation(*kind),
-                            provenance,
-                            comparison,
-                            unsigned_compare,
-                            value: self.direct_range_operand(*value, comparison)?,
-                            start: self.direct_range_operand(*start, comparison)?,
-                            end: self.direct_range_operand(*end, comparison)?,
-                            negated: *negated,
-                        }
                     }
                 }
                 Expr::SafeIndex {
@@ -1876,7 +1862,10 @@ impl BodyFirChecker<'_> {
                     Expr::Member { receiver, .. } => {
                         match self.indices_membership(expression, *receiver, args)? {
                             Some(membership) => membership,
-                            None => self.qualified_call(expression, *receiver, args)?,
+                            None => {
+                                let call = self.qualified_call(expression, *receiver, args)?;
+                                self.operator_containment(expression, call)
+                            }
                         }
                     }
                     Expr::IntLit(_)
