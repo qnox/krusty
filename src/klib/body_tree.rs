@@ -1030,7 +1030,7 @@ impl Translation<'_, '_> {
                 // The `compareTo` convention call the operator selected carries its origin.
                 if let IrExpr::Call { callee, .. } = ir.expr(lhs) {
                     if let Callee::External {
-                        relational_operator: true,
+                        operator: Some(crate::ir::IrCallOperator::Relational),
                         ..
                     } = &**callee
                     {
