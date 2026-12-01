@@ -1527,7 +1527,8 @@ fn an_inline_library_composable_resolves_the_defaults_a_call_omits() {
              @Composable inline fun Many(a: Int = 1, b: String = \"b\", c: Long = 5L, d: Any? = null, \
              content: @Composable () -> Unit) {\nLeaf(a, b)\ncontent()\n}\n\
              @Composable inline fun Mid(a: Int = 1, content: @Composable () -> Unit, b: Int = 2) {\n\
-             Leaf(a + b)\ncontent()\n}\n",
+             Leaf(a + b)\ncontent()\n}\n\
+             @Composable inline fun String.Ext(n: Int = 3, s: String = \"s\") {\nLeaf(n, s + this)\n}\n",
         );
         let mut library_classpath = classpath.clone();
         producer.kotlinc_classes(&library_classpath, &switches);
@@ -1535,7 +1536,7 @@ fn an_inline_library_composable_resolves_the_defaults_a_call_omits() {
         let probe = Probe::new(
             &format!("compose-inline-defaults-{name}-caller"),
             "package probe\nimport androidx.compose.runtime.Composable\n\
-             import lib.Leaf\nimport lib.Many\nimport lib.Mid\n\
+             import lib.Leaf\nimport lib.Many\nimport lib.Mid\nimport lib.Ext\n\
              @Composable fun Screen(name: String) {\n\
              Many { Leaf(1) }\n\
              Many(7) { Leaf(2) }\n\
@@ -1543,7 +1544,11 @@ fn an_inline_library_composable_resolves_the_defaults_a_call_omits() {
              Many(7, \"y\", 9L, name) { Leaf(4) }\n\
              Mid(content = { Leaf(5) })\n\
              Mid(4, { Leaf(6) })\n\
-             Mid(b = 5, content = { Leaf(6) })\n}\n",
+             Mid(b = 5, content = { Leaf(6) })\n\
+             name.Ext()\n\
+             name.Ext(4)\n\
+             name.Ext(s = \"t\")\n\
+             name.Ext(5, \"u\")\n}\n",
         );
         let reference = probe.kotlinc_classes(&library_classpath, &switches);
         let compiled = probe.krusty(&library_classpath, &switches);
