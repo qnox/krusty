@@ -289,6 +289,52 @@ fn a_parcelized_data_class_matches_kotlinc_and_round_trips() {
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
+const PARCELABLE_THROUGH_SUPERTYPE: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+sealed interface Target : Parcelable
+
+interface Inputs
+
+@Parcelize
+data class Messages(val focused: String?) : Target
+
+@Parcelize
+data class Call(val room: String, val audio: Boolean) : Inputs, Target
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    Messages("e").writeToParcel(parcel, 0)
+    Call("r", true).writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val messages = Messages::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Messages>
+    @Suppress("UNCHECKED_CAST")
+    val call = Call::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Call>
+    if (messages.createFromParcel(parcel) != Messages("e")) return "messages"
+    if (call.createFromParcel(parcel) != Call("r", true)) return "call"
+    return "OK"
+}
+"#;
+
+/// A class is parcelable through any supertype that is `Parcelable`, not only when it lists
+/// `Parcelable` itself: the generated members, `CREATOR` and `Creator` match kotlinc's.
+#[test]
+fn a_class_parcelable_through_a_supertype_matches_kotlinc_and_round_trips() {
+    let fixture = PluginFixture::new("parcelize-supertype");
+    let sources = [("Target.kt", PARCELABLE_THROUGH_SUPERTYPE)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 const UNSUPPORTED: &str = r#"package demo
 
 import android.os.Parcelable

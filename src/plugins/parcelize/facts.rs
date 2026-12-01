@@ -69,7 +69,7 @@ pub(super) fn record(
         _ if classifier.matches(super::PARCELABLE) => ClassifierShape::Parcelable,
         _ => ClassifierShape::Other,
     };
-    let is_parceler = |classifier: TypeName| inherits(runtime, classifier, PARCELER);
+    let inherited = |classifier: TypeName, target: &str| inherits(runtime, classifier, target);
     for (index, class) in ir.classes.iter().enumerate() {
         let parcelized = class
             .applied_annotations
@@ -78,7 +78,7 @@ pub(super) fn record(
         if !parcelized {
             continue;
         }
-        match parcelized_class(ir, index as ClassId, &shape, &is_parceler) {
+        match parcelized_class(ir, index as ClassId, &shape, &inherited) {
             Ok(class) => classes.push(class),
             Err(what) => rejections.push(rejection(source, class, what)),
         }
@@ -166,7 +166,7 @@ fn parcelized_class(
     ir: &IrFile,
     index: ClassId,
     shape: &dyn Fn(TypeName) -> ClassifierShape,
-    is_parceler: &dyn Fn(TypeName) -> bool,
+    inherited: &dyn Fn(TypeName, &str) -> bool,
 ) -> Result<ParcelizedClass, &'static str> {
     let class = &ir.classes[index as usize];
     if class.is_object
@@ -186,16 +186,18 @@ fn parcelized_class(
     if !class.superclass.matches("kotlin/Any") {
         return Err("a parcelized class with a superclass");
     }
-    let has_parceler_companion = class.companion_class.is_some_and(is_parceler);
+    let has_parceler_companion = class
+        .companion_class
+        .is_some_and(|companion| inherited(companion, PARCELER));
     if has_parceler_companion {
         return Err("a parcelized class whose companion object is a custom Parceler");
     }
     if !class
         .interfaces
         .iter()
-        .any(|interface| interface.matches(PARCELABLE))
+        .any(|interface| inherited(interface, PARCELABLE))
     {
-        return Err("a parcelized class that does not implement Parcelable itself");
+        return Err("a parcelized class that is not Parcelable");
     }
     if !class.type_params.is_empty() {
         return Err("a generic parcelized class");
