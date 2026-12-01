@@ -72,8 +72,9 @@ pub(super) fn record(
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
+        _ if inherits(&*runtime, classifier, PARCELABLE) => ClassifierShape::Parcelable,
+        // An enum that is not Parcelable is written by its name.
         Some(fact) if fact.kind == ClassifierDeclarationKind::Enum => ClassifierShape::Enum,
-        _ if classifier.matches(super::PARCELABLE) => ClassifierShape::Parcelable,
         _ => ClassifierShape::Other,
     };
     let inherited = |classifier: TypeName, target: &str| inherits(runtime, classifier, target);

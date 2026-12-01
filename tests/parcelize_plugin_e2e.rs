@@ -335,6 +335,50 @@ fn a_class_parcelable_through_a_supertype_matches_kotlinc_and_round_trips() {
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
+const PARCELABLE_SUBTYPE_PROPERTIES: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+sealed interface Target : Parcelable
+
+@Parcelize
+data class Room(val id: String) : Target
+
+@Parcelize
+data class Call(val room: Room) : Target
+
+@Parcelize
+data class Screen(val target: Target, val maybe: Target?, val raw: Parcelable?) : Parcelable
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    val screen = Screen(Call(Room("r")), null, Room("raw"))
+    screen.writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val creator = Screen::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Screen>
+    if (creator.createFromParcel(parcel) != screen) return "screen"
+    return "OK"
+}
+"#;
+
+/// A property typed as a `Parcelable` subtype is written with `writeParcelable` and read back
+/// through `readParcelable` cast to its type, like kotlinc.
+#[test]
+fn parcelable_subtype_properties_match_kotlinc_and_round_trip() {
+    let fixture = PluginFixture::new("parcelize-parcelable-properties");
+    let sources = [("Screen.kt", PARCELABLE_SUBTYPE_PROPERTIES)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 const OBJECTS: &str = r#"package demo
 
 import android.os.Parcel
