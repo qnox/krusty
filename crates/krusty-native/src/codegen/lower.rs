@@ -2186,13 +2186,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
                     target,
+                    dispatch,
                     receiver: Some(receiver),
                     ..
                 } = &**checked_op
                     && self.throwable_field(*target).is_some() =>
             {
                 let symbol = self.throwable_field(*target).expect("just matched");
-                if self.file.overrides_a_throwable_accessor {
+                // A `super` read names the base's own accessor, so what the file overrides does
+                // not change which storage it reads.
+                let nonvirtual = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                if self.file.overrides_a_throwable_accessor && !nonvirtual {
                     return Err(declined!(
                         "a read of `Throwable.{}` in a file that overrides one",
                         if symbol == "kt_throwable_cause" {

@@ -102,6 +102,54 @@ impl AnyMember {
             Self::ToString => 2,
         }
     }
+
+    /// Which of these the dependency declaration `fact` is: one `kotlin.Any` declares, or one
+    /// that overrides one, by the exact declared signatures the member hierarchy froze rather
+    /// than by the selected declaration's spelling.
+    pub fn of_declaration(fact: &super::BackendCallableFact) -> Option<Self> {
+        let any = crate::types::wk::any();
+        let own = (fact.declaration_owner
+            == Some(crate::types::SemanticCallableOwner::Classifier(any)))
+        .then(|| {
+            Self::declared_by_any(
+                fact.reflection_name.as_deref().unwrap_or(&fact.name),
+                fact.source_receiver,
+                fact.declared_params.as_deref().unwrap_or(&fact.params),
+                fact.declared_ret.unwrap_or(fact.ret),
+            )
+        })
+        .flatten();
+        own.or_else(|| {
+            fact.overridden_declarations.iter().find_map(|overridden| {
+                (overridden.owner == any)
+                    .then(|| {
+                        Self::declared_by_any(
+                            &overridden.name,
+                            overridden.receiver,
+                            &overridden.params,
+                            overridden.ret,
+                        )
+                    })
+                    .flatten()
+            })
+        })
+    }
+
+    /// Which of `kotlin.Any`'s own declarations has this complete declared signature.
+    fn declared_by_any(name: &str, receiver: Option<Ty>, params: &[Ty], ret: Ty) -> Option<Self> {
+        if receiver.is_some() {
+            return None;
+        }
+        let nullable_any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        match (name, params, ret) {
+            ("toString", [], Ty::String) => Some(Self::ToString),
+            ("hashCode", [], Ty::Int) => Some(Self::HashCode),
+            ("equals", [parameter], Ty::Boolean) if *parameter == nullable_any => {
+                Some(Self::Equals)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The operands an accessor takes between its dispatch receiver and its value, as the declaration

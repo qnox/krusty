@@ -639,14 +639,25 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             parameters,
             result,
         } = target;
-        if super::super::super::intrinsics::is_any(owner) {
-            let symbol = match (name, args.len()) {
-                ("toString", 0) => "kt_any_to_string",
-                ("hashCode", 0) => "kt_any_hash_code",
-                ("equals", 1) => "kt_any_equals",
-                _ => return Err(declined!("a `super` call to `Any.{name}`")),
+        // `kotlin.Any` and the bases the runtime lays out fill `Any`'s three slots with runtime
+        // functions of their own, so a `super` call to one of those members is a call of the
+        // function the base's slot holds.
+        let runtime_slots = if kind != krusty::ir::IrSuperCallKind::Function {
+            None
+        } else if super::super::super::intrinsics::is_any(owner) {
+            Some(model::KOTLIN_ANY_SLOTS)
+        } else {
+            model::external_base(owner).map(|base| base.any_slots)
+        };
+        if let Some(slots) = runtime_slots {
+            let Some(member) = self.selected_any_member(declaration) else {
+                return Err(declined!(
+                    "a `super` call to `{}.{name}`, a member its runtime does not realize",
+                    owner.render()
+                ));
             };
-            let (params, ret) = any_member(symbol).expect("a kotlin.Any member");
+            let symbol = slots[member.slot() as usize];
+            let (params, ret) = any_member(symbol).expect("a runtime `kotlin.Any` slot");
             let mut arguments = vec![self.reference(receiver)?];
             for argument in args {
                 arguments.push(self.reference(*argument)?);
@@ -772,6 +783,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             Some(value) => self.convert(value, Some(result), selected_result),
             None => Ok(None),
         }
+    }
+
+    /// Which of `Any`'s three members the dependency declaration a `super` call selected is.
+    fn selected_any_member(
+        &self,
+        declaration: Option<krusty::fir::ResolvedFunctionOverrideTarget>,
+    ) -> Option<AnyMember> {
+        let Some(krusty::fir::ResolvedFunctionOverrideTarget::External(member)) = declaration
+        else {
+            return None;
+        };
+        AnyMember::of_declaration(self.file.callables.callable(member)?)
     }
 
     /// `super.f()` to a method of a superclass an earlier file laid out, through the symbol its
