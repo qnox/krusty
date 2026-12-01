@@ -194,6 +194,42 @@ impl Emitter<'_> {
         self.copied_frames.default_slots = after;
     }
 
+    /// kotlinc's `genOrGetLocal` passes an inline call a plain local argument as that local's own
+    /// slot, unless `shouldPutGeneralValue` holds: the parameter's JVM type and the local's
+    /// disagree on being primitive (an `Int`, or an `Int`-backed value class, passed as `T`).
+    /// Common lowering marks such a binding as an inline local operand with its declared parameter
+    /// type; when the two representations agree, the binding names the local's slot and stores
+    /// nothing.
+    fn shares_local_operand(
+        &mut self,
+        declaration: ExprId,
+        index: u32,
+        initializer: Option<ExprId>,
+    ) -> bool {
+        if !self.ir.is_inline_local_operand(declaration) {
+            return false;
+        }
+        let Some(parameter) = self.ir.inline_declared_type(declaration) else {
+            return false;
+        };
+        let Some(IrExpr::GetValue(source)) = initializer.map(|value| self.ir.expr(value)) else {
+            return false;
+        };
+        let source = *source;
+        if self.unassigned_values.contains(&source) {
+            return false;
+        }
+        let Some(&(slot, source_ty)) = self.slots.get(&source) else {
+            return false;
+        };
+        let primitive = |ty: Ty| ty.scalar_value_repr().is_some();
+        if primitive(ir_ty_to_jvm(&stored_value_ty(parameter))) != primitive(source_ty) {
+            return false;
+        }
+        self.slots.insert(index, (slot, source_ty));
+        true
+    }
+
     pub(super) fn emit_local_variable(
         &mut self,
         declaration: ExprId,
@@ -203,6 +239,12 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        // A guard receiver's declaration ends here however it is emitted, so the guard state is
+        // taken before an operand binding that shares its local returns.
+        let declared_in_guard = self.guard_receiver_declaration.take() == Some(declaration);
+        if self.shares_local_operand(declaration, index, initializer) {
+            return;
+        }
         // A mutable captured local is represented explicitly by a `RefNew` initializer. Its source
         // type remains semantic, while the local slot stores the backend's holder.
         let slot_ty = initializer
@@ -274,14 +316,33 @@ impl Emitter<'_> {
         }
 
         let slot = if let Some(initializer) = initializer {
-            self.materialize_initializer(
-                declaration,
-                initializer,
-                named,
-                semantic_ty,
-                slot_ty,
-                code,
+            // The fold declares an elvis's or a safe call's temporary inside its first branch's
+            // null-test condition, so kotlinc evaluates the left value with `isInsideCondition`
+            // set: an inline call in it restores the line at once, rather than leaving the next
+            // mark to do it.
+            // An elvis over a safe call shares that call's null test and declares no temporary of
+            // its own.
+            let over_safe_call = matches!(
+                self.ir.expr(initializer),
+                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
             );
+            let inside_condition = declared_in_guard
+                || self.ir.elvis_temporaries.contains_key(&declaration) && !over_safe_call;
+            let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
+                emitter.materialize_initializer(
+                    declaration,
+                    initializer,
+                    named,
+                    semantic_ty,
+                    slot_ty,
+                    code,
+                );
+            };
+            if inside_condition {
+                self.in_condition(|emitter| materialize(emitter, code));
+            } else {
+                materialize(self, code);
+            }
             if chained_receiver && entered.is_none() {
                 // The previous links occupy their slots again, until this block leaves them.
                 let mut links = Vec::new();

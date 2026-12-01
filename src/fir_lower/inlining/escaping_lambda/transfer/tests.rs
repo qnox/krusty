@@ -251,8 +251,7 @@ fn captured_lambda_substitution_refreshes_the_retained_inline_body() {
         },
         super::EscapingInlineTemplate {
             function: implementation,
-            owner: None,
-            source: crate::fir::SourceFileId::from_raw(0),
+            source: Some((None, crate::fir::SourceFileId::from_raw(0))),
             callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
             callee_source_name: "inlineCall",
         },
@@ -709,8 +708,7 @@ fn caller_captures_transfer_into_the_specialized_declaration_closure() {
         },
         super::EscapingInlineTemplate {
             function: escaping_implementation,
-            owner: None,
-            source: crate::fir::SourceFileId::from_raw(0),
+            source: Some((None, crate::fir::SourceFileId::from_raw(0))),
             callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
             callee_source_name: "inlineCall",
         },
@@ -861,8 +859,7 @@ fn captured_substituted_lambda_stays_materialized_while_capture_free_copy_specia
         },
         super::EscapingInlineTemplate {
             function: implementation,
-            owner: None,
-            source: crate::fir::SourceFileId::from_raw(0),
+            source: Some((None, crate::fir::SourceFileId::from_raw(0))),
             callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
             callee_source_name: "inlineCall",
         },

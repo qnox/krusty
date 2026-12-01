@@ -31,6 +31,15 @@ releases! {
     V2_5_0_RC2 => "2.5.0-RC2",
 }
 
+/// The releases whose feature table is vendored, whether or not the manifest lists them.
+pub fn recorded_releases() -> Vec<KotlinVersion> {
+    RELEASES
+        .records()
+        .iter()
+        .map(|&(release, _)| release)
+        .collect()
+}
+
 /// Features later releases split or renamed, by the older feature that stands for them.
 const RENAMED_FEATURES: &str = include_str!("renamed_features.tsv");
 

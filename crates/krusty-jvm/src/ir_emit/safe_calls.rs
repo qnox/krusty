@@ -76,6 +76,11 @@ impl Emitter<'_> {
     /// outer guard's null path, which the outer guard binds. `block` is a safe call's block; this
     /// links its guard with the guard initializing its receiver temporary.
     pub(super) fn link_safe_call_chain(&mut self, block: u32, code: &mut CodeBuilder) {
+        if self.ir.safe_calls.contains(&block) {
+            if let IrExpr::Block { stmts, .. } = self.ir.expr(block) {
+                self.guard_receiver_declaration = stmts.first().copied();
+            }
+        }
         let guard_of = |emitter: &Self, block: u32| match emitter.ir.expr(block) {
             IrExpr::Block {
                 stmts,

@@ -231,6 +231,7 @@ pub(super) fn descriptor_property(
         backing_field: Some(backing_field),
         is_var: false,
         is_open: false,
+        dispatched: false,
         modifiers: Default::default(),
         delegate_field: None,
         has_constant_initializer: false,

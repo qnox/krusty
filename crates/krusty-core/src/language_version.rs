@@ -111,6 +111,22 @@ impl LanguageVersion {
         [self.major as i32, self.minor as i32, 0]
     }
 
+    /// Whether a declaration is absent from overload resolution at this API level.
+    ///
+    /// `@Deprecated(HIDDEN)` removes it outright. `@DeprecatedSinceKotlin(hiddenSince)` removes it
+    /// once this API reaches that level. `@SinceKotlin` withholds it until this API reaches that
+    /// level. A function and a property use this one comparison.
+    pub fn withholds_declaration(
+        self,
+        deprecated_hidden: bool,
+        hidden_since: Option<Self>,
+        since_kotlin: Option<Self>,
+    ) -> bool {
+        deprecated_hidden
+            || hidden_since.is_some_and(|since| since <= self)
+            || since_kotlin.is_some_and(|since| since > self)
+    }
+
     /// The standard no-option language/API default of a selected compiler release: its recorded
     /// `LanguageVersion.LATEST_STABLE`.
     pub fn default_for(compiler: KotlinVersion) -> Self {
@@ -197,6 +213,17 @@ mod tests {
             LanguageVersion::default_for(KotlinVersion::V2_5_0_RC2),
             LanguageVersion::V2_5
         );
+    }
+
+    #[test]
+    fn an_api_level_withholds_a_hidden_or_too_new_declaration() {
+        let api = LanguageVersion::V2_4;
+        assert!(!api.withholds_declaration(false, None, None));
+        assert!(!api.withholds_declaration(false, None, Some(LanguageVersion::V2_4)));
+        assert!(api.withholds_declaration(false, None, Some(LanguageVersion::V2_5)));
+        assert!(api.withholds_declaration(true, None, None));
+        assert!(api.withholds_declaration(false, Some(LanguageVersion::V2_4), None));
+        assert!(!api.withholds_declaration(false, Some(LanguageVersion::V2_5), None));
     }
 
     #[test]
