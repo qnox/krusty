@@ -63,7 +63,13 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
         entries_factory.as_ref(),
         read_objects.iter().copied(),
         &mut inherited_defaults,
+        None,
     ));
+    // The objects every body reads, read again once the walk has a class hierarchy: an object's
+    // superclass constructor is admitted against the bounds of its type arguments, which the
+    // classes the walk has named so far answer.
+    let mut read_names: Vec<TypeName> = read_objects.to_vec();
+    let mut reread: crate::fx_hash::HashSet<TypeName> = crate::fx_hash::HashSet::default();
     let mut visited = crate::fx_hash::HashSet::default();
     // A constructor's initialization and the members dispatch reaches on its class are read once the
     // walk has the class hierarchy its supertype arguments are checked against, which the bodies
@@ -101,15 +107,19 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
 
             // An object the body reads as a value is materialized with its initialization and the
             // members dispatch reaches, as the emission closure walks it.
+            let objects = emitted
+                .objects
+                .iter()
+                .filter_map(crate::klib_lowering::object_classifier)
+                .collect::<Vec<_>>();
+            read_names.extend(objects.iter().copied());
             pending.extend(read_object_callees(
                 source,
                 bodies,
                 entries_factory.as_ref(),
-                emitted
-                    .objects
-                    .iter()
-                    .filter_map(crate::klib_lowering::object_classifier),
+                objects,
                 &mut inherited_defaults,
+                None,
             ));
 
             // A reached constructor's initialization is serialized on its owning class. These are
@@ -245,6 +255,23 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             semantic_types.clone(),
         );
         let mut expansions = 0;
+        let objects = read_names
+            .iter()
+            .copied()
+            .filter(|object| reread.insert(*object))
+            .collect::<Vec<_>>();
+        let reached = read_object_callees(
+            source,
+            bodies,
+            entries_factory.as_ref(),
+            objects,
+            &mut inherited_defaults,
+            Some(&hierarchy),
+        );
+        if reached.iter().any(|callee| !visited.contains(callee)) {
+            expansions += 1;
+            pending.extend(reached);
+        }
         for identity in constructors.clone() {
             if !expanded.insert(identity.clone()) {
                 continue;
@@ -351,6 +378,7 @@ fn read_object_callees(
     entries_factory: Option<&crate::libraries::KlibDependencyCallable>,
     objects: impl IntoIterator<Item = TypeName>,
     defaults: &mut Vec<crate::klib_lowering::InheritedDefault>,
+    oracle: Option<&dyn crate::assignable::TypeOracle>,
 ) -> Vec<crate::libraries::KlibDependencyCallable> {
     let mut callees = Vec::new();
     let mut pending = objects.into_iter().collect::<Vec<_>>();
@@ -372,9 +400,13 @@ fn read_object_callees(
             declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
         };
         let chain = superclass_realizations(source, bodies, &constructor);
+        let base = crate::klib_lowering::KlibCalleeFacts::new([])
+            .with_enum_entries_factory(entries_factory.cloned());
         let facts = with_chain(
-            crate::klib_lowering::KlibCalleeFacts::new([])
-                .with_enum_entries_factory(entries_factory.cloned()),
+            match oracle {
+                Some(oracle) => base.with_type_oracle(oracle),
+                None => base,
+            },
             &chain,
         );
         if let Ok(Some(initialization)) = facts.declared_instances_callees(&class, bodies) {

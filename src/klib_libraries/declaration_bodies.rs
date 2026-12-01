@@ -1016,6 +1016,14 @@ impl KlibDeclarationBodies {
         })
     }
 
+    /// Whether `identity` is a synthetic accessor the library's compiler generated into its IR for
+    /// an inline function's access to a private member. Only bodies of that library call one, and
+    /// its metadata does not publish it.
+    pub(crate) fn is_synthetic_accessor(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity)
+            .is_some_and(|(_, function)| function.base.origin == "SYNTHETIC_ACCESSOR")
+    }
+
     /// Whether `identity` is a top-level function its library declares `internal` in its IR.
     /// Only bodies of that library can call one, so a declaration of it that the library's
     /// metadata does not publish, one a compiler plugin generated into the IR, has no provider.
