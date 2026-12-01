@@ -383,10 +383,9 @@ impl KlibBackend {
         // exact file component, so publish it only for a single-source module whose every metadata
         // declaration is one of the exact serialized declarations. Otherwise retain the
         // independently valid prepared component without claiming that it is the module's
-        // complete body graph.
-        let complete = state.fragments.is_empty()
-            && ir.package_type_aliases.is_empty()
-            && ir.package_functions.len() == top_level;
+        // complete body graph. A type alias is not among them: kotlinc records it in metadata
+        // only, and a body's types are already expanded.
+        let complete = state.fragments.is_empty() && ir.package_functions.len() == top_level;
         state.main = match (state.main.take(), complete, prepared_classes, properties) {
             (None, true, Some(classes), Some(properties)) => Some(super::inline_ir::MainFile {
                 package: segments
