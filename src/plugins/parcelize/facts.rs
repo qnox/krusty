@@ -71,6 +71,8 @@ pub(super) fn record(
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
+        // A value class is boxed to be parcelled, which is its own serializer.
+        Some(fact) if fact.value_class.is_some() => ClassifierShape::Other,
         _ if inherits(&*runtime, classifier, PARCELABLE) => ClassifierShape::Parcelable,
         _ => ClassifierShape::Other,
     };
