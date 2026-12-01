@@ -110,16 +110,6 @@ fn top_level_anonymous_object_rejects_its_own_uninitialized_this() {
 
 #[test]
 fn anonymous_object_super_call_passes_the_enclosing_instance() {
-    common::expect_box_ok_with_stdlib(
-        "open class Super(val host: Any)\n\
-         class Host {\n\
-         \x20   fun create(): Super = object : Super(this) {}\n\
-         }\n\
-         fun box(): String {\n\
-         \x20   val host = Host()\n\
-         \x20   if (host.create().host !== host) return \"fail\"\n\
-         \x20   return \"OK\"\n\
-         }\n",
-        "AnonymousObjectEnclosingThis",
-    );
+    let source = include_str!("box_regressions/anonymousObjectEnclosingThis.kt");
+    common::expect_box_ok_with_stdlib(source, "anonymousObjectEnclosingThis");
 }
