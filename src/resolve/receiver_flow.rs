@@ -28,7 +28,7 @@ impl Checker<'_> {
         for receiver in receivers.iter_mut().filter(|receiver| !receiver.current) {
             let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
             if let Some(narrowed) = self.lookup_path_narrowing(scope, &path) {
-                receiver.ty = narrowed;
+                receiver.ty = self.receiver_view_with_proof(receiver.declared_ty, narrowed);
             }
         }
         let Some(narrowed) = self.actual_this_narrow(scope) else {
@@ -37,12 +37,17 @@ impl Checker<'_> {
         let Some(current) = receivers.iter_mut().find(|receiver| receiver.current) else {
             return;
         };
-        // An `is B` proof on a receiver of an incomparable declared type keeps both: bare
-        // members of the declaration and of `B` stay visible (`check(this is B); field = x`).
-        current.ty = match self.declared_constituent_beside_proof(current.declared_ty, narrowed) {
+        current.ty = self.receiver_view_with_proof(current.declared_ty, narrowed);
+    }
+
+    /// A receiver's view under a proof about it. An `is B` proof on a receiver of an incomparable
+    /// declared type keeps both: bare members of the declaration and of `B` stay visible
+    /// (`check(this is B); field = x`).
+    fn receiver_view_with_proof(&self, declared: Ty, narrowed: Ty) -> Ty {
+        match self.declared_constituent_beside_proof(declared, narrowed) {
             Some(kept) => Ty::intersection(&[narrowed, kept]),
             None => narrowed,
-        };
+        }
     }
 }
 
