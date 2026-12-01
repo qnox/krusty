@@ -186,3 +186,18 @@ impl Checker<'_> {
         }
     }
 }
+
+/// The type-use annotations the expected function type writes on the receiver a lambda binds as
+/// `this`; `@DslMarker` scope control reads them from the receiver's rung.
+pub(super) fn lambda_receiver_annotations(
+    expected_function: Option<&crate::types::FnSig>,
+    extension_receiver: Option<Ty>,
+) -> Vec<TypeName> {
+    let (Some(signature), Some(_)) = (expected_function, extension_receiver) else {
+        return Vec::new();
+    };
+    signature
+        .parameter_annotations(signature.context_count)
+        .chain(signature.type_annotations())
+        .collect()
+}

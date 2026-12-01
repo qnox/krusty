@@ -382,6 +382,7 @@ mod receiver_function_values;
 use receiver_function_values::ImplicitReceiverFunctionInvoke;
 pub use receiver_function_values::ReceiverFunctionPropertyCallee;
 mod dsl_markers;
+use dsl_markers::lambda_receiver_annotations;
 mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
@@ -31142,14 +31143,7 @@ impl<'a> Checker<'a> {
             // A function type is a structural type node, not a classifier named `<fun>`. Resolve
             // its components before entering classifier lookup so an unresolved parameter is
             // recorded at that parameter's own span rather than as a fictitious `<fun>` binding.
-            {
-                let annotations = self.function_type_annotations(scope, r);
-                typeref_leaf(
-                    r,
-                    &mut |component| self.type_ref_ty(scope, component),
-                    annotations,
-                )
-            }
+            self.written_function_type(scope, r)
         } else {
             // Classifier selection carries the exact alias binding from the winning tower rung.
             // Never rediscover alias-ness from the spelling after a classifier has been selected:
@@ -31232,10 +31226,7 @@ impl<'a> Checker<'a> {
         };
         let base = if let Some(t) = scoped {
             t
-        } else if let Some(t) = {
-            let annotations = self.function_type_annotations(scope, r);
-            typeref_leaf(r, &mut |x| self.type_ref_ty(scope, x), annotations)
-        } {
+        } else if let Some(t) = self.written_function_type(scope, r) {
             t
         } else if let Some(primitive_alias) = match &self.module {
             CheckerModuleSymbols::Legacy(source) => source
@@ -31522,15 +31513,8 @@ impl<'a> Checker<'a> {
         } else if scope.tparam_contains(&r.name) {
             scope.tparam_bound(&r.name)
         } else if function_type_ref_shape(r).is_some() {
-            {
-                let annotations = self.function_type_annotations(scope, r);
-                typeref_leaf(
-                    r,
-                    &mut |nested| self.type_ref_ty_silent(scope, nested),
-                    annotations,
-                )
-            }
-            .unwrap_or(Ty::Error)
+            self.written_function_type_silent(scope, r)
+                .unwrap_or(Ty::Error)
         } else {
             let (selection, _, selected_alias, _) = self.select_classifier_binding(scope, &r.name);
             if let Some(alias) = selected_alias.filter(|_| !r.is_import()) {
@@ -31563,14 +31547,7 @@ impl<'a> Checker<'a> {
                         .collect::<Vec<_>>();
                     Ty::obj_args_name(internal, &arguments)
                 }
-            } else if let Some(t) = {
-                let annotations = self.function_type_annotations(scope, r);
-                typeref_leaf(
-                    r,
-                    &mut |nested| self.type_ref_ty_silent(scope, nested),
-                    annotations,
-                )
-            } {
+            } else if let Some(t) = self.written_function_type_silent(scope, r) {
                 t
             } else {
                 Ty::Error
@@ -46926,16 +46903,8 @@ impl<'a> Checker<'a> {
         } = shape;
         // The expected function type owns the type-use annotations of the receiver this lambda
         // binds as `this`; `@DslMarker` scope control reads them from the rung.
-        let receiver_annotations = expected_function
-            .zip(extension_receiver)
-            .map(|(signature, _)| {
-                let receiver_index = signature.context_count;
-                signature
-                    .parameter_annotations(receiver_index)
-                    .chain(signature.type_annotations())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let receiver_annotations =
+            lambda_receiver_annotations(expected_function, extension_receiver);
         if let Expr::Lambda { params, body } = self.file.expr(e).clone() {
             // Publish the default closure decision too. Consumers such as anonymous-constructor
             // argument placement need to distinguish a checked deferred closure from an ordinary

@@ -9,7 +9,7 @@ use crate::diag::DiagSink;
 use crate::diagnostic_wording::unresolved_reference;
 use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
 
-use super::{ClassNames, ClassifierBindingError, SymbolTable, TParams};
+use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
 fn default_classifier_internal(name: &str) -> Option<TypeName> {
     let name = name.strip_prefix("kotlin.").unwrap_or(name);
@@ -463,4 +463,51 @@ pub(super) fn ty_of_ref_with(
         return Ty::nullable(base);
     }
     base
+}
+
+impl Checker<'_> {
+    /// A written function type, with its components resolved in `scope` and the type-use
+    /// annotations it carries bound by the normal scope and import rules.
+    pub(super) fn written_function_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        reference: &TypeRef,
+    ) -> Option<Ty> {
+        let annotations = self.written_function_annotations(scope, reference);
+        typeref_leaf(
+            reference,
+            &mut |component| self.type_ref_ty(scope, component),
+            annotations,
+        )
+    }
+
+    /// [`Self::written_function_type`] for a speculative resolution that reports nothing.
+    pub(super) fn written_function_type_silent(
+        &self,
+        scope: &CheckerScope<'_>,
+        reference: &TypeRef,
+    ) -> Option<Ty> {
+        let annotations = self.written_function_annotations(scope, reference);
+        typeref_leaf(
+            reference,
+            &mut |component| self.type_ref_ty_silent(scope, component),
+            annotations,
+        )
+    }
+
+    fn written_function_annotations(
+        &self,
+        scope: &CheckerScope<'_>,
+        reference: &TypeRef,
+    ) -> Vec<FnAnnotation> {
+        function_type_annotations(reference, &mut |occurrence| {
+            self.file
+                .type_annotations
+                .get(&occurrence.span.lo)
+                .into_iter()
+                .flatten()
+                .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
+                .collect()
+        })
+    }
 }
