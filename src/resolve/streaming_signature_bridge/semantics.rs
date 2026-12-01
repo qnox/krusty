@@ -1387,14 +1387,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     return result.ty.ok_or_else(Self::failure);
                 }
             }
-            let argument_names = arguments
-                .iter()
-                .map(|argument| argument.name.map(str::to_owned))
-                .collect::<Vec<_>>();
-            let argument_names = argument_names
-                .iter()
-                .any(Option::is_some)
-                .then_some(argument_names.as_slice());
+            let argument_names = Self::written_argument_names(arguments);
             for dispatch_receiver in self.signature_dispatch_receivers(scope) {
                 let selected = self.signature_member_extension_call(
                     scope,
@@ -1403,7 +1396,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     spelling,
                     super::lookups::SignatureMemberExtensionArguments {
                         arguments: &argument_kinds,
-                        names: argument_names,
+                        names: argument_names.as_deref(),
                         explicit_type_arguments: &resolved_type_arguments,
                         trailing_lambda,
                     },
@@ -3678,14 +3671,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         );
                     }
                 }
-                let argument_names = arguments
-                    .iter()
-                    .map(|argument| argument.name.map(str::to_owned))
-                    .collect::<Vec<_>>();
-                let argument_names = argument_names
-                    .iter()
-                    .any(Option::is_some)
-                    .then_some(argument_names.as_slice());
+                let argument_names = Self::written_argument_names(arguments);
                 let argument_kinds = arguments
                     .iter()
                     .map(Self::call_argument_kind)
@@ -3698,7 +3684,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         spelling,
                         super::lookups::SignatureMemberExtensionArguments {
                             arguments: &argument_kinds,
-                            names: argument_names,
+                            names: argument_names.as_deref(),
                             explicit_type_arguments: &type_arguments,
                             trailing_lambda,
                         },

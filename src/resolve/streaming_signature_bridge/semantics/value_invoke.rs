@@ -116,14 +116,7 @@ impl ProductionSignatureSemantics<'_> {
             return Self::selected_invoke(result);
         }
 
-        let argument_names = arguments
-            .iter()
-            .map(|argument| argument.name.map(str::to_owned))
-            .collect::<Vec<_>>();
-        let argument_names = argument_names
-            .iter()
-            .any(Option::is_some)
-            .then_some(argument_names.as_slice());
+        let argument_names = Self::written_argument_names(arguments);
         let argument_kinds = arguments
             .iter()
             .map(Self::call_argument_kind)
@@ -136,7 +129,7 @@ impl ProductionSignatureSemantics<'_> {
                 "invoke",
                 super::super::lookups::SignatureMemberExtensionArguments {
                     arguments: &argument_kinds,
-                    names: argument_names,
+                    names: argument_names.as_deref(),
                     ..Default::default()
                 },
                 super::super::super::CallResultConstraint::None,

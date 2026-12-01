@@ -2781,6 +2781,17 @@ fn a_namespace_bound_qualified_call_stays_a_namespace_at_final_selection() {
     );
 }
 
+fn plain_argument(value: SigExprId, origin: OriginId) -> SigCallArgument {
+    SigCallArgument {
+        value,
+        origin,
+        name: None,
+        spread: false,
+        lambda: false,
+        trailing_lambda: false,
+    }
+}
+
 #[test]
 fn compact_graph_walker_delegates_every_semantic_operation() {
     let declaration = DeclarationId::from_raw(20);
@@ -2803,14 +2814,7 @@ fn compact_graph_walker_delegates_every_semantic_operation() {
         type_arguments: OperandRange::default(),
         trailing_lambda: false,
     });
-    let call_arguments = graph.add_call_arguments([SigCallArgument {
-        value: int,
-        origin,
-        name: None,
-        spread: false,
-        lambda: false,
-        trailing_lambda: false,
-    }]);
+    let call_arguments = graph.add_call_arguments([plain_argument(int, origin)]);
     let call = graph.add_expr(SigExpr::Call {
         target: call_selection,
         arguments: call_arguments,
@@ -2829,28 +2833,14 @@ fn compact_graph_walker_delegates_every_semantic_operation() {
         lookup: member_selection,
         origin,
     });
-    let member_call_arguments = graph.add_call_arguments([SigCallArgument {
-        value: string,
-        origin,
-        name: None,
-        spread: false,
-        lambda: false,
-        trailing_lambda: false,
-    }]);
+    let member_call_arguments = graph.add_call_arguments([plain_argument(string, origin)]);
     let member_call = graph.add_expr(SigExpr::MemberCall {
         receiver: string,
         target: member_selection,
         arguments: member_call_arguments,
         origin,
     });
-    let invoke_arguments = graph.add_call_arguments([SigCallArgument {
-        value: int,
-        origin,
-        name: None,
-        spread: false,
-        lambda: false,
-        trailing_lambda: false,
-    }]);
+    let invoke_arguments = graph.add_call_arguments([plain_argument(int, origin)]);
     let invoke = graph.add_expr(SigExpr::Invoke {
         callee: member,
         arguments: invoke_arguments,
