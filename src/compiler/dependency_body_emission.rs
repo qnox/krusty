@@ -383,6 +383,32 @@ pub(super) fn emit_dependencies<B: Backend>(
                     .contains_key(&object.classifier)
         })
         .collect::<Vec<_>>();
+    let mut boxed_arrays: Vec<crate::types::TypeName> = Vec::new();
+    if backend.boxes_array_value_classes_by_overrides() {
+        for use_ in uses {
+            for class in super::backend_handoff::source_unsigned_array_classes(&use_.file.ir) {
+                if !boxed_arrays.contains(&class) {
+                    boxed_arrays.push(class);
+                }
+            }
+        }
+    }
+    // The unit selects an unsigned array class the source holds a value of by its primary
+    // constructor, which materializes the class its overrides are emitted with.
+    let array_constructors: Vec<_> = boxed_arrays
+        .iter()
+        .filter_map(|&class| emitted_roots::array_class_primary_constructor(platform, class))
+        .collect();
+    for (_, realization) in &array_constructors {
+        if let Some(root) = realization.klib_body_callable() {
+            if !ordinary
+                .iter()
+                .any(|known| known.identity() == root.identity())
+            {
+                ordinary.push(root);
+            }
+        }
+    }
     let mut dispatched_calls = HashSet::default();
     for use_ in uses {
         match emitted_roots::dispatched_source_calls(use_.file) {
@@ -405,7 +431,12 @@ pub(super) fn emit_dependencies<B: Backend>(
         } else {
             &root_objects
         };
-        if roots.is_empty() && root_objects.is_empty() {
+        let boxed_arrays: &[_] = if requires_intrinsic_link {
+            &[]
+        } else {
+            &boxed_arrays
+        };
+        if roots.is_empty() && root_objects.is_empty() && boxed_arrays.is_empty() {
             continue;
         }
         let Some(mut externals) = rebound_externals(
@@ -437,6 +468,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
+            target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
         let closure = match emitted_roots::declarations(
             platform,
@@ -445,6 +477,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             emitted_roots::ClosureRoots {
                 callables: &roots,
                 objects: root_objects,
+                boxed_arrays,
                 dispatched_calls: &dispatched_calls,
             },
             &externals,
@@ -494,6 +527,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_getter: &target_realizes_getter,
             target_represents_classifier: &target_represents_classifier,
+            target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
         if !prepare_bodyless_externals(
             platform,
@@ -1110,6 +1144,8 @@ struct DependencyLeafCapabilities<'a> {
     target_realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
     target_realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
     target_represents_classifier: &'a dyn Fn(crate::types::TypeName) -> bool,
+    /// The target dispatches a boxed unsigned array to its class's overrides.
+    target_boxes_arrays_by_overrides: bool,
 }
 
 impl DependencyLeafCapabilities<'_> {
