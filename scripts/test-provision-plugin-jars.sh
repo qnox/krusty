@@ -40,3 +40,12 @@ for artifact in kotlinx-serialization-core kotlinx-serialization-json atomicfu; 
     || { echo "missing the host's $artifact KLIB: $(ls "$work/deps")" >&2; exit 1; }
 done
 echo "provision-plugin-jars fetches each klib-runtime for the host native target and both wasm targets"
+
+# A repository override carries every Maven Central download (Google's Maven stays as it is).
+rm -rf "$work/deps"; mkdir "$work/deps"; : > "$STUB_LOG"
+PATH="$work/bin:$PATH" KRUSTY_MAVEN_REPOSITORY=https://cache.example/maven \
+  bash "$root/scripts/provision-plugin-jars.sh" 2.4.21 > /dev/null 2>&1 || true
+[ -s "$STUB_LOG" ] || { echo "no download was requested" >&2; exit 1; }
+bypassing="$(grep -v -e '^https://cache.example/maven/' -e '^https://dl.google.com/android/maven2/' "$STUB_LOG" || true)"
+[ -z "$bypassing" ] || { printf 'a download bypassed KRUSTY_MAVEN_REPOSITORY:\n%s\n' "$bypassing" >&2; exit 1; }
+echo "provision-plugin-jars sends every download through KRUSTY_MAVEN_REPOSITORY"

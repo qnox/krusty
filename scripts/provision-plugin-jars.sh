@@ -12,6 +12,8 @@
 # and Wasm lanes link against; its `linuxx64`/`linuxarm64` (this host's Kotlin/Native target),
 # `wasm-js` and `wasm-wasi` variants are fetched too. Maven Central answers 429 to a client that
 # asks for several artifacts in a row, so a KLIB is retried with a growing wait.
+# `KRUSTY_MAVEN_REPOSITORY` replaces Maven Central as the repository these downloads come from: CI
+# sets it to its package cache, which Central's rate limit does not reach.
 # Files land where `toolchain::ensure_maven` looks: `$KRUSTY_DEPS_CACHE/<artifact>-<version>.jar`,
 # `$HOME/.cache/krusty-deps` when it is unset. Export the same value for this script and the tests.
 set -euo pipefail
@@ -20,6 +22,7 @@ cd "$(dirname "$0")/.."
 version="${1:-$(just max-version)}"
 # The same default `toolchain::ensure_repository_artifact` reads, so a bare run primes what the tests use.
 cache="${KRUSTY_DEPS_CACHE:-$HOME/.cache/krusty-deps}"
+maven_central="${KRUSTY_MAVEN_REPOSITORY:-https://repo1.maven.org/maven2}"
 dist_lib="$PWD/target/cache/kotlinc/$version/kotlinc/lib"
 mkdir -p "$cache"
 
@@ -35,7 +38,7 @@ fetch() { # repository group artifact version
 fetch_klib() { # group artifact version
   local file="$cache/$2-$3.klib" url wait code
   [ -f "$file" ] && return 0
-  url="https://repo1.maven.org/maven2/${1//.//}/$2/$3/$2-$3.klib"
+  url="$maven_central/${1//.//}/$2/$3/$2-$3.klib"
   for wait in 0 30 90 180; do
     sleep "$wait"
     code=$(curl -sSL --connect-timeout 10 --max-time 120 -o "$file.download-$$" -w '%{http_code}' "$url" || echo "curl failed")
@@ -73,9 +76,9 @@ while IFS= read -r line; do
     IFS=: read -r kind a b c <<<"$alternative"
     case "$kind" in
       dist) dist="$a"; [ -f "$dist_lib/$a" ] && break ;;
-      maven) fetch https://repo1.maven.org/maven2 "$a" "$b" "$c" || status=1 ;;
+      maven) fetch "$maven_central" "$a" "$b" "$c" || status=1 ;;
       google) fetch https://dl.google.com/android/maven2 "$a" "$b" "$c" || status=1 ;;
-      maven-kotlin) fetch https://repo1.maven.org/maven2 "$a" "$b" "$version" || status=1 ;;
+      maven-kotlin) fetch "$maven_central" "$a" "$b" "$version" || status=1 ;;
     esac
   done
 done < <(cat src/plugins/*/boxes/corpus.txt)
