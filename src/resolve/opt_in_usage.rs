@@ -525,8 +525,8 @@ impl Checker<'_> {
         let mut current = Some(classifier);
         while let Some(classifier) = current {
             self.with_classifier_applied_annotations(classifier, |annotations| {
-                let Some(since) =
-                    since_kotlin_version(annotations).filter(|&since| since > api_version)
+                let Some(since) = since_kotlin_version(annotations)
+                    .filter(|&since| api_version.withholds_declaration(false, None, Some(since)))
                 else {
                     return;
                 };
