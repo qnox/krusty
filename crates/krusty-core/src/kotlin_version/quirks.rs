@@ -490,6 +490,16 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm performs no check where a `null` is cast to a type parameter bounded by `Any`
+    /// (`value as T` with `T : Any`): the cast accepts it and the `null` travels on as a `T`,
+    /// where the JVM and Kotlin/Native throw `NullPointerException` at the cast. Only the Wasm
+    /// backend tests it.
+    NullCastToNonNullTypeParameterIsUnchecked {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm rejects a `null` cast to a non-null type (`null as String`) with
     /// `ClassCastException`, as a value of the wrong type, where the JVM and Kotlin/Native throw
     /// `NullPointerException`. It casts a generic result to its non-null substitution too, the

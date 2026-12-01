@@ -3195,15 +3195,15 @@ static kt_boolean kt_array_fill_range_is_valid(KRef array, kt_int from, kt_int t
             elements[at] = value;                                                                \
         }                                                                                        \
     }
-KT_ARRAY_FILL_RANGE(kt_array_fill_range, KRef, KRef)
-KT_ARRAY_FILL_RANGE(kt_boolean_array_fill_range, kt_boolean, kt_boolean)
-KT_ARRAY_FILL_RANGE(kt_byte_array_fill_range, kt_byte, kt_byte)
-KT_ARRAY_FILL_RANGE(kt_char_array_fill_range, kt_char, kt_char)
-KT_ARRAY_FILL_RANGE(kt_short_array_fill_range, kt_short, kt_short)
-KT_ARRAY_FILL_RANGE(kt_int_array_fill_range, kt_int, kt_int)
-KT_ARRAY_FILL_RANGE(kt_long_array_fill_range, kt_long, kt_long)
-KT_ARRAY_FILL_RANGE(kt_float_array_fill_range, kt_float, kt_float)
-KT_ARRAY_FILL_RANGE(kt_double_array_fill_range, kt_double, kt_double)
+KT_ARRAY_FILL_RANGE(Kotlin_Array_fillImpl, KRef, KRef)
+KT_ARRAY_FILL_RANGE(Kotlin_BooleanArray_fillImpl, kt_boolean, kt_boolean)
+KT_ARRAY_FILL_RANGE(Kotlin_ByteArray_fillImpl, kt_byte, kt_byte)
+KT_ARRAY_FILL_RANGE(Kotlin_CharArray_fillImpl, kt_char, kt_char)
+KT_ARRAY_FILL_RANGE(Kotlin_ShortArray_fillImpl, kt_short, kt_short)
+KT_ARRAY_FILL_RANGE(Kotlin_IntArray_fillImpl, kt_int, kt_int)
+KT_ARRAY_FILL_RANGE(Kotlin_LongArray_fillImpl, kt_long, kt_long)
+KT_ARRAY_FILL_RANGE(Kotlin_FloatArray_fillImpl, kt_float, kt_float)
+KT_ARRAY_FILL_RANGE(Kotlin_DoubleArray_fillImpl, kt_double, kt_double)
 
 kt_int kt_array_copy_into(KRef destination, kt_int at, KRef source) {
     if (destination == NULL || source == NULL) {

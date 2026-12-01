@@ -343,20 +343,20 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(receiver) = dispatch_receiver else {
                     return Err(declined!("a `super` call without a receiver (`{name}`)"));
                 };
-                // The platform's own getter, called nonvirtually, is the field its storage holds.
-                if let krusty::libraries::MemberRealization::Intrinsic(operation) = realization {
-                    let symbol = match operation {
-                        krusty::libraries::CompilerIntrinsic::ThrowableMessage => {
-                            "kt_throwable_message"
-                        }
-                        krusty::libraries::CompilerIntrinsic::ThrowableCause => {
-                            "kt_throwable_cause"
-                        }
-                        _ => {
-                            return Err(declined!(
-                                "a `super` call to the platform operation `{name}`"
-                            ))
-                        }
+                // The platform's own getter, called nonvirtually, is the field its storage holds:
+                // `Throwable.message` and `Throwable.cause`, by exact owner and name.
+                if matches!(
+                    realization,
+                    krusty::libraries::MemberRealization::Intrinsic(_)
+                ) {
+                    let Some(symbol) = params
+                        .is_empty()
+                        .then(|| crate::intrinsics::throwable_field(*owner, name))
+                        .flatten()
+                    else {
+                        return Err(declined!(
+                            "a `super` call to the platform operation `{name}`"
+                        ));
                     };
                     return self.throwable_field_read(symbol, receiver);
                 }
