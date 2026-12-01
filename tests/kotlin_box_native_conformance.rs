@@ -349,6 +349,29 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
+    let programs = [
+        (
+            "dependencyFunInterfaceDefaultProperty",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt"),
+        ),
+        (
+            "dependencyFunInterfaceDefaultVarSetter",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultVarSetter.kt"),
+        ),
+    ];
+    for (stem, source) in programs {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the exact KLIB module graph");
+        assert_eq!(
+            run_native_abi_case(source, stem),
+            Outcome::Pass,
+            "{stem}: a converted object must answer a dependency interface's inherited defaults"
+        );
+    }
+}
+
+#[test]
 fn native_library_object_values_preserve_identity() {
     let source = include_str!("box_regressions/libraryObjectValues.kt");
     expect_native_klib_box(source, "nativeLibraryObjectValues");
