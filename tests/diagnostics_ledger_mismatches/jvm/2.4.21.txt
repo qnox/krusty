@@ -2841,7 +2841,6 @@ compiler/testData/diagnostics/tests/inference/pcla/issues/kt63841.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt64222.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67875.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67993.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt69170Original.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt72238.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt72272.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt74819f.kt
@@ -4345,7 +4344,6 @@ compiler/testData/diagnostics/tests/platformTypes/rawTypes/saveRawCapabilitiesAf
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/simple.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/smartCastToClassWithRawSupertype.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/typeEnhancement.kt
-compiler/testData/diagnostics/tests/platformTypes/samAdapterInConstructor.kt
 compiler/testData/diagnostics/tests/platformTypes/starProjectionToFlexibleVariable.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/buildFlexibleEnhancement.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/overriddenExtensions.kt
@@ -5664,7 +5662,6 @@ compiler/testData/diagnostics/tests/visibility/smartCastAndSuppressedVisibility.
 compiler/testData/diagnostics/tests/visibility/visibilityWithOverrides.kt
 compiler/testData/diagnostics/tests/visibility/visibleDeclarationThroughInvisibleTypeAlias.kt
 compiler/testData/diagnostics/tests/visibleVsInvisibleQualifier.kt
-compiler/testData/diagnostics/tests/warningsForBreakingChanges/capturedTypes/noWarningOnSAMAdaption.kt
 compiler/testData/diagnostics/tests/when/AnnotatedWhenStatement.kt
 compiler/testData/diagnostics/tests/when/CommaInWhenConditionWithoutArgument.kt
 compiler/testData/diagnostics/tests/when/DuplicatedLabels.kt
