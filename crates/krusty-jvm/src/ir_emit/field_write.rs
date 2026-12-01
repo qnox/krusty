@@ -1,7 +1,7 @@
 //! JVM realization of checked instance-field writes.
 
 use super::{
-    emit_num_conv, instance_field_jvm_name, jvm_value_ty, slot_words, static_storage,
+    emit_num_conv, field_in_static_storage, instance_field_jvm_name, jvm_value_ty, slot_words,
     type_descriptor, Emitter,
 };
 use crate::constructor_debug::property_store_line;
@@ -97,7 +97,7 @@ impl Emitter<'_> {
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
         let owner = class_decl.fq_name();
-        if static_storage(self.ir, class_decl) {
+        if field_in_static_storage(self.ir, class_decl, index as usize) {
             let store = (statement, receiver, value);
             self.emit_static_storage_field(store, &owner, &name, field_ty, code);
             return;
