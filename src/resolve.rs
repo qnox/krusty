@@ -8141,9 +8141,32 @@ impl<'a> Checker<'a> {
                                 return ret;
                             }
                         }
+                        self.report_failed_super_call(
+                            scope,
+                            CallArgs {
+                                call,
+                                args,
+                                arg_tys: &arg_tys,
+                            },
+                            &name,
+                            super_ty.as_deref(),
+                            &declared_supertypes,
+                            expected,
+                        );
+                        return Ty::Error;
                     }
-                    self.diags
-                        .error(span, format!("krusty: unresolved super method '{name}'"));
+                    self.report_failed_super_call(
+                        scope,
+                        CallArgs {
+                            call,
+                            args,
+                            arg_tys: &arg_tys,
+                        },
+                        &name,
+                        super_ty.as_deref(),
+                        &[],
+                        expected,
+                    );
                     return Ty::Error;
                 }
                 // Resolve the receiver prefix once, from left to right. A value root stays a value;
@@ -27919,10 +27942,13 @@ impl<'a> Checker<'a> {
                     &[],
                     candidates,
                 )
-                .map(|selected| selected.member);
+                .map(|selected| selected.member)
+                .filter(|member| self.super_member_reachable(member));
         }
         if let Some(selected) = self.resolver().select_super_instance(recv, name, args) {
-            return Some(selected);
+            if self.super_member_reachable(&selected) {
+                return Some(selected);
+            }
         }
         let class = recv
             .non_null()
@@ -27954,7 +27980,11 @@ impl<'a> Checker<'a> {
                 .map(|selected| selected.member)
         });
         let selected = delegated.next()?;
-        delegated.next().is_none().then_some(selected)
+        delegated
+            .next()
+            .is_none()
+            .then_some(selected)
+            .filter(|member| self.super_member_reachable(member))
     }
     fn select_classifier_callable(
         &self,

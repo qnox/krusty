@@ -449,4 +449,156 @@ impl Checker<'_> {
         );
         true
     }
+
+    /// A selected `super` member the subclass may call. Protected members of the supertype stay
+    /// reachable: the dispatch receiver is the supertype, so the protected-receiver constraint does
+    /// not apply. A private member of that supertype is not.
+    pub(super) fn super_member_reachable(&self, member: &crate::libraries::LibraryMember) -> bool {
+        member.owner.is_none_or(|owner| {
+            self.callable_accessible(member.visibility, owner, member.external_identity)
+        })
+    }
+
+    /// A `super` call that selected no executable member. kotlinc reports the same diagnostics it
+    /// uses for any other receiver call: an unresolved name, an invisible declaration, an abstract
+    /// super call, or the argument errors of the members that do have that name.
+    pub(super) fn report_failed_super_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call_args: CallArgs<'_>,
+        name: &str,
+        qualifier: Option<&str>,
+        declared_supertypes: &[Ty],
+        expected: Option<Ty>,
+    ) {
+        let call = call_args.call;
+        let span = self.call_callee_name_span(call);
+        let searched = super_search_types(qualifier, declared_supertypes);
+        let mut overloads = Vec::new();
+        for receiver in &searched {
+            for function in self.resolver().member_overloads(*receiver, name) {
+                let duplicate =
+                    overloads
+                        .iter()
+                        .any(|existing: &crate::libraries::FunctionInfo| {
+                            (existing.stable_declaration.is_some()
+                                && existing.stable_declaration == function.stable_declaration)
+                                || (existing.callable.external_identity.is_some()
+                                    && existing.callable.external_identity
+                                        == function.callable.external_identity)
+                        });
+                if !duplicate {
+                    overloads.push(function);
+                }
+            }
+        }
+        if overloads.is_empty() {
+            let message = match searched.as_slice() {
+                [receiver] => {
+                    super::diagnostic_selection::unresolved_member_message(name, *receiver, false)
+                }
+                _ => crate::diagnostic_wording::unresolved_reference(name),
+            };
+            self.diags.report_error(span, message);
+            return;
+        }
+        let (invisible, visible) = partition_super_visibility(self, overloads);
+        if visible.is_empty() {
+            for function in &invisible {
+                self.reject_function_if_inaccessible(function, function.callable.owner, span);
+            }
+            return;
+        }
+        let all_abstract = visible.iter().all(|function| function.flags.is_abstract);
+        if all_abstract {
+            self.diags
+                .report_error(span, crate::diagnostic_wording::abstract_super_call());
+        }
+        let checkpoint = self.diags.diags.len();
+        let type_args = Vec::new();
+        let receiver = *searched
+            .first()
+            .expect("a super call with visible members searched a supertype");
+        self.report_inapplicable_receiver_candidates(
+            scope,
+            call_args,
+            name,
+            CallConstraints {
+                type_args: &type_args,
+                receiver,
+                expected,
+            },
+            &visible,
+        );
+        if all_abstract {
+            // An abstract member the arguments do map onto is not "inapplicable". kotlinc keeps
+            // the abstract-super diagnostic and the argument errors, and does not add a candidate
+            // list for that member.
+            let mut index = checkpoint;
+            while index < self.diags.diags.len() {
+                if self.diags.diags[index]
+                    .msg
+                    .starts_with("none of the following candidates is applicable:")
+                {
+                    self.diags.diags.remove(index);
+                } else {
+                    index += 1;
+                }
+            }
+        }
+    }
+}
+
+fn partition_super_visibility(
+    checker: &Checker<'_>,
+    overloads: Vec<crate::libraries::FunctionInfo>,
+) -> (
+    Vec<crate::libraries::FunctionInfo>,
+    Vec<crate::libraries::FunctionInfo>,
+) {
+    let mut invisible = Vec::new();
+    let mut visible = Vec::new();
+    for function in overloads {
+        if checker.callable_accessible(
+            function.visibility,
+            function.callable.owner,
+            function.callable.external_identity,
+        ) {
+            visible.push(function);
+        } else {
+            invisible.push(function);
+        }
+    }
+    (invisible, visible)
+}
+
+/// Supertypes an unqualified or `super<T>` call searches. Implicit `Any` is the receiver only
+/// when the class declares no other supertype; several declared supertypes have no single
+/// receiver type for the unresolved-name diagnostic.
+fn super_search_types(qualifier: Option<&str>, declared: &[Ty]) -> Vec<Ty> {
+    let any = crate::types::wk::any();
+    let is_any = |ty: Ty| ty.non_null().obj_internal() == Some(any);
+    if let Some(qualifier) = qualifier {
+        let matched = declared
+            .iter()
+            .copied()
+            .filter(|ty| {
+                ty.obj_internal()
+                    .is_some_and(|owner| owner.qualifier_matches(qualifier))
+            })
+            .collect::<Vec<_>>();
+        if !matched.is_empty() {
+            return matched;
+        }
+    }
+    let explicit = declared
+        .iter()
+        .copied()
+        .filter(|ty| !is_any(*ty))
+        .collect::<Vec<_>>();
+    if explicit.is_empty() {
+        vec![Ty::obj_name(any)]
+    } else {
+        explicit
+    }
 }
