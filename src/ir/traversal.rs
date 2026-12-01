@@ -120,13 +120,6 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 f(*index);
                 operands.iter().for_each(|&operand| f(operand));
             }
-            IrCheckedOperation::RangeContains {
-                value, start, end, ..
-            } => {
-                f(*value);
-                f(*start);
-                f(*end);
-            }
             IrCheckedOperation::RangeLoop {
                 source,
                 body,

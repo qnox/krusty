@@ -632,25 +632,6 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 type_name_of(*result),
                 source_receiver.map_or("_".to_owned(), type_name_of),
             ),
-            crate::ir::IrCheckedOperation::RangeContains {
-                operation,
-                value,
-                start,
-                end,
-                negated,
-                counter,
-                unsigned_compare,
-            } => format!(
-                "{}{operation:?}<{}{}>({} in {}, {})",
-                if *negated { "!" } else { "" },
-                type_name_of(*counter),
-                unsigned_compare
-                    .as_ref()
-                    .map_or(String::new(), |compare| format!(", {compare:?}")),
-                render(ir, *value),
-                render(ir, *start),
-                render(ir, *end)
-            ),
             other => panic!("a lowered body holds no {other:?}"),
         },
         IrExpr::GetField {
