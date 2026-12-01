@@ -194,6 +194,28 @@ mod tests {
     }
 
     #[test]
+    fn the_default_language_version_is_the_newest_stable_release() {
+        assert_eq!(
+            KotlinVersion::supported().last().copied(),
+            Some(KotlinVersion::V2_4_21)
+        );
+        assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
+        assert_eq!(LanguageVersion::default(), LanguageVersion::V2_4);
+        assert_eq!(
+            LanguageVersion::default_for(KotlinVersion::V2_4_21),
+            LanguageVersion::V2_4
+        );
+        assert_eq!(
+            LanguageVersion::parse_supported_for("2.5", KotlinVersion::V2_4_21),
+            Some(LanguageVersion::V2_5)
+        );
+        assert_eq!(
+            LanguageVersion::default_for(KotlinVersion::V2_5_0_RC2),
+            LanguageVersion::V2_5
+        );
+    }
+
+    #[test]
     fn an_api_level_withholds_a_hidden_or_too_new_declaration() {
         let api = LanguageVersion::V2_4;
         assert!(!api.withholds_declaration(false, None, None));

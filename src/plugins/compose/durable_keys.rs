@@ -37,6 +37,19 @@ pub(super) fn package_hash(package: &str) -> i32 {
         .wrapping_abs()
 }
 
+/// The key of the source-information markers around a composable lambda an inline call places in
+/// its caller: the lambda's own key combined with where its statements begin and end, in UTF-16
+/// units from the lambda's start, and a constant kotlinc adds last.
+pub(super) fn placed_lambda_marker_key(lambda_key: i32, first: i32, last: i32) -> i32 {
+    lambda_key
+        .wrapping_mul(31)
+        .wrapping_add(first)
+        .wrapping_mul(31)
+        .wrapping_add(last)
+        .wrapping_mul(31)
+        .wrapping_add(3)
+}
+
 /// One declaration's place on the durable key path, innermost first, as `DurableKeyVisitor`
 /// prints it: `fun-<signature>` under the package and file scopes.
 pub(super) struct KeyPath<'a> {
@@ -164,6 +177,25 @@ mod tests {
             screen.lambda_key("String.$anonymous$()Unit", "Box", 0, 0),
             -1501324879
         );
+    }
+
+    /// Keys kotlinc 2.4.21 gave the markers around `{ Leaf(1) }` placed by a call in
+    /// `Screen()` of `app/a.kt`: `Leaf(1)` runs from offset 2 to 9 of the lambda.
+    #[test]
+    fn placed_lambda_markers_are_keyed_as_kotlinc_does() {
+        let screen = KeyPath {
+            signature: "Screen()Unit",
+            package: "app",
+            file_name: "a.kt",
+            within: None,
+            class: None,
+        };
+        let marker = |lambda, callee, sibling| {
+            placed_lambda_marker_key(screen.lambda_key(lambda, callee, sibling, 0), 2, 9)
+        };
+        assert_eq!(marker("Sc.$anonymous$()Unit", "Rcv", 0), 164465008);
+        assert_eq!(marker("$anonymous$()Unit", "Plain", 0), -1634122829);
+        assert_eq!(marker("Sc.$anonymous$()Unit", "Rcv", 1), 2088493223);
     }
 
     #[test]

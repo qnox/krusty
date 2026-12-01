@@ -393,8 +393,6 @@ controlStructures/forInIterableWithIndex/forInListWithIndexWithExplicitlyTypedIn
 controlStructures/forInSequenceWithIndex/forInSequenceWithIndexWithExplicitlyTypedIndexVariable.kt
 controlStructures/forNullableCharInString.kt
 controlStructures/inRangeConditionsInWhen.kt
-controlStructures/kt1742.kt
-controlStructures/kt2291.kt
 controlStructures/kt2416.kt
 controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt

@@ -853,6 +853,7 @@ impl Emitter<'_> {
         self.emit_inlined_call(&inlined_call, callee, &parameters, inlined, base, code)
             .map_err(|error| {
                 krusty::trace_compiler!("splice", "the inliner rejected a planned call: {error:?}");
+                self.run.inline_failure.record_detail(format!("{error:?}"));
                 "the inliner rejected a call its route planning gave it"
             })
     }

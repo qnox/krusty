@@ -891,8 +891,7 @@ fn emit_jvm_interface_companion_surface(
     static_fields::declare_interface_statics(ir, c, cw);
 }
 
-/// Construct a `ClassWriter` with the per-file [`EmitOptions`] stamped on — the single place emission
-/// builds a writer, so class version + `SourceFile` reach every class (incl. synthetics) explicitly.
+/// A `ClassWriter` with the per-file [`EmitOptions`] stamped on: the one place emission builds a writer.
 fn new_writer(internal: &str, super_internal: &str, opts: &EmitOptions) -> ClassWriter {
     new_writer_generic(internal, None, super_internal, opts)
 }
@@ -960,8 +959,7 @@ fn jvm_enum_class_signature(
     Some(signature)
 }
 
-/// [`new_writer`] for a class with a generic `Signature`, so the signature value interns in kotlinc's
-/// position (between the class and superclass names).
+/// [`new_writer`] with a generic `Signature`, interned in kotlinc's position (between class and superclass).
 fn new_writer_generic(
     internal: &str,
     signature: Option<&str>,
@@ -977,6 +975,7 @@ fn new_writer_generic(
     cw.set_param_assertions(opts.param_assertions);
     cw.set_inner_class_resolver(opts.inner_class_resolver.clone());
     cw.set_value_classes(opts.value_classes.clone());
+    cw.set_optimizer_quirks(opts.optimizer_quirks);
     cw
 }
 
@@ -1027,6 +1026,7 @@ fn emit_all_with_class_meta_impl(
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let opts = &EmitOptions {
         value_classes: std::rc::Rc::new(value_class_descriptors::of(ir)),
+        optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
     // Pass 1 (discovery): emit everything, recording live closure implementations. A lambda spliced by the inliner emits neither realization.
@@ -2015,8 +2015,8 @@ fn emit_class(
         fq_name,
         ir.class_signature(&fq_name)
     );
-    // (The class `Signature` was set with the writer; interface refs were added with the header,
-    // before the pool seeding.)
+    // (The class `Signature` and interface refs came with the writer and header, pre-seeding.)
+    static_fields::declare_leading(ir, c, &fq_name, &signature_formatter, &mut cw);
     // A class with a `companion object`: its `public static final Companion` field LEADS the field
     // table (kotlinc's order), before the instance fields and any hoisted statics — but its pool
     // entries intern LATE (the `<clinit>` body's `putstatic` introduces them; the field visit dedups).
