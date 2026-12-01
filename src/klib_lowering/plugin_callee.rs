@@ -14,8 +14,9 @@ use krusty_plugin_api::ir::{
 
 use crate::metadata::id_signature::{
     constructor_signature, member_property_accessor_signature, member_signature,
-    package_function_signature, package_property_accessor_signature, MetadataAccessor,
-    MetadataClass, MetadataContainer, SignatureType, TypeView,
+    metadata_class_signature, package_function_signature, package_property_accessor_signature,
+    KlibPublicIdSignature, MetadataAccessor, MetadataClass, MetadataContainer, SignatureType,
+    TypeView,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::metadata::semantic::{
@@ -231,7 +232,7 @@ pub(super) fn link_callee(
     let symbol = if callee.classes.is_empty() {
         link_top_level(callee, &package, &fragments)?
     } else {
-        link_member(callee, &package, &fragments)?
+        link_member(callee, &package, packages, &fragments)?
     };
     Ok(Linked { symbol })
 }
@@ -313,34 +314,234 @@ fn link_top_level(
     Ok(KlibIrSymbol { kind, signature })
 }
 
-fn link_member(
-    callee: &CallableIdentity,
+/// The metadata of the class at `classes` (outermost first) of `package` in `fragment`, with the
+/// metadata of each class around it.
+fn class_chain<'a>(
+    fragment: &PackageFragment<'a>,
     package: &[String],
-    fragments: &[PackageFragment<'_>],
-) -> Result<KlibIrSymbol, String> {
+    classes: &[String],
+) -> Option<Vec<&'a KotlinClass>> {
     let prefix = if package.is_empty() {
         String::new()
     } else {
         format!("{}/", package.join("/"))
     };
+    (0..classes.len())
+        .map(|depth| {
+            fragment
+                .package
+                .classes
+                .get(&format!("{prefix}{}", classes[..=depth].join(".")))
+        })
+        .collect()
+}
+
+/// `ty` with each type parameter of `substitution` replaced by its type.
+fn substitute(ty: &KotlinType, substitution: &[(KotlinTypeParameterId, KotlinType)]) -> KotlinType {
+    match ty {
+        KotlinType::Param { id, nullable, .. } => {
+            let Some((_, replacement)) = substitution.iter().find(|(parameter, _)| parameter == id)
+            else {
+                return ty.clone();
+            };
+            let mut replacement = replacement.clone();
+            if *nullable {
+                match &mut replacement {
+                    KotlinType::Class { nullable, .. } | KotlinType::Param { nullable, .. } => {
+                        *nullable = true;
+                    }
+                    _ => {}
+                }
+            }
+            replacement
+        }
+        KotlinType::Class {
+            internal,
+            args,
+            nullable,
+            shape,
+        } => KotlinType::Class {
+            internal: internal.clone(),
+            args: args
+                .iter()
+                .map(|arg| substitute(arg, substitution))
+                .collect(),
+            nullable: *nullable,
+            shape: *shape,
+        },
+        KotlinType::InProjection(inner) => {
+            KotlinType::InProjection(Box::new(substitute(inner, substitution)))
+        }
+        KotlinType::OutProjection(inner) => {
+            KotlinType::OutProjection(Box::new(substitute(inner, substitution)))
+        }
+        KotlinType::Star => KotlinType::Star,
+    }
+}
+
+/// The members of a class `callee` names, declared by it or inherited from a supertype, whose
+/// identity matches. A member inherited through a supertype keeps the member id of its declaration
+/// under the named class's paths, as kotlinc's fake override does. The inherited member's types
+/// are those of its declaration with the supertype's type arguments in place of its parameters.
+struct MemberSearch<'a, 'b> {
+    callee: &'a CallableIdentity,
+    packages: &'a dyn ClasspathPackages,
+    /// The class the callee names, and the classes around it.
+    chain: &'a ClassChain<'b>,
+    named: &'a KlibPublicIdSignature,
+    matches: Vec<(KlibIrSignature, KlibIrSymbolKind)>,
+}
+
+impl MemberSearch<'_, '_> {
+    fn declared(
+        &mut self,
+        members: &[crate::metadata::semantic::KotlinMember],
+        container: MetadataContainer<'_>,
+        substitution: &[(KotlinTypeParameterId, KotlinType)],
+        inherited: bool,
+    ) -> Result<bool, String> {
+        let property = matches!(self.callee.kind, CallableKind::Property { .. });
+        let (CallableKind::Function { name } | CallableKind::Property { name }) = &self.callee.kind
+        else {
+            return Ok(false);
+        };
+        let mut found = false;
+        for member in members {
+            if &member.name != name || member.is_property != property {
+                continue;
+            }
+            let contexts: Vec<KotlinType> = member
+                .context_params
+                .iter()
+                .map(|ty| substitute(ty, substitution))
+                .collect();
+            let receiver = member
+                .receiver
+                .as_ref()
+                .map(|ty| substitute(ty, substitution));
+            let params: Vec<KotlinType> = member
+                .params
+                .iter()
+                .map(|ty| substitute(ty, substitution))
+                .collect();
+            let shape = DeclaredShape {
+                formals: &member.formals,
+                contexts: &contexts,
+                receiver: receiver.as_ref(),
+                params: &params,
+            };
+            if !shape_matches(self.callee, &shape, self.chain) {
+                continue;
+            }
+            found = true;
+            let signature = if property {
+                let getter =
+                    member_property_accessor_signature(container, member, MetadataAccessor::Getter)
+                        .map_err(error)?;
+                KlibIrSignature::Accessor(if inherited {
+                    getter
+                        .as_member_of(self.named)
+                        .ok_or("an inherited property without a name")?
+                } else {
+                    getter
+                })
+            } else {
+                let function = member_signature(container, member).map_err(error)?;
+                KlibIrSignature::Public(if inherited {
+                    function
+                        .as_member_of(self.named)
+                        .ok_or("an inherited function without a name")?
+                } else {
+                    function
+                })
+            };
+            let linked = (signature, KlibIrSymbolKind::Function);
+            if !self.matches.contains(&linked) {
+                self.matches.push(linked);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The nearest supertypes of `class` that declare a matching member, breadth first.
+    fn inherited(&mut self, class: &KotlinClass) -> Result<(), String> {
+        let mut pending: Vec<(KotlinType, Vec<(KotlinTypeParameterId, KotlinType)>)> = class
+            .supertype_tys
+            .iter()
+            .map(|ty| (ty.clone(), Vec::new()))
+            .collect();
+        let mut visited = std::collections::HashSet::new();
+        while !pending.is_empty() {
+            let mut next = Vec::new();
+            for (ty, outer) in pending {
+                let KotlinType::Class { internal, args, .. } = substitute(&ty, &outer) else {
+                    continue;
+                };
+                if !visited.insert(internal.clone()) {
+                    continue;
+                }
+                let (package, classes) = match internal.rsplit_once('/') {
+                    Some((package, classes)) => (
+                        package.split('/').map(str::to_owned).collect::<Vec<_>>(),
+                        classes,
+                    ),
+                    None => (Vec::new(), internal.as_str()),
+                };
+                let classes: Vec<String> = classes.split('.').map(str::to_owned).collect();
+                for fragment in self.packages.fragments(&package) {
+                    let Some(chain) = class_chain(&fragment, &package, &classes) else {
+                        continue;
+                    };
+                    let declaring = chain[chain.len() - 1];
+                    let substitution: Vec<(KotlinTypeParameterId, KotlinType)> = declaring
+                        .type_params
+                        .iter()
+                        .zip(&args)
+                        .map(|(parameter, argument)| (parameter.id, argument.clone()))
+                        .collect();
+                    let metadata: Vec<MetadataClass<'_>> = classes
+                        .iter()
+                        .zip(&chain)
+                        .map(|(name, class)| MetadataClass::of(name, class))
+                        .collect();
+                    let container = MetadataContainer {
+                        package: &package,
+                        classes: &metadata,
+                        native_interop_library: fragment.native_interop_library,
+                    };
+                    if !self.declared(&declaring.members, container, &substitution, true)? {
+                        next.extend(
+                            declaring
+                                .supertype_tys
+                                .iter()
+                                .map(|ty| (ty.clone(), substitution.clone())),
+                        );
+                    }
+                }
+            }
+            pending = next;
+        }
+        Ok(())
+    }
+}
+
+fn link_member(
+    callee: &CallableIdentity,
+    package: &[String],
+    packages: &dyn ClasspathPackages,
+    fragments: &[PackageFragment<'_>],
+) -> Result<KlibIrSymbol, String> {
     let mut matches: Vec<(KlibIrSignature, KlibIrSymbolKind)> = Vec::new();
     for fragment in fragments {
-        let mut names = Vec::new();
-        let mut classes = Vec::new();
-        for depth in 0..callee.classes.len() {
-            let key = format!("{prefix}{}", callee.classes[..=depth].join("."));
-            let Some(class) = fragment.package.classes.get(&key) else {
-                break;
-            };
-            names.push(ClassName {
+        let Some(classes) = class_chain(fragment, package, &callee.classes) else {
+            continue;
+        };
+        let names = (0..callee.classes.len())
+            .map(|depth| ClassName {
                 package: callee.package.clone(),
                 classes: callee.classes[..=depth].to_vec(),
-            });
-            classes.push(class);
-        }
-        if classes.len() != callee.classes.len() {
-            continue;
-        }
+            })
+            .collect();
         let metadata: Vec<MetadataClass<'_>> = callee
             .classes
             .iter()
@@ -373,35 +574,26 @@ fn link_member(
                     }
                 }
             }
-            CallableKind::Function { name } | CallableKind::Property { name } => {
-                let property = matches!(callee.kind, CallableKind::Property { .. });
-                for member in &class.members {
-                    if &member.name != name || member.is_property != property {
-                        continue;
-                    }
-                    let shape = DeclaredShape {
-                        formals: &member.formals,
-                        contexts: &member.context_params,
-                        receiver: member.receiver.as_ref(),
-                        params: &member.params,
-                    };
-                    if !shape_matches(callee, &shape, &chain) {
-                        continue;
-                    }
-                    let signature = if property {
-                        KlibIrSignature::Accessor(
-                            member_property_accessor_signature(
-                                container,
-                                member,
-                                MetadataAccessor::Getter,
-                            )
-                            .map_err(error)?,
-                        )
-                    } else {
-                        KlibIrSignature::Public(member_signature(container, member).map_err(error)?)
-                    };
-                    matches.push((signature, KlibIrSymbolKind::Function));
+            CallableKind::Function { .. } | CallableKind::Property { .. } => {
+                let (own, around) = metadata.split_last().ok_or("a member without a class")?;
+                let named = metadata_class_signature(
+                    MetadataContainer {
+                        classes: around,
+                        ..container
+                    },
+                    *own,
+                );
+                let mut search = MemberSearch {
+                    callee,
+                    packages,
+                    chain: &chain,
+                    named: &named,
+                    matches: Vec::new(),
+                };
+                if !search.declared(&class.members, container, &[], false)? {
+                    search.inherited(class)?;
                 }
+                matches.extend(search.matches);
             }
         }
     }
@@ -623,6 +815,27 @@ mod tests {
             Some(mangled_id(
                 "varargs(kotlin.Int;kotlin.Array<out|kotlin.String>...){}"
             ))
+        );
+    }
+
+    #[test]
+    fn an_inherited_member_keeps_its_declarations_member_id_under_the_named_class() {
+        // `Derived` inherits `Shape.describe()` and, through `Base<String>`, `Base<T>.label: T`.
+        let describe = public(link(&function("describe", &["Derived"])).unwrap());
+        assert_eq!(describe.declaration().segments(), ["Derived", "describe"]);
+        assert_eq!(describe.member_id(), Some(mangled_id("describe(){}")));
+        let label = callee(
+            CallableKind::Property {
+                name: "label".to_string(),
+            },
+            &["Derived"],
+        );
+        let KlibIrSignature::Accessor(getter) = link(&label).unwrap().signature else {
+            panic!("an accessor signature");
+        };
+        assert_eq!(
+            getter.property().declaration().segments(),
+            ["Derived", "label"]
         );
     }
 
