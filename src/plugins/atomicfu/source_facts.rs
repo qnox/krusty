@@ -337,6 +337,15 @@ fn is_atomic_class(classifier: TypeName) -> bool {
         .any(|name| classifier == type_name(&format!("{PACKAGE}/{name}")))
 }
 
+/// Whether `owner` is the atomicfu package or one of its atomic classes, whose declarations the
+/// plugin replaces at every call, as kotlinc's plugin does before its inliner runs.
+pub(super) fn declares_atomics(owner: crate::types::SemanticCallableOwner) -> bool {
+    match owner {
+        crate::types::SemanticCallableOwner::Package(package) => package == type_name(PACKAGE),
+        crate::types::SemanticCallableOwner::Classifier(classifier) => is_atomic_class(classifier),
+    }
+}
+
 fn atomic_type(ty: Ty) -> Option<AtomicType> {
     let classifier = ty.obj_internal()?;
     let atomic = |name: &str| classifier == type_name(&format!("{PACKAGE}/{name}"));
