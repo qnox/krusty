@@ -949,7 +949,8 @@ fn pass_composer(
         }
         physical.push(composer);
         physical.extend(changed);
-        let mask_operand = physical.len() as u32;
+        // The extension receiver, which realization puts first, is no operand of `physical` yet.
+        let mask_operand = physical.len() as u32 + u32::from(receiver);
         if library_mask {
             let mask = ir.add_expr(IrExpr::Const(IrConst::Int(omitted)));
             ir.mark_positionless(mask);
