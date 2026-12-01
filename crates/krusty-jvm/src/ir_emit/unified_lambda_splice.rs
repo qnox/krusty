@@ -1065,15 +1065,20 @@ mod tests {
             .expect("the failing call is recorded");
         ir.set_start_offset(site, 42);
         assert_eq!(
-            crate::ir_emit::inline_failure::diagnostic(&ir, Some(site), "reported reason"),
+            crate::ir_emit::inline_failure::diagnostic(
+                &ir,
+                Some(site),
+                Some("MissingReifiedArgument(\"T\")"),
+                "reported reason"
+            ),
             (
                 42,
-                "reported reason\n  while inlining lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V"
+                "reported reason\n  while inlining lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V\n  inliner: MissingReifiedArgument(\"T\")"
                     .to_string()
             ),
         );
         assert_eq!(
-            crate::ir_emit::inline_failure::diagnostic(&ir, None, "reported reason"),
+            crate::ir_emit::inline_failure::diagnostic(&ir, None, None, "reported reason"),
             (0, "reported reason".to_string()),
         );
     }
