@@ -566,16 +566,19 @@ public class SparseBooleanArray implements android.os.Parcelable {
 #[test]
 fn unsupported_parcelized_classes_are_refused() {
     let fixture = PluginFixture::new("parcelize-unsupported");
-    let sources = [("Tags.kt", UNSUPPORTED), ("Other.kt", UNSUPPORTED_OTHER_FILE)];
+    let sources = [
+        ("Tags.kt", UNSUPPORTED),
+        ("Other.kt", UNSUPPORTED_OTHER_FILE),
+    ];
     assert_eq!(
         fixture.krusty_refuses(
             "main",
             &sources,
             &android_classpath_with(&[
-            ("Bundle.java", BUNDLE),
-            ("PersistableBundle.java", PERSISTABLE_BUNDLE),
-            ("SparseBooleanArray.java", SPARSE_BOOLEAN_ARRAY),
-        ]),
+                ("Bundle.java", BUNDLE),
+                ("PersistableBundle.java", PERSISTABLE_BUNDLE),
+                ("SparseBooleanArray.java", SPARSE_BOOLEAN_ARRAY),
+            ]),
             &parcelize_switches()
         ),
         "<fixture>/main/src/Tags.kt:7:1: error: krusty's Parcelize compiler plugin does not \
