@@ -38274,16 +38274,14 @@ impl<'a> Checker<'a> {
         let mut types = Vec::with_capacity(args.len());
         for (source, (&argument, &parameter)) in args.iter().zip(&argument_map).enumerate() {
             let declared = *signature.params.get(context_count + parameter)?;
-            let whole_array = call_sig.vararg_index == Some(parameter)
-                && (self.file.is_spread_arg(argument)
-                    || arg_names
-                        .and_then(|names| names.get(source))
-                        .is_some_and(Option::is_some));
-            let expected = if call_sig.vararg_index == Some(parameter) && !whole_array {
-                declared.array_read_elem().unwrap_or(declared)
-            } else {
-                declared
-            };
+            let packed = argument_parameter_mapping::is_packed_vararg_argument(
+                call_sig.vararg_index,
+                parameter,
+                arg_names,
+                source,
+                self.file.is_spread_arg(argument),
+            );
+            let expected = argument_parameter_mapping::packed_vararg_element(declared, packed);
             if !Self::type_is_lexically_fixed(scope, expected) {
                 return None;
             }
