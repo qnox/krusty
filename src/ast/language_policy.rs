@@ -17,6 +17,10 @@ pub struct FileLanguagePolicy {
     /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
     /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
     pub references_to_synthetic_java_properties: bool,
+    /// `+ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty`: an access that
+    /// resolves to a Java field behind a hiding Kotlin property is accepted. Without it (every
+    /// released language version) kotlinc reports it as `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY`.
+    pub proper_field_access_behind_kotlin_property: bool,
     /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
     /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
     pub assertions: Option<crate::types::AssertionCompilation>,
@@ -63,6 +67,11 @@ pub struct FileLanguagePolicy {
     /// `+AllowEagerSupertypeAccessibilityChecks`: a missing supertype found at a constructor call
     /// (or behind a dispatch receiver already reported) is an error rather than a warning.
     pub allow_eager_supertype_accessibility_checks: bool,
+    /// `ForbidSamConstructorCallsWithMissingDependencySupertype` when the reference release has
+    /// it. `None` on a release without the check. `Some(false)` warns at a SAM constructor or
+    /// SAM conversion whose interface is missing a dependency supertype; `Some(true)` makes that
+    /// an error.
+    pub sam_constructor_missing_dependency: Option<bool>,
     /// Before Kotlin language level 2.4, a lambda implementation keeps the body's inferred result
     /// separately from the caller-facing function result. The checked FIR boundary records that
     /// semantic choice so a backend never needs its own language-version switch.

@@ -50,7 +50,6 @@ arrays/arraysAreCloneable.kt
 arrays/arraysOfInlineClass/accessArrayOfInlineClass.kt
 arrays/arraysOfInlineClass/accessArrayOfUnsigned.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
-arrays/cloneArray.kt
 arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
 arrays/forInUnsignedArray/forInUnsignedArray.kt
@@ -112,7 +111,6 @@ bridges/methodWithDefaultParameter.kt
 bridges/multipleModules1.kt
 bridges/returnTypeSignature.kt
 bridges/special.kt
-bridges/substitutionInSuperClass/boundedTypeArguments.kt
 bridges/substitutionInSuperClass/delegation.kt
 bridges/test6.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
@@ -229,7 +227,6 @@ casts/functions/reifiedSafeAsFunKSmall.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
-casts/kt54802.kt
 casts/kt82732.kt
 casts/mutableCollections/asWithMutable.kt
 casts/mutableCollections/isWithMutable.kt
@@ -308,11 +305,8 @@ collections/addCollectionStubWithCovariantOverride.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
-companion/genericLambdaOnStringCompanion.kt
 companionBlocksAndExtensions/callableReferences_block.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
-companionBlocksAndExtensions/companionExtensionsWithContext.kt
-companionBlocksAndExtensions/companionExtensionsWithSeveralContextParameters.kt
 companionBlocksAndExtensions/constProperties.kt
 companionBlocksAndExtensions/inline_block.kt
 companionBlocksAndExtensions/innerClasses.kt
@@ -334,10 +328,7 @@ compileKotlinAgainstKotlin/jvm8/defaults/interop/noCompatibilityAgainstEnable.kt
 compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 constants/divisionByZero.kt
 contextParameters/arrayAccessCompositveOperators.kt
-contextParameters/arrayAccessOperators.kt
 contextParameters/classCastException.kt
-contextParameters/classMemberAndTopLevelExtensionWithContext.kt
-contextParameters/contextOnInvokeResolve.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/explicitPassing.kt
 contextParameters/functionalType.kt
@@ -395,8 +386,6 @@ controlStructures/forInIterableWithIndex/forInListWithIndexWithExplicitlyTypedIn
 controlStructures/forInSequenceWithIndex/forInSequenceWithIndexWithExplicitlyTypedIndexVariable.kt
 controlStructures/forNullableCharInString.kt
 controlStructures/inRangeConditionsInWhen.kt
-controlStructures/kt1742.kt
-controlStructures/kt2291.kt
 controlStructures/kt2416.kt
 controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
@@ -804,11 +793,9 @@ defaultArguments/suspendLambdaInTailrecDefault.kt
 delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
-delegatedProperty/capturePropertyInClosure.kt
 delegatedProperty/delegateToThis/delegateToOuterThis.kt
 delegatedProperty/delegateToThis/delegateToThis.kt
 delegatedProperty/delegateToThis/delegateToThisByExtension.kt
-delegatedProperty/delegateWithPrivateSet.kt
 delegatedProperty/delegatedByExtensionMemberProperty.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/extensionPropertyAndExtensionGetValue.kt
@@ -1003,7 +990,6 @@ fullValueClasses/interopWithInlineClasses.kt
 fullValueClasses/kt70461.kt
 fullValueClasses/lateinit.kt
 fullValueClasses/nestedEquals.kt
-fullValueClasses/nonFinalSecondaryConstructorSideEffects.kt
 fullValueClasses/recursive.kt
 fullValueClasses/reservedNames.kt
 fullValueClasses/vararg.kt
@@ -1265,8 +1251,6 @@ inlineClasses/crossinlineWithInlineClassInParameterGeneric.kt
 inlineClasses/crossinlineWithInlineClassInParameterGeneric2.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClass.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClassGeneric.kt
-inlineClasses/defaultInterfaceMethodsInInlineClass.kt
-inlineClasses/defaultInterfaceMethodsInInlineClassGeneric.kt
 inlineClasses/defaultParameterValues/defaultInterfaceFunParameterValuesOfInlineClassType.kt
 inlineClasses/defaultParameterValues/defaultInterfaceFunParameterValuesOfInlineClassTypeGeneric.kt
 inlineClasses/defaultParameterValues/defaultParameterValuesOfInlineClassTypeBoxing.kt
@@ -1412,7 +1396,6 @@ inlineEvaluationOrder/lambdaPropertyExtracted.kt
 inlineEvaluationOrder/logicalAnd.kt
 inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
 inlineEvaluationOrder/logicalOr.kt
-inlineEvaluationOrder/methodDecomposedWithBind.kt
 inlineEvaluationOrder/propertiesInitializationOrder.kt
 inlineSizeReduction/propertyReassignment.kt
 innerClass/inCallableReferenceLHSclassReference.kt
@@ -1679,7 +1662,6 @@ properties/lateinit/local/uninitializedMemberAccess.kt
 properties/lateinit/local/uninitializedRead.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
-properties/privatePropertyWithoutBackingField.kt
 ranges/contains/evaluationOrderForCollection.kt
 ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
@@ -1942,7 +1924,6 @@ regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
 regressions/conditionalArgumentBranchView.kt
 regressions/constructorReferenceDeclaredSignature.kt
-regressions/crossFileAccessorProperties.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/dataClassEqualsAndHashCode.kt
@@ -2055,9 +2036,7 @@ regressions/nestedResultOnlyCallArgumentOfMemberCall.kt
 regressions/nestedSpreadArrayFactories.kt
 regressions/nonNullIntersectionPublishesAny.kt
 regressions/notNullDelegateLocalCapture.kt
-regressions/notNullDelegateMember.kt
 regressions/nothingBranchKeepsInferredResult.kt
-regressions/nothingCallGuardNarrowing.kt
 regressions/nullReceiverInvocationThrowsNpe.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/objectCaptureOuterConstructorProperty.kt
@@ -2219,8 +2198,6 @@ syntheticAccessors/functionsWithDefaultValues/topLevelFunctionTransitiveCase.kt
 syntheticAccessors/inline.kt
 syntheticAccessors/kt21258_indirect.kt
 syntheticAccessors/kt21258_simple.kt
-syntheticAccessors/protectedMemberReferenceAccessor/kt46597_crossinline_method.kt
-syntheticAccessors/protectedMemberReferenceAccessor/kt46597_crossinline_property.kt
 syntheticAccessors/protectedMemberReferenceAccessor/kt46597_method.kt
 syntheticAccessors/superCallFromMultipleSubclasses.kt
 traits/doubleGenericDiamond.kt
@@ -2287,7 +2264,6 @@ vararg/boxingArgumentsForVararg.kt
 vararg/doNotCopyImmediatelyCreatedArrays.kt
 vararg/evaluationOrder.kt
 vararg/referenceToContainsFromVarargParameter.kt
-vararg/spreadCopiesArray.kt
 vararg/varargInTailrec.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/emptyWhen.kt

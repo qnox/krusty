@@ -39,10 +39,12 @@ pub struct KlibDeclarationBodies {
     /// The producer-declared module graph. These are manifest `depends` edges, not the roles the
     /// current compilation assigned its inputs.
     dependencies: HashMap<String, Vec<String>>,
+    /// The modules in the order the program lists them.
+    input_order: Vec<String>,
     /// The modules in kotlinc's library order for these inputs.
     library_order: Vec<String>,
     /// The module every reference to each of these signatures links to, whatever module it was
-    /// bound to: set only under [`KlibSignatureLink::LastLibrary`].
+    /// bound to: set only under a link other than [`KlibSignatureLink::DeclaringModule`].
     signature_links: HashMap<KlibIrSignature, String>,
 }
 
@@ -456,9 +458,11 @@ impl KlibDeclarationBodies {
                 .iter()
                 .map(|input| (input.module.as_str(), input.dependencies.as_slice())),
         );
+        let input_order = libraries.iter().map(|input| input.module.clone()).collect();
         Ok(Self {
             libraries: libraries.into_iter().map(|input| input.trees).collect(),
             modules,
+            input_order,
             library_order,
             signature_links: HashMap::default(),
             owners,
@@ -471,20 +475,27 @@ impl KlibDeclarationBodies {
 
     /// These bodies as a program linking them under `link` reaches them.
     pub(crate) fn linked_by(mut self, link: KlibSignatureLink) -> Self {
-        self.signature_links = match link {
-            KlibSignatureLink::DeclaringModule => HashMap::default(),
-            KlibSignatureLink::LastLibrary => signature_links::last_library_links(
-                &self.library_order,
-                self.owners
-                    .keys()
-                    .map(|(module, signature)| (module.as_str(), signature)),
-            ),
+        let (order, winner) = match link {
+            KlibSignatureLink::DeclaringModule => {
+                self.signature_links = HashMap::default();
+                return self;
+            }
+            KlibSignatureLink::LastLibrary => (&self.library_order, signature_links::Winner::Last),
+            KlibSignatureLink::FirstLibrary => (&self.input_order, signature_links::Winner::First),
         };
+        self.signature_links = signature_links::signature_links(
+            order,
+            winner,
+            self.owners
+                .keys()
+                .map(|(module, signature)| (module.as_str(), signature)),
+        );
         self
     }
 
-    /// The declaration a reference bound to `identity` links to: `identity` itself, or under
-    /// [`KlibSignatureLink::LastLibrary`] the same signature in the module that wins it.
+    /// The declaration a reference bound to `identity` links to: `identity` itself, or under a link
+    /// other than [`KlibSignatureLink::DeclaringModule`] the same signature in the module that wins
+    /// it.
     pub(crate) fn linked(&self, identity: KlibDependencyCallable) -> KlibDependencyCallable {
         match self
             .signature_links
@@ -614,10 +625,10 @@ impl KlibDeclarationBodies {
     ///
     /// A definition in the body module wins. Otherwise exactly one reachable producer module
     /// must define the signature. Input order and equal declarations outside that graph have no
-    /// bearing on the answer, unless the program links the signature to the last library
-    /// declaring it ([`KlibSignatureLink::LastLibrary`]). A member no module serializes, a fake
-    /// override, stays missing here; [`Self::linked_origin`] follows it to the declaration it
-    /// inherits.
+    /// bearing on the answer, unless the program links the signature to one library declaring it
+    /// ([`KlibSignatureLink::LastLibrary`], [`KlibSignatureLink::FirstLibrary`]). A member no
+    /// module serializes, a fake override, stays missing here; [`Self::linked_origin`] follows it
+    /// to the declaration it inherits.
     pub(crate) fn callee_origin(
         &self,
         body_module: &str,
@@ -984,6 +995,14 @@ impl KlibDeclarationBodies {
         };
         self.module_local_function(&identity.module, &signature)
             .is_some()
+    }
+
+    /// Whether `identity` is a function its library declares `final`.
+    pub(crate) fn is_final_function(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity).is_some_and(|(_, function)| {
+            crate::metadata::semantic::declaration_modality(function.base.flags)
+                == crate::metadata::semantic::KotlinModality::Final
+        })
     }
 
     /// Whether `identity` is a top-level function its library declares `internal` in its IR.

@@ -864,7 +864,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 };
                 // The class application on this selected call is checked FIR data. Reuse the
                 // shared dependency signature validator so a Base<Int> call cannot be compared

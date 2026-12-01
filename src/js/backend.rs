@@ -25,7 +25,12 @@ impl Backend for JsBackend {
         diags: &mut DiagSink,
     ) -> Vec<Artifact> {
         let stem = &file.stems[file.source.raw() as usize];
-        crate::backend::counted_loops::realize(&mut file.ir, COUNTED_LOOPS);
+        crate::backend::counted_loops::realize(
+            &mut file.ir,
+            &file.callables,
+            &file.classifiers,
+            COUNTED_LOOPS,
+        );
         super::provider_operations::realize(&mut file.ir, &file.callables);
         if let Err(target) = crate::backend::local_properties::realize(&mut file.ir) {
             diags.error(

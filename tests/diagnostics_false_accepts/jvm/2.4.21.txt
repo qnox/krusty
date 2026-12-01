@@ -398,7 +398,6 @@ compiler/testData/diagnostics/tests/extraCheckers/RedundantVisibilityModifierChe
 compiler/testData/diagnostics/tests/extraCheckers/unused/invokeWithExtensionReceiver.kt
 compiler/testData/diagnostics/tests/falseAlwaysTrueIsCheck.kt
 compiler/testData/diagnostics/tests/falseNegativeDuplicateDefaultValues1_error.kt
-compiler/testData/diagnostics/tests/fieldRename/javaFieldKotlinPropertyJavaFieldInPackagePrivate.kt
 compiler/testData/diagnostics/tests/fullValueClasses/identityComparisonWithValueClasses.kt
 compiler/testData/diagnostics/tests/fullValueClasses/jvmExposed.kt
 compiler/testData/diagnostics/tests/fullValueClasses/vararg.kt
@@ -439,7 +438,6 @@ compiler/testData/diagnostics/tests/imports/OperatorRenameOnImport.kt
 compiler/testData/diagnostics/tests/inapplicableTargetPropertyImmutableInPrimaryConstructor.kt
 compiler/testData/diagnostics/tests/incorrectSuperCall.kt
 compiler/testData/diagnostics/tests/inference/anonymousFunctionAgainsSuspendFunctionType.kt
-compiler/testData/diagnostics/tests/inference/cannotCompleteResolveNoInfoForParameter.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureTypeOnlyOnTopLevel.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedAssignment.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt46727.kt
@@ -449,9 +447,6 @@ compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionToUnitWithN
 compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionWithoutExpectedType.kt
 compiler/testData/diagnostics/tests/inference/completion/anonymousFunction.kt
 compiler/testData/diagnostics/tests/inference/constraints/constraintFromVariantTypeWithNestedProjection.kt
-compiler/testData/diagnostics/tests/inference/constraints/definitelyNotNullTypeInArguments.kt
-compiler/testData/diagnostics/tests/inference/constraints/definitelyNotNullTypeInArgumentsDisabled.kt
-compiler/testData/diagnostics/tests/inference/constraints/kt8879.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52393.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52431.kt
 compiler/testData/diagnostics/tests/inference/equals.kt
@@ -466,7 +461,6 @@ compiler/testData/diagnostics/tests/inference/kt40396.kt
 compiler/testData/diagnostics/tests/inference/kt68570.kt
 compiler/testData/diagnostics/tests/inference/lambdasReturnsShareCSFeatureDisabled.kt
 compiler/testData/diagnostics/tests/inference/materializeExclExcl2.kt
-compiler/testData/diagnostics/tests/inference/nestedCalls/binaryExpressions.kt
 compiler/testData/diagnostics/tests/inference/nestedIfWithExpectedType.kt
 compiler/testData/diagnostics/tests/inference/noInferUnit.kt
 compiler/testData/diagnostics/tests/inference/noInformationForStarProjectionCase.kt
@@ -682,7 +676,6 @@ compiler/testData/diagnostics/tests/jvm/multipleBigArityFunsImplemented.kt
 compiler/testData/diagnostics/tests/jvm/nothingToOverrideWithRawParameter.kt
 compiler/testData/diagnostics/tests/jvm/sealed/sealedInheritorInDifferentModule.kt
 compiler/testData/diagnostics/tests/jvm/signatureConflictHiddenByTypeParameter.kt
-compiler/testData/diagnostics/tests/jvm/suspensionPointInMonitor.kt
 compiler/testData/diagnostics/tests/jvm/valueClasses/cloneable.kt
 compiler/testData/diagnostics/tests/jvmNameInvalidCharacters.kt
 compiler/testData/diagnostics/tests/kt54220.kt
@@ -939,18 +932,9 @@ compiler/testData/diagnostics/tests/properties/assignToStarProjectedType.kt
 compiler/testData/diagnostics/tests/properties/extensionPropertyMustHaveAccessorsOrBeAbstract3.kt
 compiler/testData/diagnostics/tests/properties/inferenceFromGetters/cantBeInferred.kt
 compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndCompanionProperty.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndKotlinPropertySuperAccess.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndKotlinPropertyWithComplexReceiver.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndKotlinPropertyWithSmartcast.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldKotlinPropertyJavaField.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldKotlinPropertyJavaPackagePrivate.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaPackagePrivateClassAndPublicField.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaPackagePrivateClassExposedViaProtectedStatic.kt
-compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaProtectedFieldAndKotlinInvisibleProperty.kt
 compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaProtectedFieldAndKotlinInvisiblePropertyReference.kt
 compiler/testData/diagnostics/tests/properties/kt47621.kt
 compiler/testData/diagnostics/tests/properties/lateinitOnTopLevel.kt
-compiler/testData/diagnostics/tests/propertyVsField/propertyFieldShadow.kt
 compiler/testData/diagnostics/tests/publishedApi.kt
 compiler/testData/diagnostics/tests/rawTypes/overrideRawTypedJavaMethodWithGenericTyped.kt
 compiler/testData/diagnostics/tests/recursiveTypealiasWithProjection.kt

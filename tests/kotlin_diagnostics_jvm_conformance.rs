@@ -76,7 +76,7 @@ const NOT_SCORED: &str = "diagnostics_not_scored";
 
 /// What a compiler did with a case.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Verdict {
+pub(super) enum Verdict {
     Accepted,
     /// Rejected, with the errors the compiler reported.
     Rejected(Vec<String>),
@@ -295,7 +295,7 @@ fn with_helper_files(source: Assembled, stem: &str, helpers: &str) -> Assembled 
 }
 
 /// kotlinc's verdict: the box oracle's reference compile of the same topology and arguments.
-fn reference(
+pub(super) fn reference(
     source: &str,
     stem: &str,
     classpath: &[PathBuf],
@@ -396,7 +396,7 @@ fn worker_verdict(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
 }
 
 /// Separates the messages of a refused command line on a worker's reply line.
-const REFUSAL_SEPARATOR: &str = "\u{1f}";
+pub(super) const REFUSAL_SEPARATOR: &str = "\u{1f}";
 
 /// krusty's verdict on the case at `file`, from this thread's worker.
 fn krusty_in_worker(workers: &Workers, file: &Path) -> Verdict {

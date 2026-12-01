@@ -528,7 +528,7 @@ impl BodyLowering<'_> {
                 substitutions: super::checked::lower_substitutions(substitutions),
                 defaults,
                 extension_receiver_parameter,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: receiver,
             args,
@@ -771,7 +771,7 @@ impl BodyLowering<'_> {
                         substitutions: Vec::new(),
                         defaults: Vec::new(),
                         extension_receiver_parameter: None,
-                        relational_operator: false,
+                        operator: None,
                     }),
                     dispatch_receiver: Some(receiver),
                     args: vec![default],
@@ -935,7 +935,7 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_parameter,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver,
             args: append_args,
@@ -1164,7 +1164,7 @@ impl BodyLowering<'_> {
     ///
     /// A lambda `inline_body` is skipped for the same reason [`Self::for_each_value_read`] skips
     /// it: its stores name the lambda's own locals, not the caller's.
-    fn writes_value(&self, expression: ExprId, slot: u32) -> bool {
+    pub(super) fn writes_value(&self, expression: ExprId, slot: u32) -> bool {
         if let IrExpr::Lambda { captures, .. } = self.ir.expr(expression) {
             return captures
                 .clone()

@@ -58,9 +58,7 @@ impl ProductionSignatureSemantics<'_> {
             let mapped = Self::family_arguments(
                 &callables,
                 arguments,
-                arguments
-                    .last()
-                    .is_some_and(|argument| argument.trailing_lambda),
+                arguments.last().is_some_and(|a| a.trailing_lambda),
             )?;
             let crate::symbol_resolver::CandidateSelection::Selected((
                 selected,
