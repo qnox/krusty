@@ -1,6 +1,8 @@
 //! What a `super` call may select, beyond finding the member.
 
 use super::*;
+use crate::libraries::FunctionInfo;
+use crate::symbol_resolver::CallArgKind;
 
 /// Whether a receiver spelling is a `super` qualifier: `super`, `super<T>` or `super@label`.
 pub(super) fn is_super_qualifier(spelling: &str) -> bool {
@@ -459,34 +461,89 @@ impl Checker<'_> {
         })
     }
 
-    /// A `super` call that selected no executable member. kotlinc reports the same diagnostics it
-    /// uses for any other receiver call: an unresolved name, an invisible declaration, an abstract
-    /// super call, or the argument errors of the members that do have that name.
+    pub(super) fn select_super_instance(
+        &self,
+        recv: Ty,
+        name: &str,
+        args: &[CallArgKind],
+    ) -> Option<crate::libraries::LibraryMember> {
+        let (candidate_receiver, mut candidates, contains_body_local) =
+            self.body_local_member_overload_rung(recv, name);
+        if contains_body_local {
+            candidates.retain(|candidate| !candidate.flags.is_abstract);
+            return self
+                .resolver()
+                .select_receiver_callable_from_candidates(
+                    candidate_receiver,
+                    name,
+                    args,
+                    &[],
+                    candidates,
+                )
+                .map(|selected| selected.member)
+                .filter(|member| self.super_member_reachable(member));
+        }
+        if let Some(selected) = self.resolver().select_super_instance(recv, name, args) {
+            return self.super_member_reachable(&selected).then_some(selected);
+        }
+        let class = recv
+            .non_null()
+            .obj_internal()
+            .and_then(|owner| self.resolver().classifier(owner))?;
+        let delegated_interfaces = class
+            .stable_declaration
+            .and_then(|declaration| {
+                self.resolved_index
+                    .and_then(|index| index.classifier_header(declaration))
+            })
+            .map(|header| {
+                header
+                    .interface_delegations
+                    .iter()
+                    .map(|delegation| delegation.interface.get())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut delegated = delegated_interfaces.iter().filter_map(|interface| {
+            self.resolver()
+                .select_symbol(
+                    crate::symbol_resolver::SymRecv::Value(*interface),
+                    name,
+                    args,
+                    &[],
+                )
+                .and_then(crate::symbol_resolver::Symbol::call)
+                .map(|selected| selected.member)
+        });
+        let selected = delegated.next()?;
+        delegated
+            .next()
+            .is_none()
+            .then_some(selected)
+            .filter(|member| self.super_member_reachable(member))
+    }
+
+    /// A `super` call that selected no executable member. `searched` is the supertype list the
+    /// resolver's qualifier already accepted. kotlinc reports an unresolved name, an invisible
+    /// declaration, an abstract super call, or the argument errors of the members that do have
+    /// that name.
     pub(super) fn report_failed_super_call(
         &mut self,
         scope: &CheckerScope<'_>,
         call_args: CallArgs<'_>,
         name: &str,
-        qualifier: Option<&str>,
-        declared_supertypes: &[Ty],
+        searched: &[Ty],
         expected: Option<Ty>,
     ) {
         let call = call_args.call;
         let span = self.call_callee_name_span(call);
-        let searched = super_search_types(qualifier, declared_supertypes);
+        let searched = super_search_types(searched);
         let mut overloads = Vec::new();
         for receiver in &searched {
             for function in self.resolver().member_overloads(*receiver, name) {
-                let duplicate =
-                    overloads
-                        .iter()
-                        .any(|existing: &crate::libraries::FunctionInfo| {
-                            (existing.stable_declaration.is_some()
-                                && existing.stable_declaration == function.stable_declaration)
-                                || (existing.callable.external_identity.is_some()
-                                    && existing.callable.external_identity
-                                        == function.callable.external_identity)
-                        });
+                let duplicate = overloads
+                    .iter()
+                    .any(|existing: &FunctionInfo| same_overload(existing, &function));
                 if !duplicate {
                     overloads.push(function);
                 }
@@ -509,16 +566,56 @@ impl Checker<'_> {
             }
             return;
         }
-        let all_abstract = visible.iter().all(|function| function.flags.is_abstract);
-        if all_abstract {
+        let type_args = self.resolved_explicit_type_args(scope, call);
+        let arg_kinds = self.checked_call_arg_kinds(scope, call_args.args);
+        let selected = selected_super_overload(
+            &self.resolver(),
+            name,
+            &searched,
+            &visible,
+            &arg_kinds,
+            &type_args,
+        );
+        let abstract_selected = selected
+            .as_ref()
+            .is_some_and(|member| member.member.is_abstract());
+        let report_abstract =
+            abstract_selected || visible.iter().all(|function| function.flags.is_abstract);
+        if report_abstract {
             self.diags
                 .report_error(span, crate::diagnostic_wording::abstract_super_call());
+            // Argument errors of the selected abstract overload only. A concrete sibling is not a
+            // candidate, and a member the arguments do map onto is not "inapplicable".
+            let candidates = selected
+                .as_ref()
+                .filter(|member| member.member.is_abstract())
+                .map(|member| {
+                    visible
+                        .iter()
+                        .filter(|function| same_selected_member(function, &member.member))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or(visible);
+            let receiver = searched
+                .first()
+                .copied()
+                .unwrap_or_else(|| Ty::obj_name(crate::types::wk::any()));
+            self.report_super_argument_errors(
+                scope,
+                call_args,
+                name,
+                &type_args,
+                receiver,
+                expected,
+                &candidates,
+            );
+            return;
         }
-        let checkpoint = self.diags.diags.len();
-        let type_args = Vec::new();
-        let receiver = *searched
+        let receiver = searched
             .first()
-            .expect("a super call with visible members searched a supertype");
+            .copied()
+            .unwrap_or_else(|| Ty::obj_name(crate::types::wk::any()));
         self.report_inapplicable_receiver_candidates(
             scope,
             call_args,
@@ -530,23 +627,83 @@ impl Checker<'_> {
             },
             &visible,
         );
-        if all_abstract {
-            // An abstract member the arguments do map onto is not "inapplicable". kotlinc keeps
-            // the abstract-super diagnostic and the argument errors, and does not add a candidate
-            // list for that member.
-            let mut index = checkpoint;
-            while index < self.diags.diags.len() {
-                if self.diags.diags[index]
-                    .msg
-                    .starts_with("none of the following candidates is applicable:")
-                {
-                    self.diags.diags.remove(index);
-                } else {
-                    index += 1;
-                }
-            }
+    }
+
+    /// Argument diagnostics for a super call that already has its own conclusion. This does not
+    /// emit NONE_APPLICABLE: an abstract member the arguments map onto is not an inapplicable
+    /// overload.
+    fn report_super_argument_errors(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call_args: CallArgs<'_>,
+        name: &str,
+        type_args: &[Ty],
+        receiver: Ty,
+        expected: Option<Ty>,
+        candidates: &[FunctionInfo],
+    ) {
+        let CallArgs { call, args, .. } = call_args;
+        let _ = self.report_member_and_extensions_inapplicable(call, name, args, candidates)
+            || self.report_inapplicable_member_mapping_error(call, name, args, candidates)
+            || self
+                .report_single_mapped_candidate_type_errors(
+                    scope,
+                    call_args,
+                    name,
+                    CallConstraints {
+                        type_args,
+                        receiver,
+                        expected,
+                    },
+                    candidates,
+                )
+                .is_some();
+    }
+}
+
+fn same_overload(left: &FunctionInfo, right: &FunctionInfo) -> bool {
+    (left.stable_declaration.is_some() && left.stable_declaration == right.stable_declaration)
+        || (left.callable.external_identity.is_some()
+            && left.callable.external_identity == right.callable.external_identity)
+}
+
+fn same_selected_member(function: &FunctionInfo, member: &crate::libraries::LibraryMember) -> bool {
+    (function.stable_declaration.is_some()
+        && function.stable_declaration == member.stable_declaration)
+        || (function.callable.external_identity.is_some()
+            && function.callable.external_identity == member.external_identity)
+}
+
+/// The overload the arguments select, including an abstract one. Abstractness of the failed call
+/// is this declaration's, not a property of every visible overload.
+fn selected_super_overload(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    name: &str,
+    searched: &[Ty],
+    visible: &[FunctionInfo],
+    arg_kinds: &[CallArgKind],
+    type_args: &[Ty],
+) -> Option<crate::symbol_resolver::ResolvedMember> {
+    for receiver in searched {
+        let family = visible
+            .iter()
+            .filter(|function| {
+                receiver
+                    .obj_internal()
+                    .is_none_or(|owner| function.callable.owner == owner)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if family.is_empty() {
+            continue;
+        }
+        if let Some(selected) = resolver
+            .select_receiver_callable_from_candidates(*receiver, name, arg_kinds, type_args, family)
+        {
+            return Some(selected);
         }
     }
+    None
 }
 
 fn partition_super_visibility(
@@ -572,32 +729,23 @@ fn partition_super_visibility(
     (invisible, visible)
 }
 
-/// Supertypes an unqualified or `super<T>` call searches. Implicit `Any` is the receiver only
-/// when the class declares no other supertype; several declared supertypes have no single
-/// receiver type for the unresolved-name diagnostic.
-fn super_search_types(qualifier: Option<&str>, declared: &[Ty]) -> Vec<Ty> {
+/// Supertypes a failed `super` call searches. `declared` is already restricted to the qualifier
+/// the resolver bound. Implicit `Any` is the receiver only when the class declares no other
+/// supertype; several declared supertypes have no single receiver type.
+fn super_search_types(declared: &[Ty]) -> Vec<Ty> {
     let any = crate::types::wk::any();
     let is_any = |ty: Ty| ty.non_null().obj_internal() == Some(any);
-    if let Some(qualifier) = qualifier {
-        let matched = declared
-            .iter()
-            .copied()
-            .filter(|ty| {
-                ty.obj_internal()
-                    .is_some_and(|owner| owner.qualifier_matches(qualifier))
-            })
-            .collect::<Vec<_>>();
-        if !matched.is_empty() {
-            return matched;
-        }
-    }
     let explicit = declared
         .iter()
         .copied()
         .filter(|ty| !is_any(*ty))
         .collect::<Vec<_>>();
     if explicit.is_empty() {
-        vec![Ty::obj_name(any)]
+        if declared.is_empty() {
+            vec![Ty::obj_name(any)]
+        } else {
+            declared.to_vec()
+        }
     } else {
         explicit
     }

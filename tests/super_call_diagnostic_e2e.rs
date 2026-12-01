@@ -155,6 +155,37 @@ class Child : Base() {\n\
 }
 
 #[test]
+fn an_abstract_overload_is_abstract_even_when_a_concrete_overload_exists() {
+    reject(
+        "abstract overload beside a concrete one",
+        "abstract class Base {\n\
+    abstract fun f(e: String)\n\
+    open fun f(n: Int) {}\n\
+}\n\
+class Child : Base() {\n\
+    override fun f(e: String) {\n\
+        super.f(\"x\")\n\
+    }\n\
+}\n",
+    );
+}
+
+#[test]
+fn an_abstract_super_call_keeps_explicit_type_arguments() {
+    reject(
+        "explicit type arguments",
+        "abstract class Base {\n\
+    abstract fun <T> update(e: T)\n\
+}\n\
+class Child : Base() {\n\
+    override fun <T> update(e: T) {\n\
+        super.update<String>(1)\n\
+    }\n\
+}\n",
+    );
+}
+
+#[test]
 fn an_abstract_super_call_also_reports_argument_errors() {
     reject(
         "abstract arguments",
