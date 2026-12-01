@@ -260,6 +260,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[],
             source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("OK".to_string()),
             fixed: Outcome::Rejected,
             wasm: None,
