@@ -275,8 +275,7 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
             reject("range end", *end_type)?;
             reject("range result", *result)
         }
-        IrCheckedOperation::RangeContains { counter, .. }
-        | IrCheckedOperation::RangeLoop { counter, .. } => reject("range counter", *counter),
+        IrCheckedOperation::RangeLoop { counter, .. } => reject("range counter", *counter),
         IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }

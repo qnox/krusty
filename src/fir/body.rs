@@ -1213,14 +1213,6 @@ pub enum FirExprKind {
         call: FirCall,
         negated: bool,
     },
-    /// `value in receiver.indices` (kotlinc's `RangeContainsLowering` over an `IndicesHandler`
-    /// header): `0 <= value && value < size`, compared in `comparison`. Neither `indices` nor
-    /// `contains` is called.
-    IndicesContainment {
-        value: FirExprId,
-        indices: Box<FirIndices>,
-        comparison: ResolvedTy,
-    },
     CallableReference {
         target: FirCallableReferenceTarget,
         /// Exact callable shape selected by the checker. This remains a function type even when

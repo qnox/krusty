@@ -63,6 +63,23 @@ fn partition_interface_delegation(
     }
 }
 
+/// The initializer statements a named object runs in `<clinit>`. Its interface-delegation stores
+/// run in the constructor instead, because the delegate is a per-instance field.
+pub(super) fn object_static_initializers(
+    ir: &IrFile,
+    class: krusty::ir::ClassId,
+    init_body: krusty::ir::ExprId,
+) -> Vec<krusty::ir::ExprId> {
+    let fields = interface_delegation_storage(ir, class);
+    if fields.is_empty() {
+        return vec![init_body];
+    }
+    let mut delegation = Vec::new();
+    let mut rest = Vec::new();
+    partition_interface_delegation(ir, class, &fields, init_body, &mut delegation, &mut rest);
+    rest
+}
+
 impl Emitter<'_> {
     /// Store the constructor fields marked pre-super: an inner class's enclosing instance and a
     /// local class's captured values, which a superclass argument may read. Keeping this as

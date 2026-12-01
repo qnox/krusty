@@ -1074,7 +1074,7 @@ impl CheckedBackendCallables {
         use super::class_tables::module_classes::ModuleMember;
         use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
         let mut facts = Self::freeze(ir, provider)?;
-        facts.freeze_membership_orderings(ir, provider, classifiers)?;
+        facts.freeze_membership_dependencies(ir, provider, classifiers)?;
         let identities = classifiers
             .module()
             .classes()
@@ -1242,14 +1242,20 @@ impl CheckedBackendCallables {
 
     /// Freeze the unsigned orderings the file's range memberships compare with once counted-loop
     /// realization replaces their `contains` calls, by the recognition that realization runs.
-    pub(crate) fn freeze_membership_orderings(
+    pub(crate) fn freeze_membership_dependencies(
         &mut self,
         ir: &crate::ir::IrFile,
         provider: &dyn SymbolSource,
         classifiers: &dyn super::BackendClassifierSource,
     ) -> Result<(), DependencyFactError> {
-        let orderings = super::counted_loops::membership_orderings(ir, self, classifiers);
-        self.freeze_callables(orderings, |identity| provider.external_callable(identity))
+        let dependencies = super::counted_loops::membership_dependencies(ir, self, classifiers);
+        self.freeze_callables(dependencies.orderings, |identity| {
+            provider.external_callable(identity)
+        })?;
+        for size in dependencies.sizes {
+            self.freeze_property(size, provider)?;
+        }
+        Ok(())
     }
 
     /// Freeze the dependency property `property` with its accessors.

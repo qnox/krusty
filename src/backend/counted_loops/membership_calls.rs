@@ -32,6 +32,30 @@ pub(super) enum MembershipTest {
     Element(Membership),
     /// Through `Comparable.compareTo` of the value with each bound (`ComparableRangeInfo`).
     Comparable(ComparableMembership),
+    /// From 0 until the size of an `indices` read's receiver (`IndicesHandler`).
+    Indices(IndicesMembership),
+}
+
+/// Membership in the `indices` of an array, a `Collection` or a `CharSequence`.
+pub(super) struct IndicesMembership {
+    pub(super) value: ExprId,
+    /// The receiver of the `indices` read, whose size the range ends before.
+    pub(super) receiver: ExprId,
+    pub(super) bound: IndicesBound,
+    /// The widest numeric type of the `Int` bounds and the value.
+    pub(super) comparison: Ty,
+}
+
+/// How an `indices` range reads its receiver's size: the getter kotlinc's `IndicesHandler` calls
+/// on the receiver as the class the `indices` extension declares it.
+pub(super) enum IndicesBound {
+    /// An array's own size.
+    Array,
+    /// The selected member property, read on the receiver as `view`.
+    Member {
+        property: crate::ir::IrRuntimeProperty,
+        view: Ty,
+    },
 }
 
 /// Membership in the closed range the stdlib's `Comparable` `rangeTo` builds.
@@ -102,8 +126,24 @@ pub(super) fn recognize(
     let role = contains_role(callables.callable(*target)?, classifiers)?;
     let (range, value) =
         receiver_and_value(*dispatch_receiver, args, *extension_receiver_parameter)?;
-    let literal = range_literal(ir, callables, classifiers, range)?;
     let value_type = ir.checked_type(value)?;
+    if let Some(indices) = indices_read(ir, callables, range) {
+        // `IntRange.contains(Int?)` and a value of no primitive numeric class are called.
+        if role != ContainsRole::Closed || !value_type.is_numeric() {
+            return None;
+        }
+        let (receiver, bound) = indices;
+        return Some(MembershipCall {
+            test: MembershipTest::Indices(IndicesMembership {
+                value,
+                receiver,
+                bound,
+                comparison: Ty::range_comparison_type(Ty::Int, Ty::Int, value_type)?,
+            }),
+            range,
+        });
+    }
+    let literal = range_literal(ir, callables, classifiers, range)?;
     // A stdlib extension returns false for a null argument (`IntRange.contains(Int?)`); kotlinc
     // calls it.
     if role == ContainsRole::Closed && value_type.is_nullable() {
@@ -254,6 +294,71 @@ fn range_literal(
         }
         _ => None,
     }
+}
+
+/// The receiver of the `indices` read `range` is and how its size is read, by the getter shapes
+/// kotlinc's `CollectionIndicesHandler`, `ArrayIndicesHandler` and `CharSequenceIndicesHandler`
+/// match: `kotlin.collections.<get-indices>` of a `Collection`, of an array, or
+/// `kotlin.text.<get-indices>` of a `CharSequence`.
+fn indices_read(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    range: ExprId,
+) -> Option<(ExprId, IndicesBound)> {
+    let IrExpr::Checked(checked) = ir.expr(range) else {
+        return None;
+    };
+    let IrCheckedOperation::ExternalPropertyRead {
+        target,
+        receiver,
+        ref arguments,
+        ..
+    } = **checked
+    else {
+        return None;
+    };
+    // The extension receiver is the read's one operand, wherever the read lays it out.
+    let receiver = match (receiver, arguments.as_slice()) {
+        (Some(receiver), []) | (None, &[receiver]) => receiver,
+        _ => return None,
+    };
+    let property = callables.property(target)?;
+    if &*property.name != "indices" {
+        return None;
+    }
+    let getter = callables.callable(property.getter)?;
+    let (Some(SemanticCallableOwner::Package(package)), ExternalCallableKind::Extension) =
+        (getter.declaration_owner, getter.kind)
+    else {
+        return None;
+    };
+    let &[declared_receiver] = getter.params.as_slice() else {
+        return None;
+    };
+    let class = declared_receiver.kotlin_class_internal()?;
+    let member = |property: Option<crate::ir::IrRuntimeProperty>| {
+        Some(IndicesBound::Member {
+            property: property.filter(|property| property.ty == Ty::Int)?,
+            view: declared_receiver,
+        })
+    };
+    let bound = if package == type_name("kotlin/collections") {
+        if declared_receiver.is_unsigned_array() {
+            // kotlinc's `isUnsignedArray()`: the value class's own `size`.
+            member(ir.range_runtime.unsigned_array_size(class))?
+        } else if declared_receiver.is_array() {
+            IndicesBound::Array
+        } else if class == crate::types::wk::collection() {
+            member(ir.range_runtime.collection_size)?
+        } else {
+            return None;
+        }
+    } else if package == type_name("kotlin/text") && class == crate::types::wk::char_sequence() {
+        member(ir.range_runtime.char_sequence_length)?
+    } else {
+        return None;
+    };
+    Some((receiver, bound))
 }
 
 /// A primitive kotlinc's `RangeContainsLowering` compares in.
