@@ -72,6 +72,8 @@ pub(super) fn record(
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
+        // A value class is boxed to be parcelled, which is its own serializer.
+        Some(fact) if fact.value_class.is_some() => ClassifierShape::Other,
         _ if inherits(&*runtime, classifier, PARCELABLE) => ClassifierShape::Parcelable,
         // An enum that is not Parcelable is written by its name.
         Some(fact) if fact.kind == ClassifierDeclarationKind::Enum => ClassifierShape::Enum,
