@@ -6,6 +6,15 @@ fun next(): Char {
     return 'x'
 }
 
+var rendered = 0
+
+class Recorded {
+    override fun toString(): String {
+        rendered++
+        return "r"
+    }
+}
+
 fun box(): String {
     val sb = StringBuilder("ace")
     sb.insert(1, 'b').insert(3, "d")
@@ -25,6 +34,12 @@ fun box(): String {
     val chars = StringBuilder("ad")
     chars.insert(1, charArrayOf('b', 'c'))
     if (chars.toString() != "abcd") return "fail char array: $chars"
+    try {
+        sb.insert(99, Recorded())
+        return "fail recorded range"
+    } catch (e: IndexOutOfBoundsException) {
+    }
+    if (rendered != 1) return "fail value not rendered before the index check"
     if (evaluated != 1) return "fail value not evaluated before the index check"
     return "OK"
 }

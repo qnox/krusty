@@ -13,27 +13,29 @@ static KRef kt_string_builder_insert_text(KRef self, kt_int index, KRef text) {
     return self;
 }
 
-/* The value renders before the builder changes, so a `toString` that throws leaves it as it was. */
+/* The value renders before the index is checked, as kotlinc's `insert(index, Any?)` is
+   `insert(index, value.toString())`: a `toString` that records an effect or throws does so even
+   for an index outside the builder. */
 KRef kt_string_builder_insert(KRef self, kt_int index, KRef value) {
+    KRef text = kt_to_string(value);
+    if (kt_pending_exception() != NULL) {
+        return self;
+    }
     kt_int units = kt_string_length(self);
     if (index < 0 || index > units) {
         kt_index_out_of_bounds(index, units);
-        return self;
-    }
-    KRef text = kt_to_string(value);
-    if (kt_pending_exception() != NULL) {
         return self;
     }
     return kt_string_builder_insert_text(self, index, text);
 }
 
-/* `insert(index, chars)`: the characters a `CharArray` holds. */
+/* `insert(index, chars)`: the characters a `CharArray` holds, converted before the index check. */
 KRef kt_string_builder_insert_chars(KRef self, kt_int index, KRef chars) {
+    KRef text = kt_string_from_char_array(chars, 0, kt_length_of(chars));
     kt_int units = kt_string_length(self);
     if (index < 0 || index > units) {
         kt_index_out_of_bounds(index, units);
         return self;
     }
-    KRef text = kt_string_from_char_array(chars, 0, kt_length_of(chars));
     return kt_string_builder_insert_text(self, index, text);
 }
