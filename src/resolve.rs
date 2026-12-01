@@ -8715,25 +8715,20 @@ impl<'a> Checker<'a> {
                                 }
                             }
                             if matches!(c.file.expr(a), Expr::Lambda { .. }) {
-                                if let Some(shape) = module_lambda_shape
-                                    .as_ref()
-                                    .and_then(|module| module.postponed.as_ref())
-                                {
-                                    if let Some(checked) = c
-                                        .check_explicit_receiver_postponed_lambda(
-                                            scope,
-                                            explicit_receiver_postponed::ExplicitReceiverLambda {
-                                                call,
-                                                argument: a,
-                                                index: i,
-                                                shape,
-                                                label: call_fn_name.as_deref(),
-                                            },
-                                            &mut explicit_receiver_constraints,
-                                        )
-                                    {
-                                        return checked;
-                                    }
+                                if let Some(checked) = c.check_explicit_receiver_postponed_lambda(
+                                    scope,
+                                    explicit_receiver_postponed::ExplicitReceiverLambda {
+                                        call,
+                                        argument: a,
+                                        index: i,
+                                        shape: module_lambda_shape
+                                            .as_ref()
+                                            .and_then(|module| module.postponed.as_ref()),
+                                        label: call_fn_name.as_deref(),
+                                    },
+                                    &mut explicit_receiver_constraints,
+                                ) {
+                                    return checked;
                                 }
                                 if let Some(pt) = module_lambda_shape
                                     .as_ref()
@@ -8882,22 +8877,20 @@ impl<'a> Checker<'a> {
                                                 TyKind::Fun(signature) if signature.ret == Ty::Unit
                                             )
                                         });
-                                    if let Some(shape) = argument_lambda_shape {
-                                        if let Some(checked) = c
-                                            .check_explicit_receiver_postponed_lambda(
-                                                scope,
-                                                explicit_receiver_postponed::ExplicitReceiverLambda {
-                                                    call,
-                                                    argument: a,
-                                                    index: i,
-                                                    shape,
-                                                    label: call_fn_name.as_deref(),
-                                                },
-                                                &mut explicit_receiver_constraints,
-                                            )
-                                        {
-                                            return checked;
-                                        }
+                                    if let Some(checked) = c
+                                        .check_explicit_receiver_postponed_lambda(
+                                            scope,
+                                            explicit_receiver_postponed::ExplicitReceiverLambda {
+                                                call,
+                                                argument: a,
+                                                index: i,
+                                                shape: argument_lambda_shape,
+                                                label: call_fn_name.as_deref(),
+                                            },
+                                            &mut explicit_receiver_constraints,
+                                        )
+                                    {
+                                        return checked;
                                     }
                                     let receiver = ext_lambda_recvs
                                         .as_ref()
@@ -16347,7 +16340,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         );
     }
 
-    fn oks(src: &str) {
+    pub(super) fn oks(src: &str) {
         let (errors, _) = check_with_annotation_fixtures(src, false);
         assert!(
             errors.is_empty(),
@@ -16543,52 +16536,6 @@ fun use() {
         consume(get())
     }
 }
-"#);
-    }
-
-    #[test]
-    fn explicit_receiver_extension_lambda_infers_the_builder_variable_from_null() {
-        oks(r#"
-class Scope<T> { fun send(value: T) {} }
-class Flow<T>
-fun <T> Flow<*>.collect(block: Scope<T>.() -> Unit): Flow<T> = Flow<T>()
-@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
-fun <T> exact(value: @kotlin.internal.Exact T) {}
-fun use(source: Flow<Int>) {
-    val flow = source.collect { send(null) }
-    exact<Flow<Nothing?>>(flow)
-}
-"#);
-    }
-
-    #[test]
-    fn explicit_receiver_member_lambda_infers_the_builder_variable_from_null() {
-        oks(r#"
-class Scope<T> { fun send(value: T) {} }
-class Flow<T>
-class Bus { fun <T> subscribe(block: Scope<T>.() -> Unit): Flow<T> = Flow<T>() }
-@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
-fun <T> exact(value: @kotlin.internal.Exact T) {}
-fun use(bus: Bus) {
-    val flow = bus.subscribe { send(null) }
-    exact<Flow<Nothing?>>(flow)
-}
-"#);
-    }
-
-    #[test]
-    fn explicit_receiver_lambda_joins_a_null_and_a_value_into_a_nullable_variable() {
-        oks(r#"
-class Scope<T> { fun send(value: T) {} }
-class Flow<T>
-class Bus { fun <T> subscribe(block: Scope<T>.() -> Unit): Flow<T> = Flow<T>() }
-fun <T, R : Any> Flow<T>.mapNotNull(transform: (T) -> R?): Flow<R> = Flow<R>()
-fun length(value: String?): Int? = value?.length
-fun use(bus: Bus): Flow<Int> =
-    bus.subscribe {
-        send(null)
-        send("value")
-    }.mapNotNull { length(it) }
 "#);
     }
 

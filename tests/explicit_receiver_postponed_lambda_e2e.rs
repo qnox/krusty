@@ -5,47 +5,12 @@
 
 use super::common;
 
-const MEMBER: &str = "class Scope<T> { fun send(value: T) {} }\n\
-    class Flow<T>(val scope: Scope<T>)\n\
-    interface Listener { fun changed(event: String) }\n\
-    class Bus { fun <L : Any, T> subscribe(listener: Scope<T>.() -> L): Flow<T> {\n\
-    \x20 val scope = Scope<T>()\n\
-    \x20 scope.listener()\n\
-    \x20 return Flow(scope)\n\
-    } }\n\
-    fun <T, R : Any> Flow<T>.mapNotNull(transform: (T) -> R?): Flow<R> = Flow(Scope())\n\
-    fun length(value: String?): Int? = value?.length\n\
-    fun make(bus: Bus): Flow<Int> = bus.subscribe {\n\
-    \x20 send(null)\n\
-    \x20 object : Listener {\n\
-    \x20   override fun changed(event: String) {\n\
-    \x20     send(event)\n\
-    \x20   }\n\
-    \x20 }\n\
-    }.mapNotNull { length(it) }\n\
-    fun box(): String {\n\
-    \x20 make(Bus())\n\
-    \x20 return \"OK\"\n\
-    }\n";
+const MEMBER: &str = include_str!("box_regressions/explicitReceiverMemberLambdaScopeNull.kt");
 
-const EXTENSION: &str = "class Scope<T> { fun send(value: T) {} }\n\
-    class Flow<T>(val scope: Scope<T>)\n\
-    class Bus\n\
-    fun <T> Bus.subscribe(listener: Scope<T>.() -> Unit): Flow<T> {\n\
-    \x20 val scope = Scope<T>()\n\
-    \x20 scope.listener()\n\
-    \x20 return Flow(scope)\n\
-    }\n\
-    fun <T, R : Any> Flow<T>.mapNotNull(transform: (T) -> R?): Flow<R> = Flow(Scope())\n\
-    fun length(value: String?): Int? = value?.length\n\
-    fun make(bus: Bus): Flow<Int> = bus.subscribe {\n\
-    \x20 send(null)\n\
-    \x20 send(\"value\")\n\
-    }.mapNotNull { length(it) }\n\
-    fun box(): String {\n\
-    \x20 make(Bus())\n\
-    \x20 return \"OK\"\n\
-    }\n";
+const EXTENSION: &str = include_str!("box_regressions/explicitReceiverExtensionLambdaScopeNull.kt");
+
+const ANONYMOUS_FUNCTION: &str =
+    include_str!("box_regressions/explicitReceiverAnonymousFunctionReceiverParameter.kt");
 
 /// A generic member of the receiver's class is selected before its lambda is analyzed.
 #[test]
@@ -59,7 +24,8 @@ fn an_extension_lambda_solves_the_extension_formal_from_its_scope_calls() {
     common::expect_box_same_as_kotlinc(EXTENSION, "ExplicitReceiverExtensionScopeNull");
 }
 
-/// The declaration comes from a kotlinc-built dependency, as the intellij platform's does.
+/// PLATFORM-SPECIFIC: the declaration comes from a kotlinc-built JVM dependency jar, as the
+/// intellij platform's does; the two portable programs above hold the shared source coverage.
 #[test]
 fn a_dependency_extension_lambda_solves_its_formal_from_its_scope_calls() {
     const LIBRARY: &str = "package lib\n\
@@ -86,4 +52,11 @@ fn a_dependency_extension_lambda_solves_its_formal_from_its_scope_calls() {
         common::expect_box_run_against_kotlinc(LIBRARY, MAIN).as_deref(),
         Some("OK")
     );
+}
+
+/// An anonymous function spells the receiver as its first value parameter, so the postponed path
+/// keeps it a value parameter instead of installing an implicit receiver.
+#[test]
+fn an_anonymous_function_keeps_its_receiver_parameter() {
+    common::expect_box_same_as_kotlinc(ANONYMOUS_FUNCTION, "ExplicitReceiverAnonymousFunction");
 }

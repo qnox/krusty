@@ -11,13 +11,13 @@ pub(super) struct ExplicitReceiverLambda<'a> {
     pub(super) call: ExprId,
     pub(super) argument: ExprId,
     pub(super) index: usize,
-    pub(super) shape: &'a crate::symbol_resolver::LambdaCallShape,
+    pub(super) shape: Option<&'a crate::symbol_resolver::LambdaCallShape>,
     pub(super) label: Option<&'a str>,
 }
 
 impl Checker<'_> {
-    /// Check `lambda` under the call's inference variables, or `None` when no formal of the
-    /// selected candidate is still open in its shape (an ordinary closed lambda).
+    /// Check `lambda` under the call's inference variables, or `None` when the selected candidate
+    /// gave it no shape or no formal is still open in its shape (an ordinary closed lambda).
     pub(super) fn check_explicit_receiver_postponed_lambda(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -31,6 +31,7 @@ impl Checker<'_> {
             shape,
             label,
         } = lambda;
+        let shape = shape?;
         let parameters = shape.param_types.as_ref()?.get(index)?;
         let expected = shape
             .expected_types
@@ -60,6 +61,19 @@ impl Checker<'_> {
             .copied()
             .unwrap_or_default()
             .min(parameters.len());
+        // An anonymous function may spell the receiver as its first parameter; the shared layout
+        // decides whether the receiver is implicit or a value parameter.
+        let receiver = receiver.and_then(|receiver| {
+            lambda_expectation::FunctionLambdaInputLayout::new(
+                self.file,
+                argument,
+                parameters,
+                context_count,
+                true,
+            )
+            .receiver
+            .map(|_| receiver)
+        });
         let substitute = |ty: Ty| crate::types::ty_subst_keep_unbound_closed(ty, &known);
         let (entered, collects) = PostponedCallConstraints::enter_lambda(
             self.postponed_call_site(call, argument),
@@ -160,5 +174,64 @@ impl Checker<'_> {
             }
             *argument_ty = solved;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::resolve::tests::oks;
+
+    #[test]
+    fn explicit_receiver_extension_lambda_infers_the_builder_variable_from_null() {
+        oks(r#"
+class Scope<T> { fun send(value: T) {} }
+class Flow<T>
+fun <T> Flow<*>.collect(block: Scope<T>.() -> Unit): Flow<T> = Flow<T>()
+@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+fun <T> exact(value: @kotlin.internal.Exact T) {}
+fun use(source: Flow<Int>) {
+    val flow = source.collect { send(null) }
+    exact<Flow<Nothing?>>(flow)
+}
+"#);
+    }
+
+    #[test]
+    fn explicit_receiver_member_lambda_infers_the_builder_variable_from_null() {
+        oks(r#"
+class Scope<T> { fun send(value: T) {} }
+class Flow<T>
+class Bus { fun <T> subscribe(block: Scope<T>.() -> Unit): Flow<T> = Flow<T>() }
+@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+fun <T> exact(value: @kotlin.internal.Exact T) {}
+fun use(bus: Bus) {
+    val flow = bus.subscribe { send(null) }
+    exact<Flow<Nothing?>>(flow)
+}
+"#);
+    }
+
+    #[test]
+    fn explicit_receiver_lambda_joins_a_null_and_a_value_into_a_nullable_variable() {
+        oks(r#"
+class Scope<T> { fun send(value: T) {} }
+class Flow<T>
+class Bus { fun <T> subscribe(block: Scope<T>.() -> Unit): Flow<T> = Flow<T>() }
+fun <T, R : Any> Flow<T>.mapNotNull(transform: (T) -> R?): Flow<R> = Flow<R>()
+fun length(value: String?): Int? = value?.length
+fun use(bus: Bus): Flow<Int> =
+    bus.subscribe {
+        send(null)
+        send("value")
+    }.mapNotNull { length(it) }
+"#);
+    }
+
+    #[test]
+    fn explicit_receiver_anonymous_function_spells_the_receiver_as_its_first_parameter() {
+        oks(r#"
+class Bus { fun <T> use(block: String.() -> T): T = "".block() }
+fun use(bus: Bus): Int = bus.use(fun(s) = s.length)
+"#);
     }
 }
