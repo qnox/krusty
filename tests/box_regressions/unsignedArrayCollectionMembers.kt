@@ -11,29 +11,30 @@ fun sum(i: Iterable<UInt>): UInt {
     for (x in i) total += x
     return total
 }
+fun first(c: Collection<UInt>): UInt = c.iterator().next()
 fun isCollection(a: Any): Boolean = a is Collection<*>
 fun isIterable(a: Any): Boolean = a is Iterable<*>
 
 fun box(): String {
     val ints = uintArrayOf(1u, 2u, 4000000000u)
     val bytes = ubyteArrayOf(7u, 200u)
-    val texts = listOf(
-        size(ints).toString(),
-        size(UIntArray(0)).toString(),
-        empty(ints).toString(),
-        empty(UIntArray(0)).toString(),
-        has(ints, 2u).toString(),
-        has(ints, 3u).toString(),
-        sum(ints).toString(),
-        sum(bytes.map { it.toUInt() }).toString(),
-        isCollection(ints).toString(),
-        isIterable(bytes).toString(),
-        isCollection(intArrayOf(1)).toString(),
-        ints.reversed().toString(),
-        bytes.toList().toString(),
-        (ints as Collection<UInt>).iterator().next().toString(),
-    ).joinToString(",")
+    val texts = ArrayList<String>()
+    texts.add(size(ints).toString())
+    texts.add(size(UIntArray(0)).toString())
+    texts.add(empty(ints).toString())
+    texts.add(empty(UIntArray(0)).toString())
+    texts.add(has(ints, 2u).toString())
+    texts.add(has(ints, 3u).toString())
+    texts.add(sum(ints).toString())
+    texts.add(sum(listOf(7u, 200u)).toString())
+    texts.add(isCollection(ints).toString())
+    texts.add(isIterable(bytes).toString())
+    texts.add(isCollection(intArrayOf(1)).toString())
+    texts.add(ints.reversed().toString())
+    texts.add(bytes.toList().toString())
+    texts.add(first(ints).toString())
+    val joined = texts.joinToString(",")
     val expected = "3,0,false,true,true,false,4000000003,207,true,true,false," +
         "[4000000000, 2, 1],[7, 200],1"
-    return if (texts == expected) "OK" else texts
+    return if (joined == expected) "OK" else joined
 }
