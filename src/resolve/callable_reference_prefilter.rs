@@ -55,20 +55,13 @@ impl Checker<'_> {
         expected: &'static crate::types::FnSig,
     ) -> bool {
         let expectation = Ty::from(TyKind::Fun(expected));
-        let implicit_receiver_fits = self.implicit_rungs(scope).into_iter().any(|rung| {
-            let implicit_rungs::ImplicitRung::Receiver(receiver) = rung else {
-                return false;
-            };
-            if receiver
-                .receiver_role
-                .is_some_and(ReceiverDeclarationRole::is_context_parameter)
-            {
-                return false;
-            }
-            let candidates = self.callable_ref_candidates(receiver.ty, name);
-            self.select_bound_callable_ref(&candidates, Some(expectation))
-                .is_some()
-        });
+        let implicit_receiver_fits = self
+            .implicit_receiver_reference_candidates(scope, name)
+            .iter()
+            .any(|candidates| {
+                self.select_bound_callable_ref(candidates, Some(expectation))
+                    .is_some()
+            });
         implicit_receiver_fits
             || self
                 .resolver()
@@ -161,12 +154,34 @@ impl Checker<'_> {
     /// extension of an implicit receiver.
     fn names_scoped_receiverless_function(&self, scope: &CheckerScope<'_>, name: &str) -> bool {
         self.lookup_local_fun_overloads(scope, name).is_some()
-            || self.implicit_rungs(scope).into_iter().any(|rung| {
+            || self
+                .implicit_receiver_reference_candidates(scope, name)
+                .iter()
+                .any(|candidates| candidates.method.is_some() || !candidates.overloads.is_empty())
+    }
+
+    /// The callables a receiver-less reference `name` denotes on each implicit receiver in scope.
+    /// A context-parameter receiver is not a dispatch or extension receiver of a bare reference,
+    /// so it contributes none. This is the one walk both reference probes share.
+    fn implicit_receiver_reference_candidates(
+        &self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+    ) -> Vec<CallableRefCandidates> {
+        self.implicit_rungs(scope)
+            .into_iter()
+            .filter_map(|rung| {
                 let implicit_rungs::ImplicitRung::Receiver(receiver) = rung else {
-                    return false;
+                    return None;
                 };
-                let candidates = self.callable_ref_candidates(receiver.ty, name);
-                candidates.method.is_some() || !candidates.overloads.is_empty()
+                if receiver
+                    .receiver_role
+                    .is_some_and(ReceiverDeclarationRole::is_context_parameter)
+                {
+                    return None;
+                }
+                Some(self.callable_ref_candidates(receiver.ty, name))
             })
+            .collect()
     }
 }
