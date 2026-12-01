@@ -777,7 +777,7 @@ impl CallLinker for TemplateCalls<'_> {
             super::constructor_calls::authenticate(selected, self.callees.declarations)
                 .map_err(declined)?;
         Ok(LinkedConstructor {
-            target,
+            target: super::body_lowering::ConstructorTarget::External(target),
             declaration,
             materialized: None,
         })

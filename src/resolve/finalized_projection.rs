@@ -420,6 +420,25 @@ pub(crate) fn publish_stable_declaration_metadata(
     for (declaration, hierarchy) in classifier_hierarchies {
         index.publish_classifier_hierarchy(declaration, hierarchy);
     }
+    // A source classifier a KLIB dependency declares too replaces the dependency's: the program
+    // links a library's references to that identity to its own declaration.
+    let redeclarations = table
+        .classes
+        .values()
+        .filter_map(|class| {
+            let declaration = class.stable_declaration?;
+            let classifier = index.classifier_header(declaration)?.classifier;
+            table
+                .libraries
+                .classifier(classifier)?
+                .klib_identity
+                .is_some()
+                .then_some(declaration)
+        })
+        .collect::<Vec<_>>();
+    for declaration in redeclarations {
+        index.publish_dependency_redeclaration(declaration);
+    }
     publish_declared_spellings(index, table);
     for class in table.classes.values() {
         if let Some(declaration) = class.stable_declaration {

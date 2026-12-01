@@ -734,6 +734,32 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
         }
     }));
+    // A class this file declares in place of a KLIB dependency's class of its identity exports
+    // its members, whose signatures the program links a library's references to.
+    for &declaration in ir.checked_classifier_classes.keys() {
+        let Some(header) = index
+            .classifier_header(declaration)
+            .filter(|header| header.redeclares_dependency())
+        else {
+            continue;
+        };
+        classifiers.insert(header.classifier);
+        for &member in index.owned_declarations(declaration) {
+            match index.declaration_header(member).map(|header| header.kind) {
+                Some(crate::fir::DeclarationKind::Property) => {
+                    properties.extend(index.property_for_declaration(member));
+                }
+                Some(crate::fir::DeclarationKind::Function) => {
+                    callables.extend(
+                        index
+                            .callable_for_declaration(member)
+                            .map(|callable| callable.id),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
     for callable in callables {
         publish_callable(index, ir, callable)?;
     }

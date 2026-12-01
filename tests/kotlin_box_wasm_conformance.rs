@@ -2224,6 +2224,19 @@ fn wasm_links_a_library_s_default_arguments_from_its_klib() {
     );
 }
 
+// PLATFORM-SPECIFIC: this program is the KLIB route's own regression. A KLIB library's bodies link to
+// the class the program redeclares only on that route, which is where kotlinc links one declaration per
+// signature. The module-by-module source route emits lib-common before the redeclaration exists, and
+// kotlinc-native itself cannot compile this module graph per fragment (KT-89466, pinned by
+// `kotlinc_defects_e2e` for the graph without these library-side uses).
+#[test]
+fn wasm_links_a_library_that_uses_a_class_the_program_redeclares_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("fixtures/platform_redeclaration/LibraryUsesRedeclaredClass.kt"),
+        "wasmLibraryUsesRedeclaredClass",
+    );
+}
+
 #[test]
 fn wasm_links_a_library_s_loops_from_its_klib() {
     expect_wasm_klib_route(

@@ -1037,6 +1037,7 @@ impl JvmBackend {
             dependency_exports: _,
             native_plugins,
             module_name,
+            program_module_name: _,
             stems,
             origins: _,
         } = file;

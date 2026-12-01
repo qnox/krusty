@@ -267,7 +267,7 @@ impl BodyLowering<'_, '_, '_> {
         owner: TypeName,
         entry: ClassActivationEntry,
     ) -> Result<(), Unsupported> {
-        let symbol = module_class_activation_symbol(self.file.module_name, owner, entry);
+        let symbol = module_class_activation_symbol(self.file.program_module_name, owner, entry);
         let function = self.file.import(&symbol, &[], Ty::Unit)?;
         let func_ref = self.func_ref(function);
         self.emit_call(func_ref, &[])?;

@@ -50,8 +50,8 @@ mod tests;
 mod type_evidence;
 
 pub use crate::libraries::KlibBodyCallable as KlibCallable;
-pub use body_unit::DependencyBodyUnit;
 pub(crate) use body_unit::{emitted_body, is_private_class_member, EmittedDependencyCallable};
+pub use body_unit::{DependencyBodyUnit, ProgramRedeclarations};
 pub(crate) use callee_facts::CallEdge;
 pub use callee_facts::KlibCalleeFacts;
 pub(crate) use class_initialization::{

@@ -547,9 +547,19 @@ pub(super) enum ConstructorRole {
 /// constructs and its declared value parameters, and, when the linking unit materializes that
 /// class, the constructor of the materialized class the call selects.
 pub(super) struct LinkedConstructor {
-    pub(super) target: crate::fir::ExternalCallableId,
+    pub(super) target: ConstructorTarget,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
+}
+
+/// Where a linked constructor call constructs.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ConstructorTarget {
+    /// The dependency constructor the provider realizes.
+    External(crate::fir::ExternalCallableId),
+    /// The constructor of a class the module being compiled redeclares, which the program links
+    /// the library's constructor signature to.
+    Program(crate::fir::DeclarationId),
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -627,6 +637,15 @@ pub(super) enum LinkedAccessorCall {
     /// The accessor function this unit emits, called as any function of the unit is: a member of
     /// a class the unit materializes, or a top-level accessor, generic ones among them.
     Function(LinkedCallee),
+    /// The property `property` of `owner`, a class the module being compiled redeclares, which
+    /// the program links the library's accessor to: read or written, as `write` says, as another
+    /// file of the module accesses it. `ty` is the property's type.
+    Program {
+        property: crate::fir::PropertyId,
+        write: bool,
+        owner: TypeName,
+        ty: Ty,
+    },
 }
 
 /// The function a body is lowered into: its serialized symbol, the only target its `return`s may
