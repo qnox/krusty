@@ -1108,22 +1108,31 @@ fn wasm_class_properties_export_their_checked_accessors() {
 
 #[test]
 fn wasm_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
-    let source =
-        include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt");
-    let stem = "dependencyFunInterfaceDefaultProperty";
-    super::box_reference_classes::checked_box(source, stem)
-        .expect("pinned kotlinc must run the exact module graph");
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        assert!(focused_wasm_lane_available(&lane, stem));
-        assert_eq!(
-            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
-            Outcome::Pass,
-            "{}",
-            target.name()
-        );
+    let programs = [
+        (
+            "dependencyFunInterfaceDefaultProperty",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt"),
+        ),
+        (
+            "dependencyFunInterfaceDefaultVarSetter",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultVarSetter.kt"),
+        ),
+    ];
+    for (stem, source) in programs {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the exact module graph");
+        let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+        let units = krusty::conformance::module_units(&modules);
+        for target in WasmTarget::ALL {
+            let lane = WasmLane { target };
+            assert!(focused_wasm_lane_available(&lane, stem));
+            assert_eq!(
+                lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+                Outcome::Pass,
+                "{stem} {}",
+                target.name()
+            );
+        }
     }
 }
 
