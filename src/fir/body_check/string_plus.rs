@@ -48,3 +48,59 @@ fn declared_signature(callable: &LibraryCallable) -> (Option<Ty>, &[Ty], Ty) {
 fn nullable_any() -> Ty {
     Ty::nullable(Ty::obj("kotlin/Any"))
 }
+
+impl super::BodyFirChecker<'_> {
+    /// The checked arguments of a `String.plus` `target`, each the concatenation operand
+    /// [`Self::concatenation_operand`] makes of its `source` argument. Any other call's arguments
+    /// are returned unchanged.
+    pub(super) fn string_plus_arguments(
+        &mut self,
+        target: &crate::fir::FirCallTarget,
+        sources: &[crate::ast::ExprId],
+        mut arguments: Box<[crate::fir::FirCallArgument]>,
+    ) -> Box<[crate::fir::FirCallArgument]> {
+        if !matches!(
+            target,
+            crate::fir::FirCallTarget::Intrinsic {
+                operation: crate::fir::FirIntrinsic::StringPlus { .. },
+                ..
+            }
+        ) {
+            return arguments;
+        }
+        if let ([source], [crate::fir::FirCallArgument::Expression { value, .. }]) =
+            (sources, &mut *arguments)
+        {
+            *value = self.concatenation_operand(*source, *value);
+        }
+        arguments
+    }
+
+    /// The checked `value` of `source` as a string concatenation appends it. kotlinc types a call
+    /// through an intersection override at the intersection of the override's results, not at the
+    /// selected member's result the checker commits: a concatenation appends it at that
+    /// intersection, whose representation is `Any?`, uncast (`append(Object)` on the JVM), where
+    /// a consumer requiring the committed type casts it. `value` is viewed at `Any?` for that.
+    pub(super) fn concatenation_operand(
+        &mut self,
+        source: crate::ast::ExprId,
+        value: crate::fir::FirExprId,
+    ) -> crate::fir::FirExprId {
+        if !self.info.intersection_override_results.contains(&source) {
+            return value;
+        }
+        let Some(origin) = self.body.expr(value).map(|operand| operand.origin) else {
+            return value;
+        };
+        let any =
+            crate::fir::ResolvedTy::new(nullable_any()).expect("Any? is a publishable FIR type");
+        self.body.add_implicit_conversion(
+            value,
+            any,
+            crate::fir::FirConversion {
+                origin,
+                kind: crate::fir::FirConversionKind::NullabilityWidening { to: any },
+            },
+        )
+    }
+}

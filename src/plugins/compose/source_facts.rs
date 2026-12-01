@@ -553,7 +553,11 @@ refusal: true,
                 locations.extend(
                     lambda_arguments
                         .iter()
-                        .filter(|argument| argument.call == call && argument.captures)
+                        .filter(|argument| {
+                            argument.call == call
+                                && argument.captures
+                                && !scope.places_lambda(ir, argument.call, argument.lambda)
+                        })
                         .filter_map(|argument| source.expression_span(ir, argument.lambda))
                         .map(|lambda| call_location(&positions, lambda)),
                 );
@@ -2263,7 +2267,11 @@ impl BodyScope<'_> {
                 locations.extend(
                     nested
                         .iter()
-                        .filter(|inner| inner.call == call && inner.captures)
+                        .filter(|inner| {
+                            inner.call == call
+                                && inner.captures
+                                && !self.places_lambda(ir, inner.call, inner.lambda)
+                        })
                         .filter_map(|inner| self.source.expression_span(ir, inner.lambda))
                         .map(|lambda| call_location(self.positions, lambda)),
                 );

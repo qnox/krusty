@@ -18,6 +18,11 @@ enum ReferenceConstraintDiagnostic {
 }
 
 impl SelectedReferenceDiagnostic {
+    /// The selected declaration, rendered as kotlinc's `SYMBOL` argument.
+    pub(super) fn candidate(&self) -> &str {
+        &self.candidate
+    }
+
     pub(super) fn into_message(self) -> crate::diag::NamedMessage {
         match self.kind {
             ReferenceConstraintDiagnostic::Callable => {
