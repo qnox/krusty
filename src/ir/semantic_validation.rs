@@ -280,8 +280,7 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
         IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => Ok(()),
+        | IrCheckedOperation::AtomicArrayElement { .. } => Ok(()),
         IrCheckedOperation::PropertyReference { substitutions, .. } => {
             for substitution in substitutions {
                 validate_substitution(substitution)?;

@@ -109,15 +109,6 @@ pub enum IrCheckedOperation {
         /// signed, character or floating-point counter.
         unsigned_compare: Option<IrRuntimeFunction>,
     },
-    /// `value in start..end` over the closed range `Comparable.rangeTo` builds. `lower` is the
-    /// checked `value.compareTo(start)` call selected on `Comparable`; the value is compared with
-    /// `end` through the same member. Common realization orders and stores the operands as
-    /// kotlinc's `RangeContainsLowering` does.
-    ComparableRangeContains {
-        lower: ExprId,
-        end: ExprId,
-        negated: bool,
-    },
     /// One atomic access to the instance field `index` of `class` on `receiver`, which the
     /// target stdlib declares as an intrinsic over a property reference to that field. The field
     /// coordinate is the checked identity; `operands` follow [`crate::libraries::AtomicOperation`]
