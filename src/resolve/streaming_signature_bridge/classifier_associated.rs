@@ -554,6 +554,44 @@ impl ProductionSignatureSemantics<'_> {
             .map_err(|_| Self::failure())
     }
 
+    /// The nested classifier `Outer.spelling` selects through the ordinary nested-classifier lookup.
+    pub(super) fn selected_nested_classifier(
+        &self,
+        scope: crate::fir::SignatureScope,
+        receiver: Ty,
+        spelling: &str,
+    ) -> Result<crate::types::TypeName, crate::fir::DiagnosticId> {
+        self.with_resolver(scope, |resolver| {
+            match resolver.nested_classifier(receiver, spelling) {
+                crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
+                    Some(classifier)
+                }
+                crate::symbol_resolver::CandidateSelection::Ambiguous
+                | crate::symbol_resolver::CandidateSelection::None => None,
+            }
+        })
+    }
+
+    /// A singleton's value also names its classifier's associated properties (`Charsets.UTF_8`
+    /// reads an object's `@JvmField`), as the body checker applies after member and extension
+    /// properties.
+    pub(super) fn singleton_property(
+        &self,
+        scope: crate::fir::SignatureScope,
+        receiver: Ty,
+        spelling: &str,
+        demand: &mut crate::fir::SignatureDemand<'_>,
+    ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
+        let singleton = receiver.non_null().obj_internal();
+        let Some(classifier) = singleton.filter(|owner| self.classifier_is_singleton(*owner))
+        else {
+            return Ok(None);
+        };
+        let selected =
+            self.select_qualified_associated_property(scope, classifier, spelling, demand)?;
+        Ok(selected.map(|selected| selected.result))
+    }
+
     /// `C.name` naming `classifier`'s own associated property.
     pub(super) fn select_qualified_associated_property(
         &self,

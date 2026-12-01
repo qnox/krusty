@@ -2483,15 +2483,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         // same semantic nested-classifier lookup as ordinary resolution. An unbound inner
         // constructor carries the outer instance as its leading callable parameter; a reference on
         // an outer value has already bound that receiver.
-        let nested = self.with_resolver(scope, |resolver| {
-            match resolver.nested_classifier(receiver.get(), spelling) {
-                crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
-                    Some(classifier)
-                }
-                crate::symbol_resolver::CandidateSelection::None
-                | crate::symbol_resolver::CandidateSelection::Ambiguous => None,
-            }
-        });
+        let nested = self.selected_nested_classifier(scope, receiver.get(), spelling);
         crate::trace_compiler!(
             "callable_ref",
             "signature nested constructor probe receiver={:?} spelling={spelling} selected={nested:?} declaration={:?}",
@@ -3297,15 +3289,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 }
             }
         }
-        if let Ok(classifier) = self.with_resolver(scope, |resolver| {
-            match resolver.nested_classifier(receiver.get(), spelling) {
-                crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
-                    Some(classifier)
-                }
-                crate::symbol_resolver::CandidateSelection::Ambiguous
-                | crate::symbol_resolver::CandidateSelection::None => None,
-            }
-        }) {
+        if let Ok(classifier) = self.selected_nested_classifier(scope, receiver.get(), spelling) {
             if self.classifier_is_singleton(classifier) {
                 return crate::fir::ResolvedTy::new(Ty::obj_name(classifier))
                     .map_err(|_| Self::failure());
@@ -3340,21 +3324,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Ok(result);
             }
         }
-        // A singleton's value also names its classifier's associated properties: `Charsets.UTF_8`
-        // reads the `@JvmField` an object declares, which the provider publishes in the
-        // classifier's namespace rather than as an instance member. The body checker applies the
-        // same rule to a singleton receiver, after member and extension properties.
-        if let Some(classifier) = receiver
-            .get()
-            .non_null()
-            .obj_internal()
-            .filter(|classifier| self.classifier_is_singleton(*classifier))
-        {
-            if let Some(selected) =
-                self.select_qualified_associated_property(scope, classifier, spelling, demand)?
-            {
-                return Ok(selected.result);
-            }
+        if let Some(result) = self.singleton_property(scope, receiver.get(), spelling, demand)? {
+            return Ok(result);
         }
         // A library COMPANION CONSTANT (`Int.MAX_VALUE`, `Double.NaN`, `Char.MIN_VALUE`). These are
         // compile-time constants carried on the companion classifier's `constants` map, not member
