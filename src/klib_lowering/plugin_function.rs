@@ -20,7 +20,7 @@ use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, Kl
 use crate::types::type_name;
 
 use super::local_values::IS_VAR;
-use super::plugin_callee::callee_signature;
+use super::plugin_callee::{link_callee, ClasspathPackages};
 
 /// A function and the arena that holds its types, values and expressions.
 pub struct KlibFunction {
@@ -33,14 +33,18 @@ pub struct KlibFunction {
 ///
 /// A call to the module's own function links that function's file-local signature, which only the
 /// caller knows: `callee_slot` gives the slot of the `function`th function of the `file`th file.
+/// A call to a classpath declaration links the signature its metadata gives it, found in
+/// `classpath`.
 pub fn klib_function(
     function: &FunctionIr,
     file: u32,
     slot: u32,
     callee_slot: &dyn Fn(u32, u32) -> Option<u32>,
+    classpath: &dyn ClasspathPackages,
 ) -> Result<KlibFunction, String> {
     let mut builder = Builder {
         callee_slot,
+        classpath,
         arena: KlibIrArena::default(),
         file,
         next_slot: slot,
@@ -102,6 +106,7 @@ struct Value {
 
 struct Builder<'a> {
     callee_slot: &'a dyn Fn(u32, u32) -> Option<u32>,
+    classpath: &'a dyn ClasspathPackages,
     arena: KlibIrArena,
     file: u32,
     next_slot: u32,
@@ -259,15 +264,19 @@ impl Builder<'_> {
     }
 
     fn call(&mut self, call: &CallIr, function: &KlibIrSymbol) -> Result<KlibIrExprId, String> {
-        let signature = match &call.callee {
+        let symbol = match &call.callee {
             Callee::Module { file, function } => {
                 let slot = (self.callee_slot)(*file, *function).ok_or_else(|| {
                     format!("the module function {function} of file {file}, which has no slot")
                 })?;
-                KlibIrSignature::FileLocal { file: *file, slot }
+                KlibIrSymbol {
+                    kind: KlibIrSymbolKind::Function,
+                    signature: KlibIrSignature::FileLocal { file: *file, slot },
+                }
             }
-            Callee::External(callee) => KlibIrSignature::Public(callee_signature(callee)?),
+            Callee::External(callee) => link_callee(callee, self.classpath)?.symbol,
         };
+        let constructor = symbol.kind == KlibIrSymbolKind::Constructor;
         let ty = self.ty(&call.ty)?;
         let mut type_arguments = Vec::new();
         for argument in &call.type_arguments {
@@ -282,21 +291,26 @@ impl Builder<'_> {
                     .transpose()?,
             );
         }
-        Ok(self.arena.push_expr(
-            Some(ty),
+        let access = KlibIrMemberAccess {
+            symbol,
+            arguments: KlibIrArguments::Flat(arguments),
+            type_arguments,
+            origin: None,
+        };
+        // A Kotlin constructor declares no type parameters of its own: every type argument of
+        // the call is the class's.
+        let kind = if constructor {
+            KlibIrExprKind::ConstructorCall {
+                access,
+                constructor_type_arguments: 0,
+            }
+        } else {
             KlibIrExprKind::Call {
-                access: KlibIrMemberAccess {
-                    symbol: KlibIrSymbol {
-                        kind: KlibIrSymbolKind::Function,
-                        signature,
-                    },
-                    arguments: KlibIrArguments::Flat(arguments),
-                    type_arguments,
-                    origin: None,
-                },
+                access,
                 super_qualifier: None,
-            },
-        ))
+            }
+        };
+        Ok(self.arena.push_expr(Some(ty), kind))
     }
 
     fn constant(&mut self, constant: &Constant) -> Result<(KlibIrTypeId, KlibIrConstant), String> {
@@ -334,6 +348,8 @@ impl Builder<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::plugin_callee::fixture::Fixture;
+    use super::super::plugin_callee::{ClasspathPackages, PackageFragment};
     use super::*;
     use crate::metadata::klib_ir::tree::{
         KlibIrArguments, KlibIrBody, KlibIrExprKind, KlibIrStatement,
@@ -342,8 +358,16 @@ mod tests {
     use krusty_plugin_api::ir::{
         BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName, Classifier, Constant,
         ExpressionIr, ExpressionKind, FunctionIr, ParameterIr, Span, StatementIr, TypeIdentity,
-        ValueId, VariableIr, Visibility,
+        TypeParameterOwner, ValueId, VariableIr, Visibility,
     };
+
+    struct NoClasspath;
+
+    impl ClasspathPackages for NoClasspath {
+        fn fragments(&self, _: &[String]) -> Vec<PackageFragment<'_>> {
+            Vec::new()
+        }
+    }
 
     fn kotlin(name: &str) -> TypeIdentity {
         TypeIdentity {
@@ -404,7 +428,7 @@ mod tests {
     #[test]
     fn a_function_with_values_and_a_return_becomes_a_klib_function_with_a_block_body() {
         let KlibFunction { arena, function } =
-            klib_function(&function(), 0, 7, &|_, _| None).unwrap();
+            klib_function(&function(), 0, 7, &|_, _| None, &NoClasspath).unwrap();
         let parameter = &function.regular_parameters[0];
         assert_eq!(function.name, "f");
         assert_eq!(parameter.name, "a");
@@ -487,9 +511,13 @@ mod tests {
             },
             vec![Some(at(ExpressionKind::Constant(Constant::Int(1))))],
         );
-        let KlibFunction { arena, function } = klib_function(&call, 0, 20, &|file, function| {
-            (file == 0 && function == 3).then_some(7)
-        })
+        let KlibFunction { arena, function } = klib_function(
+            &call,
+            0,
+            20,
+            &|file, function| (file == 0 && function == 3).then_some(7),
+            &NoClasspath,
+        )
         .unwrap();
         let Some(KlibIrBody::Block(statements)) = &function.body else {
             panic!("a block body: {:?}", function.body);
@@ -529,54 +557,103 @@ mod tests {
             },
             Vec::new(),
         );
-        let error = klib_function(&call, 0, 20, &|_, _| None).err().unwrap();
+        let error = klib_function(&call, 0, 20, &|_, _| None, &NoClasspath)
+            .err()
+            .unwrap();
         assert_eq!(error, "the module function 9 of file 0, which has no slot");
     }
 
-    fn classpath(type_parameters: u32) -> Callee {
+    fn bounded() -> Callee {
+        let parameter = || TypeIdentity {
+            classifier: Classifier::TypeParameter {
+                owner: TypeParameterOwner::Callable,
+                index: 0,
+            },
+            nullable: false,
+            annotations: Vec::new(),
+        };
         Callee::External(Box::new(CallableIdentity {
             kind: CallableKind::Function {
-                name: "assert".to_string(),
+                name: "bounded".to_string(),
             },
-            package: "kotlin".to_string(),
+            package: "fixture.signatures".to_string(),
             classes: Vec::new(),
-            type_parameters,
+            type_parameters: 1,
             context_parameters: Vec::new(),
             extension_receiver: None,
-            value_parameters: vec![kotlin("Boolean")],
+            value_parameters: vec![parameter(), parameter()],
         }))
     }
 
-    #[test]
-    fn a_call_to_a_classpath_function_links_its_public_signature() {
-        let call = caller(
-            classpath(0),
-            vec![Some(at(ExpressionKind::Constant(Constant::Boolean(true))))],
-        );
-        let KlibFunction { arena, function } = klib_function(&call, 0, 20, &|_, _| None).unwrap();
-        let Some(KlibIrBody::Block(statements)) = &function.body else {
-            panic!("a block body: {:?}", function.body);
+    fn only_expression(function: &KlibFunction) -> &KlibIrExprKind {
+        let Some(KlibIrBody::Block(statements)) = &function.function.body else {
+            panic!("a block body: {:?}", function.function.body);
         };
         let KlibIrStatement::Expression(returned) = &statements[0] else {
             panic!("the return: {:?}", statements[0]);
         };
-        let KlibIrExprKind::Return { value, .. } = &arena.expr(*returned).kind else {
-            panic!("a return: {:?}", arena.expr(*returned));
+        let KlibIrExprKind::Return { value, .. } = &function.arena.expr(*returned).kind else {
+            panic!("a return: {:?}", function.arena.expr(*returned));
         };
-        let KlibIrExprKind::Call { access, .. } = &arena.expr(*value).kind else {
-            panic!("a call: {:?}", arena.expr(*value));
+        &function.arena.expr(*value).kind
+    }
+
+    #[test]
+    fn a_call_to_a_generic_classpath_function_links_its_public_signature() {
+        let call = caller(
+            bounded(),
+            vec![
+                Some(at(ExpressionKind::Constant(Constant::Int(1)))),
+                Some(at(ExpressionKind::Constant(Constant::Int(2)))),
+            ],
+        );
+        let lowered = klib_function(&call, 0, 20, &|_, _| None, &Fixture::open()).unwrap();
+        let KlibIrExprKind::Call { access, .. } = only_expression(&lowered) else {
+            panic!("a call: {:?}", only_expression(&lowered));
         };
         let KlibIrSignature::Public(signature) = &access.symbol.signature else {
             panic!("a public signature: {:?}", access.symbol.signature);
         };
-        assert_eq!(signature.declaration().segments(), ["assert"]);
-        assert_eq!(signature.package().segments(), ["kotlin"]);
+        assert_eq!(signature.declaration().segments(), ["bounded"]);
+        assert_eq!(signature.package().segments(), ["fixture", "signatures"]);
     }
 
     #[test]
-    fn a_call_to_a_classpath_function_the_identity_cannot_sign_is_refused() {
-        let call = caller(classpath(1), Vec::new());
-        let error = klib_function(&call, 0, 20, &|_, _| None).err().unwrap();
-        assert_eq!(error, "a call to a generic classpath function");
+    fn a_call_to_a_classpath_constructor_is_a_constructor_call() {
+        let callee = Callee::External(Box::new(CallableIdentity {
+            kind: CallableKind::Constructor,
+            package: "fixture.signatures".to_string(),
+            classes: vec!["Derived".to_string()],
+            type_parameters: 0,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            value_parameters: vec![kotlin("String")],
+        }));
+        let call = caller(
+            callee,
+            vec![Some(at(ExpressionKind::Constant(Constant::Int(1))))],
+        );
+        let lowered = klib_function(&call, 0, 20, &|_, _| None, &Fixture::open()).unwrap();
+        let KlibIrExprKind::ConstructorCall {
+            access,
+            constructor_type_arguments,
+        } = only_expression(&lowered)
+        else {
+            panic!("a constructor call: {:?}", only_expression(&lowered));
+        };
+        assert_eq!(access.symbol.kind, KlibIrSymbolKind::Constructor);
+        assert_eq!(*constructor_type_arguments, 0);
+    }
+
+    #[test]
+    fn a_call_to_a_classpath_function_no_metadata_declares_is_refused() {
+        let call = caller(bounded(), Vec::new());
+        let error = klib_function(&call, 0, 20, &|_, _| None, &NoClasspath)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error,
+            "a call to a classpath declaration `fixture.signatures.bounded` that no metadata declares"
+        );
     }
 }
