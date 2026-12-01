@@ -506,6 +506,19 @@ pub(super) fn class_runtime_interface_descriptors(
     descriptors
 }
 
+/// Whether the runtime represents `internal` itself, as a function type or one of Kotlin's mapped
+/// collection interfaces, so no nominal descriptor may stand for it: its markers and its tables
+/// are the runtime's own, and a library class or interface identified by its declaration alone
+/// is every other classifier.
+pub(super) fn has_runtime_representation(
+    classifiers: &dyn BackendClassifierSource,
+    internal: TypeName,
+) -> bool {
+    classifiers
+        .classifier(internal)
+        .is_some_and(|fact| fact.role.is_some())
+}
+
 /// The physical FunctionN marker for a published function classifier. A suspend function's
 /// physical carrier is Function(source arity + 1); semantic membership uses the separate marker
 /// selected by `function_check_descriptor` at the `is`/`as?` boundary.

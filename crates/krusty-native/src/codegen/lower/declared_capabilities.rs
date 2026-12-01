@@ -127,7 +127,9 @@ fn is_nominal_dependency_interface(
 ) -> bool {
     crate::intrinsics::is_comparable_supertype(owner)
         || classifiers.classifier(owner).is_some_and(|fact| {
-            fact.is_interface() && fact.role.is_none() && fact.klib_identity.is_some()
+            fact.is_interface()
+                && !super::classifier_shapes::has_runtime_representation(classifiers, owner)
+                && fact.klib_identity.is_some()
         })
 }
 

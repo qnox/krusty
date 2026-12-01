@@ -24,10 +24,13 @@ impl FileLowering<'_> {
             .into_iter()
             .filter(|name| {
                 super::classifier_shapes::standard_interface_descriptor(*name).is_some()
-                    || self
-                        .classifiers
-                        .classifier(*name)
-                        .is_some_and(|fact| fact.klib_identity.is_some() || fact.role.is_some())
+                    || self.classifiers.classifier(*name).is_some_and(|fact| {
+                        fact.klib_identity.is_some()
+                            || super::classifier_shapes::has_runtime_representation(
+                                self.classifiers,
+                                *name,
+                            )
+                    })
             })
             .collect::<Vec<_>>();
         let mut pending = declared
@@ -56,7 +59,7 @@ impl FileLowering<'_> {
             }
             // Function and mapped-collection roles retain their existing semantic/physical
             // markers below; nominal descriptors must not replace that representation contract.
-            if fact.role.is_none() {
+            if !super::classifier_shapes::has_runtime_representation(self.classifiers, name) {
                 let descriptor = self
                     .type_descriptor(Ty::obj_name(name))?
                     .ok_or("an implemented dependency interface without a runtime descriptor")?;

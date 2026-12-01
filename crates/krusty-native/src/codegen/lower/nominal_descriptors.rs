@@ -35,7 +35,7 @@ impl FileLowering<'_> {
         };
         if !matches!(fact.kind, TypeKind::Class | TypeKind::Interface)
             || fact.source
-            || fact.role.is_some()
+            || super::classifier_shapes::has_runtime_representation(self.classifiers, name)
         {
             return Ok(None);
         }
