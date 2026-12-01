@@ -10,7 +10,7 @@ use krusty_plugin_host::{
 use sha2::{Digest, Sha256};
 
 mod support;
-use support::{kotlinc, runtime, start};
+use support::{kotlinc, runtime, runtime_running_java, start};
 
 /// The power-assert jar pinned for each Kotlin release the host tests run under: release, SHA-256
 /// and size. A pin names the exact bytes of one release's jar, so it is the one place a release is
@@ -525,10 +525,13 @@ const METRO: (&str, &str, u64) = (
     5_966_028,
 );
 
+/// The Java Metro's class files need: it is compiled for Java 21.
+const METRO_JAVA: u32 = 21;
+
 fn metro() -> String {
     static JAR: OnceLock<String> = OnceLock::new();
     JAR.get_or_init(|| {
-        let (_, env) = runtime();
+        let (_, env) = runtime_running_java(METRO_JAVA);
         let pin = ArtifactPin {
             group: "dev.zacsweers.metro".into(),
             artifact: "compiler".into(),
@@ -553,7 +556,7 @@ fn metro() -> String {
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and Metro"]
 fn metro_reports_the_fir_extensions_its_registrar_configures() {
-    let (runtime, env) = runtime();
+    let (runtime, env) = runtime_running_java(METRO_JAVA);
     let mut host = start(&runtime, &env);
     let plugins = host.load(&[metro()], &[]).unwrap();
     assert_eq!(plugins.len(), 1);
