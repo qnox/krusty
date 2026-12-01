@@ -71,7 +71,7 @@ pub(super) fn record(
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
-        _ if classifier.matches(super::PARCELABLE) => ClassifierShape::Parcelable,
+        _ if inherits(&*runtime, classifier, PARCELABLE) => ClassifierShape::Parcelable,
         _ => ClassifierShape::Other,
     };
     let inherited = |classifier: TypeName, target: &str| inherits(runtime, classifier, target);
