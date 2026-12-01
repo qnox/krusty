@@ -222,28 +222,27 @@ impl JvmLibraries {
                     // here made a valid subclass read indistinguishable from a missing property.
                     && f.access & 0x0002 == 0
             }) {
+                let erased_ty = declared_desc_to_ty(&f.descriptor);
                 let metadata = self.metadata_property_for_field(cur, &f.name, &f.descriptor);
-                let ty = metadata
-                    .as_ref()
-                    .and_then(|property| declared_property_ty(property, None))
-                    .or_else(|| {
-                        f.signature
-                            .as_deref()
-                            .and_then(|signature| {
-                                parse_concrete_field_gsig(signature, &f.descriptor)
-                            })
-                            .map(|ty| self.semanticize_jvm_type(ty))
-                    })
-                    .unwrap_or_else(|| declared_desc_to_ty(&f.descriptor));
                 let ty = if ci.meta.is_present() {
-                    ty
+                    let semantic = f
+                        .signature
+                        .as_deref()
+                        .and_then(|signature| parse_concrete_field_gsig(signature, &f.descriptor))
+                        .map(|ty| self.semanticize_jvm_type(ty))
+                        .unwrap_or(erased_ty);
+                    metadata
+                        .as_ref()
+                        .and_then(|property| declared_property_ty(property, None))
+                        .unwrap_or(semantic)
                 } else {
-                    self.java_raw_occurrences(super::java_nullability::java_field_type(
-                        ty,
-                        f.access,
-                        f.nullability,
-                        &f.type_argument_nullability,
-                    ))
+                    self.java_field_declared_type(
+                        f.signature.as_deref().and_then(|signature| {
+                            parse_declared_concrete_field_gsig(signature, &f.descriptor)
+                        }),
+                        erased_ty,
+                        f,
+                    )
                 };
                 let constant = f.const_value.as_ref().map(|value| LibraryConst {
                     ty,
