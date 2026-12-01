@@ -1069,12 +1069,15 @@ impl CheckedBackendCallables {
     pub(crate) fn freeze_with_class_declarations(
         ir: &crate::ir::IrFile,
         provider: &dyn SymbolSource,
-        classes: &super::class_tables::module_classes::ModuleClasses,
+        classifiers: &super::CheckedBackendClassifiers<'_>,
     ) -> Result<Self, DependencyFactError> {
         use super::class_tables::module_classes::ModuleMember;
         use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
         let mut facts = Self::freeze(ir, provider)?;
-        let identities = classes
+        facts.freeze_membership_orderings(ir, provider, classifiers)?;
+        let identities = classifiers
+            .module()
+            .classes()
             .iter()
             .flat_map(|(_, class)| class.members.iter())
             .filter_map(|member| match member {
@@ -1235,6 +1238,18 @@ impl CheckedBackendCallables {
             }
         }
         Ok(facts)
+    }
+
+    /// Freeze the unsigned orderings the file's range memberships compare with once counted-loop
+    /// realization replaces their `contains` calls, by the recognition that realization runs.
+    pub(crate) fn freeze_membership_orderings(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+        classifiers: &dyn super::BackendClassifierSource,
+    ) -> Result<(), DependencyFactError> {
+        let orderings = super::counted_loops::membership_orderings(ir, self, classifiers);
+        self.freeze_callables(orderings, |identity| provider.external_callable(identity))
     }
 
     /// Freeze the dependency property `property` with its accessors.

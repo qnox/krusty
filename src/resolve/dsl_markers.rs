@@ -95,6 +95,13 @@ impl Checker<'_> {
         }
         let (span, symbol) = match self.file.expr(expression) {
             Expr::Call { callee, .. } => (self.span(*callee), self.dsl_call_symbol(expression)),
+            // A callable reference binds the implicit receiver at its name, `::name`.
+            Expr::CallableRef { name, .. } => (
+                self.member_name_span(expression, name),
+                self.selected_callable_reference_diagnostics
+                    .get(&expression)
+                    .map(|selected| selected.candidate().to_string()),
+            ),
             _ => (self.span(expression), self.dsl_read_symbol(expression)),
         };
         let symbol = symbol.unwrap_or_else(|| self.implicit_callee_name(expression));
@@ -149,7 +156,9 @@ impl Checker<'_> {
     fn implicit_callee_name(&self, expression: ExprId) -> String {
         match self.file.expr(expression) {
             Expr::Call { callee, .. } => self.implicit_callee_name(*callee),
-            Expr::Name(name) | Expr::Member { name, .. } => name.clone(),
+            Expr::Name(name) | Expr::Member { name, .. } | Expr::CallableRef { name, .. } => {
+                name.clone()
+            }
             _ => String::new(),
         }
     }
