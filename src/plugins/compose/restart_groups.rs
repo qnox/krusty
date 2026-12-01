@@ -893,6 +893,7 @@ fn pass_composer(
         call,
         ref arguments,
         library_mask,
+        inline_callee,
         receiver,
         ref stability,
         marker: _,
@@ -948,6 +949,7 @@ fn pass_composer(
         }
         physical.push(composer);
         physical.extend(changed);
+        let mask_operand = physical.len() as u32;
         if library_mask {
             let mask = ir.add_expr(IrExpr::Const(IrConst::Int(omitted)));
             ir.mark_positionless(mask);
@@ -961,6 +963,19 @@ fn pass_composer(
             defaults.clear();
         }
         *args = physical;
+        // An inline callee's body tests the mask itself: the inliner resolves those tests with
+        // this call's constant, as it does a `$default` bridge's.
+        if library_mask && inline_callee {
+            let first = u32::from(receiver);
+            let parameters = (first..first + declared.len() as u32).collect();
+            ir.inline_default_masks.insert(
+                call,
+                crate::ir::IrInlineDefaultMask {
+                    mask: mask_operand,
+                    parameters,
+                },
+            );
+        }
         return;
     }
     // Another file's composable takes them too, once that file's own pass gives it them: the call

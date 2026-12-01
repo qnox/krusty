@@ -633,6 +633,7 @@ mod tests {
             masks: vec![1],
             parameters: vec![(0, 0)],
             inline_lambdas: Vec::new(),
+            handler: true,
         };
         assert_eq!(
             bytecode_inline_call::ensure_no_unexpanded_default_masks(None),
