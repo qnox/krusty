@@ -371,6 +371,7 @@ impl BodyScope<'_> {
             params,
             ret,
             extension_receiver_parameter,
+            defaults,
             ..
         } = &**callee
         else {
@@ -386,6 +387,27 @@ impl BodyScope<'_> {
             || dispatch_receiver.is_some() != shape.extension
         {
             Some("a call to a library composable function with a receiver")
+        } else if shape.inline
+            && defaults.iter().any(|&ordinal| {
+                let physical = ordinal as usize + usize::from(shape.extension);
+                match (
+                    shape.inline_modifiers.get(ordinal as usize),
+                    shape
+                        .declared_parameters
+                        .as_ref()
+                        .and_then(|declared| declared.get(physical)),
+                ) {
+                    (Some(&modifier), Some(&declared)) => {
+                        crate::types::is_inline_parameter(modifier, declared)
+                    }
+                    _ => false,
+                }
+            })
+        {
+            Some(
+                "a call to an inline library composable function that omits the default of a \
+                 lambda parameter it inlines",
+            )
         } else if !(shape.inline && has_result(ir, call))
             && (0..params.len()).any(|index| {
                 matches!(params[index].kind(), TyKind::Fun(_))
