@@ -71,9 +71,6 @@ impl Checker<'_> {
         });
         implicit_receiver_fits
             || self
-                .constructor_reference_adapts_to(scope, name, expected)
-                .unwrap_or(false)
-            || self
                 .resolver()
                 .top_level_candidates(name)
                 .into_iter()
