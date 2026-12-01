@@ -230,7 +230,7 @@ pub(super) fn when_merge_pairs(
     id: ExprId,
     under: &Under,
 ) -> Option<Vec<(ExprId, Ty)>> {
-    let IrExpr::When { branches } = ir.expr(id) else {
+    let IrExpr::When { branches, .. } = ir.expr(id) else {
         return None;
     };
     if !branches.iter().any(|(condition, _)| condition.is_none()) {

@@ -52,6 +52,7 @@ struct Scope {
     owner: String,
     container: String,
     path: Vec<LiftingStep>,
+    in_parameter_default: bool,
 }
 
 impl Scope {
@@ -60,6 +61,7 @@ impl Scope {
             owner: owner.to_string(),
             container: container.into(),
             path: Vec::new(),
+            in_parameter_default: false,
         }
     }
 }
@@ -140,6 +142,7 @@ impl Walker<'_> {
             owner: scope.owner.clone(),
             container: scope.container.clone(),
             path,
+            in_parameter_default: scope.in_parameter_default,
         }
     }
 
@@ -148,6 +151,7 @@ impl Walker<'_> {
             owner: scope.owner.clone(),
             container: scope.container.clone(),
             path: scope.path.clone(),
+            in_parameter_default: scope.in_parameter_default,
         }
     }
 
@@ -157,12 +161,16 @@ impl Walker<'_> {
     }
 
     fn function_body(&mut self, function: &FunDecl, scope: &Scope) {
+        let default_scope = Scope {
+            in_parameter_default: true,
+            ..scope.clone()
+        };
         for default in function
             .params
             .iter()
             .filter_map(|parameter| parameter.default)
         {
-            self.expr(default, scope);
+            self.expr(default, &default_scope);
         }
         self.body(&function.body, scope);
     }

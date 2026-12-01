@@ -7,7 +7,7 @@
 
 use crate::ir::{
     IrCallableReference, IrCallableReferenceTarget, IrClassifierCallable, IrFile,
-    IrReferencedProperty,
+    IrPropertyFunctionReference, IrReferencedProperty,
 };
 
 use super::CheckedBackendCallables;
@@ -49,23 +49,35 @@ pub fn callable_reference_name(
         // A function value has no `name`; only the property reference itself does, a
         // `KProperty` value its target realizes as a function value.
         IrCallableReferenceTarget::Property(property) if property.reflective => {
-            match property.referenced_property()? {
-                IrReferencedProperty::Module(property) => ir
-                    .checked_properties
-                    .get(&property)
-                    .map(|property| property.name.clone()),
-                IrReferencedProperty::External(property) => callables
-                    .property(property)
-                    .map(|property| property.name.to_string()),
-            }
+            property_function_reference_name(ir, callables, property)
         }
         IrCallableReferenceTarget::Property(_) => None,
         IrCallableReferenceTarget::Classifier { operation, .. } => Some(
             match operation {
                 IrClassifierCallable::EnumValueOf => "valueOf",
-                IrClassifierCallable::SamConstructor => "<init>",
+                IrClassifierCallable::SamConstructor | IrClassifierCallable::ArrayConstructor => {
+                    "<init>"
+                }
             }
             .to_string(),
         ),
+    }
+}
+
+/// The name of the property a function-typed property reference reads, which every target prints
+/// in the reference's `toString` whether or not the program also uses it as a `KProperty`.
+pub fn property_function_reference_name(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    property: &IrPropertyFunctionReference,
+) -> Option<String> {
+    match property.referenced_property()? {
+        IrReferencedProperty::Module(property) => ir
+            .checked_properties
+            .get(&property)
+            .map(|property| property.name.clone()),
+        IrReferencedProperty::External(property) => callables
+            .property(property)
+            .map(|property| property.name.to_string()),
     }
 }

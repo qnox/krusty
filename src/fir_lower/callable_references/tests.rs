@@ -465,6 +465,7 @@ fn extension_vararg_reference_packs_the_declaration_array() {
             array_type,
             elements,
             spreads,
+            ..
         } => Some((*array_type, elements.len(), spreads.clone())),
         _ => None,
     });
@@ -1539,12 +1540,14 @@ fn unbound_inner_constructor_reference_maps_outer_and_vararg_parameters() {
     );
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,
-        IrExpr::Lambda {
-            impl_fn,
-            arity: 3,
-            captures,
-            ..
-        } if *impl_fn == wrapper && captures.is_empty()
+        IrExpr::CallableReference(reference)
+            if reference.adapter == wrapper
+                && matches!(
+                    reference.target,
+                    crate::ir::IrCallableReferenceTarget::Constructor { .. }
+                )
+                && reference.bound_receiver.is_none()
+                && reference.adaptation.is_some()
     )));
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,
@@ -1605,7 +1608,7 @@ fn reflective_unbound_inner_constructor_reference_keeps_structural_identity() {
         reference.declaration_parameters.as_ref(),
         [Ty::obj("Outer")]
     );
-    assert_eq!(reference.declaration_result, Ty::Unit);
+    assert_eq!(reference.declaration_result, Ty::obj("Outer$Inner"));
 }
 
 #[test]
@@ -1641,10 +1644,10 @@ fn module_member_callable(
     parameter: Ty,
 ) -> crate::fir::CallableId {
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(source).with_file_stem(stem)],
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &crate::features::Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

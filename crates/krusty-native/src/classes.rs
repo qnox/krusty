@@ -42,7 +42,8 @@ use krusty::types::{Ty, TypeName};
 use super::laid_out_classes::{LaidOutClass, LaidOutClasses};
 
 pub(super) use krusty::backend::class_tables::{
-    function_key, local_property_target, AnyMember, SlotKey,
+    function_key, local_property_target, member_property_access, AccessorRole, AnyMember,
+    MemberPropertyAccess, SlotKey,
 };
 
 /// The construct a lowering declined, phrased for a diagnostic.
@@ -1104,6 +1105,7 @@ mod tests {
             backing_field: Some(0),
             is_var: false,
             is_open: true,
+            dispatched: true,
             modifiers: Default::default(),
             delegate_field: None,
             has_constant_initializer: false,

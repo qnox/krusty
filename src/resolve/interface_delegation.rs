@@ -13,9 +13,10 @@ mod delegate_calls;
 pub(super) use delegate_calls::delegate_member_calls;
 
 use crate::fir::{
-    ResolvedDelegatedCall, ResolvedDelegatedCallTarget, ResolvedDelegatedContextParameter,
-    ResolvedDelegatedFunction, ResolvedDelegatedFunctionDeclaration, ResolvedDelegatedMember,
-    ResolvedDelegatedModuleTarget, ResolvedDelegatedProperty, ResolvedDelegatedPropertyDeclaration,
+    PlatformMember, ResolvedDelegatedCall, ResolvedDelegatedCallTarget,
+    ResolvedDelegatedContextParameter, ResolvedDelegatedFunction,
+    ResolvedDelegatedFunctionDeclaration, ResolvedDelegatedMember, ResolvedDelegatedModuleTarget,
+    ResolvedDelegatedProperty, ResolvedDelegatedPropertyDeclaration,
     ResolvedDelegatedTypeParameter, ResolvedFunctionOverrideTarget,
     ResolvedInterfaceDelegateSource, ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedTy,
 };
@@ -358,6 +359,28 @@ fn function_call(
     })
 }
 
+/// How a provider's declaration is realized on its platform: the recorded target name, or its own
+/// name where the two agree, with the erased signature.
+fn platform_member(callable: &crate::libraries::LibraryCallable) -> PlatformMember {
+    PlatformMember {
+        name: callable
+            .physical_name
+            .as_deref()
+            .unwrap_or(&callable.name)
+            .into(),
+        parameters: callable.physical_params.as_slice().into(),
+        result: callable.physical_ret,
+    }
+}
+
+/// The classifier a provider records as declaring a member; a package-level owner declares none.
+fn classifier_owner(owner: Option<crate::types::SemanticCallableOwner>) -> Option<TypeName> {
+    match owner? {
+        crate::types::SemanticCallableOwner::Classifier(name) => Some(name),
+        crate::types::SemanticCallableOwner::Package(_) => None,
+    }
+}
+
 fn delegated_function_declaration(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -461,6 +484,8 @@ fn delegated_function_declaration(
             && function.flags.operator,
         infix: matches!(target, ResolvedFunctionOverrideTarget::External(_))
             && function.flags.infix,
+        declaration_owner: classifier_owner(function.callable.declaration_owner),
+        platform: platform_member(&function.callable),
     })
 }
 
@@ -640,6 +665,12 @@ fn delegated_property(
             .setter
             .as_ref()
             .is_some_and(|setter| !setter.is_abstract),
+        declaration_owner: classifier_owner(declaration.getter.declaration_owner),
+        getter_platform: platform_member(&declaration.getter),
+        setter_platform: declaration
+            .setter
+            .as_ref()
+            .map(|setter| platform_member(setter)),
     }];
     let inherited_class = inherited_class_candidates
         .into_iter()
@@ -675,6 +706,12 @@ fn delegated_property(
                     .setter
                     .as_ref()
                     .is_some_and(|setter| !setter.is_abstract),
+                declaration_owner: classifier_owner(inherited.getter.declaration_owner),
+                getter_platform: platform_member(&inherited.getter),
+                setter_platform: inherited
+                    .setter
+                    .as_ref()
+                    .map(|setter| platform_member(setter)),
             });
         }
     }
@@ -904,15 +941,30 @@ fn delegation_members(
             let mut parameter_enhancements =
                 vec![crate::libraries::TypeEnhancement::NONE; call.parameters.len()];
             for declaration in &overridden {
-                for ((parameter, enhancement), declared) in call
+                for (index, ((parameter, enhancement), declared)) in call
                     .parameters
                     .iter_mut()
                     .zip(&mut parameter_enhancements)
                     .zip(declaration.applied_parameters.iter())
+                    .enumerate()
                 {
+                    // A parameter the receiver's member family already enhanced was a flexible
+                    // Java one that an overridden declaration fixed not-null: it is read as that
+                    // flexible parameter again, so the forwarder marks it as kotlinc does.
+                    let java = if function
+                        .call_sig
+                        .enhanced_params
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        Ty::platform_nullable(parameter.get())
+                    } else {
+                        parameter.get()
+                    };
                     let (enhanced, marks) =
                         krusty_core::enhanced_nullability::enhance_from_overridden(
-                            parameter.get(),
+                            java,
                             declared.get(),
                         );
                     if marks.is_none() {

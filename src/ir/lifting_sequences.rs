@@ -85,13 +85,15 @@ impl super::IrFile {
                         position,
                     }]),
                     lifted: true,
+                    in_parameter_default: false,
                 },
             ),
         );
     }
 
     /// Whether a callable other than the lambdas implemented by `implementations` is lifted along
-    /// `sequence`.
+    /// `sequence`. The accessors of a local delegated property are the declaration's own callables,
+    /// numbered by the sequence itself ahead of a lambda a plugin generates, as a source lambda is.
     pub(crate) fn lifts_other_than(
         &self,
         sequence: &IrLiftingSequence,
@@ -114,7 +116,11 @@ impl super::IrFile {
         }) {
             excluded.push(nested);
         }
-        entries.keys().any(|position| !excluded.contains(position))
+        entries.iter().any(|(position, entry)| {
+            !excluded.contains(position)
+                && entry.kind
+                    != crate::lifting_provenance::LiftingCallableKind::LocalDelegatedPropertyAccessor
+        })
     }
 
     /// Move `implementation`, a source lambda a compiler plugin takes out of the body it is

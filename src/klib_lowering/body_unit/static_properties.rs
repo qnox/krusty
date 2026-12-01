@@ -316,6 +316,7 @@ impl Linker<'_, '_> {
         ir.set_logical_type(done, Ty::Nothing);
         let check = ir.add_expr(IrExpr::When {
             branches: vec![(Some(read), done)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         ir.set_logical_type(check, Ty::Unit);
         let set = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));

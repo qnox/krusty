@@ -1,6 +1,6 @@
 use super::*;
 use crate::diag::DiagSink;
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 
@@ -8,10 +8,10 @@ use crate::source::SourceInput;
 fn completed_local_owner_stays_complete_when_a_generated_child_is_added() {
     let source = "fun build() {\n    class Local { fun value(): Int = 1 }\n}\n";
     let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("MonotonicLocalOwner")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

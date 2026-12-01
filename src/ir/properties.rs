@@ -263,6 +263,8 @@ pub struct MemberExtProp {
     /// Setter function id, for a `var`.
     pub setter: Option<u32>,
     pub visibility: crate::types::Visibility,
+    /// The setter's own visibility (`private set`); the property's when it declares none.
+    pub setter_visibility: crate::types::Visibility,
     /// Declaration-owned generic parameters. Source names are metadata payload; semantic names are
     /// the stable identities used by `receiver` and `ty`.
     pub type_params: Vec<IrTypeParameter>,
@@ -285,6 +287,25 @@ pub struct IrPropertyModifiers {
     pub delegated: bool,
     pub lateinit: bool,
     pub member_kind: IrMemberKind,
+    /// The getter / setter is declared `inline` (`inline val`, or `inline` on the accessor); the
+    /// accessor flag word's `isInline` bit.
+    pub getter_inline: bool,
+    pub setter_inline: bool,
+}
+
+impl IrPropertyModifiers {
+    /// Whether an access to a member property declared with these modifiers dispatches on its
+    /// receiver's class: its modality is open or abstract (an interface member, and an `override`
+    /// not marked `final`, included). A private property and a value class's property are final,
+    /// whatever modality they would otherwise have. This is the one place the rule is written;
+    /// [`IrProperty::dispatched`] records its answer.
+    pub fn dispatches(
+        &self,
+        value_class_owner: bool,
+        visibility: crate::types::Visibility,
+    ) -> bool {
+        !value_class_owner && !visibility.is_private() && self.modality != IrPropertyModality::Final
+    }
 }
 
 /// How a class member came to be, as Kotlin metadata's `MEMBER_KIND` records it.
@@ -364,6 +385,10 @@ pub struct IrProperty {
     pub is_var: bool,
     /// Non-final: the accessor a backend emits for it must be overridable.
     pub is_open: bool,
+    /// Whether an access dispatches on its receiver's class, as
+    /// [`IrPropertyModifiers::dispatches`] decides it. The checker records it; a backend only maps
+    /// it onto its own dispatch slots.
+    pub dispatched: bool,
     pub modifiers: IrPropertyModifiers,
     /// Index into [`IrClass::fields`] of a delegated property's `x$delegate` field, which Kotlin
     /// metadata names as the property's JVM field.
@@ -417,6 +442,7 @@ impl IrProperty {
             backing_field: Some(field),
             is_var: false,
             is_open: false,
+            dispatched: false,
             modifiers: Default::default(),
             delegate_field: None,
             is_private: false,

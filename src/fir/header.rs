@@ -40,9 +40,9 @@ use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
 use visibility_suppressions::HeaderVisibilitySuppressionArena;
 
-mod actualization;
+pub(super) mod actualization;
 
-pub(crate) use actualization::InheritedDependencyMember;
+pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
     ActualizationTypeBindings, ActualizedDeclarationPair, UnactualizedMembers,
@@ -2954,7 +2954,7 @@ impl HeaderInventoryBuilder {
         let file = file?;
         self.sources.set_package(source_id, file.package.as_deref());
         self.sources
-            .set_prioritized_enum_entries(source_id, file.prioritized_enum_entries);
+            .set_prioritized_enum_entries(source_id, file.language.prioritized_enum_entries);
         self.inventoried[raw] = true;
         let (stubs, stable_by_transient) = self.add_file(source_id, file, source.is_common);
         Some((source_id, stubs, stable_by_transient))

@@ -65,6 +65,10 @@ pub(super) struct ComposeRuntime {
     /// `rememberComposableLambda`, itself composable: it takes the caller's composer and
     /// `$changed` after its declared parameters.
     pub(super) remember_composable_lambda: BoundRuntimeFunction,
+    /// `remember(calculation)`, the overload without keys, which the plugin expands in place.
+    pub(super) remember: BoundRuntimeFunction,
+    /// `Composer.cache(invalid, block)`, which that expansion calls.
+    pub(super) cache: BoundRuntimeFunction,
 }
 
 /// Every runtime function [`ComposeRuntime::bind`] selects, which the pass declares up front.
@@ -162,6 +166,20 @@ impl ComposeRuntime {
                 ret: Ty::obj(COMPOSABLE_LAMBDA),
                 appended: vec![Ty::nullable(composer), Ty::Int],
             })?,
+            remember: runtime.function(&RuntimeFunction {
+                declaration: package,
+                name: "remember",
+                params: vec![Ty::fun(Vec::new(), type_variable())],
+                ret: Ty::obj("kotlin/Any"),
+                appended: vec![Ty::nullable(composer), Ty::Int],
+            })?,
+            cache: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::PackageExtension(type_name(RUNTIME)),
+                name: "cache",
+                params: vec![composer, Ty::Boolean, Ty::fun(Vec::new(), type_variable())],
+                ret: Ty::obj("kotlin/Any"),
+                appended: Vec::new(),
+            })?,
         })
     }
 
@@ -180,6 +198,11 @@ impl ComposeRuntime {
             .expect("every compared type has a bound `changed` overload")
             .1
     }
+}
+
+/// The `T` of the generic runtime functions `remember` and `cache`.
+fn type_variable() -> Ty {
+    Ty::ty_param("T", nullable_any())
 }
 
 fn nullable_any() -> Ty {
@@ -214,6 +237,7 @@ pub(super) fn call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         }),
         dispatch_receiver: receiver,
         args,

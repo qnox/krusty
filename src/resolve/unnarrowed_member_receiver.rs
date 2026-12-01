@@ -15,7 +15,7 @@
 //! parameter needs it. `x: Int?; if (x != null) y.equals(x)` passes `x` itself to `equals(Any?)`,
 //! with no unboxing and reboxing; `f(x)` for `f(Int)` still unboxes the narrowed value.
 
-use super::scope::PathRoot;
+use super::scope::{NarrowPath, PathRoot};
 use super::stable_path::StablePathRead;
 use super::{Checker, CheckerScope, ExprId, MemberCallTowerRung, Ty};
 use crate::fir::ResolvedDelegatedMember;
@@ -98,6 +98,54 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// Records the types a `==` compares its smart-cast stable operands at. kotlinc compares two
+    /// numbers at their smart-cast types when one is converted to the promoted comparison type
+    /// (`Int` with `Long` at `Long`, `Byte` with `Byte` at `Int`). A `Float` or `Double` comparison
+    /// (by IEEE 754) keeps an operand declared as a nullable floating type and reads any other at
+    /// its smart-cast type. Any other `==` takes its operands as the `Any?` arguments of `equals`,
+    /// at the types they had before smart casts: `n == 8` after `n is Int` with `n: Any?` compares
+    /// `Any?` with `Int`, and after `n != null` with `n: Int?` it compares `Int?` with `Int`.
+    pub(super) fn record_unnarrowed_equality_operands(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        equality: ExprId,
+        operands: [(ExprId, Ty); 2],
+    ) {
+        self.equality_operand_types.remove(&equality);
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let declared = operands.map(|(operand, actual)| {
+            self.unnarrowed_read_type(scope, operand, (actual, any), true)
+        });
+        let actual = operands.map(|(_, actual)| actual);
+        let numeric = |ty: Ty| {
+            let ty = ty.canonical_semantic();
+            ty.nullable_primitive().unwrap_or(ty)
+        };
+        let (lhs, rhs) = (numeric(actual[0]), numeric(actual[1]));
+        let classified = match Ty::promote(lhs, rhs) {
+            // A number converted to the comparison type is read at its smart-cast type.
+            Some(comparison) if [lhs, rhs] != [comparison; 2] => actual,
+            // IEEE 754 equality keeps a nullable floating declaration (`Double?` compares with
+            // `Double` as `Double?`) and reads any other operand at its smart-cast type.
+            Some(Ty::Float | Ty::Double) => [0, 1].map(|side| {
+                declared[side]
+                    .filter(|declared| declared.nullable_primitive().is_some())
+                    .unwrap_or(actual[side])
+            }),
+            _ => [0, 1].map(|side| declared[side].unwrap_or(actual[side])),
+        };
+        // A call or member access operand's own record is its receiver's, never its value's.
+        for (side, (operand, _)) in operands.into_iter().enumerate() {
+            if self.unnarrowed_read_path(operand, true).is_some() {
+                let unnarrowed = (classified[side] != actual[side]).then_some(classified[side]);
+                self.record_unnarrowed_read(operand, unnarrowed);
+            }
+        }
+        if classified != actual {
+            self.equality_operand_types.insert(equality, classified);
+        }
+    }
+
     /// Records the declared type of a smart-cast stable value read as `argument`, when the
     /// parameter type `expected` already accepts it and the narrowed `actual` differs.
     pub(super) fn record_unnarrowed_argument(
@@ -107,30 +155,55 @@ impl Checker<'_> {
         actual: Ty,
         expected: Ty,
     ) {
-        // Only a bare value read: a member access argument keys its own receiver's record here.
-        let Some(identity) = self
-            .expr_access_path(argument)
-            .filter(|path| path.segments.is_empty())
-            .and_then(|path| match path.root {
-                PathRoot::Value(identity) => Some(identity),
-                _ => None,
-            })
-        else {
-            return;
+        if self.unnarrowed_read_path(argument, false).is_some() {
+            let declared = self.unnarrowed_read_type(scope, argument, (actual, expected), false);
+            self.record_unnarrowed_read(argument, declared);
+        }
+    }
+
+    /// Records the type the value read `read` has where it is used before its smart cast, or that
+    /// it has none. Only a read [`Self::unnarrowed_read_path`] accepts is recorded here: any other
+    /// expression's record is its receiver's.
+    fn record_unnarrowed_read(&mut self, read: ExprId, declared: Option<Ty>) {
+        match declared {
+            Some(declared) => self.unnarrowed_dispatch_calls.insert(read, declared),
+            None => self.unnarrowed_dispatch_calls.remove(&read),
         };
-        let declared = self
-            .visible_flow_value(scope, identity)
-            .map(|(_, local)| local.declared_ty)
+    }
+
+    /// The access path of `read` when it is a bare value read, or also a top-level property read
+    /// when `top_level`.
+    fn unnarrowed_read_path(&self, read: ExprId, top_level: bool) -> Option<NarrowPath> {
+        self.expr_access_path(read)
+            .filter(|path| path.segments.is_empty())
+            .filter(|path| match path.root {
+                PathRoot::Value(_) => true,
+                PathRoot::TopLevel(_) => top_level,
+                PathRoot::Receiver(_) => false,
+            })
+    }
+
+    /// The declared type of the smart-cast bare value read `argument` (or also a top-level
+    /// property read when `top_level`) whose narrowed type `actual` differs from it, where
+    /// `expected` accepts it. An equality operand keeps a top-level property's declared type, but
+    /// a call argument reads it at its smart-cast type. A member access keys its own receiver's
+    /// record, so it never has one here.
+    fn unnarrowed_read_type(
+        &self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        (actual, expected): (Ty, Ty),
+        top_level: bool,
+    ) -> Option<Ty> {
+        let path = self.unnarrowed_read_path(argument, top_level)?;
+        StablePathRead::new(self)
+            .declared_ty(scope, &path)
             .filter(|&declared| {
                 declared != actual
                     && !declared.mentions_error()
                     && !expected.mentions_error()
                     && self.receiver_is_assignable(declared, expected)
-            });
-        match declared {
-            Some(declared) => self.unnarrowed_dispatch_calls.insert(argument, declared),
-            None => self.unnarrowed_dispatch_calls.remove(&argument),
-        };
+            })
     }
 }
 

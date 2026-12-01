@@ -92,6 +92,8 @@ pub use coroutine_runtime::IrCoroutineRuntime;
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;
+mod klib_checks;
+pub use klib_checks::{IrKlibChecks, IrTypeCheck};
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
@@ -128,6 +130,7 @@ pub mod referenced_classifiers;
 mod references;
 mod reified_markers;
 mod reified_templates;
+mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
@@ -185,7 +188,8 @@ pub use constructors::{
 };
 pub use enums::{EnumSwitchRegistration, IrCheckedEnumEntryBody, IrEnumEntry};
 pub use expression_provenance::{
-    EnumValueOfDeclaration, IrBuiltinCall, IrBuiltinCallKind, IrShortCircuitKind,
+    EnumValueOfDeclaration, IrBuiltinCall, IrBuiltinCallKind, IrConcatForm, IrConcatStep,
+    IrShortCircuitKind, IrWhenOrigin,
 };
 pub use field_flags::IrfFlags;
 pub use fields::IrField;
@@ -209,7 +213,7 @@ pub use overrides::{IrFunctionOverride, IrPropertyOverride};
 pub use package_declarations::{
     IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
 };
-pub use progression::{IrProgressionSource, IrRuntimeFunction};
+pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
     IrAccessorLines, IrCheckedProperty, IrInlinePropertySplice, IrInlineTypeSubstitution,
     IrMemberKind, IrModuleProperty, IrProperty, IrPropertyDeclarationSource, IrPropertyModality,
@@ -229,6 +233,19 @@ pub use static_properties::{IrStatic, IrStaticAccessor, IrStaticAccessors};
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
+
+/// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInterfaceDelegationOrigin {
+    /// The delegated interface, as the class declares it.
+    pub interface: TypeName,
+    /// The class's delegations in declaration order.
+    pub delegation: u32,
+    /// The interface itself declares the forwarded member; otherwise a supertype does.
+    pub declared_by_interface: bool,
+    /// How the forwarded member is realized on its platform.
+    pub platform: crate::fir::PlatformMember,
+}
 
 /// What checking decided about a context argument's evaluation, recorded with the argument so a copy
 /// of the call keeps it.
@@ -288,6 +305,18 @@ pub struct IrCheckedSubstitution {
     /// [`crate::fir::FirTypeSubstitution::reified_runtime`].
     pub reified_runtime: Ty,
     pub additional_bounds: Vec<Ty>,
+}
+
+impl IrCheckedSubstitution {
+    /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
+    /// parameter of a dependency function: a call rewritten to another generic dependency function
+    /// that declares its parameters in the same order.
+    pub fn rebound_to(mut self, callable: ExternalCallableId) -> Self {
+        if let crate::fir::FirTypeParameterRef::External { ordinal, .. } = self.parameter {
+            self.parameter = crate::fir::FirTypeParameterRef::External { callable, ordinal };
+        }
+        self
+    }
 }
 
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
@@ -449,6 +478,8 @@ pub enum IrExpr {
     /// branch with a `None` condition.
     When {
         branches: Vec<(Option<ExprId>, ExprId)>,
+        /// The source form the node realizes: kotlinc's IR keeps it as the `when`'s origin.
+        origin: IrWhenOrigin,
     },
     /// `IrTypeOperatorCall` — `is`/`!is`/`as`/`as?`/implicit casts/coercions. Build with
     /// [`IrExpr::type_op`]; a pattern names the fields it reads and ends in `..`.
@@ -459,6 +490,9 @@ pub enum IrExpr {
         /// What a cast checks at run time when `type_operand` is a type parameter: its erasure,
         /// recorded by the checker. `None` for every other operation.
         erased: Option<Ty>,
+        /// What the operation checks on each KLIB platform, recorded by
+        /// [`IrFile::record_klib_checks`].
+        klib: IrKlibChecks<IrTypeCheck>,
     },
     /// `IrWhile` loop. `update` (if present) runs after `body` each iteration, at the `continue`
     /// target — it carries a `for`-loop's increment so `continue` advances the loop rather than
@@ -524,7 +558,7 @@ pub enum IrExpr {
     /// values, with empty constant chunks dropped). The JVM backend emits it as kotlinc does: a single
     /// part → `String.valueOf(part)`; multiple parts → one `StringBuilder` with a typed `append` per part
     /// and a final `toString()` (vs the old `String.plus` chain, which made one StringBuilder per `+`).
-    StringConcat(Vec<ExprId>),
+    StringConcat(Vec<ExprId>, IrConcatForm),
     /// Read a PROPERTY of `owner` — the Kotlin operation, with no accessor in it. A property is a
     /// declaration, not a method: `Dispatchers.IO` names the property `IO` on `kotlinx/coroutines/
     /// Dispatchers`, and there is no `getIO` anywhere in the language. HOW the read is realized — a field
@@ -776,6 +810,10 @@ pub enum IrExpr {
     /// kotlin/Unit.INSTANCE:Lkotlin/Unit;` — what a `Unit`-returning lambda body yields so its
     /// `FunctionN.invoke` returns an `Object`. Another backend realizes the unit value differently.
     UnitInstance,
+    /// The result of a callable whose body ends without producing one: a lambda whose last
+    /// expression reads a `Nothing` value, which kotlinc drops. The backend completes it with its
+    /// own default result for the callable's physical return.
+    NoResult,
     /// The enclosing suspend function's own `Continuation` — the receiver bound to the lambda parameter
     /// of `suspendCoroutineUninterceptedOrReturn { c -> … }`. Common lowering emits this placeholder;
     /// the CPS pass rewrites it to the real continuation value once the trailing `Continuation`
@@ -863,6 +901,9 @@ pub enum IrExpr {
         /// Parallel to `elements`; a set entry contributes an array rather than one scalar element.
         spreads: Vec<bool>,
         elements: Vec<ExprId>,
+        /// Where a spread's elements are taken when the array is filled, after the last element,
+        /// rather than when the spread is reached ([`IrFile::record_klib_checks`]).
+        spreads_read_when_filled: IrKlibChecks<bool>,
     },
     /// Allocate an uninitialized array of `size` elements (`anewarray` for a reference element,
     /// `newarray` for a primitive) — the sized constructor `Array<T>(n) { … }` / `arrayOfNulls<T>(n)`
@@ -1498,6 +1539,11 @@ pub struct IrFile {
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
+    /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
+    /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's
+    /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
+    /// compilation; the KLIB backends realize it and never ask the profile.
+    pub null_receiver_is_unchecked: IrKlibChecks<bool>,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,
@@ -2285,6 +2331,10 @@ pub struct IrFile {
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier
     /// after returning `COROUTINE_SUSPENDED` unchanged.
     pub interface_delegation_forwarders: crate::fx_hash::HashSet<u32>,
+    /// For each interface-delegation forwarder (a property's accessors included), the delegation
+    /// that generated it. A backend that orders a delegation's members by a platform fact reads
+    /// it; no other phase does.
+    pub interface_delegation_origins: crate::fx_hash::HashMap<u32, IrInterfaceDelegationOrigin>,
     /// `FunId`s the source declared `tailrec` that KOTLIN loops and the checked lowering does not.
     /// The declaration promises constant stack and the body still recurses, so a backend that
     /// cannot supply the guarantee itself must decline the function rather than emit a program that
@@ -2896,7 +2946,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrCheckedOperation, IrModulePropertyReference};
+pub use checked_operation::IrCheckedOperation;
 mod construction_entries;
 mod exported_entries;
 mod function_parameters;
@@ -2909,8 +2959,8 @@ pub mod clone;
 pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
-    clone_class_method, clone_expression_with_own_lambdas, clone_function_implementation,
-    clone_with_operands, relocate_with_operands,
+    clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
+    clone_function_implementation, clone_with_operands, relocate_with_operands,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

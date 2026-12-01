@@ -194,7 +194,32 @@ impl BodyFirChecker<'_> {
                 })
             })
             .transpose()?;
+        let conversion = match conversion {
+            Some(conversion) => Some(conversion),
+            None => self.bound_receiver_view(expression)?,
+        };
         Ok(FirReceiver { value, conversion })
+    }
+
+    /// The bound the checker selected a type-parameter receiver's member through, recorded as a
+    /// view that converts nothing.
+    fn bound_receiver_view(
+        &mut self,
+        expression: ExprId,
+    ) -> Result<Option<FirConversion>, BodyCheckFailure> {
+        let Some(bound) = self.info.selected_bound_receivers.get(&expression).copied() else {
+            return Ok(None);
+        };
+        let to = ResolvedTy::new(bound).map_err(|error| {
+            self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnpublishableType(error),
+            )
+        })?;
+        Ok(Some(FirConversion {
+            origin: self.expression_origin(expression)?,
+            kind: FirConversionKind::BoundView { to },
+        }))
     }
 
     /// Whether the provider selected the language's compiler-supplied range construction rather
@@ -611,7 +636,7 @@ impl BodyFirChecker<'_> {
                     inline: member.inline,
                     inline_plan: member.inline_body_plan.as_deref(),
                     inline_receiver_parameter: None,
-                    inline_declared_receiver: None,
+                    inline_signature: member.generic_sig.as_ref(),
                     reified_type_parameter_ordinals: &member
                         .call_sig
                         .reified_type_parameter_ordinals,
@@ -806,13 +831,15 @@ impl BodyFirChecker<'_> {
         } else {
             extension.callable.inline_body_plan.as_deref()
         };
-        if matches!(
-            selected_intrinsic,
-            Some(
-                crate::libraries::CompilerIntrinsic::StringPlus
-                    | crate::libraries::CompilerIntrinsic::NullableAnyToString
-            )
-        ) {
+        let operation = if super::string_plus::is_string_plus_extension(extension) {
+            Some(FirIntrinsic::StringPlus {
+                operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+            })
+        } else {
+            (selected_intrinsic == Some(crate::libraries::CompilerIntrinsic::NullableAnyToString))
+                .then_some(FirIntrinsic::NullableAnyToString)
+        };
+        if let Some(operation) = operation {
             if extension.callable.singleton_dispatch.is_some() {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -838,13 +865,6 @@ impl BodyFirChecker<'_> {
                 ResolvedTy::new(ty).map_err(|error| {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })
-            };
-            let operation = match selected_intrinsic.expect("matched intrinsic") {
-                crate::libraries::CompilerIntrinsic::StringPlus => FirIntrinsic::StringPlus,
-                crate::libraries::CompilerIntrinsic::NullableAnyToString => {
-                    FirIntrinsic::NullableAnyToString
-                }
-                _ => unreachable!(),
             };
             return Ok((
                 FirCallTarget::Intrinsic {
@@ -915,10 +935,7 @@ impl BodyFirChecker<'_> {
                         inline: extension.callable.inline,
                         inline_plan,
                         inline_receiver_parameter: None,
-                        inline_declared_receiver:
-                            super::inline_body_plan::signature_type_parameter_receiver(
-                                extension.callable.generic_sig.as_deref(),
-                            ),
+                        inline_signature: extension.callable.generic_sig.as_deref(),
                         reified_type_parameter_ordinals: &extension
                             .callable
                             .reified_type_parameter_ordinals,
@@ -1125,13 +1142,7 @@ impl BodyFirChecker<'_> {
                         inline_plan: publish_inline_body_plan(
                             selected.member.inline_body_plan.as_deref(),
                             None,
-                            super::inline_body_plan::type_parameter_receiver(
-                                selected
-                                    .member
-                                    .generic_sig
-                                    .as_ref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            selected.member.generic_sig.as_ref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -1230,13 +1241,7 @@ impl BodyFirChecker<'_> {
                         inline_plan: publish_inline_body_plan(
                             selected.callable.inline_body_plan.as_deref(),
                             Some(context_count),
-                            super::inline_body_plan::type_parameter_receiver(
-                                selected
-                                    .callable
-                                    .generic_sig
-                                    .as_deref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            selected.callable.generic_sig.as_deref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -1494,10 +1499,7 @@ impl BodyFirChecker<'_> {
                 inline: callable.inline,
                 inline_plan,
                 inline_receiver_parameter,
-                inline_declared_receiver:
-                    super::inline_body_plan::signature_type_parameter_receiver(
-                        callable.generic_sig.as_deref(),
-                    ),
+                inline_signature: callable.generic_sig.as_deref(),
                 reified_type_parameter_ordinals: &callable.reified_type_parameter_ordinals,
             },
         )?;
@@ -1533,7 +1535,7 @@ impl BodyFirChecker<'_> {
             inline,
             inline_plan,
             inline_receiver_parameter,
-            inline_declared_receiver,
+            inline_signature,
             reified_type_parameter_ordinals,
         } = call;
         let resolved = |ty| {
@@ -1611,7 +1613,7 @@ impl BodyFirChecker<'_> {
                 inline_plan: publish_inline_body_plan(
                     inline_plan,
                     inline_receiver_parameter,
-                    inline_declared_receiver,
+                    inline_signature,
                 )
                 .map_err(|_| {
                     self.failure(
@@ -1665,7 +1667,7 @@ impl BodyFirChecker<'_> {
             return self.array_operation(expression, arguments, kind);
         }
         if selected.callable.compiler_intrinsic == Some(crate::libraries::CompilerIntrinsic::TypeOf)
-            && !self.file.recursive_type_of
+            && !self.file.language.recursive_type_of
         {
             let ty = self
                 .info
@@ -1722,7 +1724,7 @@ impl BodyFirChecker<'_> {
         )?;
         let selected_intrinsic = super::compiler_intrinsics::selected_top_level(
             selected.callable.compiler_intrinsic,
-            self.file.assertions,
+            self.file.language.assertions,
             selected.callable.name.as_str(),
         )
         .or(reified_enum_operation);
@@ -2032,18 +2034,24 @@ impl BodyFirChecker<'_> {
                 operand: receiver.value,
             });
         }
-        if matches!(
-            primitive_operation,
-            Some(
-                crate::libraries::CompilerIntrinsic::StringPlus
-                    | crate::libraries::CompilerIntrinsic::StringGet
-                    | crate::libraries::CompilerIntrinsic::NullableAnyToString
-            )
-        ) {
-            let expected_arguments = usize::from(!matches!(
-                primitive_operation,
-                Some(crate::libraries::CompilerIntrinsic::NullableAnyToString)
-            ));
+        let operation = if super::string_plus::is_string_plus_member(&selected.member) {
+            Some(FirIntrinsic::StringPlus {
+                operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+            })
+        } else {
+            match primitive_operation {
+                Some(crate::libraries::CompilerIntrinsic::StringGet) => {
+                    Some(FirIntrinsic::StringGet)
+                }
+                Some(crate::libraries::CompilerIntrinsic::NullableAnyToString) => {
+                    Some(FirIntrinsic::NullableAnyToString)
+                }
+                _ => None,
+            }
+        };
+        if let Some(operation) = operation {
+            let expected_arguments =
+                usize::from(!matches!(operation, FirIntrinsic::NullableAnyToString));
             if arguments.len() != expected_arguments {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -2060,14 +2068,7 @@ impl BodyFirChecker<'_> {
             };
             return Ok(FirExprKind::Call(FirCall {
                 target: FirCallTarget::Intrinsic {
-                    operation: match primitive_operation.expect("matched intrinsic") {
-                        crate::libraries::CompilerIntrinsic::StringPlus => FirIntrinsic::StringPlus,
-                        crate::libraries::CompilerIntrinsic::StringGet => FirIntrinsic::StringGet,
-                        crate::libraries::CompilerIntrinsic::NullableAnyToString => {
-                            FirIntrinsic::NullableAnyToString
-                        }
-                        _ => unreachable!(),
-                    },
+                    operation,
                     receiver: Some(resolved(selected.receiver)?),
                     parameters: selected
                         .member
@@ -2354,7 +2355,7 @@ impl BodyFirChecker<'_> {
                 inline: selected.member.inline,
                 inline_plan: selected.member.inline_body_plan.as_deref(),
                 inline_receiver_parameter: None,
-                inline_declared_receiver: None,
+                inline_signature: selected.member.generic_sig.as_ref(),
                 reified_type_parameter_ordinals: &selected
                     .member
                     .call_sig

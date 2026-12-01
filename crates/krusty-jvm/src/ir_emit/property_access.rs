@@ -12,6 +12,9 @@ use super::*;
 pub(super) enum PropertyReceiverUse {
     Read,
     Write,
+    /// A read through the static proxy the companion's outer class declares for a protected
+    /// `@JvmStatic` accessor: a call, whose receiver kotlinc keeps as a statement.
+    ProxyRead,
 }
 
 /// Exact field selected for a property declared in this compilation.
@@ -97,7 +100,14 @@ impl Emitter<'_> {
     ) {
         if takes_receiver {
             self.emit_value(receiver, code);
-            self.narrow_on_stack(self.value_ty(receiver), *expected, code);
+            let bound_slot = expected
+                .non_null()
+                .obj_internal()
+                .and_then(|owner| self.bound_receiver_slot(receiver, owner));
+            match bound_slot {
+                Some(slot) => self.coerce_reference_on_stack(self.value_ty(receiver), slot, code),
+                None => self.narrow_on_stack(self.value_ty(receiver), *expected, code),
+            }
             return;
         }
         // A companion property is looked up on the companion but physically stored on its outer
@@ -105,6 +115,10 @@ impl Emitter<'_> {
         // (for example `Outer.Companion` or `self()`), then discards its value before the
         // receiverless outer-field bridge; an implicit `this` runs no code and remains omitted.
         if lookup_owner != access_owner {
+            if use_ == PropertyReceiverUse::ProxyRead {
+                self.emit_companion_property_receiver(receiver, access_owner, code);
+                return;
+            }
             if use_ == PropertyReceiverUse::Write
                 && !krusty::ir::expr_runs_no_code(self.ir, receiver)
             {
@@ -228,6 +242,7 @@ impl Emitter<'_> {
         let Some(access) = self.checked_dispatched_accessor(operation.expression, access) else {
             return;
         };
+        let (access, library_proxy) = self.library_companion_proxy_access(access);
         let receiver = operation.receiver;
         let ty = operation.ty;
         let exact_field = matches!(&access, PropertyAccess::Field { .. });
@@ -250,6 +265,16 @@ impl Emitter<'_> {
         };
         let takes_receiver = accessor_takes_receiver(&access);
         let receiver_ty = accessor_receiver_ty(&access, access_owner);
+        let proxy_read = library_proxy
+            || matches!(
+                &access,
+                PropertyAccess::Accessor {
+                    is_static: true,
+                    ..
+                }
+            ) && self.ir.classes.iter().any(|class| {
+                class.fq_name == access_owner && class.companion_class == Some(operation.owner)
+            });
         if exact_field {
             self.mark_expression_start(operation.expression, code);
         }
@@ -262,7 +287,11 @@ impl Emitter<'_> {
                 },
                 takes_receiver,
                 &receiver_ty,
-                PropertyReceiverUse::Read,
+                if proxy_read {
+                    PropertyReceiverUse::ProxyRead
+                } else {
+                    PropertyReceiverUse::Read
+                },
                 code,
             );
         } else if takes_receiver {
@@ -308,6 +337,7 @@ impl Emitter<'_> {
                 is_static,
                 is_interface,
                 static_receiver: _,
+                is_private,
             } => {
                 let owner = owner.render();
                 // A `void` accessor (a `Unit` property) leaves NOTHING on the stack. The descriptor's
@@ -333,10 +363,8 @@ impl Emitter<'_> {
                         .map(|parameter| krusty::jvm::physical_type::field_slot(parameter).words())
                         .sum();
                     code.invokestatic(m, arguments, words);
-                } else if is_interface {
-                    code.invokeinterface(m, 0, words);
                 } else {
-                    code.invokevirtual(m, 0, words);
+                    AccessorInvoke::of(false, is_private, is_interface).emit(code, m, 0, words);
                 }
                 if let Some(narrow) = retarget_result_narrow {
                     let internal = krusty::jvm::names::instanceof_internal_name(narrow);
@@ -432,6 +460,42 @@ impl Emitter<'_> {
         }
     }
 
+    /// A compiled companion's protected `@JvmStatic` accessor, read through the outer class's
+    /// static proxy as kotlinc does; `true` when `access` was retargeted.
+    fn library_companion_proxy_access(
+        &self,
+        access: krusty::jvm::inline::PropertyAccess,
+    ) -> (krusty::jvm::inline::PropertyAccess, bool) {
+        use krusty::jvm::inline::PropertyAccess;
+        let PropertyAccess::Accessor {
+            owner,
+            name,
+            descriptor,
+            is_static: false,
+            is_interface: false,
+            static_receiver: None,
+            is_private: false,
+        } = &access
+        else {
+            return (access, false);
+        };
+        let Some(outer) = self.bodies.companion_static_proxy(*owner, name, descriptor) else {
+            return (access, false);
+        };
+        (
+            PropertyAccess::Accessor {
+                is_private: false,
+                owner: outer,
+                name: name.clone(),
+                descriptor: descriptor.clone(),
+                is_static: true,
+                is_interface: false,
+                static_receiver: None,
+            },
+            true,
+        )
+    }
+
     /// Apply the exact inherited-call plan selected before emission. A field read or access bridge
     /// is not an ordinary virtual call and deliberately ignores the plan.
     fn planned_overridden_read_realization(
@@ -466,6 +530,7 @@ impl Emitter<'_> {
                 .then_some(declared_ret);
                 (
                     PropertyAccess::Accessor {
+                        is_private: false,
                         owner,
                         name: realization.physical_name.clone(),
                         descriptor: realization.descriptor.clone(),
@@ -493,6 +558,10 @@ impl Emitter<'_> {
     {
         use krusty::jvm::inline::PropertyAccess;
         match access {
+            // A private accessor is non-virtual: its declaring class is the only owner it has.
+            PropertyAccess::Accessor {
+                is_private: true, ..
+            } => Ok(access),
             PropertyAccess::Accessor {
                 owner,
                 name,
@@ -500,6 +569,7 @@ impl Emitter<'_> {
                 is_static: false,
                 is_interface,
                 static_receiver,
+                is_private: false,
             } => {
                 let (owner, is_interface) = crate::member_dispatch::call_owner(
                     self.dispatch_classifiers.as_ref(),
@@ -508,6 +578,7 @@ impl Emitter<'_> {
                     self.ir.dispatch_classes.get(&operation).copied(),
                 )?;
                 Ok(PropertyAccess::Accessor {
+                    is_private: false,
                     owner,
                     name,
                     descriptor,
@@ -615,6 +686,36 @@ impl Emitter<'_> {
     }
 }
 
+/// The instruction that invokes a selected property accessor.
+#[derive(Clone, Copy)]
+pub(super) enum AccessorInvoke {
+    Static,
+    /// A private accessor is non-virtual: kotlinc calls it from its own class with `invokespecial`.
+    Special,
+    Interface,
+    Virtual,
+}
+
+impl AccessorInvoke {
+    pub(super) fn of(is_static: bool, is_private: bool, is_interface: bool) -> Self {
+        match (is_static, is_private, is_interface) {
+            (true, _, _) => Self::Static,
+            (false, true, _) => Self::Special,
+            (false, false, true) => Self::Interface,
+            (false, false, false) => Self::Virtual,
+        }
+    }
+
+    pub(super) fn emit(self, code: &mut CodeBuilder, method: u16, words: i32, ret_words: i32) {
+        match self {
+            Self::Static => code.invokestatic(method, words, ret_words),
+            Self::Special => code.invokespecial(method, words, ret_words),
+            Self::Interface => code.invokeinterface(method, words, ret_words),
+            Self::Virtual => code.invokevirtual(method, words, ret_words),
+        }
+    }
+}
+
 /// Whether a realized property accessor consumes the receiver as an operand. An instance accessor
 /// always does. A static one does only when its provider/declaration recorded the physical carrier
 /// parameter explicitly; an ordinary `@JvmStatic` accessor consumes no receiver.
@@ -692,6 +793,7 @@ mod tests {
             is_static: true,
             is_interface: false,
             static_receiver: None,
+            is_private: false,
         };
         assert!(!accessor_takes_receiver(&same_spelling));
         assert_eq!(
@@ -706,6 +808,7 @@ mod tests {
             is_static: true,
             is_interface: false,
             static_receiver: Some(Ty::Int),
+            is_private: false,
         };
         assert!(accessor_takes_receiver(&recorded));
         assert_eq!(accessor_receiver_ty(&recorded, owner), Ty::Int);

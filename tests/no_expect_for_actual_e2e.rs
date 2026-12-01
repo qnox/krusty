@@ -83,7 +83,50 @@ fn both_reports(
         "the compilers disagree on whether this source is rejected\nreference:\n{reference}\nkrusty:\n{krusty}"
     );
 
-    (common::reported(&reference), common::reported(&krusty))
+    (complete(&reference), complete(&krusty))
+}
+
+/// The ledger of `report` with each message in full. `common::reported` keeps only an error's
+/// first line; this diagnostic's substance is the listing under it, so the lines that follow an
+/// error up to the next report line are part of its message. The reference compiler's echo of the
+/// source line and its caret marker are rendering, not message, and are dropped.
+fn complete(report: &str) -> Vec<Reported> {
+    let mut ledger = common::reported(report);
+    let lines: Vec<&str> = report.lines().collect();
+    let starts = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains(": error: "))
+        .map(|(at, _)| at)
+        .collect::<Vec<_>>();
+    assert_eq!(starts.len(), ledger.len());
+    for (entry, start) in ledger.iter_mut().zip(&starts) {
+        let mut block: Vec<&str> = lines[start + 1..]
+            .iter()
+            .take_while(|line| {
+                !line.contains(": error: ")
+                    && !line.contains(": warning: ")
+                    && !line.starts_with("krusty:")
+            })
+            .copied()
+            .collect();
+        while block.last().is_some_and(|line| line.trim().is_empty()) {
+            block.pop();
+        }
+        let is_caret =
+            |line: &str| !line.trim().is_empty() && line.chars().all(|c| c == '^' || c == ' ');
+        if block.last().is_some_and(|line| is_caret(line)) {
+            block.truncate(block.len().saturating_sub(2));
+        }
+        while block.last().is_some_and(|line| line.trim().is_empty()) {
+            block.pop();
+        }
+        for line in block {
+            entry.rendered.push('\n');
+            entry.rendered.push_str(line);
+        }
+    }
+    ledger
 }
 
 /// Compile one single-file `source` with both compilers and return both complete ledgers.
@@ -109,6 +152,14 @@ fn both(source: &str, stem: &str) -> (Vec<Reported>, Vec<Reported>) {
 /// `-Xcommon-sources` is how kotlinc is told which of the files it is compiling are the common
 /// fragment; `-Xexpect-actual-classes` silences its beta warning for classifiers.
 fn both_split(
+    stem: &str,
+    common: &[(&str, &str)],
+    platform: &[(&str, &str)],
+) -> (Vec<Reported>, Vec<Reported>) {
+    split_reports(stem, common, platform)
+}
+
+fn split_reports(
     stem: &str,
     common: &[(&str, &str)],
     platform: &[(&str, &str)],
@@ -1618,6 +1669,37 @@ fn an_expect_constructor_pairs_only_with_its_own_parameter_count_otherwise() {
     );
 }
 
+/// A class that declares secondary constructors lists each of them beneath the `expect`
+/// constructor it owes, in source order, the `actual` one keeping its keyword; and the `actual`
+/// secondary constructor lists the `expect` constructor it was rejected against.
+#[test]
+fn secondary_constructors_are_listed_as_candidates_in_source_order() {
+    let (reference, krusty) = both_split(
+        "ConstructorCandidates",
+        &[(
+            "ConstructorCandidatesCommon.kt",
+            "package plib\n\
+             \n\
+             expect class D()\n",
+        )],
+        &[(
+            "ConstructorCandidatesPlatform.kt",
+            "package plib\n\
+             \n\
+             actual class D {\n\
+             \x20   actual constructor(x: Int)\n\
+             \x20   constructor(y: String, z: Int) {}\n\
+             }\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        2,
+        "the class and its actual constructor are each reported once",
+    );
+}
+
 /// An explicit classifier import is a higher-priority root than a classifier nested in the
 /// enclosing class. Both common and platform member headers therefore bind `E.Missing` to the
 /// imported `other.E`, without consulting their respective nested `Holder.E` declarations.
@@ -2049,5 +2131,211 @@ actual typealias Required = JavaRequired
         2,
         "the reference compiler names each alias once: {reference:#?}"
     );
+    assert_eq!(krusty, reference);
+}
+
+/// The same listing when the alias target's candidates differ in the number of value parameters.
+#[test]
+fn an_actual_typealias_lists_candidates_with_another_parameter_count() {
+    let java = "\
+public class Target {
+    public int count(int a, int b) {
+        return 1;
+    }
+}
+";
+    let (reference, krusty) = both_split(
+        "alias_dependency_candidate_count",
+        &[(
+            "Common.kt",
+            "expect class Counter {\n    fun count(a: Int): Int\n}\n",
+        )],
+        &[
+            ("Target.java", java),
+            ("Platform.kt", "actual typealias Counter = Target\n"),
+        ],
+    );
+    assert_eq!(reference.len(), 1, "{reference:#?}");
+    assert_eq!(krusty, reference);
+}
+
+/// An `expect` function answered by a property of the target.
+#[test]
+fn an_actual_typealias_lists_a_property_that_answers_an_expect_function() {
+    let (reference, krusty) = both_split(
+        "alias_dependency_candidate_property",
+        &[(
+            "Common.kt",
+            "expect class Pattern {\n    fun pattern(): String\n}\n",
+        )],
+        &[("Platform.kt", "actual typealias Pattern = Regex\n")],
+    );
+    assert_eq!(reference.len(), 1, "{reference:#?}");
+    assert_eq!(krusty, reference);
+}
+
+/// An alias to a dependency class lists, beneath each `expect` member it owes, the target's
+/// same-named members that cannot implement it, grouped by why. The reference compiler names the
+/// declarations whose parameter types differ (a Java platform type keeps its `!`), the singular
+/// or plural header following their number, and an `expect` member with none lists nothing.
+#[test]
+fn an_actual_typealias_lists_the_dependency_members_that_are_incompatible() {
+    let common_source = "\
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+
+@OptIn(ExperimentalAtomicApi::class)
+expect class Counter {
+    fun test(a: AtomicInt): AtomicInt
+    fun pair(a: Int): Int
+    fun none(a: Int): Int
+}
+";
+    let java = "\
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class Target {
+    public AtomicInteger test(AtomicInteger i) {
+        return i;
+    }
+    public int pair(String s) {
+        return 1;
+    }
+    public int pair(Long l) {
+        return 1;
+    }
+}
+";
+    let (reference, krusty) = both_split(
+        "alias_dependency_candidates",
+        &[("Common.kt", common_source)],
+        &[
+            ("Target.java", java),
+            ("Platform.kt", "actual typealias Counter = Target\n"),
+        ],
+    );
+    assert_eq!(
+        reference.len(),
+        1,
+        "the reference compiler names the alias once: {reference:#?}"
+    );
+    assert_eq!(krusty, reference);
+}
+
+/// An implementation whose return type is inferred is listed with the type it inferred.
+#[test]
+fn an_incompatible_actual_with_an_inferred_return_type_lists_that_type() {
+    let (reference, krusty) = both_split(
+        "inferred_actual_return",
+        &[(
+            "Common.kt",
+            "expect class Holder {\n    fun f(x: Int): String\n}\n",
+        )],
+        &[(
+            "Platform.kt",
+            "actual class Holder {\n    actual fun f(x: String) = \"OK\"\n}\n",
+        )],
+    );
+    assert!(!reference.is_empty(), "{reference:#?}");
+    assert_eq!(krusty, reference);
+}
+
+/// A member an actual class inherits from an ordinary class is a candidate for the expectation it
+/// does not satisfy, though it never wrote `actual`.
+#[test]
+fn an_incompatible_member_inherited_from_a_source_class_is_listed() {
+    let (reference, krusty) = both_split(
+        "inherited_actual_candidate",
+        &[("Common.kt", "expect class Holder {\n    fun f(x: Int)\n}\n")],
+        &[(
+            "Platform.kt",
+            "open class Base {\n    fun f(x: String) {}\n}\n\nactual class Holder : Base()\n",
+        )],
+    );
+    assert!(!reference.is_empty(), "{reference:#?}");
+    assert_eq!(krusty, reference);
+}
+
+/// Java primitives discharge the `expect` members they implement: an alias to a JDK class or to a
+/// Java source class whose methods take and return `int` answers `Int` members, and the reference
+/// compiler reports nothing.
+#[test]
+fn an_actual_typealias_to_java_primitive_members_is_silent() {
+    let java = "\
+public class Target {
+    public int twice(int value) {
+        return value * 2;
+    }
+}
+";
+    let (reference, krusty) = both_split(
+        "alias_java_primitive_members",
+        &[(
+            "Common.kt",
+            "expect class Doubler {\n    fun twice(value: Int): Int\n}\n\
+             expect class Counter {\n    fun addAndGet(delta: Int): Int\n    fun get(): Int\n}\n",
+        )],
+        &[
+            ("Target.java", java),
+            (
+                "Platform.kt",
+                "actual typealias Doubler = Target\n\
+                 actual typealias Counter = java.util.concurrent.atomic.AtomicInteger\n",
+            ),
+        ],
+    );
+    assert_eq!(reference, Vec::new(), "the reference compiler is silent");
+    assert_eq!(krusty, reference);
+}
+
+/// kotlinc lets a Java annotation whose elements all have defaults implement an `expect`
+/// annotation constructor that declares no parameters, as it does a source annotation's (the
+/// `expect annotation class Test()` that `kotlin-test` aliases to JUnit's `@Test`). Any other count
+/// still has to agree: one parameter against two defaulted elements is owed.
+#[test]
+fn an_actual_typealias_to_a_java_annotation_with_defaulted_elements_answers_no_parameters() {
+    let common_source = "\
+expect annotation class Defaults()
+expect annotation class Partial(val value: Int)
+";
+    let platform = "\
+actual typealias Defaults = JavaDefaults
+actual typealias Partial = JavaDefaults
+";
+    let (reference, krusty) = both_split(
+        "alias_java_annotation_defaults",
+        &[("Common.kt", common_source)],
+        &[
+            (
+                "JavaDefaults.java",
+                "public @interface JavaDefaults { int value() default 0; String label() default \"\"; }\n",
+            ),
+            ("Platform.kt", platform),
+        ],
+    );
+    assert_eq!(
+        reference.len(),
+        1,
+        "the reference compiler names only the alias whose count differs: {reference:#?}"
+    );
+    assert_eq!(krusty, reference);
+}
+
+/// A rejected member of a class nested inside an actual class is listed as it was written, not as
+/// an internal error.
+#[test]
+fn a_rejected_member_of_a_nested_actual_class_is_listed() {
+    let (reference, krusty) = both_split(
+        "nested_actual_member",
+        &[(
+            "Common.kt",
+            "expect class Outer {\n    class Inner {\n        fun f(x: Int)\n    }\n}\n",
+        )],
+        &[(
+            "Platform.kt",
+            "actual class Outer {\n    actual class Inner {\n        actual fun f(x: String) {}\n    }\n}\n",
+        )],
+    );
+    assert!(!reference.is_empty(), "{reference:#?}");
     assert_eq!(krusty, reference);
 }

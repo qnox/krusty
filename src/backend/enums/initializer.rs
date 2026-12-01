@@ -115,6 +115,7 @@ fn entries_getter(
         ir.set_logical_type(store, Ty::Unit);
         let when = ir.add_expr(IrExpr::When {
             branches: vec![(Some(missing), store)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         ir.set_logical_type(when, Ty::Unit);
         stmts.push(when);
@@ -155,6 +156,7 @@ fn factory_call(
             }],
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            relational_operator: false,
         },
         super::EntriesFactory::Own(function) => Callee::Local(function),
     };
@@ -356,6 +358,7 @@ fn initializer(
     ir.set_logical_type(pending, Ty::Boolean);
     let when = ir.add_expr(IrExpr::When {
         branches: vec![(Some(pending), guarded)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.set_logical_type(when, Ty::Unit);
     let body = unit_block(ir, vec![when]);
@@ -524,7 +527,10 @@ fn value_of(
     });
     ir.set_logical_type(missing, Ty::Nothing);
     branches.push((None, missing));
-    let selected = ir.add_expr(IrExpr::When { branches });
+    let selected = ir.add_expr(IrExpr::When {
+        branches,
+        origin: crate::ir::IrWhenOrigin::Synthesized,
+    });
     ir.set_logical_type(selected, enum_ty);
     let result = ir.add_expr(IrExpr::Return(Some(selected)));
     ir.set_logical_type(result, Ty::Nothing);
@@ -544,6 +550,7 @@ pub(super) fn values_array(ir: &mut IrFile, classifier: TypeName, slots: &[u32])
         array_type,
         spreads: vec![false; elements.len()],
         elements,
+        spreads_read_when_filled: Default::default(),
     });
     ir.set_logical_type(array, array_type);
     array

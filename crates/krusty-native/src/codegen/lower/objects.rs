@@ -62,6 +62,9 @@ pub(super) mod ktype {
     /// the note on `KType`. Absent when it binds none.
     pub const REFERENCE_CONTEXT_OFFSETS: u32 = 176;
     pub const REFERENCE_CONTEXT_COUNT: u32 = 184;
+    /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
+    /// `KType`.
+    pub const NOMINAL: u32 = 188;
     pub const SIZE: usize = 192;
 }
 
@@ -871,9 +874,15 @@ impl<'a> FileLowering<'a> {
                 self.import_data(&symbol)?
             }
             (None, None) => {
-                match model::external_base(self.ir.classes[class as usize].superclass) {
+                let parent = self.ir.classes[class as usize].superclass;
+                match model::external_base(parent) {
                     Some(base) => self.import_data(base.descriptor)?,
-                    None => self.import_data("kt_type_any")?,
+                    // A library superclass the runtime does not name (`kotlin.Enum` below an enum)
+                    // is still on this class's chain, by its declared identity.
+                    None => match self.nominal_descriptor(Ty::obj_name(parent))? {
+                        Some(descriptor) => descriptor,
+                        None => self.import_data("kt_type_any")?,
+                    },
                 }
             }
         };
@@ -2699,6 +2708,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .map(|(value, _)| value))
     }
 
+    /// How an access to property `index` of `class` is carried out, through this file's model.
+    pub(super) fn member_access(
+        &self,
+        class: ClassId,
+        index: usize,
+        role: model::AccessorRole,
+    ) -> Option<model::MemberPropertyAccess<model::Dispatch>> {
+        model::member_property_access(self.file.ir, class, index, role, |key| {
+            self.file.dispatch_of(class, key)
+        })
+    }
+
     /// [`Self::property_read_of`], with the type the produced value is carried at: the property's
     /// own type through a dispatch slot, the getter's result, or the backing field's type.
     pub(super) fn property_read_typed(
@@ -2708,17 +2729,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         object: Value,
     ) -> Result<Option<(Value, Ty)>, Unsupported> {
         let property = self.file.ir.classes[class as usize].properties[index].clone();
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Getter(target))
-            });
-        if let Some(slot) = through_slot {
+        let access = self.member_access(class, index, model::AccessorRole::Getter);
+        if let Some(model::MemberPropertyAccess::Dispatch(slot)) = access {
             return Ok(self
                 .dispatch_through(object, slot, &[], property.ty, &[])?
                 .map(|value| (value, property.ty)));
         }
-        if let Some(getter) = property.getter {
+        if let Some(model::MemberPropertyAccess::Accessor(getter)) = access {
             // A value class's getter is its own member and takes the VALUE as `this`; what is in
             // hand here is the object, so the value is read out of it first.
             let classifier = self.file.ir.classes[class as usize].fq_name;
@@ -2737,7 +2754,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .first()
                 .map(|value| (*value, produced)));
         }
-        let Some(field) = property.backing_field else {
+        let Some(model::MemberPropertyAccess::Field(field)) = access else {
             return Err(declined!(
                 "a property with neither storage nor a getter (`{}`)",
                 property.name
@@ -2787,17 +2804,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: usize,
     ) -> Result<Ty, Unsupported> {
         let property = &self.file.ir.classes[class as usize].properties[index];
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Setter(target))
-            });
-        match (through_slot, property.setter, property.backing_field) {
-            (Some(_), _, _) | (None, Some(_), _) => Ok(property.ty),
-            (None, None, Some(field)) => {
+        match self.member_access(class, index, model::AccessorRole::Setter) {
+            Some(
+                model::MemberPropertyAccess::Dispatch(_) | model::MemberPropertyAccess::Accessor(_),
+            ) => Ok(property.ty),
+            Some(model::MemberPropertyAccess::Field(field)) => {
                 Ok(self.file.ir.classes[class as usize].fields[field as usize].ty)
             }
-            (None, None, None) => Err(declined!(
+            None => Err(declined!(
                 "a property with neither storage nor a setter (`{}`)",
                 property.name
             )),
@@ -2813,22 +2827,33 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         value: Value,
     ) -> Result<(), Unsupported> {
         let property = self.file.ir.classes[class as usize].properties[index].clone();
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Setter(target))
-            });
-        if let Some(slot) = through_slot {
-            self.dispatch_through(object, slot, &[property.ty], Ty::Unit, &[value])?;
-            return Ok(());
-        }
-        if let Some(setter) = property.setter {
-            let id = self.file.functions[setter as usize].expect("a setter has a body");
-            let func_ref = self.func_ref(id);
-            self.emit_call(func_ref, &[object, value])?;
-            return Ok(());
-        }
-        let field = property.backing_field.expect("checked above");
+        let field = match self.member_access(class, index, model::AccessorRole::Setter) {
+            Some(model::MemberPropertyAccess::Dispatch(slot)) => {
+                self.dispatch_through(object, slot, &[property.ty], Ty::Unit, &[value])?;
+                return Ok(());
+            }
+            Some(model::MemberPropertyAccess::Accessor(setter)) => {
+                // As for the getter: a value class's setter takes the VALUE as `this`, and what is
+                // in hand here is the object.
+                let classifier = self.file.ir.classes[class as usize].fq_name;
+                let this = if self.file.values.is_value_class(classifier) {
+                    self.unbox_value(object, classifier)?
+                } else {
+                    object
+                };
+                let id = self.file.functions[setter as usize].expect("a setter has a body");
+                let func_ref = self.func_ref(id);
+                self.emit_call(func_ref, &[this, value])?;
+                return Ok(());
+            }
+            Some(model::MemberPropertyAccess::Field(field)) => field,
+            None => {
+                return Err(declined!(
+                    "a property with neither storage nor a setter (`{}`)",
+                    property.name
+                ))
+            }
+        };
         let offset = self.file.model.layout(class).fields[field as usize].offset as i32;
         self.builder.ins().store(trusted(), value, object, offset);
         Ok(())

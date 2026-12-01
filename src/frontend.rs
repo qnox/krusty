@@ -5,7 +5,7 @@
 use crate::ast::File;
 use crate::compilation_target::CompilationTarget;
 use crate::diag::{DiagSink, Severity, Span};
-use crate::features::LangFeatures;
+use crate::features::{LangFeatures, Session};
 pub use crate::fir::DeclarationId as FrontendDeclarationId;
 pub use crate::lexer::{NameToken as FrontendNameToken, NameTokenKind as FrontendNameTokenKind};
 use crate::libraries::{EmptySymbolSource, SemanticPlatform};
@@ -20,13 +20,15 @@ mod inline_preparation;
 mod library_classifiers;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, ResolvedNamingFacts, SettledGeneratedClassNames,
+    settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
+    SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
 mod no_expect_for_actual;
 mod published_declarations;
 mod published_overrides;
+mod reserved_declaration_names;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
@@ -128,6 +130,13 @@ pub struct StreamingSourceSetAnalysis {
     pub(crate) streamed: Option<StreamedPassState>,
 }
 
+impl StreamingSourceSetAnalysis {
+    /// The compilation this analysis belongs to.
+    pub fn session(&self) -> &Session {
+        self.reparse_sources.session()
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl StreamingSourceSetAnalysis {
     /// Select one written file-level function for an owned backend fixture. Selection happens
@@ -209,24 +218,29 @@ pub(crate) struct ReparseSource {
     released_before_collection: bool,
 }
 
-/// The sources Pass 2 reparses, with the module's features they compile under. A source's own
-/// directives are applied when it is reparsed, so no source holds a copy of the module's features.
+/// The sources Pass 2 reparses, with the session they compile in. A source's own directives are
+/// applied when it is reparsed, so no source holds a copy of the module's features.
 pub(crate) struct ReparseSources {
-    features: LangFeatures,
+    session: Session,
     sources: Vec<ReparseSource>,
 }
 
 impl ReparseSources {
-    pub(crate) fn new(features: LangFeatures) -> Self {
+    pub(crate) fn new(session: Session) -> Self {
         ReparseSources {
-            features,
+            session,
             sources: Vec::new(),
         }
     }
 
+    /// The compilation these sources belong to.
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
+
     /// The module's features, before any source's directives.
     pub(crate) fn features(&self) -> &LangFeatures {
-        &self.features
+        self.session.features()
     }
 }
 
@@ -298,12 +312,6 @@ impl ReparseSource {
 
     pub(crate) fn is_java(&self) -> bool {
         self.kind == SourceKind::Java
-    }
-
-    pub(crate) fn recursive_type_of(&self, module_features: &LangFeatures) -> bool {
-        module_features
-            .for_source(&self.text)
-            .has("JvmSupportRecursiveTypeOf")
     }
 
     pub(crate) fn source_line_count(&self) -> u32 {
@@ -421,7 +429,10 @@ struct ActualizedHeaders {
     /// Matched classifiers and the `expect` members they never implemented.
     unactualized_members: Vec<crate::fir::UnactualizedMembers>,
     /// `actual` members rejected only for spelling their type parameters differently.
-    incompatible_members: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    incompatible_members:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    /// Top-level implementations rejected against an `expect` declaration, with why.
+    incompatible_actuals: Vec<crate::fir::IncompatibleActual>,
 }
 
 fn actualize_headers_and_collect_inherited_defaults(
@@ -435,6 +446,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         incompatible,
         unactualized_members,
         incompatible_members,
+        incompatible_actuals,
     } = actualization;
     let matched = pairs
         .iter()
@@ -587,6 +599,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         incompatible,
         unactualized_members,
         incompatible_members,
+        incompatible_actuals,
     }
 }
 
@@ -965,10 +978,10 @@ pub fn parse_source_with_detected_features(src: &str, diags: &mut DiagSink) -> F
 }
 
 /// Analyze a source set with project-wide and per-source language features.
-pub fn analyze_source_set_with_features(
+pub fn analyze_source_set_in(
     sources: &[SourceInput<'_>],
     platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
+    session: &Session,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis {
     analyze_source_set_impl(
@@ -980,8 +993,7 @@ pub fn analyze_source_set_with_features(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        session,
         |_, _| {},
         diags,
     )
@@ -1065,12 +1077,12 @@ where
 }
 
 /// Analyze a source set with checked, inferred, and declaration-only file prefixes.
-pub fn analyze_source_set_prefix_with_features(
+pub fn analyze_source_set_prefix_in(
     sources: &[SourceInput<'_>],
     checked_count: usize,
     inferred_count: usize,
     platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
+    session: &Session,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis {
     analyze_source_set_impl(
@@ -1082,20 +1094,19 @@ pub fn analyze_source_set_prefix_with_features(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        session,
         |_, _| {},
         diags,
     )
 }
 
 /// Analyze an LSP source set and release support-file bodies after their final use.
-pub fn analyze_source_set_prefix_with_features_trimmed(
+pub fn analyze_source_set_prefix_in_trimmed(
     sources: &[SourceInput<'_>],
     checked_count: usize,
     inferred_count: usize,
     platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
+    session: &Session,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis {
     analyze_source_set_impl(
@@ -1107,17 +1118,16 @@ pub fn analyze_source_set_prefix_with_features_trimmed(
             retain_inspection_analysis: true,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        session,
         |_, _| {},
         diags,
     )
 }
 
-pub fn analyze_source_set_with_features_and_prepare<F, P>(
+pub fn analyze_source_set_in_and_prepare<F, P>(
     sources: &[SourceInput<'_>],
     platform: P,
-    project_features: &LangFeatures,
+    session: &Session,
     prepare_symbols: F,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis
@@ -1125,12 +1135,12 @@ where
     F: FnOnce(&[File], &mut FrontendSymbols),
     P: Into<PlatformProvider>,
 {
-    analyze_source_set_with_features_and_prepare_prefix(
+    analyze_source_set_prefix_in_and_prepare(
         sources,
         sources.len(),
         sources.len(),
         platform.into(),
-        project_features,
+        session,
         prepare_symbols,
         diags,
     )
@@ -1140,10 +1150,10 @@ where
 /// Run the production source-set pipeline while retaining its parser-coordinate inspection views
 /// for tests that need to seed source symbols before checking. Production emission deliberately
 /// uses the non-retaining entry point above.
-pub(crate) fn analyze_source_set_with_features_and_prepare_retained<F, P>(
+pub(crate) fn analyze_source_set_in_and_prepare_retained<F, P>(
     sources: &[SourceInput<'_>],
     platform: P,
-    project_features: &LangFeatures,
+    session: &Session,
     prepare_symbols: F,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis
@@ -1160,8 +1170,7 @@ where
             retain_inspection_analysis: true,
         },
         platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
+        session,
         prepare_symbols,
         diags,
     )
@@ -1170,18 +1179,11 @@ where
 /// Analyze a source set for the production two-pass pipeline without allowing a target to mutate
 /// frontend semantic state. Target layout is realized only after checked common IR exists; file
 /// containers, physical names, and descriptors therefore cannot influence Pass-1 signature
-/// solving or Pass-2 body checking.
-/// kotlinc's default `-module-name`, and what a diagnostic naming the module says when the caller
-/// states none.
-pub const DEFAULT_MODULE_NAME: &str = "main";
-
-/// [`analyze_source_set_streaming_with_features`] for a caller that knows its `-module-name`. The
-/// name reaches only diagnostics that spell it, never resolution.
-pub fn analyze_source_set_streaming_with_module(
+/// solving or Pass-2 body checking. `session` holds the compilation's settings.
+pub fn analyze_source_set_streaming(
     sources: &[SourceInput<'_>],
     platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
-    module_name: &str,
+    session: &Session,
     diags: &mut DiagSink,
 ) -> StreamingSourceSetAnalysis {
     analyze_source_set_impl(
@@ -1193,43 +1195,19 @@ pub fn analyze_source_set_streaming_with_module(
             retain_inspection_analysis: false,
         },
         platform.into(),
-        project_features,
-        module_name,
+        session,
         |_, _| {},
         diags,
     )
     .into()
 }
 
-pub fn analyze_source_set_streaming_with_features(
-    sources: &[SourceInput<'_>],
-    platform: impl Into<PlatformProvider>,
-    project_features: &LangFeatures,
-    diags: &mut DiagSink,
-) -> StreamingSourceSetAnalysis {
-    analyze_source_set_impl(
-        sources,
-        AnalysisScope {
-            checked_count: sources.len(),
-            inferred_count: sources.len(),
-            trim_support_bodies: false,
-            retain_inspection_analysis: false,
-        },
-        platform.into(),
-        project_features,
-        DEFAULT_MODULE_NAME,
-        |_, _| {},
-        diags,
-    )
-    .into()
-}
-
-fn analyze_source_set_with_features_and_prepare_prefix<F>(
+fn analyze_source_set_prefix_in_and_prepare<F>(
     sources: &[SourceInput<'_>],
     checked_count: usize,
     inferred_count: usize,
     platform: PlatformProvider,
-    project_features: &LangFeatures,
+    session: &Session,
     prepare_symbols: F,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis
@@ -1245,8 +1223,7 @@ where
             retain_inspection_analysis: false,
         },
         platform,
-        project_features,
-        DEFAULT_MODULE_NAME,
+        session,
         prepare_symbols,
         diags,
     )
@@ -1269,14 +1246,15 @@ fn analyze_source_set_impl<F>(
     sources: &[SourceInput<'_>],
     scope: AnalysisScope,
     platform: PlatformProvider,
-    project_features: &LangFeatures,
-    module_name: &str,
+    session: &Session,
     prepare_symbols: F,
     diags: &mut DiagSink,
 ) -> SourceSetAnalysis
 where
     F: FnOnce(&[File], &mut FrontendSymbols),
 {
+    let project_features = session.features();
+    let module_name = session.module_name();
     let AnalysisScope {
         checked_count,
         inferred_count,
@@ -1293,7 +1271,7 @@ where
     // compiler stops before actualization once one exists, so the unmatched-expect report below is
     // skipped for the WHOLE compilation rather than per file.
     let mut expect_bodies_rejected = false;
-    let mut reparse_sources = ReparseSources::new(project_features.clone());
+    let mut reparse_sources = ReparseSources::new(session.clone());
     reparse_sources.sources.reserve_exact(sources.len());
     let mut pass1_builder = crate::fir::HeaderInventoryBuilder::default();
     let mut signature_constraints = crate::fir::SignatureConstraintExtractor::default();
@@ -1350,6 +1328,7 @@ where
         }
         if source.kind == SourceKind::Kotlin {
             header_validation::validate(&file, diags);
+            reserved_declaration_names::check(&file, diags);
             modifier_containing_declarations::check(&file, diags);
             explicit_api::check(&file, &features, diags);
             // `expect`/`actual` outside a multiplatform project is an ERROR, not a no-op. Accepting
@@ -1461,8 +1440,13 @@ where
     // Read in the same breath and for the same reason: a classifier that implements none of its
     // expectation's members lists what it owes, and those are `expect` declarations whose syntax
     // is live only here.
-    let expected_members = if multiplatform {
+    let (expected_members, inferred_returns) = if multiplatform {
         no_expect_for_actual::expected_members(&files, &pass1_headers)
+    } else {
+        Default::default()
+    };
+    let expect_members = if multiplatform {
+        no_expect_for_actual::expect_members(&files, &pass1_headers)
     } else {
         crate::fx_hash::HashMap::default()
     };
@@ -1539,6 +1523,7 @@ where
         incompatible_expects,
         unactualized_members,
         incompatible_members,
+        incompatible_actuals,
     ) = if multiplatform {
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
@@ -1555,6 +1540,7 @@ where
             incompatible,
             unactualized_members,
             incompatible_members,
+            incompatible_actuals,
         } = actualize_headers_and_collect_inherited_defaults(
             &mut pass1_headers,
             actualization,
@@ -1612,6 +1598,7 @@ where
             incompatible,
             unactualized_members,
             incompatible_members,
+            incompatible_actuals,
         )
     } else {
         (
@@ -1621,7 +1608,8 @@ where
             (Vec::new(), Vec::new(), Vec::new()),
             crate::fx_hash::HashSet::default(),
             Vec::new(),
-            crate::fx_hash::HashSet::default(),
+            crate::fx_hash::HashMap::default(),
+            Vec::new(),
         )
     };
     let platform = if inferred_count < files.len() {
@@ -1630,7 +1618,7 @@ where
             &files[inferred_count..],
             platform,
             native_plugins.clone(),
-            project_features.reference(),
+            session,
             target,
             &mut dependency_diags,
         );
@@ -1660,7 +1648,7 @@ where
         },
         platform,
         native_plugins,
-        project_features.reference(),
+        session,
         target,
         diags,
     );
@@ -1772,10 +1760,17 @@ where
         // this point. The declarations themselves were selected while every file's syntax was
         // still live.
         if !expect_bodies_rejected {
+            let counterparts = no_expect_for_actual::Counterparts {
+                incompatible_members: &incompatible_members,
+                rejected: &incompatible_actuals,
+                written: &expected_members,
+                inferred_returns: &inferred_returns,
+                expect_members: &expect_members,
+            };
             no_expect_for_actual::report(
                 &unmatched_actuals,
                 &actualized_targets,
-                &incompatible_members,
+                &counterparts,
                 &symbols,
                 &pass1_headers,
                 diags,
@@ -1783,7 +1778,7 @@ where
             no_expect_for_actual::report_unactualized_members(
                 &unactualized_members,
                 &unmatched_actuals,
-                &expected_members,
+                &counterparts,
                 &symbols,
                 &pass1_headers,
                 diags,
@@ -1888,6 +1883,13 @@ where
         // genuine signature error would make every use of an unrelated inferred declaration look
         // unresolved in an editor's steady state. Failed declarations remain absent.
         crate::resolve::project_finalized_signatures(&index, &mut symbols);
+        // A `const val` whose own signature finalized still folds for the declarations that read
+        // it (an annotation argument), exactly as when no other declaration failed.
+        crate::resolve::publish_checked_compile_time_constants(
+            &files[..inferred_end],
+            &mut symbols,
+        );
+        crate::resolve::publish_compile_time_constants(&mut index, &symbols);
         // Pass 2 checks each finalized declaration type against the spelling it was written with.
         crate::resolve::publish_declared_spellings(&mut index, &symbols);
         // File-level policies (`@file:Suppress`, opt-ins) govern the recovery diagnostics too.
@@ -2066,7 +2068,12 @@ pub fn analyze_source_set(
         .iter()
         .map(|source| SourceInput::kotlin(source))
         .collect::<Vec<_>>();
-    analyze_source_set_with_features(&inputs, platform, &LangFeatures::new(), diags)
+    analyze_source_set_in(
+        &inputs,
+        platform,
+        &crate::features::Session::default(),
+        diags,
+    )
 }
 
 /// Parse a single source and run signature collection plus checking against `platform`.

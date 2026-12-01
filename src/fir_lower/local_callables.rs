@@ -1467,7 +1467,10 @@ impl BodyLowering<'_> {
                 roots,
                 result,
                 body.has_implicit_return(),
-                unit_as_value,
+                super::CallableBodyShape {
+                    unit_as_value,
+                    lambda_body: retain_inline_template,
+                },
                 unit_return_line(body),
                 body_origin(body),
             )?

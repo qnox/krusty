@@ -234,6 +234,7 @@ impl Emitter<'_> {
                 leading: leading_non_argument_operands,
             },
         );
+        let ops = self.boxed_scalar_arguments(&ops, leading_non_argument_operands);
         let mut index = 0usize;
         self.emit_operands_adapted(None, &ops, code, |this, source, code| {
             let parameter_index = index;
@@ -255,10 +256,39 @@ impl Emitter<'_> {
                             .get(argument_index)
                             .copied()
                     });
-                this.coerce_declared_reference(source, declared, target, code);
+                if source.is_jvm_scalar() && ir_ty_to_jvm(&target).is_reference() {
+                    this.box_scalar_as_reference(source, source, target, code);
+                } else {
+                    this.coerce_declared_reference(source, declared, target, code);
+                }
             }
         });
         Ok(())
+    }
+
+    /// `ops` with each call argument (those after the `leading` receivers) that only boxes a scalar
+    /// for a reference slot replaced by the scalar itself, which the call's adapter then boxes and
+    /// coerces at the callee's own slot (see [`Self::boxed_scalar_argument`]).
+    fn boxed_scalar_arguments(&self, ops: &[u32], leading: usize) -> Vec<u32> {
+        // Operands evaluated into temporaries first are boxed where kotlinc boxes them, before the
+        // spill, so each keeps its own boxing coercion.
+        if ops
+            .iter()
+            .skip(1)
+            .any(|&operand| self.spills_operand_prefix(operand))
+        {
+            return ops.to_vec();
+        }
+        ops.iter()
+            .enumerate()
+            .map(|(index, &operand)| {
+                if index < leading {
+                    operand
+                } else {
+                    self.boxed_scalar_argument(operand).unwrap_or(operand)
+                }
+            })
+            .collect()
     }
 
     /// The same representation boundary for a source `$default` stub. Unlike an ordinary source
@@ -358,6 +388,7 @@ impl Emitter<'_> {
                 leading: leading_non_argument_operands,
             },
         );
+        let ops = &self.boxed_scalar_arguments(ops, leading_non_argument_operands);
         self.emit_operands_at_slots(
             Some((call_expression, &origins)),
             ops,
@@ -423,6 +454,7 @@ impl Emitter<'_> {
                 leading: 1,
             },
         );
+        let ops = self.boxed_scalar_arguments(&ops, 1);
         let mut index = 0usize;
         self.emit_operands_at_slots(None, &ops, &physical, code, |this, source, code| {
             let operand = ops[index];
@@ -444,9 +476,15 @@ impl Emitter<'_> {
                     this.erased_reference_result(operand),
                     Some(super::operand_representation::ErasedResult::Coerced { .. })
                 );
+                // A type parameter's value erased to another bound than the one the member was
+                // selected through is cast to the class the call names, as kotlinc does.
+                let bound_view = this
+                    .bound_receiver_slot(operand, krusty::types::type_name(owner))
+                    .is_some();
                 let target = if !property_reference
                     && !annotation_implementation
                     && !erased_bound
+                    && !bound_view
                     && source.is_reference()
                     && !super::jvm_is_erased_top(super::ir_ty_to_jvm(&source))
                 {

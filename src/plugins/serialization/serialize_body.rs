@@ -578,6 +578,7 @@ impl SerializeBody<'_> {
                 );
                 let guard = ir.add_expr(IrExpr::When {
                     branches: vec![(Some(cond), enc_stmt)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 stmts.push(guard);
             }

@@ -137,6 +137,11 @@ typedef struct KType {
        0, for a reference binding none. */
     const uint32_t *reference_context_offsets;
     uint32_t reference_context_count;
+    /* Nonzero on a descriptor the compiler emits for a dependency class it names by identity alone
+       (no layout of its own, or one a runtime type subclasses without the compiler's help). A
+       check against it also accepts any type on an object's chain that publishes the same
+       qualified name. */
+    uint32_t nominal;
 } KType;
 
 /* The read-only members of `Map` a program class answers, each a thunk with the fixed signature
@@ -161,6 +166,7 @@ _Static_assert(offsetof(KType, itable) == 160, "KType.itable moved");
 _Static_assert(offsetof(KType, map_members) == 168, "KType.map_members moved");
 _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.reference_context_offsets moved");
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
+_Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
 _Static_assert(sizeof(KType) == 192, "KType changed size");
 _Static_assert(offsetof(KMapMembers, entries) == 56, "KMapMembers.entries moved");
 
@@ -546,6 +552,9 @@ void kt_mutable_list_clear(KRef self);
 void kt_mutable_list_plus_assign(KRef self, KRef value);
 void kt_mutable_list_add_all(KRef self, KRef elements);
 void kt_mutable_list_add_all_reading_first(KRef self, KRef elements);
+/* `addAll(index, elements)`: whether the argument held any element. */
+kt_boolean kt_mutable_list_add_all_at(KRef self, kt_int index, KRef elements);
+kt_boolean kt_mutable_list_add_all_at_reading_first(KRef self, kt_int index, KRef elements);
 kt_boolean kt_list_iterator_has_next(KRef iterator);
 KRef kt_list_iterator_next(KRef iterator);
 /* `ListIterator`'s members over a list's iterator. `kt_list_iterator_at` is `listIterator(index)`. */
@@ -921,9 +930,26 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
-/* `a.compareTo(b)`, by UTF-16 code unit and with Java's magnitude: the difference of the first
-   units that differ, or of the lengths when one string is a prefix of the other. */
+/* `a.compareTo(b)`, by UTF-16 code unit: the difference of the first units that differ, or of the
+   lengths when one string is a prefix of the other, or only its sign where the program reproduces
+   kotlinc-native's library (`KT_LIBRARY_STRING_ORDER_IS_SIGN`). */
 kt_int kt_string_compare_to(KRef a, KRef b);
+
+/* The behaviours of kotlinc-native's standard library that differ from the JVM's, one bit each.
+   A program reproduces all of them unless its entry passes the ones it keeps to
+   `kt_runtime_library_quirks` before anything else runs; each names its `Quirk`. */
+enum {
+    /* `Quirk::StringCompareToAnswersOnlyTheSign`. */
+    KT_LIBRARY_STRING_ORDER_IS_SIGN = 1,
+    /* `Quirk::StringBuilderReversedRangeIsIllegalArgument`. */
+    KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT = 2,
+    /* `Quirk::FunctionReferenceEqualityAsksItsReceiver`. */
+    KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
+};
+
+/* The library behaviours `kt_runtime_library_quirks` set. */
+kt_boolean kt_library_quirk(kt_int quirk);
+void kt_runtime_library_quirks(kt_int quirks);
 
 /* Whether `length` UTF-16 units of `self` from `self_offset` equal `other`'s from `other_offset`;
    both ranges are already within their strings (Kotlin/Native's `unsafeRangeEquals`). */
@@ -1082,6 +1108,7 @@ KRef kt_map_get_or_default(KRef self, KRef key, KRef fallback);
    keeps its index, and so its position. */
 KRef kt_map_put(KRef self, KRef key, KRef value);
 void kt_map_set(KRef self, KRef key, KRef value);
+void kt_map_put_all(KRef self, KRef other);
 KRef kt_map_remove(KRef self, KRef key);
 void kt_map_clear(KRef self);
 kt_boolean kt_map_contains_key(KRef self, KRef key);

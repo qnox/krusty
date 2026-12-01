@@ -186,6 +186,7 @@ fn missing_field_check(
         });
         ir.add_expr(IrExpr::When {
             branches: vec![(Some(missing), reported)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         })
     } else {
         multi_mask_check(ir, serializer_id, cached_descriptor, required_masks)
@@ -237,6 +238,7 @@ fn multi_mask_check(
         array_type: array_ty,
         spreads: vec![false; seen_elements.len()],
         elements: seen_elements,
+        spreads_read_when_filled: Default::default(),
     });
 
     let required_elements = required_masks
@@ -247,6 +249,7 @@ fn multi_mask_check(
         array_type: array_ty,
         spreads: vec![false; required_elements.len()],
         elements: required_elements,
+        spreads_read_when_filled: Default::default(),
     });
     let descriptor = descriptor_access(ir, serializer_id, cached_descriptor);
     let report = ir.add_expr(IrExpr::Call {
@@ -274,6 +277,7 @@ fn multi_mask_check(
     });
     ir.add_expr(IrExpr::When {
         branches: vec![(Some(missing), reported)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     })
 }
 

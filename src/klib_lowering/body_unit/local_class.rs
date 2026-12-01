@@ -221,6 +221,7 @@ impl<'s> Linker<'_, 's> {
                         declaring: prepared.declaring,
                         receiver: prepared.self_type,
                         fields: prepared.stored.clone(),
+                        properties: prepared.properties.clone(),
                         outer: prepared.outer,
                     },
                 )),

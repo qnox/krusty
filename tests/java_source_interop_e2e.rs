@@ -382,13 +382,13 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
         stems.push(stem.to_string());
     }
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
@@ -396,7 +396,6 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
     assert!(

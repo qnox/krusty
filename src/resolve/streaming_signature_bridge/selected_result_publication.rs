@@ -191,29 +191,27 @@ impl ProductionSignatureSemantics<'_> {
 }
 
 impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSemantics<'_> {
-    fn call_result_abbreviation(
+    fn call_result_abbreviations(
         &self,
         origin: crate::fir::OriginId,
-    ) -> Option<crate::fir::ResolvedTypeAbbreviation> {
-        self.selected_calls
-            .abbreviation(origin)
-            .or_else(|| self.selected_aliases.abbreviation(origin))
-    }
-
-    fn published_call_result_abbreviation(
-        &self,
-        origin: crate::fir::OriginId,
-        published: crate::fir::ResolvedTy,
-    ) -> Option<crate::fir::ResolvedTypeAbbreviation> {
-        let Some(abbreviation) = self.selected_calls.abbreviation(origin) else {
-            return self.selected_aliases.abbreviation(origin);
-        };
+        published: Option<crate::fir::ResolvedTy>,
+        written: &[Option<crate::fir::ResolvedTypeAbbreviation>],
+    ) -> Option<crate::fir::ResolvedTypeAbbreviations> {
         let inferred = self.selected_calls.inferred_abbreviation(origin);
-        Some(rebind_to_published(
-            abbreviation,
-            inferred.as_ref(),
-            published.get(),
-        ))
+        let own = match (self.selected_calls.abbreviation(origin), published) {
+            (Some(own), Some(published)) => {
+                Some(rebind_to_published(own, inferred.as_ref(), published.get()))
+            }
+            (own, _) => own.or_else(|| self.selected_aliases.abbreviation(origin)),
+        };
+        let nested = self.selected_calls.publication(origin);
+        crate::fir::ResolvedTypeAbbreviations::new(
+            own.into_iter().chain(
+                nested
+                    .into_iter()
+                    .flat_map(|nested| nested.written_type_argument_abbreviations(written)),
+            ),
+        )
     }
 
     fn open_result_expectation(

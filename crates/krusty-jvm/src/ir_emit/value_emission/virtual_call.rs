@@ -42,17 +42,31 @@ impl super::super::Emitter<'_> {
             let static_owner = match (module_target, target) {
                 (Some(target), _) => {
                     jvm_static_members::module_singleton_static_owner(self.ir, *target)
+                        .map(|owner| (owner, false))
+                        .or_else(|| {
+                            jvm_static_members::module_protected_companion_static_proxy(
+                                self.ir, *target,
+                            )
+                            .map(|outer| (outer, true))
+                        })
                 }
                 (None, Some(target)) => {
                     module_property_accessor(target).and_then(|(property, side)| {
                         jvm_static_members::module_singleton_static_accessor(
                             self.ir, property, side,
                         )
+                        .map(|owner| (owner, false))
+                        .or_else(|| {
+                            jvm_static_members::module_protected_companion_accessor_proxy(
+                                self.ir, property, side,
+                            )
+                            .map(|outer| (outer, true))
+                        })
                     })
                 }
                 (None, None) => None,
             };
-            if let Some(owner) = static_owner {
+            if let Some((owner, companion_proxy)) = static_owner {
                 let call = jvm_static_members::ModuleStaticCall {
                     owner,
                     name,
@@ -60,6 +74,7 @@ impl super::super::Emitter<'_> {
                     result: ret_ty,
                     receiver: recv,
                     args,
+                    companion_proxy,
                 };
                 self.emit_module_singleton_static_call(e, call, code);
                 return;
@@ -130,7 +145,9 @@ impl super::super::Emitter<'_> {
             let mut physical = vec![bridge.as_ref().map_or_else(
                 || match erased_receiver {
                     Some(_) => Ty::obj(&owner),
-                    None => self.value_ty(recv),
+                    None => self
+                        .bound_receiver_slot(recv, krusty::types::type_name(&owner))
+                        .unwrap_or_else(|| self.value_ty(recv)),
                 },
                 |bridge| Ty::obj_name(bridge.owner),
             )];
@@ -208,6 +225,28 @@ impl super::super::Emitter<'_> {
             }
         }
         if self.emit_primitive_inc_dec_virtual(&owner, &name, &descriptor, recv, args, code) {
+            return;
+        }
+        // A protected `@JvmStatic` companion member is called through its outer class's static
+        // proxy, which a subclass in another package can reach.
+        if let Some(outer) = self
+            .bodies
+            .companion_static_proxy(owner_identity, &name, &descriptor)
+        {
+            self.emit_evaluated_companion_receiver(recv, outer, code);
+            let physical_params = parse_descriptor_params(&descriptor)
+                .expect("a companion proxy descriptor is valid");
+            let ret = ty_from_descriptor_ret(&descriptor);
+            if let Err(mismatch) =
+                self.emit_call_descriptor_operands(e, 0, args, &physical_params, code)
+            {
+                self.bail_descriptor_arity(&mismatch, ret, code);
+                return;
+            }
+            let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
+            let m = self.cw.methodref(&outer.render(), &name, &descriptor);
+            self.mark_call_start(e, code);
+            code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
         }
         // A `@JvmStatic` member of an `object`/companion (`Dispatchers.IO`): an ordinary

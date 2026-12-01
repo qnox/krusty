@@ -9,6 +9,7 @@ use super::*;
 const ENUM_VALUE_OF: u8 = 0;
 const SAM_CONSTRUCTOR: u8 = 1;
 const ENUM_ENTRIES: u8 = 2;
+const ARRAY_CONSTRUCTOR: u8 = 3;
 
 impl Body<'_> {
     pub(super) fn callable_reference_kind(
@@ -92,29 +93,20 @@ impl Body<'_> {
                 operation: match operation {
                     krusty::ir::IrClassifierCallable::EnumValueOf => ENUM_VALUE_OF,
                     krusty::ir::IrClassifierCallable::SamConstructor => SAM_CONSTRUCTOR,
+                    krusty::ir::IrClassifierCallable::ArrayConstructor => ARRAY_CONSTRUCTOR,
                 },
             },
         };
         let TyKind::Fun(function) = reference.function_type.non_null().kind() else {
             return Err("a callable reference without its checked function type".into());
         };
-        let suspend_conversion = function.suspend && !reference.declaration_suspend;
-        let mut flags = u8::from(suspend_conversion) << 1;
-        if let Some(adaptation) = reference.adaptation.as_deref() {
-            let vararg_conversion = adaptation.vararg_conversion();
-            let unit_conversion = adaptation.result_type.get() == Ty::Unit
-                && reference.declaration_result != Ty::Unit;
-            flags |= u8::from(vararg_conversion)
-                | (u8::from(adaptation.suspend_conversion) << 1)
-                | (u8::from(unit_conversion) << 2);
-        }
         self.runtime.callable_references.kind(ReferenceKind {
             declaration,
             bound: reference.bound_receiver.is_some(),
             reflection_owner: reference.reflection_owner,
             arity: function.params.len(),
-            adapted: reference.adaptation.is_some() || suspend_conversion,
-            adaptation_flags: flags,
+            adapted: reference.is_adapted(),
+            adaptation_flags: reference.adaptation_flags(),
         })
     }
 }

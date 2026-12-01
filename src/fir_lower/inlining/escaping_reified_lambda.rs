@@ -438,6 +438,67 @@ fn type_of_arguments(ir: &crate::ir::IrFile, function: u32) -> Vec<Ty> {
     arguments
 }
 
+const ENUM_ENTRIES: &str = "\
+import kotlin.enums.EnumEntries\n\
+import kotlin.enums.enumEntries\n\
+inline fun <reified T : Enum<T>> mk(): () -> EnumEntries<T> = { enumEntries<T>() }\n\
+enum class Ver { A, B }\n\
+fun box() = mk<Ver>()()\n";
+
+/// `enumEntries<T>()` executes on its type argument, so the lambda that reads it is copied for the
+/// call's binding like one that tests `is T`.
+#[test]
+fn an_escaping_lambda_that_reads_enum_entries_is_specialized() {
+    let ir = lower(ENUM_ENTRIES, "EnumEntriesReifiedLambda");
+    let declaration = lambda_implementations(&ir, function_named(&ir, "mk"));
+    let call = lambda_implementations(&ir, function_named(&ir, "box"));
+    assert_eq!(declaration.len(), 1, "the declaration returns one lambda");
+    assert_eq!(call.len(), 1, "the call returns one lambda");
+    assert_ne!(declaration[0], call[0]);
+    let declaration_classifiers = enum_entries_classifiers(&ir, declaration[0]);
+    let call_classifiers = enum_entries_classifiers(&ir, call[0]);
+    assert_eq!(
+        declaration_classifiers.len(),
+        1,
+        "{declaration_classifiers:?}"
+    );
+    assert!(declaration_classifiers[0].non_null().is_ty_param());
+    assert_eq!(
+        call_classifiers,
+        vec![Ty::obj_name(crate::types::type_name("Ver"))],
+        "the call-site lambda reads the entries of Ver"
+    );
+}
+
+fn enum_entries_classifiers(ir: &crate::ir::IrFile, function: u32) -> Vec<Ty> {
+    let Some(body) = ir.functions[function as usize].body else {
+        return Vec::new();
+    };
+    let mut pending = vec![body];
+    let mut seen = crate::fx_hash::HashSet::default();
+    let mut classifiers = Vec::new();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Call {
+            callee: call_callee,
+            ..
+        } = ir.expr(expression)
+        {
+            if let crate::ir::Callee::Intrinsic {
+                operation: crate::ir::IrIntrinsic::EnumEntries { classifier },
+                ..
+            } = &**call_callee
+            {
+                classifiers.push(*classifier);
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    classifiers
+}
+
 const NESTED_ORDINARY: &str = "\
 class Token\n\
 var latest: () -> Token? = { null }\n\
@@ -798,4 +859,66 @@ fn a_reified_check_beside_a_specialized_object_keeps_the_call_site_lambda() {
         .get(&call[0])
         .expect("the call-site lambda records its expansion");
     assert_eq!(specialization.source, declaration[0]);
+}
+
+const RETURNED_NESTED: &str = "\
+inline fun <reified T : Any> functionInFunction(): () -> () -> String = { { T::class.simpleName!! } }\n\
+fun box(): String = functionInFunction<Short>()()()\n";
+
+/// Every class literal of the unsubstituted parameter in the lambdas `declaration` declares,
+/// with the scope of the lambda that holds it.
+fn parameter_class_literals(
+    ir: &crate::ir::IrFile,
+    implementations: &[u32],
+) -> Vec<(crate::ir::IrEnclosure, u32)> {
+    let mut literals = Vec::new();
+    for function in implementations {
+        let mut pending = vec![ir.functions[*function as usize]
+            .body
+            .expect("a lambda body")];
+        let mut seen = crate::fx_hash::HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if let IrExpr::KClassLiteral {
+                classifier: Some(classifier),
+                ..
+            } = ir.expr(expression)
+            {
+                if classifier.is_ty_param() {
+                    literals.push((crate::ir::IrEnclosure::Lambda(*function), expression));
+                }
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+    }
+    literals
+}
+
+#[test]
+fn a_lambda_returned_from_an_escaping_reified_lambda_is_a_template() {
+    let ir = lower(RETURNED_NESTED, "ReturnedNested");
+    let declaration = lambda_implementations(&ir, function_named(&ir, "functionInFunction"));
+    let call = lambda_implementations(&ir, function_named(&ir, "box"));
+    let literals = parameter_class_literals(&ir, &declaration);
+    assert_eq!(
+        literals.len(),
+        2,
+        "the outer and the nested template name `T`"
+    );
+    for (scope, literal) in literals {
+        let parameter = match ir.expr(literal) {
+            IrExpr::KClassLiteral {
+                classifier: Some(classifier),
+                ..
+            } => *classifier,
+            other => panic!("{other:?}"),
+        };
+        assert!(ir.is_reified_template_operation(scope, literal, parameter));
+    }
+    assert!(
+        parameter_class_literals(&ir, &call).is_empty(),
+        "every call-site lambda names the call's type argument"
+    );
 }

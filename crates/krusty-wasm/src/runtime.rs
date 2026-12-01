@@ -27,6 +27,16 @@ mod string_slice;
 
 pub(super) use object_strings::ObjectStrings;
 
+/// Where the kotlinc-wasm standard library a module reproduces behaves differently from the JVM's.
+/// The code generator decides it from the files' kotlinc behaviour; the runtime only builds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LibraryBehavior {
+    /// `String.compareTo` answers only the sign of the order on `wasm-js`.
+    pub(crate) string_compare_answers_only_the_sign: bool,
+    /// A `StringBuilder` range checks itself and calls a reversed range an illegal argument.
+    pub(crate) builder_reversed_range_is_illegal_argument: bool,
+}
+
 use krusty::fx_hash::HashMap;
 
 use super::array_objects::ArrayObjects;
@@ -66,10 +76,16 @@ pub(super) struct Runtime {
     pub(super) string_equals: u32,
     /// `String.compareTo(String)`, once a call needs it.
     string_compare: Option<u32>,
+    /// Whether `String.compareTo` answers only the sign of the order, as kotlinc-wasm's `wasm-js`
+    /// library does.
+    string_order_is_sign: bool,
+    /// The kotlinc library behaviour the module's files reproduce.
+    library: LibraryBehavior,
     /// `String.subSequence(Int, Int)`, once a call needs it.
     string_sub_sequence: Option<u32>,
     /// The range-checked copy of the units in use of a string or a builder, once a slice needs it.
     units_sub_sequence: Option<u32>,
+    builder_sub_sequence: Option<u32>,
     /// `CharArray.concatToString` for a whole array and for a start-end range, once a call needs
     /// each.
     char_array_text: [Option<u32>; 2],
@@ -152,7 +168,12 @@ impl Runtime {
 
     /// Declare the object model's types and the runtime functions, and define their bodies. Must
     /// run after every import is declared and before any program function.
-    pub(super) fn start(module: &mut Module, host: &Host) -> Self {
+    /// The kotlinc library behaviour the module's files reproduce.
+    pub(super) fn library(&self) -> LibraryBehavior {
+        self.library
+    }
+
+    pub(super) fn start(module: &mut Module, host: &Host, library: LibraryBehavior) -> Self {
         let (chars, string) = Self::declare_types(module);
         let mut objects = ObjectRoot::declare(module, chars, string);
         let identity = IdentityObjects::declare(module, &objects);
@@ -190,8 +211,12 @@ impl Runtime {
             arrays,
             string_equals: module.declare(),
             string_compare: None,
+            string_order_is_sign: host.target() == crate::target::WasmTarget::Js
+                && library.string_compare_answers_only_the_sign,
+            library,
             string_sub_sequence: None,
             units_sub_sequence: None,
+            builder_sub_sequence: None,
             char_array_text: [None; 2],
             floating_strings: Default::default(),
             object_equals,

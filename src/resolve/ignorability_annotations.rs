@@ -16,7 +16,7 @@ impl Checker<'_> {
         annotation: &AnnotationRef,
         internal: TypeName,
     ) {
-        let language = &self.file;
+        let language = &self.file.language;
         if language.return_value_checker_is_stable
             || language.return_value_checker != crate::features::ReturnValueCheckerMode::Disabled
         {

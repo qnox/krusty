@@ -242,6 +242,7 @@ impl JvmLibraries {
                         ty,
                         f.access,
                         f.nullability,
+                        &f.type_argument_nullability,
                     ))
                 };
                 let constant = f.const_value.as_ref().map(|value| LibraryConst {
@@ -276,6 +277,32 @@ impl JvmLibraries {
             stack.extend(ci.interfaces.iter_ids());
         }
         None
+    }
+
+    /// The companion of `outer` whose metadata declares the property the static field
+    /// `field_name` of `outer` realizes: the outer-class storage of a companion `const` or
+    /// `@JvmField` property.
+    fn companion_declaring_field(
+        &self,
+        outer: TypeName,
+        field_name: &str,
+        field_descriptor: &str,
+    ) -> Option<TypeName> {
+        let outer_class = self.cp.find_name(outer)?;
+        let companion_name = super::metadata::class_companion_name(&outer_class)?;
+        let companion = crate::types::existing_type_name_nested_child(outer, &companion_name)?;
+        let companion_class = self.cp.find_name(companion)?;
+        self.cp
+            .class_members(&companion_class)
+            .class_properties
+            .iter()
+            .any(|property| {
+                property
+                    .field
+                    .as_ref()
+                    .is_some_and(|field| field.name == field_name && field.desc == field_descriptor)
+            })
+            .then_some(companion)
     }
 
     /// Physical storage for a companion-declared `@JvmField` property lives on the outer class.
@@ -376,13 +403,18 @@ impl JvmLibraries {
         field: JvmStaticField,
     ) -> Option<PropertyInfo> {
         let (getter, setter) = self.static_field_accessors(&field);
+        let companion_storage =
+            self.companion_declaring_field(field.owner, &field.name, &field.descriptor);
         let mut property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: field.name,
             kind: PropKind::TopLevel,
             receiver: None,
             associated_classifier: None,
-            associated_access_owner: None,
+            // The outer-class storage of a companion `const` or `@JvmField` property is accessed as
+            // the companion's member, which declares it.
+            associated_access_owner: companion_storage,
             companion_associated: false,
             formals: Vec::new(),
             ty: field.ty,
@@ -649,6 +681,7 @@ impl JvmLibraries {
             Some(setter)
         });
         let mut property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: Some(mp.return_value_status),
             name: name.to_string(),
             kind: property_kind,

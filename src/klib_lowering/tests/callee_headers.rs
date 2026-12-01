@@ -1558,6 +1558,7 @@ fn stdlib_records(
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
+                    relational_operator: false,
                 }),
                 dispatch_receiver: None,
                 args: Vec::new(),
@@ -1834,4 +1835,68 @@ fn an_unserialized_inherited_member_call_links_to_its_declaration() {
             KlibCalleeOrigin::Exact(serialized) if serialized == linked
         ));
     }
+}
+
+/// `DurationUnit.compareTo(DurationUnit)` is the fake override of `Enum<E>.compareTo(E)` that
+/// `DurationUnit` inherits. kotlinc hashes its id from the parameters as the enum applies them, so
+/// no supertype serializes a declaration with that id. The call links to `Enum`'s own declaration,
+/// whose id hashes `E`.
+#[test]
+fn a_fake_override_whose_parameter_applies_a_type_argument_links_to_its_declaration() {
+    use crate::klib_libraries::KlibCalleeOrigin;
+    use crate::metadata::id_signature::{
+        callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
+    };
+    use crate::metadata::semantic::KotlinType;
+    let Some(root) = super::distribution_root() else {
+        return;
+    };
+    let libraries = super::stdlib(&root);
+    let bodies = libraries.declaration_bodies();
+    let package = ["kotlin".to_owned(), "time".to_owned()];
+    let classes = [ClassScope::<KotlinType> {
+        name: "DurationUnit",
+        type_parameters: Vec::new(),
+        expect: false,
+    }];
+    let unit = KotlinType::class("kotlin/time/DurationUnit");
+    let reference = callable_signature(
+        DeclarationContainer {
+            package: &package,
+            classes: &classes,
+            native_interop_library: false,
+        },
+        &CallableShape {
+            name: "compareTo",
+            contexts: Vec::new(),
+            receiver: None,
+            params: vec![&unit],
+            vararg: None,
+            type_parameters: Vec::new(),
+            expect: false,
+            placement: Placement::Ordinary,
+        },
+    )
+    .expect("the fake override's signature");
+    let reference = KlibDeclarationSignature::Public(reference);
+    assert!(matches!(
+        bodies.callee_origin("stdlib", &reference),
+        KlibCalleeOrigin::Missing
+    ));
+    let KlibCalleeOrigin::Exact(linked) = bodies.linked_origin("stdlib", &reference) else {
+        panic!("DurationUnit.compareTo links to no declaration");
+    };
+    let KlibDeclarationSignature::Public(linked_signature) = &linked.declaration else {
+        unreachable!()
+    };
+    assert_eq!(linked.module, "stdlib");
+    assert_eq!(linked_signature.package().segments(), ["kotlin"]);
+    assert_eq!(
+        linked_signature.declaration().segments(),
+        ["Enum", "compareTo"]
+    );
+    assert!(matches!(
+        bodies.callee_origin("stdlib", &linked.declaration),
+        KlibCalleeOrigin::Exact(serialized) if serialized == linked
+    ));
 }

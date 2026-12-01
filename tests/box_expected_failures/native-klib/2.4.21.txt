@@ -9,13 +9,10 @@ annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/multifileEqHc.kt
 annotations/instances/multimoduleTypeParams.kt
-arrays/primitiveArrays.kt
 associatedObjects/associatedObjectNested.kt
 associatedObjects/findAssociatedObject.kt
 associatedObjects/findAssociatedObjectAndDCE.kt
 associatedObjects/findAssociatedObjectLazyness.kt
-basics/k42000_1.kt
-basics/k42000_crossmodule.kt
 basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
@@ -47,7 +44,6 @@ callableReference/adaptedReferences/suspendConversion/inlineWithContextParameter
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionProperty.kt
 callableReference/adaptedReferences/suspendConversion/propertyReferenceToSuspendFunction.kt
 callableReference/bound/companionObjectReceiverInheritsFromOuter.kt
-callableReference/equality/conversionCombinations.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorIsKFunction.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
@@ -66,10 +62,8 @@ casts/mutableCollections/reifiedIsWithMutable.kt
 casts/mutableCollections/reifiedSafeAsWithMutable.kt
 casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
-casts/toNativePointers.kt
 classDelegation/delegationToStarProjectedType.kt
 classDelegation/multipleModules.kt
-classes/kt1538.kt
 classes/kt2566_2.kt
 classes/kt3001.kt
 classes/typedDelegation.kt
@@ -100,7 +94,6 @@ contextParameters/explicitPassing.kt
 contracts/kt39374.kt
 contracts/referenceToGenericInDeserializedContract.kt
 controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
-controlflow/for_loops_array_nested.kt
 controlflow/for_loops_coroutines.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
@@ -247,19 +240,10 @@ coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt75926.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
-delegatedProperty/delegateForExtPropertyInClass.kt
-delegatedProperty/delegateToAnother/kt79979_memberExtension.kt
-delegatedProperty/delegateToAnother/memberExtensionWithBoundReceiver.kt
-delegatedProperty/delegateToAnother/memberExtensionWithBoundReceiverSameType.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
-delegatedProperty/map.kt
-delegatedProperty/optimizedDelegatedProperties/mixedArgumentSizes.kt
-delegatedProperty/provideDelegate/commonCaseForInference.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
-delegatedProperty/provideDelegate/memberExtension.kt
-delegatedProperty/useKPropertyLater.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
 enum/defaultCtor/noPrimaryConstructor.kt
@@ -276,7 +260,6 @@ fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
 funInterface/funInterfaceWithSuspendMethod.kt
-funInterface/kt49384.kt
 funInterface/kt77685-sam.kt
 funInterface/kt77685.kt
 funInterface/multimodule.kt
@@ -286,7 +269,6 @@ functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
 functions/delegatedPropertyWithMultipleOverriddens_generics.kt
 functions/delegatedPropertyWithMultipleOverriddens_noGenerics.kt
-inference/integerLiteralTypeInLamdaReturnType.kt
 inference/overrideDefaultProperty.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/builderCallAsReturnTypeInLocalClass.kt
@@ -302,8 +284,6 @@ inference/pcla/issues/kt74819e.kt
 inference/pcla/nestedNonExhaustiveIf.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
-initializers/files/globalNotInitedAfterAccessingClassInternals.kt
-initializers/object.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
@@ -403,17 +383,10 @@ properties/accessorForProtectedPropertyWithPrivateSetterInObjectLiteral.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/accessorForProtectedPropertyWithPrivateSetterWithIntermediateClass.kt
 properties/complexPropertyInitializer.kt
-properties/eagerInitializationGlobal1.kt
 properties/eagerInitializationGlobal2.kt
-properties/eagerInitializationGlobal3.kt
 properties/eagerInitializationGlobal4.kt
 properties/genericPropertyMultiModule.kt
 properties/kt2786.kt
-properties/lazyInitialization.kt
-properties/lazyInitializationCyclicImports.kt
-properties/lazyInitializationMultiModule.kt
-properties/lazyInitializationOrder.kt
-properties/lazyInitializationSplitPerModule.kt
 ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/generated/doubleRangeTo.kt
 ranges/contains/generated/floatRangeTo.kt
@@ -425,7 +398,6 @@ ranges/contains/inRangeWithCustomContains.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/kt47492.kt
 reflection/classLiterals/annotationClassLiteral.kt
-reflection/classes/qualifiedNameOfStandardClasses.kt
 reflection/classes/qualifiedNameOfStandardClassesOther.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/functions/typeParameterInReturnType.kt
@@ -529,4 +501,3 @@ volatile/intrinsicWithInlineFunction.kt
 volatile/intrinsics.kt
 volatile/intrinsicsOnGlobal.kt
 volatile/messagePassing.kt
-when/is.kt

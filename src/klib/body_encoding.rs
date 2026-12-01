@@ -6,7 +6,7 @@
 
 use super::body_tree::{
     BodyCatch, BodyExprId, BodyKind, BodyLambda, BodyLoop, BodyStatement, BodyVariable, CallTarget,
-    FunctionBody, JumpKind, ValueRef,
+    FunctionBody, JumpKind, ValueRef, VariableName,
 };
 use super::ir_tables::{
     lattice, symbol, IrTables, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL, FUNCTION_SYMBOL,
@@ -110,11 +110,14 @@ impl<'t> BodyEncoder<'t> {
         self.locals.insert(variable.local, declared);
         let origin = variable.origin;
         let name = match &variable.name {
-            Some(name) => name.clone(),
-            None => {
-                let name = format!("tmp{}", self.temporaries);
+            VariableName::Source(name) => name.clone(),
+            VariableName::Temporary(role) => {
+                let number = self.temporaries;
                 self.temporaries += 1;
-                name
+                match role {
+                    Some(role) => format!("tmp{number}_{role}"),
+                    None => format!("tmp{number}"),
+                }
             }
         };
         let mut base = Pb::new();
@@ -484,6 +487,7 @@ impl<'t> BodyEncoder<'t> {
         match constant {
             IrConst::Null => encoded.field_varint(1, 0),
             IrConst::Boolean(value) => encoded.field_varint(2, u64::from(*value)),
+            IrConst::Char(value) => encoded.field_varint(3, u64::from(*value)),
             IrConst::Int(value) => encoded.field_varint(6, i64::from(*value) as u64),
             IrConst::Long(value) => encoded.field_varint(7, *value as u64),
             IrConst::Double(value) => encoded.field_fixed64(9, value.to_bits()),

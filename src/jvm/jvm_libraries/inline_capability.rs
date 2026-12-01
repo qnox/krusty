@@ -21,6 +21,16 @@ pub(super) fn property_accessor_inline(bytecode_public: bool) -> InlineKind {
     InlineKind::from_flags(!bytecode_public, !bytecode_public)
 }
 
+/// Whether a property's classfile accessor is a call another class may make: a public method, or a
+/// protected one realizing a `protected` declaration, which kotlinc calls from a subclass like any
+/// protected member. Only an accessor narrower than its declaration is an inline body.
+pub(super) fn accessor_is_callable(
+    method: &crate::jvm::classreader::MethodSig,
+    declared: crate::types::Visibility,
+) -> bool {
+    method.is_public() || (method.is_protected() && declared == crate::types::Visibility::Protected)
+}
+
 /// A property getter's inline-ness: the metadata `inline` flag of its accessor word, which a
 /// public getter alone can carry, and the non-public accessor rule above.
 pub(super) fn property_getter_inline(declared_inline: bool, bytecode_public: bool) -> InlineKind {

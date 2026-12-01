@@ -23,6 +23,7 @@ use super::function_lowering::{
 };
 use super::ir_builtins::{BuiltinCallDisposition, IrBuiltinOperators};
 use super::lowering_checkpoint::LoweringCheckpoint;
+use super::receiver_members::is_receiver_member;
 use crate::fir::ExternalCallableId;
 use crate::ir::{Callee, FunId, IrFile};
 use crate::klib_libraries::{
@@ -709,9 +710,11 @@ impl DependencyBodyUnit {
     }
 
     /// Consume the closed dependency-body unit after its roots and all reachable callees have
-    /// lowered successfully.
+    /// lowered successfully, with what each KLIB platform checks recorded on its operations.
     pub fn into_ir(self) -> IrFile {
-        self.ir
+        let mut ir = self.ir;
+        ir.record_klib_checks();
+        ir
     }
 
     /// Whether `identity` is a member of a class this unit installed with all of its members.
@@ -1277,13 +1280,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
 
     fn declares_implementation(
         &self,
-        callee: &KlibPublicIdSignature,
+        member: &KlibDeclarationSignature,
     ) -> Result<bool, KlibBodyDeclineReason> {
-        let identity = self.callee_identity(callee)?;
-        self.sources
-            .bodies
-            .function_has_body(&identity)
-            .ok_or_else(|| KlibBodyDeclineReason::UnsupportedCallee(Box::new(callee.clone())))
+        self.super_member_has_body(member)
     }
 
     fn range_membership_header(
@@ -1947,6 +1946,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
+                    relational_operator: false,
                 },
                 receiver: intrinsic.receiver(),
                 params: intrinsic.params().to_vec(),
@@ -2011,6 +2011,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     defaults: Vec::new(),
                     extension_receiver_parameter: extension_receiver
                         .then_some(context_count as u32),
+                    relational_operator: false,
                 },
                 receiver,
                 params: params.to_vec(),
@@ -2287,6 +2288,7 @@ impl<'s> Linker<'_, 's> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
+                relational_operator: false,
             },
             receiver,
             params: params.to_vec(),
@@ -2671,29 +2673,6 @@ impl<'s> Linker<'_, 's> {
         });
         Ok(declared)
     }
-}
-
-/// Whether `candidate` is a member with a body of a builtin type whose members a support unit emits
-/// as functions of their receiver value
-/// ([`emits_receiver_members`](crate::libraries::KlibBodyClassContract::emits_receiver_members))
-/// and whose layout the target does not own. A bodyless one is the target's to realize.
-pub(crate) fn is_receiver_member(
-    candidate: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &KlibCalleeFacts<'_>,
-) -> bool {
-    candidate.is_member()
-        && candidate
-            .class_contract()
-            .is_some_and(crate::libraries::KlibBodyClassContract::emits_receiver_members)
-        && bodies.function_has_body(candidate.identity()) == Some(true)
-        // The body of a member of a type the target lays out itself reads a layout the target's
-        // value does not have.
-        && !matches!(
-            candidate.declaration_owner(),
-            Some(crate::types::SemanticCallableOwner::Classifier(owner))
-                if callees.target_represents(owner)
-        )
 }
 
 /// Record `function` as a method of the materialized `class`, once. A member no class table

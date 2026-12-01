@@ -279,6 +279,12 @@ pub trait SymbolSource {
         None
     }
 
+    /// The entries of the enum `classifier` with the annotations each declaration states; see
+    /// [`crate::types::ClassifierFactSource::enum_entries`].
+    fn enum_entries(&self, _classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        None
+    }
+
     /// The annotation-configured call conventions the compilation's frontend plugins select. A
     /// compilation fact, published by the current-module provider.
     fn annotation_conventions(&self) -> &AnnotationConventions {
@@ -391,6 +397,12 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.serializable_class_elements(classifier))
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        self.children
+            .iter()
+            .find_map(|child| child.enum_entries(classifier))
     }
 
     fn annotation_conventions(&self) -> &AnnotationConventions {
@@ -677,6 +689,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
         self.source.serializable_class_elements(classifier)
     }
 
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        self.source.enum_entries(classifier)
+    }
+
     fn annotation_conventions(&self) -> &AnnotationConventions {
         self.source.annotation_conventions()
     }
@@ -802,6 +818,7 @@ mod tests {
                             },
                             PropertySet {
                                 overloads: vec![PropertyInfo {
+                                    stores_backing_field: false,
                                     return_value_status: None,
                                     name: name.clone(),
                                     kind: PropKind::Member,

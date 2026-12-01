@@ -39,11 +39,14 @@ impl SymbolResolver<'_> {
                         continue;
                     }
                     if let Some(classifier) = self.src.classifier(owner) {
+                        // The provider says whether this supertype's statics are inherited: a
+                        // Java interface's are not (`Facet.marker()` is never `Impl.marker()`).
+                        let inherited = self.lib.inherits_classifier_callables(owner);
                         candidates.extend(
                             classifier
                                 .classifier_callables(owner)
                                 .into_iter()
-                                .filter(|member| member.name == name)
+                                .filter(|member| inherited && member.name == name)
                                 .map(|member| {
                                     let mut candidate = FunctionInfo::classifier_member(
                                         FnKind::Member,

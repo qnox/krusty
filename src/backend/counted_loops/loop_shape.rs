@@ -115,6 +115,7 @@ impl Realizer<'_> {
             });
             let guard = self.add(IrExpr::When {
                 branches: vec![(Some(at_last), leave)],
+                origin: crate::ir::IrWhenOrigin::Synthesized,
             });
             let update = self.add(IrExpr::Block {
                 stmts: vec![guard, increment],
@@ -195,6 +196,7 @@ impl Realizer<'_> {
         let entry = header.condition(self, variables);
         self.add(IrExpr::When {
             branches: vec![(Some(entry), repeat)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         })
     }
 

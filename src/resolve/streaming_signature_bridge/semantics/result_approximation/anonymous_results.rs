@@ -356,10 +356,10 @@ mod tests {
         let source =
             "interface Parent<T>\nclass Owner<Y> { fun <X> make() = object : Parent<X> {} }";
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::source::SourceInput::kotlin(source).with_file_stem("CapturedOwnerOrder")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -545,13 +545,13 @@ mod tests {
             private val privateTopLevelProperty = object : Parent {}
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[
                 crate::source::SourceInput::kotlin(source)
                     .with_file_stem("ContainerResultExposure"),
             ],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

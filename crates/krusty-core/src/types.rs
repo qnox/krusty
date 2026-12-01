@@ -1758,6 +1758,35 @@ pub fn semantic_value_parameter_ty(declared: Ty, is_vararg: bool) -> Ty {
     }
 }
 
+/// Every type-parameter or inference-variable name `ty` mentions.
+pub fn collect_type_parameters(ty: Ty, parameters: &mut crate::fx_hash::HashSet<&'static str>) {
+    match ty.kind() {
+        TyKind::TyParam(name, _) | TyKind::Var(name, _) => {
+            parameters.insert(name.as_str());
+        }
+        TyKind::Nullable(inner)
+        | TyKind::PlatformNullable(inner)
+        | TyKind::MutabilityFlexible(inner)
+        | TyKind::InProjection(inner)
+        | TyKind::OutProjection(inner) => collect_type_parameters(inner, parameters),
+        // A star's upper bound is a computed capture fact, not a source occurrence that can
+        // constrain a postponed call's type parameters.
+        TyKind::StarProjection(_) => {}
+        TyKind::Obj(_, arguments) => {
+            for argument in arguments {
+                collect_type_parameters(*argument, parameters);
+            }
+        }
+        TyKind::Fun(signature) => {
+            for parameter in &signature.params {
+                collect_type_parameters(*parameter, parameters);
+            }
+            collect_type_parameters(signature.ret, parameters);
+        }
+        _ => {}
+    }
+}
+
 /// Whether `ty` mentions any of the named type parameters (`T` itself, `List<T>`, `(T) -> T`,
 /// `T?`). A pure `Ty` predicate shared by the checker (generic-shape classification) and lowering
 /// (generic-shape gates).
@@ -1868,6 +1897,18 @@ pub enum Visibility {
     Private,
     /// A Java class-file declaration with no access modifier.
     PackagePrivate,
+}
+
+impl Visibility {
+    /// The visibility of a constructor declared with `self` in a class that is or is not sealed:
+    /// a sealed class's constructors are protected unless declared private.
+    pub fn constructor_of(self, class_is_sealed: bool) -> Self {
+        match self {
+            Self::Private => Self::Private,
+            _ if class_is_sealed => Self::Protected,
+            declared => declared,
+        }
+    }
 }
 
 /// Kotlin annotation retention after frontend resolution. `Default` is runtime retention without

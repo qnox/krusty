@@ -5,6 +5,33 @@
 
 use super::*;
 
+/// Whether an access to `property` of `class` goes through its accessor rather than its backing
+/// field, even inside the declaring class.
+///
+/// An explicit backing field is a different type from the property. The checker already chose a
+/// field read, and lowered it as one, when the receiver's static type is exactly this class. A
+/// property read that remains is the getter: a subclass value, a nested class, and every other
+/// receiver. Loading the private field there would skip that choice and hand back the carrier
+/// (`Integer.valueOf`) instead of the getter's public value. kotlinc also keeps a non-private `open`
+/// or `lateinit` property's accessors in-class: an override must run, and the getter is where the
+/// uninitialized check lives.
+pub(super) fn keeps_accessor_in_class(
+    class: &krusty::ir::IrClass,
+    property: &krusty::ir::IrProperty,
+    writable: bool,
+) -> bool {
+    if !writable && property.storage_ty.is_some() {
+        return true;
+    }
+    let lateinit = property
+        .backing_field
+        .and_then(|field| class.fields.get(field as usize))
+        .is_some_and(|field| field.is_lateinit());
+    (property.is_open || lateinit)
+        && !property.is_private
+        && (!writable || (property.is_var && !property.has_private_default_setter()))
+}
+
 impl Emitter<'_> {
     /// The JVM access of a property read realized before emission: a physical access recorded
     /// from metadata, or the checked active-source target at this operation's dispatch class.
@@ -80,6 +107,15 @@ impl Emitter<'_> {
             selected_interface,
             receiver,
         )
+        .map(|access| {
+            jvm_static_members::protected_companion_accessor_access(
+                self.ir,
+                &self.ir.classes[class as usize],
+                property,
+                PropertyAccessorSide::Getter,
+                access,
+            )
+        })
     }
 
     /// Whether a property of `owner` may be reached as its raw backing FIELD from the class currently
@@ -131,27 +167,9 @@ impl Emitter<'_> {
         {
             return false;
         }
-        // An explicit backing field is a different type from the property. The checker already
-        // chose a field read, and lowered it as one, when the receiver's static type is exactly
-        // this class. A property read that remains is the getter: a subclass value, a nested
-        // class, and every other receiver. Loading the private field here would skip that choice
-        // and hand back the carrier (`Integer.valueOf`) instead of the getter's public value.
-        if !writable && declared.is_some_and(|property| property.storage_ty.is_some()) {
-            return false;
-        }
         class.fq_name_matches(&self.owner)
             && receiver.is_none_or(|receiver| receiver == class.fq_name)
-            && !declared.is_some_and(|p| {
-                // kotlinc keeps a non-private `lateinit` property's accessors in-class too: the
-                // getter is where its uninitialized check lives.
-                let lateinit = p
-                    .backing_field
-                    .and_then(|field| class.fields.get(field as usize))
-                    .is_some_and(|field| field.is_lateinit());
-                (p.is_open || lateinit)
-                    && !p.is_private
-                    && (!writable || (p.is_var && !p.has_private_default_setter()))
-            })
+            && !declared.is_some_and(|p| keeps_accessor_in_class(class, p, writable))
     }
 
     /// The write through a setter declared in this compilation. A value class's computed setter is
@@ -178,6 +196,9 @@ impl Emitter<'_> {
             )
         };
         krusty::jvm::inline::PropertyAccess::Accessor {
+            // Another class reaches a private setter through its `access$` bridge, selected before
+            // this; what is left is the declaring class's own call.
+            is_private: !f.is_static && self.ir.method_visibility(setter).is_private(),
             owner,
             name: f.name.clone(),
             descriptor,
@@ -237,6 +258,7 @@ impl Emitter<'_> {
                 ));
             }
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: if class.is_annotation {
                     name.to_string()
@@ -302,6 +324,7 @@ impl Emitter<'_> {
         if let Some(function) = accessor.filter(|_| !direct_field || field.is_none()) {
             let accessor = &self.ir.functions[function as usize];
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: accessor.name.clone(),
                 descriptor: ir_method_desc(
@@ -343,6 +366,7 @@ impl Emitter<'_> {
         let Some((field_index, field)) = field else {
             let ty = declared.map(|p| p.ty)?;
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: accessor_name,
                 descriptor: if class.is_annotation {
@@ -382,6 +406,7 @@ impl Emitter<'_> {
                 return_ty
             };
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: accessor_name,
                 descriptor: method_descriptor(&[], return_ty),
@@ -432,6 +457,15 @@ impl Emitter<'_> {
             Some((index, declared)),
             receiver,
         )
+        .map(|access| {
+            jvm_static_members::protected_companion_accessor_access(
+                self.ir,
+                class,
+                property,
+                PropertyAccessorSide::Setter,
+                access,
+            )
+        })
     }
 
     /// The write analogue of [`Self::declared_property_read_access`] for a node that carries no
@@ -519,6 +553,7 @@ impl Emitter<'_> {
         // — and a property with no backing field at all (a custom setter, a delegated one) is written
         // through it from anywhere.
         let accessor = |f: &krusty::ir::IrFunction| PropertyAccess::Accessor {
+            is_private: false,
             owner,
             name: f.name.clone(),
             descriptor: method_descriptor(&[jvm_declared_ty(&f.params[0])], Ty::Unit),
@@ -532,6 +567,7 @@ impl Emitter<'_> {
         let (field_index, field) = field?;
         if !direct_field {
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner,
                 name: setter_name,
                 descriptor: method_descriptor(&[jvm_value_ty(&field.ty)], Ty::Unit),
@@ -589,6 +625,7 @@ impl Emitter<'_> {
             let setter = declaration.setter?;
             let function = &self.ir.functions[setter as usize];
             return Some(PropertyAccess::Accessor {
+                is_private: false,
                 owner: companion,
                 name: self
                     .ir

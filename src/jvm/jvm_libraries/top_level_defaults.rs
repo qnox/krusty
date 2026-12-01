@@ -30,7 +30,7 @@ impl JvmLibraries {
         callable: &LibraryCallable,
     ) -> Option<crate::libraries::DefaultCallRealization> {
         let bridge_name = format!("{}$default", callable.physical_name());
-        let (base_params, _) = parse_method_desc(&callable.descriptor)?;
+        let (base_params, base_ret) = parse_method_desc(&callable.descriptor)?;
         let is_continuation = |ty: Ty| {
             ty.obj_internal()
                 .is_some_and(|name| name.matches("kotlin/coroutines/Continuation"))
@@ -60,7 +60,9 @@ impl JvmLibraries {
                     return None;
                 }
                 let (params, ret) = parse_method_desc(&method.descriptor)?;
-                if !params.starts_with(&base_params) {
+                // A bridge returns what its declaration returns. Overloads that differ only in
+                // their return (`T` against `MutableBox<T>`) have bridges that share every parameter.
+                if ret != base_ret || !params.starts_with(&base_params) {
                     return None;
                 }
                 let mut suffix = &params[base_params.len()..];
