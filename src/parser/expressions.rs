@@ -1975,7 +1975,9 @@ impl Parser<'_> {
         // A bare expression branch stays a bare expression (its value is the branch value);
         // a real statement (`return`, assignment, `s += i`, …) becomes a Unit-valued block.
         if let Stmt::Expr(e) = self.file.stmt(s) {
-            return *e;
+            let value = *e;
+            self.move_statement_annotations_to_value(s, value);
+            return value;
         }
         let end = self.t[self.i.saturating_sub(1)].span;
         self.file.add_expr(

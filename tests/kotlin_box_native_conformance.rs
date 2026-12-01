@@ -94,12 +94,11 @@ fn native_applicability_uses_native_directives_not_jvm_mutes() {
 /// Why an applicable case cannot yet be constructed by this runner.
 fn harness_limitation(src: &str) -> Option<&'static str> {
     // JVM/JS runner switches (`KJS_WITH_FULL_RUNTIME`, `JVM_DEFAULT_MODE`, `LAMBDAS`, …) do not
-    // configure a Native compilation. These two options do change this target's semantics, but the
+    // configure a Native compilation. This option does change this target's semantics, but the
     // missing option model is our failure and therefore stays in the denominator.
     if src
         .lines()
         .any(|line| line.starts_with("// FREE_COMPILER_ARGS:") && line.contains("genericSafeCasts"))
-        || krusty::conformance::directive(src, "PROPERTY_LAZY_INITIALIZATION")
     {
         return Some("Native compiler options are not modeled by the harness");
     }
@@ -648,6 +647,27 @@ fn native_reference_runner_calls_the_packaged_final_module_box() {
         Outcome::Pass,
         "the Native oracle and product must both call the final module's declared box"
     );
+}
+
+// PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on Native
+// and Wasm, while the JVM ignores it and initializes the file on first use, so the JVM result is no
+// oracle for this program and an owned portable `box_regressions` case cannot hold it. The same file
+// runs on Wasm in `kotlin_box_wasm_conformance`; the shared `fileInitialization*` regressions cover
+// the lazy side on every lane.
+#[test]
+fn an_eager_initialization_property_initializes_its_file_at_start() {
+    let stem = "nativeFileInitializationEagerProperty";
+    let source = include_str!("platform_regressions/fileInitializationEagerProperty.kt");
+    let Some(target) = host() else {
+        panic!("Native KLIB/runtime is required for this test");
+    };
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let sources = box_lane::prepare_sources(source, stem, TestTarget::Native)
+        .unwrap_or_else(|outcome| panic!("{outcome:?}"));
+    let outcome = lane.compile_and_run(&std::env::temp_dir(), stem, &sources, source);
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking exercise the import of a

@@ -46,7 +46,7 @@ ci: lint coverage-gate
 # Lint gate (enforced locally + in CI + by the pre-commit hook): formatting must be clean, and
 # clippy must introduce NO new findings beyond the frozen baseline (clippy-baseline.tsv). Existing
 # findings are tolerated; any new one fails. Identical behaviour everywhere — it's plain cargo + sh.
-lint: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests fmt-check legacy-baseline-check clippy-baseline-check
+lint: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The CI step that drops kotlinc reference inventories no recent run read, before master saves them.
 reference-cache-tests:
@@ -77,6 +77,10 @@ runner-profile-tests:
 # The test worker count bounded by memory, against stand-in /proc trees.
 memory-workers-tests:
     bash scripts/test-memory-workers.sh
+
+# The rustc wrapper that holds a crate's dependents until it has finished, against a stand-in rustc.
+rustc-without-pipelining-tests:
+    bash scripts/test-rustc-without-pipelining.sh
 
 # A test binary's CI log: progress while it runs, every failure in full, no passing-test lines.
 quiet-test-binary-tests:
