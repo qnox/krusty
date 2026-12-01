@@ -1245,14 +1245,19 @@ impl JvmBackend {
                 let (offset, message) = crate::ir_emit::inline_failure::diagnostic(
                     &ir,
                     site,
+                    run.inline_failure.detail().as_deref(),
                     &format!("krusty: JVM backend inline error: {reason}"),
                 );
                 diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             if let Some(reason) = run.emit_error() {
-                let (offset, message) =
-                    crate::ir_emit::inline_failure::diagnostic(&ir, site, &reason);
+                let (offset, message) = crate::ir_emit::inline_failure::diagnostic(
+                    &ir,
+                    site,
+                    run.inline_failure.detail().as_deref(),
+                    &reason,
+                );
                 diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
