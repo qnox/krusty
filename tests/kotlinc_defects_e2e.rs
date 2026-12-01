@@ -156,6 +156,11 @@ const ORDINARY_FUNCTION_AS_SUSPEND: &str = include_str!("kotlinc_defects/suspend
 /// `NullCastToNonNullTypeIsClassCast`: `null` cast to an interface type.
 const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastToNonNullType.kt");
 
+/// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
+/// `MutableList`.
+const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
+    include_str!("kotlinc_defects/readOnlyListIsMutableList.kt");
+
 /// `FunctionReferenceEqualityAsksItsReceiver`: a bound reference compared with itself, over a
 /// receiver that is equal to nothing.
 const REFERENCE_SELF_EQUALITY: &str =
@@ -405,6 +410,14 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Answer("class cast, class cast, class cast".to_string()),
             fixed: Outcome::Answer("null pointer, read null, accepted".to_string()),
+            wasm: None,
+        }),
+        Quirk::ReadOnlyCollectionIsNoMutableCollection => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: READ_ONLY_LIST_IS_MUTABLE_LIST,
+            java: &[],
+            with_defect: Outcome::Answer("read-only".to_string()),
+            fixed: Outcome::Answer("mutable".to_string()),
             wasm: None,
         }),
         Quirk::FunctionReferenceEqualityAsksItsReceiver => Some(Defect {

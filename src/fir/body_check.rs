@@ -1504,9 +1504,9 @@ impl BodyFirChecker<'_> {
                     let mut values = Vec::with_capacity(parts.len());
                     for part in parts {
                         values.push(match part {
-                            TemplatePart::Expr(value) => {
-                                let value_type = self.expression_type(*value)?;
-                                let value = self.expression(*value)?;
+                            TemplatePart::Expr(source) => {
+                                let value_type = self.expression_type(*source)?;
+                                let value = self.expression(*source)?;
                                 if value_type.get().is_unsigned() {
                                     let origin = self.origins.synthetic(
                                         cause,
@@ -1537,7 +1537,7 @@ impl BodyFirChecker<'_> {
                                         }),
                                     })
                                 } else {
-                                    value
+                                    self.concatenation_operand(*source, value)
                                 }
                             }
                             TemplatePart::Str(value) => {

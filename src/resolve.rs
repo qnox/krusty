@@ -42,6 +42,9 @@ mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
 mod source_constructor_failure;
+use enclosing_receiver_labels::enclosing_receiver_labels;
+use intersection_receiver_selection::IndexedGetThroughIntersection;
+mod enclosing_receiver_labels;
 mod this_delegation_candidates;
 use source_constructor_failure::ConstructorValueParameters;
 mod symbol_table;
@@ -1374,6 +1377,11 @@ pub struct TypeInfo {
     /// substitutions, intersection bounds, and reified declaration identities cannot come from
     /// different overload winners.
     selected_generic_calls: HashMap<ExprId, intersection_inference::SelectedGenericCall>,
+    /// Calls kotlinc types at the intersection of an intersection override's results
+    /// (`list[1]` on a `List<String>` smart cast to `MutableList<*>`). The checked type stays the
+    /// selected member's result, which a consumer requiring it casts to; a string concatenation
+    /// appends the value at the intersection, uncast, as kotlinc does.
+    pub(crate) intersection_override_results: crate::fx_hash::HashSet<ExprId>,
     /// Exact flow projection selected at a committed value boundary whose declared storage type
     /// does not satisfy the target. This includes call arguments, interface delegates, receivers,
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
@@ -23398,6 +23406,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         contextual_constructor_signatures: HashMap::default(),
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
+        intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
@@ -23660,60 +23669,6 @@ fn anonymous_enclosing_instance_classifier(
             .then(|| capture.ty.obj_internal())
             .flatten()
         })
-}
-
-/// Build receiver labels for one or more semantic enclosing-class roots. `roots` is nearest-first;
-/// each root's `inner_of` chain is expanded through the same path, deduplicated, then returned
-/// outermost-first. Ordinary inner classes and structurally owned anonymous objects feed this helper
-/// different roots but share the graph traversal and label construction policy.
-fn enclosing_receiver_labels(
-    symbols: &SymbolTable,
-    roots: impl IntoIterator<Item = TypeName>,
-) -> Vec<ReceiverLabel> {
-    let mut owners = Vec::new();
-    for root in roots {
-        let mut current = Some(root);
-        while let Some(internal) = current {
-            if owners.contains(&internal) {
-                break;
-            }
-            owners.push(internal);
-            current = symbols
-                .class_by_type_name(internal)
-                .and_then(ClassSig::inner_of_name);
-        }
-    }
-    owners
-        .into_iter()
-        .rev()
-        .filter_map(|internal| {
-            let signature = symbols.class_by_type_name(internal)?;
-            let declaration = symbols
-                .class_simple_name(internal)
-                .unwrap_or_else(|| "<anonymous>".to_string());
-            Some((
-                class_declaration_label(&declaration).to_string(),
-                Ty::obj_args_name(
-                    signature.internal_name(),
-                    &signature
-                        .type_params
-                        .iter()
-                        .zip(signature.type_param_bounds.iter())
-                        .chain(
-                            signature
-                                .captured_type_parameters
-                                .type_params
-                                .iter()
-                                .zip(signature.captured_type_parameters.type_param_bounds.iter()),
-                        )
-                        .map(|(name, bound)| Ty::ty_param(name, *bound))
-                        .collect::<Vec<_>>(),
-                ),
-                true,
-                None,
-            ))
-        })
-        .collect()
 }
 
 /// Translate storage ordinals recorded by direct anonymous children while `owner` still exposed
@@ -24482,8 +24437,14 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         failed_local_declaration_bindings,
         checked_operator_equals_relations,
         lambda_body_results,
+        inferred_expression_intersections,
+        intersection_override_calls,
         ..
     } = c;
+    let intersection_override_results = intersection_override_calls
+        .into_iter()
+        .filter(|call| inferred_expression_intersections.contains_key(call))
+        .collect();
     let expr_lowers = expr_lowers.into_entries();
     let stmt_lowers = stmt_lowers.into_entries();
     let resolved_calls = resolved_calls.into_entries();
@@ -24751,6 +24712,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         inferred_declaration_publications,
         checked_local_supertypes,
         selected_generic_calls,
+        intersection_override_results,
         selected_value_smartcasts,
         selected_bound_receivers,
         unnarrowed_dispatch_calls,
@@ -25543,6 +25505,9 @@ struct Checker<'a> {
     /// lexical intersection narrowing; checked FIR later carries only the selected concrete view.
     inferred_expression_intersections:
         HashMap<ExprId, intersection_inference::InferredIntersection>,
+    /// Calls whose result is the intersection of an intersection override's results. See
+    /// [`TypeInfo::intersection_override_results`].
+    intersection_override_calls: crate::fx_hash::HashSet<ExprId>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
@@ -40160,6 +40125,11 @@ impl<'a> Checker<'a> {
                 }
             });
             if let Some((selected, params, ret, bindings)) = selected_get {
+                let through = match selected_receiver {
+                    None => self.indexed_get_through_intersection(scope, array, selected, at, ret),
+                    Some(_) => IndexedGetThroughIntersection::selected(selected, at, ret),
+                };
+                let (selected, at, ret) = (through.selected, through.receiver, through.ret);
                 let vararg = selected
                     .call_sig
                     .vararg_index
@@ -40173,6 +40143,9 @@ impl<'a> Checker<'a> {
                     e, &selected, &bindings, &params, vararg, &indices,
                 ) {
                     return self.set(e, Ty::Error);
+                }
+                if let Some((committed, results)) = through.intersection {
+                    self.record_intersection_member_result(e, committed, results);
                 }
                 let semantic = selected.semantic_signature();
                 let context_count = selected.context_count.min(semantic.params.len());

@@ -289,6 +289,18 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// On Kotlin/Native a read-only collection built by the standard library (`listOf(1, 2, 3)`,
+    /// `emptyList()`) is no `MutableList`, so an `is` check against a mutable collection interface
+    /// answers false for it, where the JVM's `Arrays.asList` is a `java.util.List` and the same
+    /// check answers true. Only the Native backend tests it, which answers the check from the
+    /// runtime's mutable marker; without the quirk it asks the read-only interface's marker, as
+    /// the JVM's lists do.
+    ReadOnlyCollectionIsNoMutableCollection {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
     /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
     /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
     /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm
