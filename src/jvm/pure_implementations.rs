@@ -7,7 +7,7 @@
 //! map is the same at every language version. `ConcurrentMapPurelyImplemented` additionally makes
 //! the concurrent maps purely implement `ConcurrentMap`.
 
-use crate::types::{AnnotationValue, ResolvedAnnotation, Ty, TypeName};
+use crate::types::{AnnotationValue, ResolvedAnnotation, Ty, TypeName, TypeNameList};
 
 const PURE_IMPLEMENTATIONS: [(&str, &str); 10] = [
     ("java/util/ArrayList", "kotlin/collections/MutableList"),
@@ -113,4 +113,20 @@ pub(super) fn purely_implemented_supertypes(
         ));
     }
     supertypes
+}
+
+/// kotlinc gives a pure implementation the interfaces it purely implements as supertypes of its
+/// own, where no Java edge already names that interface.
+pub(super) fn add_missing_supertypes(supertypes: &mut TypeNameList, purely_implemented: &[Ty]) {
+    for interface in purely_implemented
+        .iter()
+        .copied()
+        .filter_map(Ty::obj_internal)
+    {
+        if !supertypes.iter_ids().any(|supertype| {
+            super::jvm_class_map::type_names_map_to_same_jvm_internal(supertype, interface)
+        }) {
+            supertypes.push_name(interface);
+        }
+    }
 }

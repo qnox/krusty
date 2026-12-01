@@ -2181,19 +2181,10 @@ impl JvmLibraries {
                 &type_param_bounds,
                 self.concurrent_map_purely_implemented,
             );
-            // kotlinc gives a pure implementation the interfaces it purely implements as supertypes
-            // of its own, where no Java edge already names that interface.
-            for interface in purely_implemented
-                .iter()
-                .copied()
-                .filter_map(Ty::obj_internal)
-            {
-                if !supertypes.iter_ids().any(|supertype| {
-                    super::jvm_class_map::type_names_map_to_same_jvm_internal(supertype, interface)
-                }) {
-                    supertypes.push_name(interface);
-                }
-            }
+            super::pure_implementations::add_missing_supertypes(
+                &mut supertypes,
+                &purely_implemented,
+            );
             let declared_supertype_templates = supertype_template_nullability(
                 declared_supertype_templates,
                 &purely_implemented,

@@ -22,8 +22,8 @@ impl JvmLibraries {
     }
 
     /// The settings that partition the shared classpath's normalized record caches.
-    pub(super) fn class_view(&self) -> crate::jvm::classpath::ClassView {
-        crate::jvm::classpath::ClassView {
+    pub(super) fn class_view(&self) -> crate::jvm::classpath::versioned_records::ClassView {
+        crate::jvm::classpath::versioned_records::ClassView {
             api_version: self.api_version,
             concurrent_map_purely_implemented: self.concurrent_map_purely_implemented,
         }

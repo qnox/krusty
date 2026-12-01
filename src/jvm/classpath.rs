@@ -354,12 +354,11 @@ macro_rules! cache_stat {
 mod atomic_exchange;
 mod builtin_members;
 mod inline_plan_cache;
-mod versioned_records;
+pub(in crate::jvm) mod versioned_records;
 
 pub(super) use inline_plan_cache::InlinePlanCacheInput;
 use inline_plan_cache::{global_plan_cache, PlanCache, PlanMemo};
-pub use versioned_records::ClassView;
-use versioned_records::{ResolvedTypeCache, SymbolsMemo};
+use versioned_records::{ClassView, ResolvedTypeCache, SymbolsMemo};
 
 /// Hit/miss counter for one cache, aggregated across every `Classpath` and worker thread (per-instance
 /// caches are short-lived, so only a process-global tally shows whole-run efficiency).
