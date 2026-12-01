@@ -134,3 +134,43 @@ fn a_file_that_overrides_a_throwable_accessor_declines_the_read() {
          }\n";
     expect_native_decline(source, "OverriddenThrowableMessage", "overrides one");
 }
+
+/// `super.message` and `super.cause` read the base's own fields: the runtime's `Throwable` owns
+/// the storage, so the nonvirtual call is the read of that storage.
+#[test]
+fn a_subclass_reads_the_message_and_cause_of_its_throwable_base_through_super() {
+    let source =
+        "class Wrapped(message: String?, cause: Throwable?) : Throwable(message, cause) {\n\
+         \x20   fun message2(): String? = super.message\n\
+         \x20   fun cause2(): Throwable? = super.cause\n\
+         }\n\
+         fun box(): String {\n\
+         \x20   val w = Wrapped(\"O\", Throwable(\"K\"))\n\
+         \x20   if (w.message2() != \"O\") return \"fail message\"\n\
+         \x20   val cause = w.cause2() ?: return \"fail null cause\"\n\
+         \x20   return \"O\" + cause.message\n\
+         }\n";
+    assert_eq!(kotlinc_box_result(source), "OK");
+    expect_box_ok_with_stdlib(source, "SuperThrowableMessageAndCause");
+    expect_native_box(source, "SuperThrowableMessageAndCause", "OK");
+}
+
+/// An override of `message` or `cause` reaches the base's field through `super`; the program's own
+/// class is read through its own getters, so the file's override is never mistaken for the base's.
+#[test]
+fn an_overriding_accessor_delegates_to_the_base_field_through_super() {
+    let source =
+        "open class Loud(message: String?, cause: Throwable?) : Throwable(message, cause) {\n\
+         \x20   override val message: String?\n\
+         \x20       get() = \"O\" + super.message\n\
+         \x20   override val cause: Throwable?\n\
+         \x20       get() = super.cause\n\
+         }\n\
+         fun box(): String {\n\
+         \x20   val cause = Throwable(\"x\")\n\
+         \x20   val l = Loud(\"K\", cause)\n\
+         \x20   if (l.cause !== cause) return \"fail cause\"\n\
+         \x20   return l.message ?: \"fail null\"\n\
+         }\n";
+    every_backend_agrees_with_kotlinc("OverridingThrowableAccessors", source);
+}
