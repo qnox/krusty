@@ -8,7 +8,8 @@ use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaMode, StringConcatMode};
 
-use krusty::features::{CompilationTarget, FeatureTable, LangFeatures, LanguageVersionPolicy};
+use krusty::compilation_target::CompilationTarget;
+use krusty::features::{FeatureTable, LangFeatures, LanguageVersionPolicy};
 
 use super::fragments::FragmentArguments;
 use super::{

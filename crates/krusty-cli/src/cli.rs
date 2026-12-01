@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use krusty::features::CompilationTarget;
+use krusty::compilation_target::CompilationTarget;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::compilation_inputs::{JdkApi, JdkReleaseError, JvmCompilationInputInventory};
 use krusty::kotlin_version::KotlinVersion;
@@ -79,6 +79,9 @@ impl ArgumentProblem {
 }
 
 pub struct Options {
+    /// The platform whose rules the language arguments were read under: a language feature only
+    /// other platforms consult is inert for it.
+    pub compilation_target: CompilationTarget,
     /// Output directory or `.jar` (kotlinc `-d`).
     pub dest: PathBuf,
     /// Classpath entries (dirs/jars).
@@ -225,6 +228,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            compilation_target: CompilationTarget::Jvm,
             dest: PathBuf::from("krusty-out"),
             classpath: Vec::new(),
             friend_paths: Vec::new(),
@@ -318,13 +322,7 @@ pub fn jvm_target_to_major(v: &str) -> Result<u16, String> {
 /// inline, the reference release's argument table decides what each token is, and krusty then
 /// applies the arguments it implements.
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Options {
-    parse_for(argv, CompilationTarget::Jvm)
-}
-
-/// [`parse`] for a compilation of `target`: a language feature only other platforms consult is
-/// accepted as inert for the target that none of them is.
-pub fn parse_for(argv: impl IntoIterator<Item = String>, target: CompilationTarget) -> Options {
-    read(argv, Reading::Compilation, target)
+    read(argv, Reading::Compilation, CompilationTarget::Jvm)
 }
 
 /// [`parse`] for a Kotlin/Native compilation: the libraries a common fragment names are KLIBs the
@@ -432,7 +430,10 @@ fn read(
     reading: Reading,
     target: CompilationTarget,
 ) -> Options {
-    let mut opts = Options::default();
+    let mut opts = Options {
+        compilation_target: target,
+        ..Options::default()
+    };
     let mut argfile_problems = Vec::new();
     let expanded = kotlinc_arguments::argfile::expand(argv, &mut argfile_problems);
     let arguments = take_reference_version(expanded, &mut opts);
@@ -914,6 +915,17 @@ mod tests {
 
     fn parse_args(args: &[&str]) -> Options {
         parse(args.iter().map(|s| s.to_string()))
+    }
+
+    /// Each entry point reads its arguments under its own platform's rules.
+    #[test]
+    fn each_parser_reads_under_its_own_compilation_target() {
+        let argv = || ["a.kt".to_string()];
+        assert_eq!(parse(argv()).compilation_target, CompilationTarget::Jvm);
+        assert_eq!(
+            parse_native(argv()).compilation_target,
+            CompilationTarget::Native
+        );
     }
 
     /// A caller's options are read in the argument table of the release its driver chose, for

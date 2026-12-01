@@ -53,9 +53,7 @@ pub use deprecation_migrations::DeprecationMigration;
 pub use deprecation_migrations::DeprecationMigrations;
 pub use language_versions::{vendored_language_versions, LanguageVersionPolicy, VersionStatus};
 pub use session::Session;
-pub use table::{
-    vendored_table, BehaviorAfterSinceVersion, CompilationTarget, FeatureTable, LanguageFeature,
-};
+pub use table::{vendored_table, BehaviorAfterSinceVersion, FeatureTable, LanguageFeature};
 
 /// One explicit language-feature state, as kotlinc's `specificFeatures` map holds it: the effect of
 /// an `@Enables`/`@Disables` argument, a `-XXLanguage:` argument, or a `// LANGUAGE:` directive.
@@ -302,7 +300,11 @@ impl LangFeatures {
     /// Whether enabling `name` in a compilation for `target` changes nothing krusty does not model:
     /// the feature is modeled, only other platforms' checkers consult it, or every effect it has is
     /// gated off by a feature these settings enable.
-    pub fn models_enabled(&self, name: &str, target: CompilationTarget) -> bool {
+    pub fn models_enabled(
+        &self,
+        name: &str,
+        target: crate::compilation_target::CompilationTarget,
+    ) -> bool {
         Self::models(name)
             || self
                 .table()

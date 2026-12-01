@@ -207,7 +207,7 @@ fn translate_language_features(
         let features = crate::cli::language_settings(unit.kotlinc_args.clone())
             .settings
             .features;
-        if features.models_enabled(name, krusty::features::CompilationTarget::Jvm) {
+        if features.models_enabled(name, krusty::compilation_target::CompilationTarget::Jvm) {
             unit.kotlinc_args.push(format!("-XXLanguage:{token}"));
         } else {
             return Err(Refusal::Unsupported(format!(

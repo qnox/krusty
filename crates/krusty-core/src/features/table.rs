@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use super::{DeprecationWarningFormat, LanguageVersionPolicy};
+use crate::compilation_target::CompilationTarget;
 use crate::kotlin_version::{KotlinVersion, ReleaseRecords};
 use crate::language_version::LanguageVersion;
 
@@ -73,15 +74,6 @@ impl ConsumerPlatform {
     }
 }
 
-/// The platform a compilation targets, which decides whose checkers can consult a language feature.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CompilationTarget {
-    Jvm,
-    Native,
-    Js,
-    Wasm,
-}
-
 impl ConsumerPlatform {
     /// Whether code of this platform runs in a compilation for `target`: the common code runs in
     /// every one, and the web code Kotlin/JS and Kotlin/Wasm share in both of them.
@@ -92,8 +84,14 @@ impl ConsumerPlatform {
                 | (Self::Jvm, CompilationTarget::Jvm)
                 | (Self::Native, CompilationTarget::Native)
                 | (Self::Js, CompilationTarget::Js)
-                | (Self::Wasm, CompilationTarget::Wasm)
-                | (Self::Web, CompilationTarget::Js | CompilationTarget::Wasm)
+                | (
+                    Self::Wasm,
+                    CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                )
+                | (
+                    Self::Web,
+                    CompilationTarget::Js | CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                )
         )
     }
 }
@@ -417,7 +415,7 @@ mod tests {
     fn web_consumers_consult_for_js_and_wasm_only() {
         let web = ConsumerPlatform::Web;
         assert!(web.consults_for(CompilationTarget::Js));
-        assert!(web.consults_for(CompilationTarget::Wasm));
+        assert!(web.consults_for(CompilationTarget::WasmJs));
         assert!(!web.consults_for(CompilationTarget::Jvm));
         assert!(!web.consults_for(CompilationTarget::Native));
         assert!(ConsumerPlatform::Common.consults_for(CompilationTarget::Native));
