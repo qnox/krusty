@@ -18,6 +18,9 @@ pub(crate) struct InlineFailure {
     site: Cell<Option<ExprId>>,
     /// What the inliner reported, when the category alone does not say why.
     detail: RefCell<Option<String>>,
+    /// The inliner's report for the failure about to be recorded; [`Self::record`] and
+    /// [`Self::record_at`] take it, so a later failure never prints an earlier one's detail.
+    pending_detail: RefCell<Option<String>>,
 }
 
 impl InlineFailure {
@@ -32,12 +35,13 @@ impl InlineFailure {
     pub(crate) fn clear(&self) {
         *self.reason.borrow_mut() = None;
         *self.detail.borrow_mut() = None;
+        *self.pending_detail.borrow_mut() = None;
         self.site.set(None);
     }
 
-    /// Keep what the inliner reported for the failure being recorded.
+    /// Keep what the inliner reported for the failure that is recorded next.
     pub(crate) fn record_detail(&self, detail: String) {
-        *self.detail.borrow_mut() = Some(detail);
+        *self.pending_detail.borrow_mut() = Some(detail);
     }
 
     pub(crate) fn detail(&self) -> Option<String> {
@@ -47,12 +51,14 @@ impl InlineFailure {
     /// Record a failure inside the running call's inline lowering.
     pub(crate) fn record(&self, reason: &'static str) {
         *self.reason.borrow_mut() = Some(reason.to_string());
+        *self.detail.borrow_mut() = self.pending_detail.borrow_mut().take();
         self.site.set(self.current.get());
     }
 
     /// Record a failure that belongs to `call`, outside that call's inline lowering.
     pub(crate) fn record_at(&self, call: ExprId, reason: &'static str) {
         *self.reason.borrow_mut() = Some(reason.to_string());
+        *self.detail.borrow_mut() = self.pending_detail.borrow_mut().take();
         self.site.set(Some(call));
     }
 

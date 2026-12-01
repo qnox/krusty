@@ -1078,8 +1078,31 @@ mod tests {
             ),
         );
         assert_eq!(
+            crate::ir_emit::inline_failure::diagnostic(&ir, Some(site), None, "reported reason"),
+            (
+                42,
+                "reported reason\n  while inlining lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V"
+                    .to_string()
+            ),
+        );
+        assert_eq!(
             crate::ir_emit::inline_failure::diagnostic(&ir, None, None, "reported reason"),
             (0, "reported reason".to_string()),
         );
+    }
+
+    #[test]
+    fn a_later_failure_does_not_keep_an_earlier_inliner_detail() {
+        let failure = crate::ir_emit::inline_failure::InlineFailure::default();
+        failure.record_detail("first".to_string());
+        failure.record("first reason");
+        assert_eq!(failure.detail().as_deref(), Some("first"));
+        failure.record("second reason");
+        assert_eq!(failure.detail(), None);
+        failure.record_detail("third".to_string());
+        failure.record_at(1, "third reason");
+        assert_eq!(failure.detail().as_deref(), Some("third"));
+        failure.record_at(1, "fourth reason");
+        assert_eq!(failure.detail(), None);
     }
 }
