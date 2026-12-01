@@ -53,9 +53,7 @@ pub use deprecation_migrations::DeprecationMigration;
 pub use deprecation_migrations::DeprecationMigrations;
 pub use language_versions::{vendored_language_versions, LanguageVersionPolicy, VersionStatus};
 pub use session::Session;
-pub use table::{
-    recorded_releases, vendored_table, BehaviorAfterSinceVersion, FeatureTable, LanguageFeature,
-};
+pub use table::{vendored_table, BehaviorAfterSinceVersion, FeatureTable, LanguageFeature};
 
 /// One explicit language-feature state, as kotlinc's `specificFeatures` map holds it: the effect of
 /// an `@Enables`/`@Disables` argument, a `-XXLanguage:` argument, or a `// LANGUAGE:` directive.
