@@ -188,6 +188,8 @@ pub(super) enum BodyKind {
         operand: Ty,
         argument: BodyExprId,
     },
+    /// `IrMissingExpression`: the place of an argument a call omits.
+    Absent,
     Call {
         target: CallTarget,
         type_arguments: Vec<Ty>,
@@ -529,6 +531,39 @@ impl Translation<'_, '_> {
         self.body.ty(expression)
     }
 
+    /// The supplied `args` with the place of each parameter `defaults` names as omitted between
+    /// them, of the callee's `parameters`.
+    fn arguments_with_absent(
+        &mut self,
+        args: &[ExprId],
+        defaults: &[u32],
+        parameters: &[Ty],
+    ) -> Option<Vec<BodyExprId>> {
+        if parameters.len() != args.len() + defaults.len() {
+            return None;
+        }
+        let mut supplied = args.iter();
+        let mut arguments = Vec::with_capacity(parameters.len());
+        for (index, ty) in parameters.iter().enumerate() {
+            let argument = if defaults.contains(&u32::try_from(index).ok()?) {
+                self.absent(*ty)?
+            } else {
+                self.expr(*supplied.next()?)?
+            };
+            arguments.push(argument);
+        }
+        Some(arguments)
+    }
+
+    /// The place of an argument the call omits, of the parameter's type `ty`, whose default the
+    /// callee evaluates.
+    fn absent(&mut self, ty: Ty) -> Option<BodyExprId> {
+        if !self.supported(ty) {
+            return None;
+        }
+        self.push(ty, BodyKind::Absent)
+    }
+
     fn expr(&mut self, expression: ExprId) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         match ir.expr(expression) {
@@ -652,8 +687,19 @@ impl Translation<'_, '_> {
                     .get(*class as usize)?
                     .methods
                     .get(*index as usize)?;
-                let args = args.iter().copied().collect::<Option<Vec<_>>>()?;
-                self.call(expression, &Callee::Local(function), Some(*receiver), &args)
+                // An omitted argument takes the member's default.
+                let defaults = (0..args.len())
+                    .filter(|&index| args[index].is_none())
+                    .map(u32::try_from)
+                    .collect::<Result<Box<[u32]>, _>>()
+                    .ok()?;
+                let callee = if defaults.is_empty() {
+                    Callee::Local(function)
+                } else {
+                    Callee::LocalWithDefaults { function, defaults }
+                };
+                let args = args.iter().flatten().copied().collect::<Vec<_>>();
+                self.call(expression, &callee, Some(*receiver), &args)
             }
             IrExpr::Checked(operation) => self.checked(expression, operation),
             IrExpr::New {
@@ -663,7 +709,7 @@ impl Translation<'_, '_> {
                 default_prefix_count: 0,
                 external_target: None,
                 ..
-            } if defaults.is_empty() => self.construction(expression, *internal, args),
+            } => self.construction(expression, *internal, args, defaults),
             IrExpr::UnitInstance => Some(self.unit_value()),
             // An `object` or companion read: Kotlin IR's `IrGetObjectValue` of the singleton's own
             // class.
@@ -727,7 +773,7 @@ impl Translation<'_, '_> {
                 external_target: Some(target),
                 defaults,
                 default_prefix_count: 0,
-            } if defaults.is_empty() => self.constructor_call(expression, *target, args),
+            } => self.constructor_call(expression, *target, args, defaults),
             IrExpr::NewArray { array_type, size } => self.new_array(*array_type, *size),
             IrExpr::Vararg {
                 array_type,
@@ -922,7 +968,10 @@ impl Translation<'_, '_> {
                     || !(argument_ty.non_null().is_numeric_or_char()
                         && operand.non_null().is_numeric_or_char()) =>
             {
-                if argument_ty == operand {
+                // A value is already one of its nullable type, which kotlinc writes no cast to.
+                if argument_ty == operand
+                    || (operand.is_nullable() && argument_ty == operand.non_null())
+                {
                     return Some(argument);
                 }
                 (TypeOperator::ImplicitCast, operand)
@@ -1158,9 +1207,23 @@ impl Translation<'_, '_> {
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let mut local = false;
+        // The parameter types of the callee, which an omitted argument's place takes.
+        let mut omitted: (&[u32], Vec<Ty>) = (&[], Vec::new());
         let (target, ty) = match callee {
-            Callee::Local(function) => {
+            Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
                 local = true;
+                if let Callee::LocalWithDefaults { defaults, .. } = callee {
+                    let declared = ir.declared_parameters(*function);
+                    // The ordinals of a receiver's or a context parameter's function do not count
+                    // them; such a call is not written yet.
+                    if ir.extension_receiver_fns.contains(function) || declared.context_count != 0 {
+                        return None;
+                    }
+                    omitted = (
+                        defaults,
+                        ir.functions.get(*function as usize)?.params.clone(),
+                    );
+                }
                 // A call of a generic function passes its type arguments, which common IR does not
                 // record on a local call yet.
                 if ir
@@ -1187,11 +1250,18 @@ impl Translation<'_, '_> {
                 ret,
                 substitutions,
                 defaults,
+                extension_receiver_parameter: None,
                 ..
-            } if substitutions.is_empty() && defaults.is_empty() => {
+            } if substitutions.is_empty() => {
                 let fact = self.scope.callables.callable(*target)?;
-                if params.len() != args.len() || generic(fact) {
+                if params.len() != args.len() + defaults.len() || generic(fact) {
                     return None;
+                }
+                if !defaults.is_empty() {
+                    if fact.source_receiver.is_some() || fact.context_count != 0 {
+                        return None;
+                    }
+                    omitted = (defaults, params.clone());
                 }
                 (call_target(fact)?, *ret)
             }
@@ -1209,6 +1279,30 @@ impl Translation<'_, '_> {
                 },
                 *ret,
             ),
+            // The defaults a declaration other than the target provides are not written yet.
+            Callee::ModuleWithDefaults {
+                target,
+                default_provider,
+                params,
+                ret,
+                defaults,
+                dispatch_receiver_ty: None,
+                extension_receiver_parameter: None,
+                ..
+            } if dispatch_receiver.is_none()
+                && params.len() == args.len() + defaults.len()
+                && *default_provider
+                    == crate::fir::ResolvedFunctionOverrideTarget::Module(*target) =>
+            {
+                omitted = (defaults, params.clone());
+                (
+                    CallTarget::Module {
+                        function: *target,
+                        receiver: None,
+                    },
+                    *ret,
+                )
+            }
             // A member of a class of this module called on a receiver of exactly that class.
             Callee::Virtual {
                 owner,
@@ -1256,7 +1350,7 @@ impl Translation<'_, '_> {
             _ => return None,
         };
         let vararg = match callee {
-            Callee::Local(function) => ir
+            Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => ir
                 .declared_parameters(*function)
                 .vararg
                 .map(|vararg| vararg.index),
@@ -1272,11 +1366,18 @@ impl Translation<'_, '_> {
         if !self.supported(ty) {
             return None;
         }
-        let mut arguments = Vec::with_capacity(args.len() + 1);
+        let (defaults, parameters) = omitted;
+        let mut arguments = Vec::with_capacity(args.len() + defaults.len() + 1);
         if let Some(receiver) = dispatch_receiver {
             arguments.push(self.expr(receiver)?);
         }
-        for (index, argument) in args.iter().enumerate() {
+        let mut supplied = args.iter();
+        for index in 0..args.len() + defaults.len() {
+            if defaults.contains(&u32::try_from(index).ok()?) {
+                arguments.push(self.absent(*parameters.get(index)?)?);
+                continue;
+            }
+            let argument = supplied.next()?;
             let argument = match ir.expr(*argument) {
                 IrExpr::Vararg {
                     array_type,
@@ -1337,9 +1438,13 @@ impl Translation<'_, '_> {
         expression: ExprId,
         target: crate::fir::ExternalCallableId,
         args: &[ExprId],
+        defaults: &[u32],
     ) -> Option<BodyExprId> {
         let fact = self.scope.callables.callable(target)?;
-        if generic(fact) || fact.params.len() != args.len() || fact.klib_body_vararg_index.is_some()
+        if generic(fact)
+            || fact.params.len() != args.len() + defaults.len()
+            || fact.klib_body_vararg_index.is_some()
+            || fact.context_count != 0
         {
             return None;
         }
@@ -1351,10 +1456,7 @@ impl Translation<'_, '_> {
         if !self.supported(ty) {
             return None;
         }
-        let arguments = args
-            .iter()
-            .map(|argument| self.expr(*argument))
-            .collect::<Option<Vec<_>>>()?;
+        let arguments = self.arguments_with_absent(args, defaults, &fact.params)?;
         self.push(
             ty,
             BodyKind::ConstructorCall {
@@ -1476,6 +1578,7 @@ impl Translation<'_, '_> {
         expression: ExprId,
         class: crate::types::TypeName,
         args: &[ExprId],
+        defaults: &[u32],
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let ty = ir.logical_type(expression)?;
@@ -1484,15 +1587,22 @@ impl Translation<'_, '_> {
         {
             return None;
         }
-        let target = constructor_target(
-            self.scope,
-            class,
-            *ir.construction_targets.get(&expression)?,
-        )?;
-        let arguments = args
-            .iter()
-            .map(|argument| self.expr(*argument))
-            .collect::<Option<Vec<_>>>()?;
+        let selected = *ir.construction_targets.get(&expression)?;
+        let target = constructor_target(self.scope, class, selected)?;
+        let declaration = ir.classes.get(ir.class_id_by_name(class)? as usize)?;
+        let parameters = match selected.ordinal.checked_sub(1) {
+            None => declaration
+                .ctor_args
+                .iter()
+                .map(|argument| argument.ty)
+                .collect(),
+            Some(secondary) => declaration
+                .secondary_ctors
+                .get(secondary as usize)?
+                .params
+                .clone(),
+        };
+        let arguments = self.arguments_with_absent(args, defaults, &parameters)?;
         self.push(
             ty,
             BodyKind::ConstructorCall {

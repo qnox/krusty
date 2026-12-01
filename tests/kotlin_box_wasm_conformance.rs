@@ -2217,6 +2217,14 @@ fn wasm_links_a_library_of_several_files_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_s_default_arguments_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
+        "wasmLibraryDefaultArguments",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_loops_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryLoopBodies.kt"),

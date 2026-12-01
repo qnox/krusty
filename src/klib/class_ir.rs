@@ -13,7 +13,8 @@ use super::body_tree::{
     CallTarget, FunctionBody, ModuleFunctions,
 };
 use super::inline_ir::{
-    prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, PreparedFunction,
+    prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, ParameterDefault,
+    PreparedFunction,
 };
 use super::ir_tables::{
     lattice, symbol, ANONYMOUS_INITIALIZER_SYMBOL, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL,
@@ -56,6 +57,8 @@ struct PreparedConstructor {
     signature: KlibPublicIdSignature,
     flags: u64,
     parameters: Vec<(String, Ty)>,
+    /// Each parameter's default value, parallel to `parameters`.
+    defaults: Vec<Option<ParameterDefault>>,
     /// Whether this is the primary constructor, whose parameters the properties' backing fields
     /// are initialized from.
     primary: bool,
@@ -131,6 +134,12 @@ fn prepared_class(
         members.push(PreparedMember::Constructor(PreparedConstructor {
             signature,
             flags: (record.primary_constructor_flags() & VISIBILITY_BITS) | PRIMARY_CONSTRUCTOR,
+            defaults: parameter_defaults(
+                &scope,
+                ir.class_ctor_defaults_name(class.fq_name_id())
+                    .map(Vec::as_slice),
+                primary_parameters.len(),
+            )?,
             parameters: primary_parameters.clone(),
             primary: true,
             body: constructor_body(&scope, super_target, &class.super_args, Some(class.fq_name))?,
@@ -153,7 +162,6 @@ fn prepared_class(
         if !constructor.prefix_params.is_empty()
             || !constructor.delegate_prelude.is_empty()
             || !constructor.default_parameters.is_empty()
-            || constructor.defaults.iter().any(Option::is_some)
             || constructor.vararg_index.is_some()
             || constructor.synthetic
             || constructor.vc_params
@@ -199,6 +207,7 @@ fn prepared_class(
                 },
             )?)?,
             flags,
+            defaults: parameter_defaults(&scope, Some(&constructor.defaults), parameters.len())?,
             parameters,
             primary: false,
             body: constructor_body(&scope, target, &constructor.delegate_args, initialized)?,
@@ -239,6 +248,28 @@ fn prepared_class(
 }
 
 const VISIBILITY_BITS: u64 = 0b1110;
+
+/// The default values of a constructor's `count` parameters, which `defaults` lists parallel to
+/// them when any is declared, translated in the constructor's `scope`.
+fn parameter_defaults(
+    scope: &BodyScope<'_>,
+    defaults: Option<&[Option<crate::ir::ExprId>]>,
+    count: usize,
+) -> Option<Vec<Option<ParameterDefault>>> {
+    let Some(defaults) = defaults else {
+        return Some(vec![None; count]);
+    };
+    if defaults.len() != count {
+        return None;
+    }
+    defaults
+        .iter()
+        .map(|default| match default {
+            None => Some(None),
+            Some(default) => ParameterDefault::of(scope, *default).map(Some),
+        })
+        .collect()
+}
 
 fn body_scope<'a>(
     ir: &'a IrFile,
@@ -295,7 +326,6 @@ fn ordinary_class(class: &IrClass) -> bool {
         && class.prop_ref.is_none()
         && class.ctor_args.iter().all(|argument| {
             argument.is_field
-                && !argument.has_default
                 && !argument.is_vararg
                 && argument.capture.is_none()
                 && argument.type_param.is_none()
@@ -743,15 +773,23 @@ impl<'w> ClassWriter<'w> {
         function_base.field_message(1, &base);
         function_base.field_varint(2, lattice(name, result));
         let mut slots = vec![this_symbol];
-        for (name, ty) in &constructor.parameters {
+        for (_, ty) in &constructor.parameters {
             let parameter_symbol =
                 symbol(self.writer.tables.local_signature(), VALUE_PARAMETER_SYMBOL);
-            let parameter = self.parameter(name, *ty, parameter_symbol, "DEFINED");
-            function_base.repeated_message(6, &parameter);
             slots.push(parameter_symbol);
             if constructor.primary {
                 primary_parameters.push((parameter_symbol, *ty));
             }
+        }
+        for (index, (name, ty)) in constructor.parameters.iter().enumerate() {
+            let mut parameter = self.parameter(name, *ty, slots[index + 1], "DEFINED");
+            if let Some(default) = &constructor.defaults[index] {
+                let default =
+                    self.writer
+                        .parameter_default(default, declaration_symbol, &slots, &[]);
+                parameter.field_varint(4, u64::from(default));
+            }
+            function_base.repeated_message(6, &parameter);
         }
         let body = BodyEncoder::new(&mut self.writer.tables, declaration_symbol, &slots, &[])
             .block_body(&constructor.body);

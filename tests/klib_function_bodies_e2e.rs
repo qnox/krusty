@@ -36,6 +36,8 @@ const SOURCE_FORMS: &str = include_str!("box_regressions/multimodule/librarySour
 const CONCATENATION_FORMS: &str =
     include_str!("box_regressions/multimodule/libraryConcatenationForms.kt");
 const MULTIPLE_FILES: &str = include_str!("box_regressions/multimodule/libraryMultipleFiles.kt");
+const DEFAULT_ARGUMENTS: &str =
+    include_str!("box_regressions/multimodule/libraryDefaultArguments.kt");
 
 /// The provisioned reference Kotlin/Native distribution, whose stdlib the library compiles against.
 /// A missing distribution fails the oracle rather than skipping it.
@@ -427,6 +429,16 @@ fn kotlinc_reads_a_krusty_written_library_of_several_files_as_it_writes_it() {
 #[test]
 fn kotlinc_native_runs_a_program_against_a_krusty_written_library_of_several_files() {
     kotlinc_native_runs(MULTIPLE_FILES, "multiple-files");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_default_arguments_as_it_writes_them() {
+    assert_kotlinc_dump(DEFAULT_ARGUMENTS, "krusty-default-arguments-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_default_arguments() {
+    kotlinc_native_runs(DEFAULT_ARGUMENTS, "default-arguments");
 }
 
 /// `klib dump-ir` prints the same tree for the library module of `program` whether krusty or
