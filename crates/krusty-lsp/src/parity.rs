@@ -439,17 +439,23 @@ pub fn run_plan(plan: &ModulePlan) -> ModuleReport {
     let missing_classpath_entries = plan.classpath.iter().filter(|path| !path.exists()).count();
     let classpath = Rc::new(Classpath::new(plan.classpath.clone()));
     classpath.prepare_for_source_analysis();
-    let java_stub_failed = !java.is_empty() && !set_java_stub_overlay(&classpath, &java);
+    let mut features = LangFeatures::new();
+    for feature in &plan.language_features {
+        features.enable(feature);
+    }
+    let kotlin_sources = checked
+        .iter()
+        .chain(inferred.iter())
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let java_stub_failed =
+        !java.is_empty() && !set_java_stub_overlay(&classpath, &java, &kotlin_sources, &features);
 
     let inputs: Vec<SourceInput<'_>> = checked
         .iter()
         .chain(inferred.iter())
         .map(|text| SourceInput::new(SourceKind::Kotlin, text))
         .collect();
-    let mut features = LangFeatures::new();
-    for feature in &plan.language_features {
-        features.enable(feature);
-    }
     let platform = JvmLibraries::new(classpath.clone());
     let analysis = crate::compiler_analysis::analyze_source_inputs_prefix_with_features(
         &inputs,
@@ -556,25 +562,29 @@ fn line_of(text: &str, offset: usize) -> u32 {
 
 /// Feed Java sources to the classpath as lenient stubs — the same overlay the analysis worker
 /// installs, so a mixed Java/Kotlin module resolves its own Java types.
-fn set_java_stub_overlay(classpath: &Classpath, java_sources: &[String]) -> bool {
+///
+/// The module's Kotlin classifiers are part of that world. A constructor parameter written as one
+/// of them is that classifier; leaving the name unresolved reports a type mismatch on the Kotlin
+/// call.
+fn set_java_stub_overlay(
+    classpath: &Classpath,
+    java_sources: &[String],
+    kotlin_sources: &[&str],
+    features: &LangFeatures,
+) -> bool {
     if java_sources.is_empty() {
         return false;
     }
-    let java: Vec<(String, String)> = java_sources
-        .iter()
-        .map(|source| (String::new(), source.clone()))
-        .collect();
-    match krusty::jvm::java_stub::stub_classes(
-        &java,
-        krusty::jvm::java_stub::StubMode::Lenient,
+    let Some(stubs) = crate::jvm_analysis::stub_java_beside_kotlin(
+        java_sources,
+        kotlin_sources,
+        features,
         classpath,
-    ) {
-        Some(stubs) => {
-            classpath.set_stub_overlay(stubs);
-            true
-        }
-        None => false,
-    }
+    ) else {
+        return false;
+    };
+    classpath.set_stub_overlay(stubs);
+    true
 }
 
 #[cfg(test)]
@@ -1156,5 +1166,44 @@ mod tests {
         assert_eq!(module_status(0, false, 0, true), "java-stub-failed");
         assert_eq!(module_status(0, false, 0, false), "ok");
         assert_eq!(module_status(1, false, 0, false), "errors");
+    }
+
+    /// A Java constructor parameter written as a Kotlin classifier in the same module is that
+    /// classifier. Stubbing the Java file against the classpath alone leaves the name unresolved,
+    /// and the Kotlin call then reports a type mismatch kotlinc does not.
+    #[test]
+    fn a_java_constructor_uses_the_modules_kotlin_classifier() {
+        let tree = crate::project::TempTree::new("java-kotlin-classifier");
+        tree.write("app/src/Item.kt", "package app\ninterface Item\n");
+        tree.write(
+            "app/src/Box.java",
+            "package app;\npublic class Box {\n    public Box(Item item) {}\n    public Item item() { return null; }\n}\n",
+        );
+        tree.write(
+            "app/src/Use.kt",
+            "package app\nfun use(item: Item): Item = Box(item).item()\n",
+        );
+        let mut app = module("app", vec![SourceRoot::source(tree.path("app/src"))], &[]);
+        app.base_directory = tree.path("app");
+        let model = model(vec![app]);
+        let lister = |root: &Path| {
+            let mut found = Vec::new();
+            let Ok(entries) = std::fs::read_dir(root) else {
+                return found;
+            };
+            for entry in entries.flatten() {
+                found.push(entry.path());
+            }
+            found
+        };
+        let plans = plan_modules(&model, &lister, PlanOptions::default());
+        let plan = plans.iter().find(|plan| plan.module == "app").unwrap();
+        let report = run_plan(plan);
+        assert_eq!(
+            report.diagnostics,
+            Vec::<DiagnosticRecord>::new(),
+            "the Java constructor parameter is the Kotlin classifier"
+        );
+        assert_eq!(report.status, "ok");
     }
 }

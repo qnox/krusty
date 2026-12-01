@@ -39,6 +39,25 @@ pub use semantic::{HighlightOccurrence, HighlightSymbols, HoverOccurrence};
 pub(crate) use signature_help::{SignatureCandidate, SignatureHelpCall, SignatureHelpSymbols};
 
 const BOOLEAN_EXPRESSION_SIMPLIFICATION: &str = "Boolean expression can be simplified";
+
+/// Classifiers the module's Kotlin sources declare, for a Java stub resolved beside them.
+///
+/// A parse error drops the whole file: a language feature can decide whether a file that declares
+/// one of these classifiers parses at all.
+pub(crate) fn kotlin_classifiers_for_java_stubs(
+    kotlin_sources: &[&str],
+    features: &LangFeatures,
+) -> krusty::fx_hash::HashMap<krusty::types::TypeName, krusty::types::Visibility> {
+    let inputs = kotlin_sources
+        .iter()
+        .copied()
+        .map(SourceInput::kotlin)
+        .collect::<Vec<_>>();
+    let mut diagnostics = DiagSink::new();
+    let module =
+        krusty::fir::stream_file_stub_inventory(&inputs, features, &mut diagnostics, |_, _, _| {});
+    module.source_classifiers().into_iter().collect()
+}
 const UNUSED_EXTENSION_RECEIVER: &str = "Receiver parameter is never used";
 
 pub struct FileAnalysis {
