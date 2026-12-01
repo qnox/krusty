@@ -2,7 +2,7 @@
 //! Kotlin release the harness runs the lane under.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 use krusty_plugin_host::{provision, Curl, Environment, Host, HostRuntime, Pins, Request};
 
@@ -13,21 +13,31 @@ pub fn kotlin_version() -> String {
 
 /// Provisioned once per test process, so parallel tests do not download the same jars side by side.
 pub fn runtime() -> (HostRuntime, Environment) {
-    static RUNTIME: OnceLock<(HostRuntime, Environment)> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            let env = Environment::from_process().expect("a cache directory");
-            let request = Request {
-                kotlin_version: &kotlin_version(),
-                reason: "the plugin host test",
-                min_java: 8,
-            };
-            let pins = Pins::builtin(&env.platform);
-            let runtime = provision(&request, &env, &pins, &Curl, &mut std::io::stderr())
-                .unwrap_or_else(|error| panic!("{error}"));
-            (runtime, env)
-        })
-        .clone()
+    runtime_running_java(8)
+}
+
+/// [`runtime`] on a JVM of at least Java `min_java`, for a plugin compiled for a newer class-file
+/// version than the compiler needs: Metro's jars are Java 21 class files. Provisioned once per
+/// `min_java` and test process.
+pub fn runtime_running_java(min_java: u32) -> (HostRuntime, Environment) {
+    static RUNTIMES: Mutex<Vec<(u32, (HostRuntime, Environment))>> = Mutex::new(Vec::new());
+    let mut runtimes = RUNTIMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, runtime)) = runtimes.iter().find(|(java, _)| *java == min_java) {
+        return runtime.clone();
+    }
+    let env = Environment::from_process().expect("a cache directory");
+    let request = Request {
+        kotlin_version: &kotlin_version(),
+        reason: "the plugin host test",
+        min_java,
+    };
+    let pins = Pins::builtin(&env.platform);
+    let runtime = provision(&request, &env, &pins, &Curl, &mut std::io::stderr())
+        .unwrap_or_else(|error| panic!("{error}"));
+    runtimes.push((min_java, (runtime.clone(), env.clone())));
+    (runtime, env)
 }
 
 pub fn start(runtime: &HostRuntime, env: &Environment) -> Host {
