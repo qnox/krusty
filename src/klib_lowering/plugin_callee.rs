@@ -50,6 +50,31 @@ impl SignatureType for MangledType {
     }
 }
 
+/// Whether `identity` is one of Kotlin's array classes.
+fn is_array(identity: &TypeIdentity) -> bool {
+    const ARRAYS: [&str; 13] = [
+        "Array",
+        "BooleanArray",
+        "ByteArray",
+        "CharArray",
+        "ShortArray",
+        "IntArray",
+        "LongArray",
+        "FloatArray",
+        "DoubleArray",
+        "UByteArray",
+        "UShortArray",
+        "UIntArray",
+        "ULongArray",
+    ];
+    matches!(
+        &identity.classifier,
+        Classifier::Class { class, .. }
+            if class.package == "kotlin"
+                && matches!(class.classes.as_slice(), [name] if ARRAYS.contains(&name.as_str()))
+    )
+}
+
 fn mangled_type(identity: &TypeIdentity) -> Result<MangledType, String> {
     if !identity.annotations.is_empty() {
         return Err("a callee parameter type with annotations".to_string());
@@ -90,6 +115,25 @@ pub(super) fn callee_signature(callee: &CallableIdentity) -> Result<KlibPublicId
     };
     if callee.type_parameters != 0 {
         return Err("a call to a generic classpath function".to_string());
+    }
+    // A static member (an enum's `values`/`valueOf`, a companion-block member) mangles differently
+    // from an instance member, and the identity does not say which a member is.
+    if !callee.classes.is_empty() {
+        return Err("a call to a classpath member, whose placement the identity omits".to_string());
+    }
+    // A vararg parameter is named by its array type, which the identity cannot tell from a
+    // parameter declared as that array: the mangle marks only the first.
+    if callee
+        .value_parameters
+        .iter()
+        .chain(callee.extension_receiver.iter())
+        .chain(callee.context_parameters.iter())
+        .any(is_array)
+    {
+        return Err(
+            "a call to a classpath function with an array parameter, which may be a vararg"
+                .to_string(),
+        );
     }
     let package: Vec<String> = callee
         .package
@@ -191,15 +235,61 @@ mod tests {
     }
 
     #[test]
-    fn a_member_is_named_under_its_classes_and_the_root_package_has_no_segments() {
-        let mut callee = function("get", "", vec![class("kotlin", "Int")]);
-        callee.classes = vec!["Outer".to_string(), "Inner".to_string()];
-        let signature = callee_signature(&callee).unwrap();
-        assert_eq!(
-            signature.declaration().segments(),
-            ["Outer", "Inner", "get"]
-        );
+    fn the_root_package_has_no_segments() {
+        let signature =
+            callee_signature(&function("get", "", vec![class("kotlin", "Int")])).unwrap();
+        assert_eq!(signature.declaration().segments(), ["get"]);
         assert!(signature.package().segments().is_empty());
+    }
+
+    #[test]
+    fn a_member_is_refused_because_the_identity_omits_its_placement() {
+        let mut callee = function("valueOf", "p", vec![class("kotlin", "String")]);
+        callee.classes = vec!["Direction".to_string()];
+        assert_eq!(
+            callee_signature(&callee).unwrap_err(),
+            "a call to a classpath member, whose placement the identity omits"
+        );
+    }
+
+    #[test]
+    fn an_array_parameter_is_refused_because_it_may_be_a_vararg() {
+        for array in ["Array", "IntArray", "UByteArray"] {
+            let callee = function("f", "p", vec![class("kotlin", array)]);
+            assert_eq!(
+                callee_signature(&callee).unwrap_err(),
+                "a call to a classpath function with an array parameter, which may be a vararg",
+                "{array}"
+            );
+        }
+        let mut extension = function("f", "p", Vec::new());
+        extension.extension_receiver = Some(class("kotlin", "ByteArray"));
+        assert_eq!(
+            callee_signature(&extension).unwrap_err(),
+            "a call to a classpath function with an array parameter, which may be a vararg"
+        );
+    }
+
+    #[test]
+    fn a_type_parameter_or_annotated_parameter_type_is_refused() {
+        let mut parameter = class("kotlin", "Int");
+        parameter.classifier = Classifier::TypeParameter {
+            owner: krusty_plugin_api::ir::TypeParameterOwner::Callable,
+            index: 0,
+        };
+        assert_eq!(
+            callee_signature(&function("f", "p", vec![parameter])).unwrap_err(),
+            "a callee parameter that is a type parameter"
+        );
+        let mut annotated = class("kotlin", "Int");
+        annotated.annotations = vec![ClassName {
+            package: "kotlin".to_string(),
+            classes: vec!["ExtensionFunctionType".to_string()],
+        }];
+        assert_eq!(
+            callee_signature(&function("f", "p", vec![annotated])).unwrap_err(),
+            "a callee parameter type with annotations"
+        );
     }
 
     #[test]
