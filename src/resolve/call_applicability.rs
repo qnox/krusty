@@ -334,11 +334,16 @@ pub(super) fn score_with_declaration(
         // A producer whose result class no input can relate to the parameter's class does not
         // fit it, however open its type arguments are: `eq(mk())` with `mk(): Box<U>` never
         // reaches a parameter fixed to `Int?`. It stays a candidate, so a lone one still reports
-        // the argument mismatch, but it ranks below an overload its result reaches. A spread
-        // argument is measured by its elements, not by the array the producer returns.
+        // the argument mismatch, but it ranks below an overload its result reaches. A spread or
+        // named vararg array is measured by its elements, not by the array the producer returns.
+        let whole_vararg_array = checker.file.is_spread_arg(argument)
+            || (call_sig.vararg_index == Some(parameter)
+                && arg_names
+                    .and_then(|names| names.get(source))
+                    .is_some_and(Option::is_some));
         let unreachable_result = context_only_result
             && !contextual_call_result
-            && !checker.file.is_spread_arg(argument)
+            && !whole_vararg_array
             && !checker.context_only_result_reaches(argument, expected);
         if unreachable_result {
             unreachable_result_seen.set(true);
