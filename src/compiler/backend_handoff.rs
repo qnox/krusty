@@ -195,6 +195,11 @@ pub(super) fn source_unsigned_array_classes(ir: &crate::ir::IrFile) -> Vec<crate
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
+        // A listed `vararg` argument is packaged storage the callee reads, not an instance of the
+        // array class the program holds.
+        if matches!(ir.expr(expression), crate::ir::IrExpr::Vararg { .. }) {
+            continue;
+        }
         let Some(array) = ir.checked_type(expression).map(crate::types::Ty::non_null) else {
             continue;
         };

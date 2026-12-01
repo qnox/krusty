@@ -90,6 +90,9 @@ impl DependencySupportState {
 pub(super) struct DependencyUse<'s, 'a> {
     pub(super) file: &'s CheckedIrFile<'a>,
     pub(super) facts: &'s BackendModuleFacts,
+    /// Whether the file is the target program's own source, rather than a unit made of library
+    /// bodies: only values the program holds select the classes its boxes dispatch to.
+    pub(super) is_source: bool,
 }
 
 /// Emit authenticated intrinsic support and concrete ordinary bodies selected by the emitted uses
@@ -110,6 +113,7 @@ pub(super) fn emit_dependencies<B: Backend>(
     let Some(&DependencyUse {
         file: source,
         facts: module_facts,
+        ..
     }) = uses.last()
     else {
         return Vec::new();
@@ -385,7 +389,7 @@ pub(super) fn emit_dependencies<B: Backend>(
         .collect::<Vec<_>>();
     let mut boxed_arrays: Vec<crate::types::TypeName> = Vec::new();
     if backend.boxes_array_value_classes_by_overrides() {
-        for use_ in uses {
+        for use_ in uses.iter().filter(|use_| use_.is_source) {
             for class in super::backend_handoff::source_unsigned_array_classes(&use_.file.ir) {
                 if !boxed_arrays.contains(&class) {
                     boxed_arrays.push(class);
@@ -993,6 +997,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             &[DependencyUse {
                 file: &support,
                 facts: module_facts,
+                is_source: false,
             }],
             symbols,
             backend,
