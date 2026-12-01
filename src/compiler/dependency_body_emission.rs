@@ -342,6 +342,19 @@ pub(super) fn emit_dependencies<B: Backend>(
             && !support_state.emitted.contains_key(root.identity())
             && !support_state.in_progress.contains_key(root.identity())
     });
+    // A class the module being compiled redeclares is that module's: the program links the
+    // library's references to its signature there, so no unit materializes the library's own.
+    let redeclared = module_facts
+        .classifiers()
+        .filter(|(classifier, _)| {
+            crate::backend::BackendClassifierSource::redeclared_dependency_module(
+                &getter_classifiers,
+                *classifier,
+            )
+            .is_some()
+        })
+        .map(|(classifier, _)| classifier)
+        .collect::<Vec<_>>();
     let mut root_objects: Vec<crate::libraries::KlibBodyClassContract> = Vec::new();
     for use_ in uses {
         match emitted_roots::ordinary_root_objects(
@@ -375,6 +388,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             !uses
                 .iter()
                 .any(|use_| use_.file.ir.class_id_by_name(object.classifier).is_some())
+                && !redeclared.contains(&object.classifier)
                 && !support_state
                     .materialized_classes
                     .contains_key(&object.classifier)
@@ -419,14 +433,17 @@ pub(super) fn emit_dependencies<B: Backend>(
         // An enum or object an earlier unit materialized, or one an enclosing unit is
         // materializing, keeps its one set of constants, or its one instance, there; this unit
         // reads them through that unit's exports.
+        let program = program_redeclarations(uses, redeclared.iter().copied());
         let mut unit = DependencyBodyUnit::reading_realized_classes(
             support_state
                 .materialized_classes
                 .keys()
                 .chain(support_state.materializing_classes.keys())
-                .copied(),
+                .copied()
+                .chain(redeclared.iter().copied()),
             symbols.reference(),
         )
+        .linking_program_redeclarations(program)
         .presetting_constant_statics(backend.presets_constant_top_level_initializers())
         .adding_members_to_realized_classes(backend.adds_members_to_realized_classes());
         let capabilities = DependencyLeafCapabilities {
@@ -890,6 +907,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             dependency_exports: exports,
             native_plugins: symbols.native_plugins(),
             module_name: &support_module,
+            program_module_name: source.program_module_name,
             stems: source.stems,
             origins: source.origins,
         };
@@ -1028,6 +1046,19 @@ fn release_unit_reservations(
     for field in statics {
         support_state.materialized_statics.remove(field);
     }
+}
+
+/// The classes of the module being compiled that redeclare a library's class, `redeclared`, with
+/// the members its files declare of them, which a library body's signatures name.
+fn program_redeclarations(
+    uses: &[DependencyUse<'_, '_>],
+    redeclared: impl IntoIterator<Item = crate::types::TypeName>,
+) -> crate::klib_lowering::ProgramRedeclarations {
+    let mut program = crate::klib_lowering::ProgramRedeclarations::new(redeclared);
+    for use_ in uses {
+        program.add_declared_members(&use_.file.ir);
+    }
+    program
 }
 
 fn rebound_externals(

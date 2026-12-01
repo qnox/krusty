@@ -112,6 +112,10 @@ pub struct CheckedIrFile<'a> {
     /// these, so a declaration the frontend published is realized and no unrequested one appears.
     pub native_plugins: &'a crate::plugins::registry::NativePlugins,
     pub module_name: &'a str,
+    /// The module whose declarations this unit's module records name: a source file's own module,
+    /// or the program module a dependency-support unit is lowered into, which a library body's
+    /// reference to a class that module redeclares reaches.
+    pub program_module_name: &'a str,
     pub stems: &'a [String],
     /// Where each checked node came from. A backend that declines a construct reports it at the
     /// source span of the node it declined, which common IR identifies by origin.

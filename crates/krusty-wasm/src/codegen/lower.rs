@@ -136,6 +136,9 @@ pub(super) struct FileInput<'a> {
     pub(super) dependency_exports: &'a DependencyExportSignatures,
     /// The source module the file belongs to, which numbers its interfaces' members.
     pub(super) module_name: &'a str,
+    /// The module whose declarations the file's module records name: its own, or the program's
+    /// for a support unit lowered into it.
+    pub(super) program_module_name: &'a str,
     pub(super) plan: &'a ModuleSlotPlan,
     /// When the file's top-level initializers run.
     pub(super) initialization: FileInitialization,
@@ -167,6 +170,7 @@ pub(super) fn lower_file(
         callables,
         dependency_exports,
         module_name,
+        program_module_name,
         plan,
         initialization,
     } = file;
@@ -293,6 +297,7 @@ pub(super) fn lower_file(
         array_range_checks,
         classifiers,
         module_name,
+        program_module_name,
         reference_file,
         numbers: plan.interfaces(),
         plan,
@@ -507,6 +512,7 @@ struct FileContext<'a> {
     array_range_checks: bool,
     classifiers: &'a dyn krusty::backend::BackendClassifierSource,
     module_name: &'a str,
+    program_module_name: &'a str,
     /// Backend namespace of this file's local callable declarations.
     reference_file: u32,
     /// The module-wide numbers of the module's interface members.
@@ -803,6 +809,9 @@ struct Body<'a> {
     array_range_checks: bool,
     classifiers: &'a dyn krusty::backend::BackendClassifierSource,
     module_name: &'a str,
+    /// The module the module records of the body's file name, which a construction through
+    /// another file's constructor entry is keyed by.
+    program_module_name: &'a str,
     reference_file: u32,
     numbers: &'a ModuleInterfaces,
     plan: &'a ModuleSlotPlan,
@@ -878,6 +887,7 @@ impl<'a> Body<'a> {
         );
         Self {
             module_name: context.module_name,
+            program_module_name: context.program_module_name,
             reference_file: context.reference_file,
             array_range_checks: context.array_range_checks,
             classifiers: context.classifiers,
@@ -1455,7 +1465,7 @@ impl<'a> Body<'a> {
                     .calls
                     .instance(
                         &krusty::backend::instance_links::InstanceEntry::ConstructorDefaults {
-                            module: self.module_name.into(),
+                            module: self.program_module_name.into(),
                             declaration: *constructor,
                         },
                     )

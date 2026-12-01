@@ -180,6 +180,7 @@ pub(super) fn checked_ir_file<'a>(
         dependency_exports: Default::default(),
         native_plugins: symbols.native_plugins(),
         module_name: module.module_name,
+        program_module_name: module.module_name,
         stems: module.stems,
         origins: module.origins,
     })

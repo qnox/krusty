@@ -1385,6 +1385,14 @@ fn native_links_a_library_s_default_arguments_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_that_uses_a_class_the_program_redeclares_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryUsesRedeclaredClass.kt"),
+        "nativeLibraryUsesRedeclaredClass",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_loops_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryLoopBodies.kt"),
