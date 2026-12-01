@@ -68,12 +68,23 @@ fn build_both(
     std::fs::create_dir_all(&reference_dir).expect("reference output directory");
     let source = dir.join(format!("{stem}.kt"));
     std::fs::write(&source, src).expect("write fixture");
-    let (code, stderr) = common::kotlinc_compile(&[
+    let mut arguments = vec![
         "-d".to_string(),
         reference_dir.to_string_lossy().into_owned(),
-        source.to_string_lossy().into_owned(),
-    ])
-    .expect("reference kotlinc is provisioned");
+    ];
+    if !classpath.is_empty() {
+        arguments.push("-classpath".to_string());
+        arguments.push(
+            classpath
+                .iter()
+                .map(|entry| entry.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(":"),
+        );
+    }
+    arguments.push(source.to_string_lossy().into_owned());
+    let (code, stderr) =
+        common::kotlinc_compile(&arguments).expect("reference kotlinc is provisioned");
     assert_eq!(code, 0, "kotlinc failed: {stderr}");
     let krusty =
         common::compile_in_process_metadata_cp_module_target(src, stem, classpath, "main", None)
@@ -936,6 +947,36 @@ interface Greeter {
 class Delegating(greeter: Greeter) : Greeter by greeter
 "#,
         &["Delegating"],
+    );
+}
+
+/// The annotations of a member of an interface read from a compiled library reach the forwarder too:
+/// a Kotlin library's and a Java library's alike.
+#[test]
+fn a_delegation_forwarder_carries_a_library_interface_members_annotations() {
+    let library = common::compile_libs(
+        "DelegatedLibraryAnnotations",
+        &[(
+            "Greeter.kt",
+            r#"package lib
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker(val note: String)
+interface Greeter {
+    @Marker("kept") fun greet(name: String): String
+    fun plain(): Int
+}
+"#,
+        )],
+    )
+    .expect("the library compiles");
+    assert_identical_against(
+        "LibraryDelegatedAnnotations",
+        r#"import lib.Greeter
+class Delegating(greeter: Greeter) : Greeter by greeter
+"#,
+        &["Delegating"],
+        &[common::stdlib_jar(), library],
     );
 }
 

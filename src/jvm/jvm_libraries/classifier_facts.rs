@@ -815,6 +815,7 @@ mod tests {
             deprecation: None,
             has_annotation_default: false,
             annotations: Box::default(),
+            annotation_applications: Box::new([]),
         }
     }
 

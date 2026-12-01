@@ -486,6 +486,9 @@ fn delegated_function_declaration(
             && function.flags.infix,
         declaration_owner: classifier_owner(function.callable.declaration_owner),
         platform: platform_member(&function.callable),
+        // An annotation whose class or retention a provider cannot report leaves the whole plan
+        // unresolved; signature finalization then fails the class declaration with a diagnostic
+        // rather than emitting a forwarder that quietly lacks the annotation.
         annotations: match target {
             ResolvedFunctionOverrideTarget::Module(_) => Box::new([]),
             ResolvedFunctionOverrideTarget::External(_) => function

@@ -1805,6 +1805,11 @@ fn decode_functions(
                             records,
                             d2,
                         ),
+                        annotation_applications: since_kotlin::annotation_applications(
+                            &pf.annotation_bodies,
+                            records,
+                            d2,
+                        ),
                         since_kotlin: since_kotlin::version(&pf.annotation_bodies, records, d2),
                         hidden_since: since_kotlin::hidden_since(
                             &pf.annotation_bodies,

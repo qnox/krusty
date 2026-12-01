@@ -14,7 +14,7 @@ mod tests;
 /// Bind one decoded application. `None` when an id does not resolve or the value has a shape the
 /// common contract cannot carry; the caller treats that as undecodable
 /// metadata rather than dropping the application.
-pub(super) fn bind_type_annotation(
+pub(in crate::jvm::metadata) fn bind_type_annotation(
     annotation: &TypeAnnotation,
     records: &[Rec],
     d2: &[String],

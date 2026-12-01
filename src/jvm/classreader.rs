@@ -42,7 +42,7 @@ pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_VARARGS: u16 = 0x0080;
 pub const ACC_ENUM: u16 = 0x4000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MethodSig {
     pub access: u16,
     pub name: String,
@@ -76,6 +76,14 @@ pub struct MethodSig {
     /// The classes of the annotations applied to this method (`RuntimeVisibleAnnotations` and
     /// `RuntimeInvisibleAnnotations`), other than nullability qualifiers.
     pub annotations: Box<[crate::types::TypeName]>,
+    /// The same annotations as typed applications, each with the retention of the attribute that
+    /// carried it (`RuntimeVisibleAnnotations` is runtime, `RuntimeInvisibleAnnotations` binary).
+    pub annotation_applications: Box<
+        [(
+            crate::types::AnnotationRetention,
+            crate::types::ResolvedAnnotation,
+        )],
+    >,
 }
 
 /// The declaration visibility JVM access flags state. No access flag is Java's package-private.
@@ -231,7 +239,29 @@ struct MemberAttributes {
     type_use_nullability: TypeUseNullability,
     deprecated_hidden_since: Option<LanguageVersion>,
     deprecation: DeprecationAttributes,
-    annotations: Vec<crate::types::TypeName>,
+    annotations: DeclaredAnnotations,
+}
+
+/// The annotations one declaration states: their classes, and their typed applications with the
+/// retention of the attribute that carried them.
+struct DeclaredAnnotations {
+    identities: Vec<crate::types::TypeName>,
+    applications: Vec<(
+        crate::types::AnnotationRetention,
+        crate::types::ResolvedAnnotation,
+    )>,
+    /// The retention of the attribute being read.
+    retention: crate::types::AnnotationRetention,
+}
+
+impl Default for DeclaredAnnotations {
+    fn default() -> Self {
+        Self {
+            identities: Vec::new(),
+            applications: Vec::new(),
+            retention: crate::types::AnnotationRetention::Default,
+        }
+    }
 }
 
 /// The deprecation facts one declaration's attributes carry: Kotlin's `@Deprecated` and
@@ -1158,7 +1188,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             nullability: member.attributes.declaration_nullability,
             type_argument_nullability: member.attributes.type_argument_nullability.result,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
-            annotated: !member.attributes.annotations.is_empty(),
+            annotated: !member.attributes.annotations.identities.is_empty(),
         })
         .collect();
     // Parameter attributes precede class attributes in the classfile, but an inner constructor's
@@ -1226,7 +1256,12 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             deprecated_hidden_since: member.attributes.deprecated_hidden_since,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
             has_annotation_default: member.attributes.annotation_default.is_some(),
-            annotations: member.attributes.annotations.into_boxed_slice(),
+            annotations: member.attributes.annotations.identities.into_boxed_slice(),
+            annotation_applications: member
+                .attributes
+                .annotations
+                .applications
+                .into_boxed_slice(),
         })
         .collect();
 
@@ -1843,6 +1878,11 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
                 if s == "RuntimeVisibleAnnotations" || s == "RuntimeInvisibleAnnotations" =>
             {
                 let body = r.take(len)?;
+                attributes.annotations.retention = if s == "RuntimeVisibleAnnotations" {
+                    crate::types::AnnotationRetention::Runtime
+                } else {
+                    crate::types::AnnotationRetention::Binary
+                };
                 read_declaration_annotations(
                     body,
                     cp,
@@ -1900,7 +1940,7 @@ fn read_declaration_annotations(
     deprecated_hidden_out: &mut bool,
     deprecated_hidden_since_out: &mut Option<LanguageVersion>,
     deprecation_out: &mut DeprecationAttributes,
-    annotations_out: &mut Vec<crate::types::TypeName>,
+    annotations_out: &mut DeclaredAnnotations,
 ) -> Result<(), ReadError> {
     let utf8 = |index: u16| match cp.get(index as usize) {
         Some(C::Utf8(value)) => value.as_str(),
@@ -1911,12 +1951,24 @@ fn read_declaration_annotations(
     for _ in 0..annotation_count {
         let start = r.i;
         let annotation = utf8(r.u2()?);
-        if descriptor_nullability_qualifier(annotation).is_none() {
-            annotations_out.extend(descriptor_classifier(annotation));
+        let stated = descriptor_nullability_qualifier(annotation).is_none();
+        let deprecating = DeprecationAttributes::states_deprecation(annotation);
+        if stated {
+            annotations_out
+                .identities
+                .extend(descriptor_classifier(annotation));
         }
-        if DeprecationAttributes::states_deprecation(annotation) {
+        if stated || deprecating {
             r.i = start;
             let annotation = read_resolved_annotation(&mut r, cp)?;
+            if stated {
+                annotations_out
+                    .applications
+                    .push((annotations_out.retention, annotation.clone()));
+            }
+            if !deprecating {
+                continue;
+            }
             *deprecated_hidden_out |= annotation.is_deprecated_hidden();
             if let Some(since) = crate::types::DeprecatedSinceKotlin::of(&annotation) {
                 *deprecated_hidden_since_out = since.hidden_since;
