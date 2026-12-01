@@ -22,6 +22,8 @@ fun secondaryDefaults(): Int = Counter("t", 1).start + Counter("u", 1, 0).start
 
 fun localDefaults(): String = offset(1) + offset(2, 3) + offset(3, label = "l")
 
+fun padded(): String = "ab".padStart(4, '*')
+
 // FILE: Calls.kt
 package fixture
 
@@ -39,6 +41,7 @@ fun box(): String {
     if (localDefaults() != "offset:3offset:5l:7") return "localDefaults: ${localDefaults()}"
     if (acrossFiles() != "offset:9/across:3") return "acrossFiles: ${acrossFiles()}"
     if (Counter("s", 1).describe() != "s@4") return "secondary: ${Counter("s", 1).describe()}"
+    if (padded() != "**ab") return "padded: ${padded()}"
     if (Counter().advance() != 11) return "advance: ${Counter().advance()}"
     if (Counter(name = "n").describe() != "n@11") return "describe: ${Counter(name = "n").describe()}"
     return "OK"

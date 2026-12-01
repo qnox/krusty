@@ -1250,15 +1250,20 @@ impl Translation<'_, '_> {
                 ret,
                 substitutions,
                 defaults,
-                extension_receiver_parameter: None,
+                extension_receiver_parameter,
                 ..
             } if substitutions.is_empty() => {
                 let fact = self.scope.callables.callable(*target)?;
                 if params.len() != args.len() + defaults.len() || generic(fact) {
                     return None;
                 }
+                // The ordinals of a call leaving arguments out do not count a receiver or a
+                // context parameter; such a call is not written yet.
                 if !defaults.is_empty() {
-                    if fact.source_receiver.is_some() || fact.context_count != 0 {
+                    if extension_receiver_parameter.is_some()
+                        || fact.source_receiver.is_some()
+                        || fact.context_count != 0
+                    {
                         return None;
                     }
                     omitted = (defaults, params.clone());
