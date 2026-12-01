@@ -2465,11 +2465,17 @@ impl<'a> Body<'a> {
             Opcode::Plain(opcode) => {
                 self.code.op(opcode);
             }
-            Opcode::Call(Division::I32) => {
+            Opcode::Call(RuntimeCall::DivideI32) => {
                 self.code.call(self.runtime.i32_div);
             }
-            Opcode::Call(Division::I64) => {
+            Opcode::Call(RuntimeCall::DivideI64) => {
                 self.code.call(self.runtime.i64_div);
+            }
+            Opcode::Call(RuntimeCall::RemainderF32) => {
+                self.code.call(self.runtime.floating_remainder.f32);
+            }
+            Opcode::Call(RuntimeCall::RemainderF64) => {
+                self.code.call(self.runtime.floating_remainder.f64);
             }
         }
         // `Char`, `UByte` and `UShort` arithmetic stays inside the value's own width.
@@ -2588,14 +2594,16 @@ fn is_comparison(op: IrBinOp) -> bool {
     )
 }
 
-enum Division {
-    I32,
-    I64,
+enum RuntimeCall {
+    DivideI32,
+    DivideI64,
+    RemainderF32,
+    RemainderF64,
 }
 
 enum Opcode {
     Plain(u8),
-    Call(Division),
+    Call(RuntimeCall),
 }
 
 /// The instruction realizing `op` over operands carried as `operand`.
@@ -2605,7 +2613,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::I32, Add) => ADD32,
         (ValType::I32, Sub) => SUB32,
         (ValType::I32, Mul) => MUL32,
-        (ValType::I32, Div) => return Some(Opcode::Call(Division::I32)),
+        (ValType::I32, Div) => return Some(Opcode::Call(RuntimeCall::DivideI32)),
         (ValType::I32, Rem) => REM_S32,
         (ValType::I32, Lt) => LT_S32,
         (ValType::I32, Le) => LE_S32,
@@ -2623,7 +2631,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::I64, Add) => ADD64,
         (ValType::I64, Sub) => SUB64,
         (ValType::I64, Mul) => MUL64,
-        (ValType::I64, Div) => return Some(Opcode::Call(Division::I64)),
+        (ValType::I64, Div) => return Some(Opcode::Call(RuntimeCall::DivideI64)),
         (ValType::I64, Rem) => REM_S64,
         (ValType::I64, Lt) => LT_S64,
         (ValType::I64, Le) => LE_S64,
@@ -2642,6 +2650,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::F32, Sub) => 0x93,
         (ValType::F32, Mul) => 0x94,
         (ValType::F32, Div) => 0x95,
+        (ValType::F32, Rem) => return Some(Opcode::Call(RuntimeCall::RemainderF32)),
         (ValType::F32, Eq) => 0x5b,
         (ValType::F32, Ne) => 0x5c,
         (ValType::F32, Lt) => 0x5d,
@@ -2652,6 +2661,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::F64, Sub) => 0xa1,
         (ValType::F64, Mul) => 0xa2,
         (ValType::F64, Div) => 0xa3,
+        (ValType::F64, Rem) => return Some(Opcode::Call(RuntimeCall::RemainderF64)),
         (ValType::F64, Eq) => 0x61,
         (ValType::F64, Ne) => 0x62,
         (ValType::F64, Lt) => 0x63,
@@ -2700,8 +2710,6 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::BackingFieldRead { .. } => "BackingFieldRead",
         IrCheckedOperation::BackingFieldWrite { .. } => "BackingFieldWrite",
         IrCheckedOperation::RangeConstruction { .. } => "RangeConstruction",
-        IrCheckedOperation::RangeContains { .. } => "RangeContains",
-        IrCheckedOperation::ComparableRangeContains { .. } => "ComparableRangeContains",
         IrCheckedOperation::AtomicField { .. } => "AtomicField",
         IrCheckedOperation::FieldDesignation { .. } => "FieldDesignation",
         IrCheckedOperation::AtomicFieldThrough { .. } => "AtomicFieldThrough",

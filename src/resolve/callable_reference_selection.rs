@@ -390,6 +390,27 @@ impl TypeVariableInputs {
         index < u64::BITS as usize && self.0 & 1 << index != 0
     }
 
+    /// The inputs of these that are still an open type variable in `expected`.
+    pub(super) fn open_in(self, expected: &[Ty]) -> Self {
+        let bits = expected
+            .iter()
+            .take(u64::BITS as usize)
+            .enumerate()
+            .filter(|(index, input)| {
+                self.has(*index) && matches!(input.non_null().kind(), TyKind::Var(..))
+            })
+            .fold(0, |bits, (index, _)| bits | 1 << index);
+        Self(bits)
+    }
+
+    pub(super) fn with_inputs(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(super) fn without_inputs(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     /// These inputs once the input at `index` is taken out of the expected parameters (an unbound
     /// extension reference's receiver).
     pub(super) fn without(self, index: usize) -> Self {
@@ -501,6 +522,7 @@ pub(super) fn specialize_generic_signature(
         }
         crate::symbol_resolver::merge_generic_bindings(generic, 0, &mut bindings, inferred);
     }
+    let mut deferred_inputs = Vec::new();
     if let Some(expected) = expected_params {
         let vararg = call_sig.vararg_index;
         // A whole array is the vararg's single input. When it is the last expected input, any
@@ -535,8 +557,14 @@ pub(super) fn specialize_generic_signature(
                 };
                 Some((parameter, actual, whole_vararg && index == parameter))
             });
+        // An input that is one of the enclosing call's still-unfixed type variables is a
+        // constraint on the reference (`T <: E` for the parameter `E`), not a value that fixes the
+        // formal: the result can fix it first (`(T) -> List<Int>` takes `E = Int`, which then
+        // bounds `T`). Such inputs bind a formal only when nothing else does.
+        let (fixing, unfixed): (Vec<_>, Vec<_>) = actuals
+            .partition(|(_, actual, _)| !matches!(actual.non_null().kind(), TyKind::Var(..)));
         let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
-            source, generic, actuals, vararg,
+            source, generic, fixing, vararg,
         );
         crate::symbol_resolver::merge_generic_bindings_from(
             Some(source),
@@ -545,6 +573,7 @@ pub(super) fn specialize_generic_signature(
             &mut bindings,
             inferred,
         );
+        deferred_inputs = unfixed;
     }
     if let Some(expected) = expected_ret {
         if let Some(inferred) = crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
@@ -560,6 +589,17 @@ pub(super) fn specialize_generic_signature(
                 inferred,
                 &mut is_assignable,
             );
+        }
+    }
+    if !deferred_inputs.is_empty() {
+        let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            source,
+            generic,
+            deferred_inputs,
+            call_sig.vararg_index,
+        );
+        for (formal, actual) in inferred {
+            bindings.entry(formal).or_insert(actual);
         }
     }
     let receiver_validated = match (generic.receiver, extension_receiver) {
@@ -647,6 +687,10 @@ pub(super) fn specialize_candidate_with_type_arguments(
     };
     function.callable.ret = specialized.ret;
     function.call_sig.vararg_element_mapped_whole = specialized.vararg_element_mapped_whole;
+    function.call_sig.result_is_own_type_parameter = matches!(
+        generic.ret.non_null().kind(),
+        TyKind::TyParam(name, _) if generic.formals.contains(&name)
+    );
     function.generic_sig = None;
     Ok(type_arguments)
 }
@@ -817,7 +861,16 @@ pub(super) fn realize_expected_shape(
             AdaptedRefArgument::Context | AdaptedRefArgument::Default => {}
         }
     }
-    let result = specialize_occurrence(expected.ret, target_ret);
+    // kotlinc types a reference's result as its declaration's own specialized result, coerced
+    // only to an expected `Unit`; an expected supertype such as `List<Int>` for a declared
+    // `MutableList<Int>` does not replace it.
+    let result = if expected.ret == Ty::Unit && target_ret != Ty::Unit {
+        Ty::Unit
+    } else if target_ret.mentions_ty_param() {
+        specialize_occurrence(expected.ret, target_ret)
+    } else {
+        target_ret
+    };
     expected.with_components(parameters, result)
 }
 
@@ -1217,10 +1270,89 @@ pub(super) fn realize_adapted_instance_shape(
     )
 }
 
+/// The result kotlinc coerces to an expected `Unit`. A declared result that is the callable's own
+/// type parameter takes `Unit` as its binding (`fun <T> T.d(): T` under `() -> Unit`), so nothing is
+/// coerced; every other result is.
+pub(super) fn result_for_unit_coercion(function: &crate::libraries::FunctionInfo) -> Ty {
+    if function.call_sig.result_is_own_type_parameter {
+        Ty::Unit
+    } else {
+        function.callable.ret
+    }
+}
+
+/// Whether a reference with this argument plan is a plain reference rather than an adapted one.
+/// Like kotlinc, a reference is adapted only by its argument mapping, a `Unit` result coercion or
+/// a suspend conversion; with no expected type only the mapping counts. An expected parameter or result that is merely a subtype or supertype of
+/// the declared one does not adapt it.
+pub(super) fn reference_is_unadapted(
+    plan: &[AdaptedRefArgument],
+    value_offset: usize,
+    expected: Option<&crate::types::FnSig>,
+    declared_ret: Ty,
+    declared_suspend: bool,
+) -> bool {
+    plan_is_identity_from(plan, value_offset)
+        && expected.is_none_or(|expected| {
+            expected.suspend == declared_suspend
+                && (expected.ret != Ty::Unit || declared_ret == Ty::Unit)
+        })
+}
+
+/// [`reference_is_unadapted`] for a selected function, whose declared result is read through
+/// [`result_for_unit_coercion`].
+pub(super) fn function_reference_is_unadapted(
+    plan: &[AdaptedRefArgument],
+    expected: Option<&crate::types::FnSig>,
+    function: &crate::libraries::FunctionInfo,
+) -> bool {
+    reference_is_unadapted(
+        plan,
+        0,
+        expected,
+        result_for_unit_coercion(function),
+        function.callable.suspend,
+    )
+}
+
+/// [`reference_is_unadapted`] for a reference that has an expected function type to be exact
+/// against: with none, it is not exact.
+pub(super) fn reference_is_exact(
+    plan: &[AdaptedRefArgument],
+    expected: Option<&crate::types::FnSig>,
+    declared_ret: Ty,
+    declared_suspend: bool,
+) -> bool {
+    expected.is_some() && reference_is_unadapted(plan, 0, expected, declared_ret, declared_suspend)
+}
+
+/// [`reference_is_exact`] for a local function, which converts to suspend only by its own
+/// adaptation (`suspend_conversion`).
+pub(super) fn local_reference_is_exact(
+    plan: &[AdaptedRefArgument],
+    expected: Option<&crate::types::FnSig>,
+    declared_ret: Ty,
+    suspend_conversion: bool,
+) -> bool {
+    let declared_suspend = !suspend_conversion && expected.is_some_and(|expected| expected.suspend);
+    reference_is_exact(plan, expected, declared_ret, declared_suspend)
+}
+
+/// Whether `plan` passes every input straight to the parameter in its position. A vararg given one
+/// input as its whole array is passed straight through too: kotlinc maps that input as a plain
+/// argument, so the reference is not adapted.
 pub(super) fn plan_is_identity_from(plan: &[AdaptedRefArgument], value_offset: usize) -> bool {
-    plan.iter().enumerate().all(|(target, argument)| {
-        matches!(argument, AdaptedRefArgument::Value(value) if *value == target + value_offset)
-    })
+    plan.iter()
+        .enumerate()
+        .all(|(target, argument)| match argument {
+            AdaptedRefArgument::Value(value) => *value == target + value_offset,
+            AdaptedRefArgument::Vararg {
+                values,
+                whole_array: true,
+                ..
+            } => values.as_slice() == [target + value_offset],
+            _ => false,
+        })
 }
 
 pub(super) fn shift_plan_values(plan: &mut [AdaptedRefArgument], offset: usize) {
@@ -1406,5 +1538,37 @@ mod tests {
         );
 
         assert_eq!(realized, Ty::fun(vec![Ty::String], Ty::Int));
+    }
+
+    #[test]
+    fn declared_result_is_kept_under_an_expected_supertype_and_coerced_only_to_unit() {
+        let declared = Ty::obj_args("kotlin/collections/MutableList", &[Ty::Int]);
+        let shape = |ret| {
+            let TyKind::Fun(expected) = Ty::fun(vec![Ty::Int], ret).kind() else {
+                unreachable!()
+            };
+            realize_expected_shape(
+                expected,
+                &[Ty::Int],
+                declared,
+                &[AdaptedRefArgument::Value(0)],
+            )
+        };
+
+        let read_only = Ty::obj_args("kotlin/collections/List", &[Ty::Int]);
+        assert_eq!(shape(read_only), Ty::fun(vec![Ty::Int], declared));
+        assert_eq!(shape(Ty::Unit), Ty::fun(vec![Ty::Int], Ty::Unit));
+    }
+
+    #[test]
+    fn whole_array_vararg_input_is_an_identity_mapping() {
+        let whole = |values| AdaptedRefArgument::Vararg {
+            values,
+            whole_array: true,
+            mapped_whole: false,
+            array: Ty::array(Ty::Int),
+        };
+        assert!(plan_is_identity_from(&[whole(vec![0])], 0));
+        assert!(!plan_is_identity_from(&[whole(vec![1])], 0));
     }
 }

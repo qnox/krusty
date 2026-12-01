@@ -41,6 +41,22 @@ fn nearer_receiver_with_the_same_marker_hides_the_outer_one() {
     );
 }
 
+#[test]
+fn a_callable_reference_binding_a_hidden_receiver_is_rejected_at_its_name() {
+    assert_matches_kotlinc(
+        "fun takes(block: () -> Unit) = block()\n\
+        fun test() {\n\
+        \x20   outer {\n\
+        \x20       takes(::outerMember)\n\
+        \x20       inner {\n\
+        \x20           takes(::outerMember)\n\
+        \x20           takes(this@outer::outerMember)\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n",
+    );
+}
+
 fn assert_box_same_as_kotlinc(body: &str, stem: &str) {
     let source = format!("{SCOPES}{body}");
     common::expect_box_same_as_kotlinc(&source, stem);

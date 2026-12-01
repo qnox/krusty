@@ -27,6 +27,7 @@
 mod contains;
 mod header;
 mod loop_shape;
+mod membership_calls;
 mod with_index;
 
 use crate::ir::{
@@ -74,9 +75,16 @@ pub struct CountedLoopPolicy {
     pub until_steps: UntilSteps,
 }
 
-/// Realize every checked range loop. An unsigned loop compares through the function resolution
-/// selected for it, called like any other external declaration.
-pub fn realize(ir: &mut IrFile, policy: CountedLoopPolicy) {
+/// Realize every checked range loop and every membership in a range literal. An unsigned loop
+/// compares through the function resolution selected for it, called like any other external
+/// declaration. `callables` holds the facts of the declarations the file's calls select, which
+/// identify a membership call.
+pub fn realize(
+    ir: &mut IrFile,
+    callables: &super::CheckedBackendCallables,
+    classifiers: &dyn super::BackendClassifierSource,
+    policy: CountedLoopPolicy,
+) {
     let CountedLoopPolicy {
         style,
         inlining,
@@ -129,7 +137,56 @@ pub fn realize(ir: &mut IrFile, policy: CountedLoopPolicy) {
         keep_written_offsets(ir, &derived_constants);
         ir.exprs[expression] = replacement;
     }
-    realize_memberships(ir, style, inlining, &mut next_slot);
+    realize_memberships(ir, callables, classifiers, style, inlining, &mut next_slot);
+}
+
+/// The dependency declarations the memberships of `ir`'s emitted bodies call or read once
+/// [`realize`] replaces their `contains` calls.
+#[derive(Default)]
+pub(crate) struct MembershipDependencies {
+    /// An unsigned counter's `uintCompare`/`ulongCompare`, `Comparable.compareTo`.
+    pub(crate) orderings: Vec<crate::fir::ExternalCallableId>,
+    /// The size an `indices` range of a `Collection`, a `CharSequence` or an unsigned array ends
+    /// before.
+    pub(crate) sizes: Vec<crate::fir::ExternalPropertyId>,
+}
+
+/// The declarations [`MembershipDependencies`] names: the same recognition, taken before
+/// realization so they are frozen as dependency edges with the file's other calls.
+pub(crate) fn membership_dependencies(
+    ir: &IrFile,
+    callables: &super::CheckedBackendCallables,
+    classifiers: &dyn super::BackendClassifierSource,
+) -> MembershipDependencies {
+    let mut dependencies = MembershipDependencies::default();
+    let calls = crate::ir::emitted_body_roots(ir)
+        .into_iter()
+        .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
+        .filter_map(|expression| {
+            membership_calls::recognize(ir, callables, classifiers, expression)
+        });
+    for call in calls {
+        match call.test {
+            membership_calls::MembershipTest::Scalar(membership) => dependencies.orderings.extend(
+                ir.range_runtime
+                    .unsigned_compare(membership.comparison)
+                    .map(|compare| compare.function),
+            ),
+            membership_calls::MembershipTest::Element(_) => {}
+            membership_calls::MembershipTest::Comparable(_) => dependencies.orderings.extend(
+                ir.range_runtime
+                    .comparable_compare_to
+                    .as_ref()
+                    .map(|compare| compare.function),
+            ),
+            membership_calls::MembershipTest::Indices(membership) => {
+                if let membership_calls::IndicesBound::Member { property, .. } = membership.bound {
+                    dependencies.sizes.push(property.property);
+                }
+            }
+        }
+    }
+    dependencies
 }
 
 /// Realize every checked membership test in a range literal as kotlinc's `RangeContainsLowering`
@@ -137,111 +194,82 @@ pub fn realize(ir: &mut IrFile, policy: CountedLoopPolicy) {
 /// provider-selected comparison carried by checked IR.
 fn realize_memberships(
     ir: &mut IrFile,
+    callables: &super::CheckedBackendCallables,
+    classifiers: &dyn super::BackendClassifierSource,
     style: CounterLoopStyle,
     inlining: HeaderInlining,
     next_slot: &mut Option<u32>,
 ) {
     for expression in 0..ir.exprs.len() {
-        if let IrExpr::Checked(ref checked_op) = ir.exprs[expression] {
-            if let IrCheckedOperation::ComparableRangeContains {
-                lower,
-                end,
-                negated,
-            } = **checked_op
-            {
-                let first_generated = ir.exprs.len();
-                let mut realizer = Realizer {
-                    next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
-                    ir: &mut *ir,
-                    style,
-                    inlining: HeaderInlining::None,
-                    until_steps: UntilSteps::Built,
-                    unsigned_compare: None,
-                    inlined_calls: Vec::new(),
-                    represented: Vec::new(),
-                    derived_constants: Vec::new(),
-                };
-                let contains = realizer.comparable_range_contains(lower, end);
-                *next_slot = Some(realizer.next_slot);
-                finish_membership(
-                    ir,
-                    expression as ExprId,
-                    contains,
-                    negated,
-                    first_generated,
-                    &[],
-                    &[],
-                );
-                continue;
-            }
+        if let Some(call) =
+            membership_calls::recognize(ir, callables, classifiers, expression as ExprId)
+        {
+            let first_generated = ir.exprs.len();
+            let unsigned_compare = match &call.test {
+                membership_calls::MembershipTest::Scalar(membership) => ir
+                    .range_runtime
+                    .unsigned_compare(membership.comparison)
+                    .cloned(),
+                _ => None,
+            };
+            let compare_to = ir.range_runtime.comparable_compare_to.clone();
+            let mut realizer = Realizer {
+                next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
+                ir: &mut *ir,
+                style,
+                inlining,
+                until_steps: UntilSteps::Built,
+                unsigned_compare,
+                inlined_calls: Vec::new(),
+                represented: Vec::new(),
+                derived_constants: Vec::new(),
+            };
+            let contains = match &call.test {
+                membership_calls::MembershipTest::Scalar(membership) => {
+                    realizer.range_contains(membership)
+                }
+                membership_calls::MembershipTest::Element(membership) => {
+                    realizer.element_contains(membership)
+                }
+                membership_calls::MembershipTest::Indices(membership) => {
+                    realizer.indices_contains(membership)
+                }
+                membership_calls::MembershipTest::Comparable(membership) => realizer
+                    .comparable_range_contains(
+                        membership,
+                        compare_to
+                            .as_ref()
+                            .expect("a comparable membership is recognized with its compareTo"),
+                    ),
+            };
+            *next_slot = Some(realizer.next_slot);
+            let inlined_calls = std::mem::take(&mut realizer.inlined_calls);
+            let derived_constants = std::mem::take(&mut realizer.derived_constants);
+            // The call no longer builds its range; no use of the literal remains.
+            ir.exprs[call.range as usize] = IrExpr::Const(IrConst::Boolean(false));
+            finish_membership(
+                ir,
+                expression as ExprId,
+                contains,
+                first_generated,
+                &inlined_calls,
+                &derived_constants,
+            );
         }
-        let IrExpr::Checked(checked_op) = ir.exprs[expression].clone() else {
-            continue;
-        };
-        let IrCheckedOperation::RangeContains {
-            operation,
-            value,
-            start,
-            end,
-            negated,
-            counter,
-            unsigned_compare,
-        } = *checked_op
-        else {
-            continue;
-        };
-        let first_generated = ir.exprs.len();
-        let mut realizer = Realizer {
-            next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
-            ir: &mut *ir,
-            style,
-            inlining,
-            until_steps: UntilSteps::Built,
-            unsigned_compare,
-            inlined_calls: Vec::new(),
-            represented: Vec::new(),
-            derived_constants: Vec::new(),
-        };
-        let contains = realizer.range_contains(&contains::Membership {
-            operation,
-            value,
-            start,
-            end,
-            comparison: counter,
-        });
-        *next_slot = Some(realizer.next_slot);
-        let inlined_calls = std::mem::take(&mut realizer.inlined_calls);
-        let derived_constants = std::mem::take(&mut realizer.derived_constants);
-        finish_membership(
-            ir,
-            expression as ExprId,
-            contains,
-            negated,
-            first_generated,
-            &inlined_calls,
-            &derived_constants,
-        );
     }
 }
 
-/// Put a realized membership test in place of its checked node, negated for `!in`, and give the
-/// generated nodes the membership's origin and line.
+/// Put a realized membership test in place of its `contains` call, and give the generated nodes
+/// the membership's origin and line. An `!in` keeps its own negation of the call.
 fn finish_membership(
     ir: &mut IrFile,
     expression: ExprId,
     contains: IrExpr,
-    negated: bool,
     first_generated: usize,
     inlined_calls: &[ExprId],
     derived_constants: &[DerivedConstant],
 ) {
-    if negated {
-        let contains = ir.add_expr(contains);
-        ir.set_logical_type(contains, Ty::Boolean);
-        ir.replace_with_negation(expression, contains);
-    } else {
-        ir.exprs[expression as usize] = contains;
-    }
+    ir.exprs[expression as usize] = contains;
     record_generated_origins(ir, expression, first_generated, inlined_calls);
     if let Some(line) = ir.source_line(expression) {
         record_generated_line(ir, line, first_generated);
@@ -495,7 +523,7 @@ impl Realizer<'_> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: None,
                 args,
@@ -589,11 +617,7 @@ fn record_generated_origins(
     let Some(origin) = ir.fir_origins.get(&source).copied() else {
         return;
     };
-    let cause = match origin {
-        crate::ir::IrNodeOrigin::Fir(cause) | crate::ir::IrNodeOrigin::Synthetic { cause, .. } => {
-            cause
-        }
-    };
+    let cause = origin.fir_origin();
     for raw in first_generated..ir.exprs.len() {
         let kind = if inlined_calls.contains(&(raw as ExprId)) {
             crate::fir::SyntheticOriginKind::InlinedCall

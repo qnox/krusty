@@ -445,17 +445,6 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             *result = ty(*result, names);
             return;
         }
-        IrCheckedOperation::RangeContains {
-            counter,
-            unsigned_compare,
-            ..
-        } => {
-            *counter = ty(*counter, names);
-            if let Some(compare) = unsigned_compare {
-                runtime_function(compare, names);
-            }
-            return;
-        }
         IrCheckedOperation::RangeLoop {
             counter,
             source,
@@ -472,8 +461,7 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => return,
+        | IrCheckedOperation::AtomicArrayElement { .. } => return,
         IrCheckedOperation::PropertyReference {
             target,
             substitutions,

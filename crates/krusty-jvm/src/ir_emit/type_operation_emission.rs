@@ -781,6 +781,45 @@ impl Emitter<'_> {
         operand
     }
 
+    /// The scalar beneath a coercion that only boxes it for a reference type (`42` as the `Number`
+    /// a generic call substituted). A call argument materializes it at the callee's own slot, as
+    /// kotlinc's `StackValue.coerce` does: a `checkcast` for a `Number` slot, none for an erased
+    /// `Object` one. A carried value class and a declaration-result coercion keep their own
+    /// adaptation.
+    pub(super) fn boxed_scalar_argument(&self, expression: ExprId) -> Option<ExprId> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = &self.ir.exprs[expression as usize]
+        else {
+            return None;
+        };
+        let (arg, type_operand) = (*arg, *type_operand);
+        let logical = self
+            .ir
+            .logical_type(arg)
+            .unwrap_or_else(|| self.value_ty(arg));
+        (!ir_ty_to_jvm(&stored_value_ty(type_operand)).is_jvm_scalar()
+            && self.value_ty(arg).is_jvm_scalar()
+            && !self.is_carried_value(type_operand)
+            && !self.is_carried_value(logical)
+            && !self.ir.declaration_result_coercions.contains(&expression)
+            && self.erased_scalar_result(expression).is_none()
+            // A result already coerced from its erased declaration, and a block that runs
+            // statements before its value, keep the coercion where they box.
+            && !matches!(
+                self.ir.expr(arg),
+                IrExpr::Block { .. }
+                    | IrExpr::TypeOp {
+                        op: IrTypeOp::ImplicitCoercion,
+                        ..
+                    }
+            ))
+        .then_some(arg)
+    }
+
     /// The operand of `expression` when it is a compiler-inserted reference narrowing of a
     /// reference (a smart cast): kotlinc's `IMPLICIT_CAST`, which its codegen emits as the operand
     /// itself (`ExpressionCodegen.visitTypeOperator`), leaving the consumer to materialize it at its
