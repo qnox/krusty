@@ -151,7 +151,7 @@ impl<'u, 's> Linker<'u, 's> {
             identity,
             self.sources.bodies,
         )?;
-        let object = self.materialize_ordinary_member_class(ir, &header)?;
+        let object = self.materialize_header_class(ir, &header)?;
         self.record_member_class(&object);
         Ok(Some(object))
     }
