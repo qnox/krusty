@@ -33704,28 +33704,7 @@ impl<'a> Checker<'a> {
                                 })
                                 .map(|candidate| candidate.callable.owner)
                         });
-                        let message = if let Some(owner) = final_owner {
-                            format!(
-                                "'{}' in '{}' is final and cannot be overridden.",
-                                m.name,
-                                owner.segment().replace('$', ".")
-                            )
-                        } else {
-                            let potential = declaration_rendering::potential_overrides(
-                                &source,
-                                self.resolved_index,
-                                declarations
-                                    .iter()
-                                    .copied()
-                                    .filter(|candidate| !candidate.flags.is_final),
-                            );
-                            format!("'{}' overrides nothing.{potential}", m.name)
-                        };
-                        self.diags.error(
-                            m.override_span
-                                .expect("an override function must retain its modifier span"),
-                            message,
-                        );
+                        self.report_unmatched_function_override(cl, m, final_owner, &declarations);
                     }
                 }
                 if !self.signature_defaults_only || default_owned_class {
