@@ -921,6 +921,24 @@ fn a_delegation_forwarder_carries_the_overridden_declarations_annotations() {
     );
 }
 
+/// The annotations of an interface member declared in the same module reach the forwarder too.
+#[test]
+fn a_delegation_forwarder_carries_a_source_interface_members_annotations() {
+    assert_identical(
+        "SourceDelegatedAnnotations",
+        r#"@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker
+interface Greeter {
+    @Marker fun greet(name: String): String
+    fun plain(): Int
+}
+class Delegating(greeter: Greeter) : Greeter by greeter
+"#,
+        &["Delegating"],
+    );
+}
+
 /// kotlinc writes the annotations of a declaration on the bridge that forwards to it as well.
 #[test]
 fn a_bridge_carries_its_target_declarations_annotations() {

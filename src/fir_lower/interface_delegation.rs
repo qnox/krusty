@@ -162,6 +162,41 @@ struct DelegationSite {
     ordinal: usize,
 }
 
+/// The typed annotation applications of the declaration a forwarder overrides, each with its
+/// retention: a module declaration's checked applications, or the provider's own for a dependency.
+fn overridden_annotations<'a>(
+    index: &'a ResolvedModuleIndex,
+    overridden: &'a crate::fir::ResolvedDelegatedFunctionDeclaration,
+) -> Option<
+    Vec<(
+        &'a crate::types::ResolvedAnnotation,
+        crate::types::AnnotationRetention,
+    )>,
+> {
+    match overridden.target {
+        ResolvedFunctionOverrideTarget::Module(callable) => {
+            let header = index.callable(callable)?;
+            index
+                .declaration_applied_annotations(header.declaration)
+                .iter()
+                .map(|application| {
+                    Some((
+                        application,
+                        index.checked_annotation_retention(application.annotation)?,
+                    ))
+                })
+                .collect()
+        }
+        ResolvedFunctionOverrideTarget::External(_) => Some(
+            overridden
+                .annotations
+                .iter()
+                .map(|(application, retention)| (application, *retention))
+                .collect(),
+        ),
+    }
+}
+
 fn materialize_delegation(
     index: &ResolvedModuleIndex,
     site: DelegationSite,
@@ -291,18 +326,17 @@ fn materialize_delegation(
                     origin(overridden.declaration_owner, &overridden.platform),
                 );
                 // The forwarder carries the annotations of the declaration it overrides.
-                if let Some(overridden) = member
-                    .overridden
-                    .first()
-                    .filter(|overridden| !overridden.annotations.is_empty())
-                {
-                    let annotations = crate::ir::DeclarationAnnotations::from_resolved(
-                        overridden
-                            .annotations
-                            .iter()
-                            .map(|(application, retention)| (application, *retention)),
+                let annotations = overridden_annotations(index, overridden)
+                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+                if !annotations.is_empty() {
+                    ir.function_annotations.insert(
+                        function,
+                        crate::ir::DeclarationAnnotations::from_resolved(
+                            annotations
+                                .iter()
+                                .map(|(application, retention)| (*application, *retention)),
+                        ),
                     );
-                    ir.function_annotations.insert(function, annotations);
                 }
                 // The forwarder's status is the shared override rule over the declarations it
                 // overrides, read from the published index.
