@@ -88,7 +88,9 @@ pub use generic_signature::{
 };
 mod coroutine_runtime;
 mod inline_copies;
+mod range_runtime;
 pub use coroutine_runtime::IrCoroutineRuntime;
+pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;
@@ -168,7 +170,7 @@ pub use bridges::{
     Bridge, BridgeAccessorRole, BridgeKind, BridgeParameter, BridgePropertyImplementation,
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
-pub use callee::{Callee, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
+pub use callee::{Callee, IrCallOperator, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};
@@ -317,6 +319,17 @@ impl IrCheckedSubstitution {
         }
         self
     }
+}
+
+/// How a call passes the omission mask of an inline declaration that fills its own defaults: the
+/// mask is the call operand at `mask`, an integer constant whose set bits name the omitted
+/// parameters, and the declaration's body tests it. `parameters` gives the operand each source
+/// parameter's ordinal names, so a target that inlines the body resolves the tests with the call's
+/// own mask and enters each omitted parameter without a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInlineDefaultMask {
+    pub mask: u32,
+    pub parameters: Vec<u32>,
 }
 
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
@@ -2326,6 +2339,8 @@ pub struct IrFile {
     /// for a file that declares a suspend function. `None` when the file has none or the
     /// compilation's classpath does not declare them.
     pub coroutine_runtime: Option<IrCoroutineRuntime>,
+    /// The stdlib declarations range realization calls on its own, selected by the handoff.
+    pub range_runtime: IrRangeRuntime,
     /// Functions that exist only to forward an interface member to its delegate (`: I by d`).
     /// A suspend forwarder threads its own continuation into that one call. It is not a user tail
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier
@@ -2625,6 +2640,9 @@ pub struct IrFile {
     /// Realized static call `ExprId` → the operand index its extension receiver was placed at. A
     /// JVM inliner reads an extension receiver differently from the parameters after it.
     pub static_extension_receivers: crate::fx_hash::HashMap<u32, u32>,
+    /// Call `ExprId` → how the inline declaration it calls takes the mask of the defaults the call
+    /// omits: as an ordinary parameter its own body tests, with no `$default` bridge.
+    pub inline_default_masks: crate::fx_hash::HashMap<ExprId, IrInlineDefaultMask>,
     /// Realized inline-call `ExprId` → each call operand's parameter `crossinline`/`noinline`
     /// modifier, published after the physical receiver operands are inserted.
     pub call_inline_modifiers:
@@ -2960,7 +2978,7 @@ pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
     clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
-    clone_function_implementation, clone_with_operands, relocate_with_operands,
+    clone_function_implementation, relocate_with_operands,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

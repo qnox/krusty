@@ -1354,10 +1354,26 @@ fn native_links_a_library_s_top_level_function_bodies_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_using_its_type_aliases_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryTypeAliases.kt"),
+        "nativeLibraryTypeAliases",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_top_level_properties_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
         "nativeLibraryTopLevelProperties",
+    );
+}
+
+#[test]
+fn native_links_a_library_of_several_files_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryMultipleFiles.kt"),
+        "nativeLibraryMultipleFiles",
     );
 }
 

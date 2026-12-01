@@ -313,6 +313,23 @@ impl BodyScope<'_> {
                 locations.push(location);
             }
         }
+        // The markers around the body are keyed by where its statements lie in the lambda.
+        let statement_spans = stmts
+            .iter()
+            .filter_map(|&statement| self.source.expression_span(ir, statement))
+            .collect::<Vec<_>>();
+        // The first statement has a span: an empty lambda was refused above.
+        let (first, last) = (
+            statement_spans[0],
+            statement_spans[statement_spans.len() - 1],
+        );
+        let from_lambda =
+            |at: u32| self.positions.unit(at) as i32 - self.positions.unit(span.lo) as i32;
+        let key = super::super::durable_keys::placed_lambda_marker_key(
+            key,
+            from_lambda(first.lo),
+            from_lambda(last.hi),
+        );
         Some(ComposableLambda {
             lambda: argument.lambda,
             call: argument.call,
@@ -354,6 +371,7 @@ impl BodyScope<'_> {
             params,
             ret,
             extension_receiver_parameter,
+            defaults,
             ..
         } = &**callee
         else {
@@ -369,6 +387,27 @@ impl BodyScope<'_> {
             || dispatch_receiver.is_some() != shape.extension
         {
             Some("a call to a library composable function with a receiver")
+        } else if shape.inline
+            && defaults.iter().any(|&ordinal| {
+                let physical = ordinal as usize + usize::from(shape.extension);
+                match (
+                    shape.inline_modifiers.get(ordinal as usize),
+                    shape
+                        .declared_parameters
+                        .as_ref()
+                        .and_then(|declared| declared.get(physical)),
+                ) {
+                    (Some(&modifier), Some(&declared)) => {
+                        crate::types::is_inline_parameter(modifier, declared)
+                    }
+                    _ => false,
+                }
+            })
+        {
+            Some(
+                "a call to an inline library composable function that omits the default of a \
+                 lambda parameter it inlines",
+            )
         } else if !(shape.inline && has_result(ir, call))
             && (0..params.len()).any(|index| {
                 matches!(params[index].kind(), TyKind::Fun(_))
