@@ -124,7 +124,8 @@ impl ProductionSignatureSemantics<'_> {
             reference,
             &mut |occurrence| {
                 self.headers
-                    .type_use_annotations_at(scope.source, occurrence.span.lo)
+                    .type_use_annotations
+                    .at(scope.source, occurrence.span.lo)
                     .iter()
                     .filter_map(|&span| {
                         let annotation = crate::ast::AnnotationRef {

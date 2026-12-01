@@ -2501,7 +2501,7 @@ pub struct StreamedHeaderModule {
     pub(super) detached_types: Vec<(SourceFileId, HeaderTypeId)>,
     annotation_strings: HeaderAnnotationStringArena,
     visibility_suppressions: HeaderVisibilitySuppressionArena,
-    type_use_annotations: HeaderTypeUseAnnotationArena,
+    pub(crate) type_use_annotations: HeaderTypeUseAnnotationArena,
     /// Read freely; append through [`StreamedHeaderModule::push_stub`] so the identity index below
     /// covers the new stub (a direct push is still found — by a scan of the un-indexed tail).
     pub stubs: Vec<DeclarationStub>,
@@ -2807,15 +2807,6 @@ impl StreamedHeaderModule {
         source: SourceFileId,
     ) -> impl Iterator<Item = (u32, &[crate::diag::Span])> + '_ {
         self.type_use_annotations.occurrences(source)
-    }
-
-    /// The annotation spans of the type occurrence of `source` starting at `occurrence`.
-    pub(crate) fn type_use_annotations_at(
-        &self,
-        source: SourceFileId,
-        occurrence: u32,
-    ) -> &[crate::diag::Span] {
-        self.type_use_annotations.at(source, occurrence)
     }
 
     /// Each named function-type parameter of `source`: its type's start offset and its name, which
