@@ -633,16 +633,12 @@ impl CallLinker for TemplateCalls<'_> {
         else {
             return Ok(None);
         };
-        if realization.callable.compiler_intrinsic
-            != Some(crate::libraries::CompilerIntrinsic::SuspendCoroutineUninterceptedOrReturn)
-        {
+        let Some(callable) = realization.klib_body_callable() else {
+            return Ok(None);
+        };
+        if super::continuation_intrinsics::unintercepted_suspension(callable).is_none() {
             return Ok(None);
         }
-        let Some(callable) = realization.klib_body_callable() else {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "the selected suspension intrinsic has no provider body identity".to_owned(),
-            ));
-        };
         if callable.identity() != &binding.declaration {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "the selected suspension intrinsic resolves to another provider identity"

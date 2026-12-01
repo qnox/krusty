@@ -2,8 +2,9 @@
 // and a library suspend function calls it, as a coroutine library's `awaitCancellation` calls
 // `suspendCancellableCoroutine`. The program calls both, and each call suspends through the
 // caller's own continuation. Every lane runs it from krusty's own library;
-// `klib_raw_suspend_inline_e2e.rs` links it against a library serialized without a prepared copy,
-// as a producer before Kotlin 2.4.20 serialized one.
+// `klib_raw_suspend_inline_e2e.rs` (Native) and `wasm_dependency_constructor_exports.rs` (Wasm)
+// link it against a library serialized without a prepared copy, as a producer before Kotlin
+// 2.4.20 serialized one.
 // WITH_STDLIB
 // MODULE: lib
 // FILE: Library.kt

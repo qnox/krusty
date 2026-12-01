@@ -84,52 +84,31 @@ pub(super) fn authenticate(
     }))
 }
 
-/// The `suspendCoroutineUninterceptedOrReturn<T>(block)` call shape `selected` is, authenticated
-/// against its serialized `declaration`; `None` for any other declaration.
-///
-/// A body serialized without inlining before serialization calls the primitive itself, where a
-/// prepared copy holds the two intrinsics above. Either form is the one suspension point: body
-/// lowering invokes the block with the continuation of the body the call is lowered into.
-pub(super) fn authenticate_unintercepted_suspension(
+/// The call shape of `selected` when it is `kotlin.coroutines.intrinsics`'
+/// `suspendCoroutineUninterceptedOrReturn`, by its exact signature: the top-level
+/// `fun <T> suspendCoroutineUninterceptedOrReturn(block: (Continuation<T>) -> Any?): T` of that
+/// package. `None` for any other declaration, an overload of the same name included.
+pub(super) fn unintercepted_suspension(
     selected: KlibBodyCallable<'_>,
-    arena: &crate::metadata::klib_ir::tree::KlibIrArena,
-    declaration: &crate::metadata::klib_ir::tree::KlibIrFunction,
-) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason> {
-    if selected.compiler_intrinsic()
-        != Some(CompilerIntrinsic::SuspendCoroutineUninterceptedOrReturn)
+) -> Option<super::body_lowering::UninterceptedSuspensionCall> {
+    let declared_in_intrinsics = matches!(
+        selected.declaration_owner(),
+        Some(crate::types::SemanticCallableOwner::Package(package))
+            if package.matches("kotlin/coroutines/intrinsics")
+    );
+    if !declared_in_intrinsics
+        || selected.name() != "suspendCoroutineUninterceptedOrReturn"
+        || selected.kind() != crate::libraries::ExternalCallableKind::TopLevel
+        || selected.context_count() != 0
     {
-        return Ok(None);
+        return None;
     }
-    let generic = selected
-        .generic_signature()
-        .ok_or_else(|| mismatch("the selected suspension intrinsic has no generic contract"))?;
-    let [formal] = generic.formals.as_slice() else {
-        return Err(mismatch(
-            "the selected suspension intrinsic does not have one type parameter",
-        ));
+    let [formal] = selected.generic_signature()?.formals.as_slice() else {
+        return None;
     };
     let [parameter] = selected.params() else {
-        return Err(mismatch(
-            "the selected suspension intrinsic does not have one block parameter",
-        ));
+        return None;
     };
-    let header = super::function_lowering::function_header(Some(selected), arena, declaration)?;
-    let (serialized_parameters, serialized_result, contexts, extension, receiver) =
-        header.linked_signature();
-    let suspend = declaration.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
-    if selected.kind() != crate::libraries::ExternalCallableKind::TopLevel
-        || !suspend
-        || selected.context_count() != 0
-        || serialized_parameters != selected.params()
-        || serialized_result != selected.ret()
-        || contexts != 0
-        || extension
-        || receiver.is_some()
-    {
-        return Err(mismatch(
-            "the selected suspension intrinsic disagrees with its serialized header",
-        ));
-    }
     let result = selected.ret();
     let is_result_formal = matches!(result.kind(), TyKind::TyParam(name, _) if name == *formal);
     let function_shape = matches!(parameter.non_null().kind(), TyKind::Fun(function)
@@ -142,14 +121,43 @@ pub(super) fn authenticate_unintercepted_suspension(
             && matches!(function.params[0].non_null().kind(), TyKind::Obj(owner, arguments)
                 if owner.matches("kotlin/coroutines/Continuation")
                     && arguments.as_slice() == std::slice::from_ref(&result)));
-    if !is_result_formal || !function_shape {
+    (is_result_formal && function_shape).then_some(
+        super::body_lowering::UninterceptedSuspensionCall {
+            parameter: *parameter,
+            result,
+            formal: *formal,
+        },
+    )
+}
+
+/// The `suspendCoroutineUninterceptedOrReturn<T>(block)` call shape `selected` is, authenticated
+/// against its serialized `declaration`; `None` for any other declaration.
+///
+/// A body serialized without inlining before serialization calls the primitive itself, where a
+/// prepared copy holds the two intrinsics above. Either form is the one suspension point: body
+/// lowering invokes the block with the continuation of the body the call is lowered into.
+pub(super) fn authenticate_unintercepted_suspension(
+    selected: KlibBodyCallable<'_>,
+    arena: &crate::metadata::klib_ir::tree::KlibIrArena,
+    declaration: &crate::metadata::klib_ir::tree::KlibIrFunction,
+) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason> {
+    let Some(call) = unintercepted_suspension(selected) else {
+        return Ok(None);
+    };
+    let header = super::function_lowering::function_header(Some(selected), arena, declaration)?;
+    let (serialized_parameters, serialized_result, contexts, extension, receiver) =
+        header.linked_signature();
+    let suspend = declaration.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
+    if !suspend
+        || serialized_parameters != selected.params()
+        || serialized_result != selected.ret()
+        || contexts != 0
+        || extension
+        || receiver.is_some()
+    {
         return Err(mismatch(
-            "the selected suspension intrinsic has an unsupported block contract",
+            "the selected suspension intrinsic disagrees with its serialized header",
         ));
     }
-    Ok(Some(super::body_lowering::UninterceptedSuspensionCall {
-        parameter: *parameter,
-        result,
-        formal: *formal,
-    }))
+    Ok(Some(call))
 }

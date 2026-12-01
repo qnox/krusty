@@ -814,9 +814,7 @@ impl<'a> KlibCalleeFacts<'a> {
             return Ok(None);
         };
         let selected = callables[0];
-        if selected.compiler_intrinsic()
-            != Some(crate::libraries::CompilerIntrinsic::SuspendCoroutineUninterceptedOrReturn)
-        {
+        if super::continuation_intrinsics::unintercepted_suspension(selected).is_none() {
             return Ok(None);
         }
         let (arena, declaration) = bodies
