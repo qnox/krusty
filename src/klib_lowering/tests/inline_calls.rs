@@ -1,7 +1,7 @@
 //! A call of an inline function in a dependency body is expanded from the function's lowered
 //! body, as kotlinc expands it when it links a library compiled before Kotlin 2.4.20.
 
-use super::demo_package::{demo_inlining, demo_suspend_inlining, operator, Body, T};
+use super::demo_package::{demo_inlining, demo_suspend_inlining, operator, Body, Demo, T};
 use super::{base, local_symbol, validated, DependencyBodyUnit};
 use crate::ir::{Callee, FunId, IrConst, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
@@ -667,4 +667,63 @@ fn a_declined_generic_inline_expansion_leaves_no_signature_on_a_reused_function_
         vec![plain],
         "the ordinary callable is still emitted"
     );
+}
+
+/// `caller(a: Int): Int`, whose body is only a call of `forever(a: Int): Unit` (declared inline
+/// when `inline`), whose body is a `while (true)` loop that leaves when `breaks`. A compiler
+/// plugin that ran after the checker (atomicfu) serializes such a valued body.
+fn ending_in_a_call_of_a_loop(inline: bool, breaks: bool) -> Demo {
+    demo_inlining(
+        &[
+            ("forever", &[T::Int], T::Unit),
+            ("caller", &[T::Int], T::Int),
+        ],
+        if inline { &["forever"] } else { &[] },
+        move |name, body| match name {
+            "forever" => {
+                let statements = if breaks {
+                    let leave = body.break_(1);
+                    vec![KlibIrStatement::Expression(leave)]
+                } else {
+                    Vec::new()
+                };
+                let loop_body = body.block(statements, T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("forever", vec![argument], T::Unit);
+                Some(vec![KlibIrStatement::Expression(call)])
+            }
+        },
+    )
+}
+
+#[test]
+fn a_valued_body_ending_in_a_call_of_an_inline_function_that_never_completes_lowers() {
+    let demo = ending_in_a_call_of_a_loop(true, false);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "forever"])
+        .expect("the expansion never reaches the body's end");
+    let ir = unit.ir();
+    validated(ir);
+    let forever = function_named(ir, "forever");
+    let caller = function_named(ir, "caller");
+    assert!(ir.inline_only_fns.contains(&forever));
+    assert_eq!(callers(ir, forever), Vec::<FunId>::new());
+    assert!(!ir.inline_only_fns.contains(&caller));
+}
+
+#[test]
+fn a_valued_body_ending_in_a_call_that_can_return_declines() {
+    // A loop the inline function's body breaks ends, and a call of a function that is not
+    // inline returns when its callee does: either way the caller's body can reach its end.
+    for (inline, breaks) in [(true, true), (false, false)] {
+        assert_eq!(
+            ending_in_a_call_of_a_loop(inline, breaks).declined("caller", &["caller", "forever"]),
+            "the KLIB body of `demo.caller` (it ends without a `return`)",
+            "inline {inline}, breaks {breaks}"
+        );
+    }
 }
