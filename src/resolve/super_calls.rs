@@ -581,6 +581,14 @@ impl Checker<'_> {
             .is_some_and(|member| member.member.is_abstract());
         let report_abstract =
             abstract_selected || visible.iter().all(|function| function.flags.is_abstract);
+        let constraints = CallConstraints {
+            type_args: &type_args,
+            receiver: searched
+                .first()
+                .copied()
+                .unwrap_or_else(|| Ty::obj_name(crate::types::wk::any())),
+            expected,
+        };
         if report_abstract {
             self.diags
                 .report_error(span, crate::diagnostic_wording::abstract_super_call());
@@ -597,36 +605,10 @@ impl Checker<'_> {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or(visible);
-            let receiver = searched
-                .first()
-                .copied()
-                .unwrap_or_else(|| Ty::obj_name(crate::types::wk::any()));
-            self.report_super_argument_errors(
-                scope,
-                call_args,
-                name,
-                &type_args,
-                receiver,
-                expected,
-                &candidates,
-            );
+            self.report_super_argument_errors(scope, call_args, name, constraints, &candidates);
             return;
         }
-        let receiver = searched
-            .first()
-            .copied()
-            .unwrap_or_else(|| Ty::obj_name(crate::types::wk::any()));
-        self.report_inapplicable_receiver_candidates(
-            scope,
-            call_args,
-            name,
-            CallConstraints {
-                type_args: &type_args,
-                receiver,
-                expected,
-            },
-            &visible,
-        );
+        self.report_inapplicable_receiver_candidates(scope, call_args, name, constraints, &visible);
     }
 
     /// Argument diagnostics for a super call that already has its own conclusion. This does not
@@ -637,9 +619,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         call_args: CallArgs<'_>,
         name: &str,
-        type_args: &[Ty],
-        receiver: Ty,
-        expected: Option<Ty>,
+        constraints: CallConstraints<'_>,
         candidates: &[FunctionInfo],
     ) {
         let CallArgs { call, args, .. } = call_args;
@@ -650,11 +630,7 @@ impl Checker<'_> {
                     scope,
                     call_args,
                     name,
-                    CallConstraints {
-                        type_args,
-                        receiver,
-                        expected,
-                    },
+                    constraints,
                     candidates,
                 )
                 .is_some();
