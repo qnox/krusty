@@ -115,6 +115,18 @@ pub(super) struct ComposableLambda {
     /// The form of the body an inline call places, for an [`Memoization::Inline`] lambda; its calls
     /// are `calls`.
     pub(super) inline_template: Option<ExprId>,
+    /// For an [`Memoization::Inline`] lambda the callee receives as a function value instead of
+    /// placing: its function is emitted, with the body the call would place, and keyed like any
+    /// composable lambda's.
+    pub(super) emitted: Option<EmittedLambda>,
+}
+
+/// The key `@FunctionKeyMeta` records for an emitted function of a lambda an inline call places
+/// ([`ComposableLambda::emitted`]), with the lambda's start and end offsets.
+#[derive(Clone, Copy)]
+pub(super) struct EmittedLambda {
+    pub(super) key: i32,
+    pub(super) offsets: (i32, i32),
 }
 
 impl ComposableLambda {
@@ -2357,6 +2369,7 @@ impl BodyScope<'_> {
             opening_line: positions.line(span.lo) + 1,
             calls,
             inline_template: None,
+            emitted: None,
         })
     }
 }
