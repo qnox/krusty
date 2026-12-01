@@ -360,29 +360,16 @@ fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
     );
 }
 
-/// A dependency's fun interface with a concrete property has an effective default the converted
-/// object would have to implement, which Native does not do yet: the conversion is declined rather
-/// than leaving the getter without a body.
 #[test]
-fn native_a_dependency_fun_interface_with_a_default_property_is_declined() {
-    let source = "// WITH_STDLIB\n\
-// MODULE: lib\n\
-// FILE: Library.kt\n\
-package fixture\n\
-fun interface Labeled {\n\
-    fun run(): String\n\
-    val label: String get() = run() + \"!\"\n\
-}\n\
-fun use(labeled: Labeled): String = labeled.label\n\
-// MODULE: main(lib)\n\
-// FILE: Consumer.kt\n\
-package fixture\n\
-fun box(): String = if (use(Labeled { \"OK\" }) == \"OK!\") \"OK\" else \"FAIL\"\n";
-    let outcome = run_native_abi_case(source, "dependencyFunInterfaceDefaultProperty");
-    assert!(
-        matches!(&outcome, Outcome::Declined(reason)
-            if reason.contains("a dependency's functional interface inheriting a default")),
-        "{outcome:?}"
+fn native_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
+    let source =
+        include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt");
+    super::box_reference_classes::checked_box(source, "dependencyFunInterfaceDefaultProperty")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyFunInterfaceDefaultProperty"),
+        Outcome::Pass,
+        "a converted object must answer a dependency interface's inherited defaults"
     );
 }
 

@@ -849,9 +849,6 @@ impl<'a> FileLowering<'a> {
         if target.requires_object_dispatch {
             return Err("a functional interface whose method is a `kotlin.Any` member".into());
         }
-        if !target.default_methods.is_empty() {
-            return Err("a dependency's functional interface inheriting a default".into());
-        }
         let mut dependency_members: Vec<(Vec<u8>, FuncId)> = Vec::new();
         let mut function_invokes = Vec::new();
         for (ordinal, frame) in target.dispatch_methods.iter().enumerate() {
@@ -913,6 +910,44 @@ impl<'a> FileLowering<'a> {
                     )
                 }
             }
+        }
+        // A default of a dependency's interface the object inherits is implemented by the body its
+        // module exported, as it is for a class that inherits it.
+        for frame in &target.default_methods {
+            let Some(krusty::ir::IrSamMethod::External(declaration)) = frame.method else {
+                return Err("a functional interface default of no known declaration".into());
+            };
+            let fact = self
+                .callables
+                .sam_declaration(declaration)
+                .ok_or("a SAM default without its checked declaration")?;
+            let identity = fact
+                .member_slot_identity()
+                .ok_or("a dependency's interface default with no member identity")?;
+            if dependency_members
+                .iter()
+                .any(|(known, _)| *known == identity)
+            {
+                continue;
+            }
+            let export = fact
+                .dependency_callable
+                .as_ref()
+                .and_then(|member| self.dependency_symbols.get(member))
+                .ok_or_else(|| {
+                    declined!(
+                        "a default a dependency's interface declares without a body to call \
+                         (`{}`)",
+                        target.classifier.render().replace('/', ".")
+                    )
+                })?;
+            let (symbol, parameters, result) = (
+                export.symbol.clone(),
+                export.signature.parameters().to_vec(),
+                export.signature.result(),
+            );
+            let function = self.import(&symbol, &parameters, result)?;
+            dependency_members.push((identity, function));
         }
         let any_slots = model::KOTLIN_ANY_SLOTS.map(model::Slot::Runtime);
         let vtable = self.table_functions(&any_slots, None)?;
