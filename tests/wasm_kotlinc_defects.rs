@@ -5,7 +5,7 @@
 //! the list before it reads the argument), `ArrayLiteralReadsSpreadsWhenFilled`,
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
-//! `NullCastToNonNullTypeIsClassCast`, `WasmNonNullTypeParameterCastAcceptsNull`, `NullReceiverIsNotChecked` (a call on a `null` receiver
+//! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
 //! the messages of an integer division or remainder by zero, and
 //! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
@@ -42,13 +42,6 @@ struct WasmDefect {
 const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
 
 const DEFECTS: &[WasmDefect] = &[
-    WasmDefect {
-        stem: "wasmNonNullTypeParameterCast",
-        source: include_str!("kotlinc_defects/nonNullTypeParameterCast.kt"),
-        observed: Observed::Answer("accepted"),
-        targets: BOTH,
-        arguments: &[],
-    },
     WasmDefect {
         stem: "wasmListAddAllOfItsRange",
         source: include_str!("kotlinc_defects/listAddAllOfItsRange.kt"),
@@ -88,6 +81,13 @@ const DEFECTS: &[WasmDefect] = &[
         stem: "wasmNullCastToNonNullType",
         source: include_str!("kotlinc_defects/nullCastToNonNullType.kt"),
         observed: Observed::Answer("class cast, class cast, class cast"),
+        targets: BOTH,
+        arguments: &[],
+    },
+    WasmDefect {
+        stem: "wasmNullCastToNonNullTypeParameter",
+        source: include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt"),
+        observed: Observed::Answer("accepted"),
         targets: BOTH,
         arguments: &[],
     },
