@@ -891,8 +891,7 @@ fn emit_jvm_interface_companion_surface(
     static_fields::declare_interface_statics(ir, c, cw);
 }
 
-/// Construct a `ClassWriter` with the per-file [`EmitOptions`] stamped on — the single place emission
-/// builds a writer, so class version + `SourceFile` reach every class (incl. synthetics) explicitly.
+/// A `ClassWriter` with the per-file [`EmitOptions`] stamped on: the one place emission builds a writer.
 fn new_writer(internal: &str, super_internal: &str, opts: &EmitOptions) -> ClassWriter {
     new_writer_generic(internal, None, super_internal, opts)
 }
@@ -960,8 +959,7 @@ fn jvm_enum_class_signature(
     Some(signature)
 }
 
-/// [`new_writer`] for a class with a generic `Signature`, so the signature value interns in kotlinc's
-/// position (between the class and superclass names).
+/// [`new_writer`] with a generic `Signature`, interned in kotlinc's position (between class and superclass).
 fn new_writer_generic(
     internal: &str,
     signature: Option<&str>,
@@ -977,6 +975,7 @@ fn new_writer_generic(
     cw.set_param_assertions(opts.param_assertions);
     cw.set_inner_class_resolver(opts.inner_class_resolver.clone());
     cw.set_value_classes(opts.value_classes.clone());
+    cw.set_optimizer_quirks(opts.optimizer_quirks);
     cw
 }
 
@@ -1027,6 +1026,7 @@ fn emit_all_with_class_meta_impl(
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let opts = &EmitOptions {
         value_classes: std::rc::Rc::new(value_class_descriptors::of(ir)),
+        optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
     // Pass 1 (discovery): emit everything, recording live closure implementations. A lambda spliced by the inliner emits neither realization.
@@ -1136,8 +1136,8 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if !jvm_can_emit(ir) {
-        emission_readiness::trace_residual_nodes(ir);
+    if let Some(reason) = emission_readiness::decline_reason(ir) {
+        env.run.set_emit_error(reason);
         return None;
     }
     env.run.inline_failure.clear();
@@ -4421,6 +4421,9 @@ struct Emitter<'a> {
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
     guard_receiver_declaration: Option<ExprId>,
+    /// Receiver declarations of the block being emitted that take their slot before their operand
+    /// is evaluated, because the block reads the receiver more than once.
+    receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
@@ -4556,6 +4559,7 @@ impl<'a> Emitter<'a> {
             render_initializer_boundaries: false,
             inside_condition: false,
             guard_receiver_declaration: None,
+            receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
