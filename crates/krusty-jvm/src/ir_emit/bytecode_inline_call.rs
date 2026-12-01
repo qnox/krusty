@@ -108,6 +108,10 @@ pub(super) fn ensure_no_unexpanded_default_masks(
 enum Supply {
     /// Evaluated and stored to its temporary before the body.
     Stored,
+    /// Stored like [`Supply::Stored`], but its temporary is entered before the argument is
+    /// evaluated: an extension receiver the body reads twice (`also`, `apply`, `takeIf`) keeps its
+    /// slot below the temporaries the receiver expression allocates.
+    StoredAhead,
     /// Evaluated where the body first loads its temporary.
     InPlace,
     /// Read from the caller local the argument lives in.
@@ -891,7 +895,10 @@ impl Emitter<'_> {
                 (Some(&lambda), _) => Binding::Lambda(lambda),
                 (None, Supply::CallerLocal) => self.caller_local_binding(argument, ty),
                 (None, Supply::Unread) => Binding::Unread,
-                (None, Supply::Stored | Supply::InPlace | Supply::Omitted) => Binding::Temporary,
+                (
+                    None,
+                    Supply::Stored | Supply::StoredAhead | Supply::InPlace | Supply::Omitted,
+                ) => Binding::Temporary,
             };
             let suspend_value = !matches!(binding, Binding::Lambda(_) | Binding::DefaultLambda(_))
                 && index
@@ -1032,6 +1039,10 @@ impl Emitter<'_> {
                 continue;
             }
             let operand_frame = self.frame.mark();
+            if supplies[index] == Supply::StoredAhead {
+                self.frame
+                    .reserve_through(slot + slot_words(physical[index]));
+            }
             self.mark_synthesized_operand_run(
                 Some((call_expression, &origins)),
                 index,
@@ -1310,6 +1321,8 @@ impl Emitter<'_> {
             }
             let evaluated = if in_place {
                 Supply::InPlace
+            } else if self.receiver_read_twice(call, physical, callee, index) {
+                Supply::StoredAhead
             } else {
                 Supply::Stored
             };
@@ -1401,6 +1414,34 @@ impl Emitter<'_> {
             supplies.push(Supply::CallerLocal);
         }
         Some(supplies)
+    }
+
+    /// Whether argument `index` is the extension receiver of an `@InlineOnly` body that reads it
+    /// more than once, over an expression that asserts a Java value not null: kotlinc's inliner
+    /// keeps the checked value's temporary below what the expression allocates.
+    fn receiver_read_twice(
+        &self,
+        call: &ClasspathInlineCall<'_, '_>,
+        physical: &[Ty],
+        callee: &MethodNode,
+        index: usize,
+    ) -> bool {
+        let ClasspathInlineCall {
+            call_expression,
+            target,
+            leading_non_argument_operands,
+            ..
+        } = *call;
+        let extension_receiver = self
+            .ir
+            .static_extension_receivers
+            .get(&call_expression)
+            .is_some_and(|&position| position as usize + leading_non_argument_operands == index);
+        let parameter_slot = physical.iter().take(index).map(|ty| slot_words(*ty)).sum();
+        target.inline_only
+            && extension_receiver
+            && krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, call.args[index])
+            && inliner::loads_local_repeatedly(callee, parameter_slot)
     }
 
     /// The caller local an argument reads, through coercions that keep the reference as it is.

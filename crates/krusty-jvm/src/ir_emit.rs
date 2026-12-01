@@ -117,6 +117,7 @@ mod inline_body_emission;
 mod inline_call;
 mod inline_call_outcome;
 use inline_call_outcome::InlineCallOutcome;
+pub(crate) mod inline_failure;
 mod inline_frame_marker;
 mod inline_lambda_aliases;
 mod inline_return_frames;
@@ -333,9 +334,8 @@ pub(crate) struct EmitRun {
     /// Complete physical instance-field names, built at most once for each class touched by this
     /// emission run and reused by every field declaration, accessor, metadata, and bytecode use.
     instance_field_names: std::cell::RefCell<instance_field_names::InstanceFieldNamePlans>,
-    /// The reason an inline splice failed during emission (a required stdlib-inline call the backend
-    /// could not splice), else `None`.
-    inline_bail: std::cell::RefCell<Option<String>>,
+    /// The inline splice failure of this run and the call it happened in.
+    pub(crate) inline_failure: inline_failure::InlineFailure,
     /// Set when a supported emission path lacks a checked backend fact and must reject the file with
     /// a diagnostic. Broken common-IR ownership contracts are invariants and do not use this path.
     emit_bail: std::cell::Cell<bool>,
@@ -436,13 +436,12 @@ struct LambdaClassPlan {
 impl EmitRun {
     /// The inline-splice failure reason recorded this run, if any (read by the caller after `None`).
     pub(crate) fn inline_bail(&self) -> Option<String> {
-        self.inline_bail.borrow().clone()
+        self.inline_failure.reason()
     }
-    /// Record a stable public failure category. Concrete owners, callable names, and descriptors are
-    /// deliberately excluded here because this value reaches CLI diagnostics and survey buckets;
-    /// those identities are emitted through opt-in compiler traces at the failure site instead.
+    /// Record a stable public failure category. Concrete owners, callable names, and descriptors stay
+    /// out of it (it reaches survey buckets); the failing call is recorded beside it.
     fn set_inline_bail(&self, reason: &'static str) {
-        *self.inline_bail.borrow_mut() = Some(reason.to_string());
+        self.inline_failure.record(reason);
     }
 
     /// The malformed-IR / missing-emission-context reason recorded this run, if any.
@@ -455,6 +454,7 @@ impl EmitRun {
         self.emit_bail.set(true);
         let mut current = self.emit_error.borrow_mut();
         if current.is_none() {
+            self.inline_failure.note_site_for_emit_error();
             *current = Some(reason);
         }
     }
@@ -463,7 +463,7 @@ impl EmitRun {
     /// this before frame computation: a method that reported a missing backend fact can have an
     /// intentionally incomplete operand stack at the point where it stopped.
     fn emission_failed(&self) -> bool {
-        self.inline_bail.borrow().is_some() || self.emit_bail.get()
+        self.inline_failure.is_set() || self.emit_bail.get()
     }
 }
 
@@ -1136,11 +1136,11 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if !jvm_can_emit(ir) {
-        emission_readiness::trace_residual_nodes(ir);
+    if let Some(reason) = emission_readiness::decline_reason(ir) {
+        env.run.set_emit_error(reason);
         return None;
     }
-    *env.run.inline_bail.borrow_mut() = None;
+    env.run.inline_failure.clear();
     env.run.emit_bail.set(false);
     let mut out = Vec::new();
     // Facade: the static top-level functions (those with no dispatch receiver). A function that BELONGS
@@ -2206,7 +2206,7 @@ fn emit_class(
     let (before_primary, after_primary) = split_around_primary_constructor(
         ir,
         c,
-        source_ordered_members(ir, c, serialization_constructor),
+        member_schedule::delegated_members_in_java_order(ir, c, serialization_constructor, env),
     );
     for member in before_primary {
         emit_scheduled_member(&member_emission, member, &mut cw);
@@ -4421,6 +4421,9 @@ struct Emitter<'a> {
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
     guard_receiver_declaration: Option<ExprId>,
+    /// Receiver declarations of the block being emitted that take their slot before their operand
+    /// is evaluated, because the block reads the receiver more than once.
+    receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
@@ -4556,6 +4559,7 @@ impl<'a> Emitter<'a> {
             render_initializer_boundaries: false,
             inside_condition: false,
             guard_receiver_declaration: None,
+            receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
