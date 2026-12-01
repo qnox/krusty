@@ -483,7 +483,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// Whether `internal`'s member stays with the runtime, rather than a direct implementor call.
     ///
     /// A closed range is worn by objects the runtime builds, and nothing in this file is one of
-    /// them. A collection is worn by both, so its member is dispatched below: each class of this
+    /// them, unless `receiver` holds one over an element the runtime builds no range of (a
+    /// floating-point range is the library's class). A collection is worn by both, so its member is dispatched below: each class of this
     /// file, then the runtime function that realizes the member on a runtime collection. A special
     /// bridge whose answer is `Boolean` or `Int` (`contains`, `remove`, `indexOf`) is dispatched
     /// the same way, and an argument that is not the override's element answers the bridge's
@@ -493,11 +494,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         &self,
         internal: krusty::types::TypeName,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
+        receiver: u32,
     ) -> bool {
-        if super::classifier_shapes::is_closed_range(internal)
-            || super::classifier_shapes::is_closed_floating_range(internal)
-        {
-            return true;
+        if super::classifier_shapes::is_closed_range(internal) {
+            return !self
+                .checked_type(receiver)
+                .is_some_and(super::ranges::is_library_scalar_range);
         }
         let ty = Ty::obj_name(internal);
         let bridge = self
@@ -547,7 +549,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         call: InterfaceMemberCall<'_>,
         stub: Option<(Vec<u8>, &[Ty])>,
     ) -> Option<Result<Option<Value>, Unsupported>> {
-        if self.runtime_owns_member(internal, signature) {
+        if self.runtime_owns_member(internal, signature, call.receiver) {
             return None;
         }
         let declared = self.file.implementors_of(internal);
