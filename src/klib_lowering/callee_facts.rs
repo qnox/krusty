@@ -288,7 +288,6 @@ impl<'a> KlibCalleeFacts<'a> {
         self.class_type_oracle
     }
 
-    #[cfg(test)]
     pub(crate) fn with_type_oracle(
         mut self,
         oracle: &'a dyn crate::assignable::TypeOracle,
