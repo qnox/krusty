@@ -5519,7 +5519,8 @@ impl<'a> Checker<'a> {
         if self.postponed_call_mentions(expected) || self.postponed_call_mentions(actual) {
             return Some(0);
         }
-        if expected.is_erased_top()
+        // A capture's upper bound is not what a value must fit: only its lower bound admits one.
+        if (!expected.non_null().is_captured() && expected.is_erased_top())
             || crate::assignable::is_assignable(
                 &crate::assignable::TyCtx::new(),
                 self,
@@ -37957,7 +37958,8 @@ impl<'a> Checker<'a> {
         // already been admitted by the ordinary nullability relation above.
         if !matches!(ctx, "argument" | "generic argument")
             && expected.non_null().is_ty_param()
-            && (!actual.mentions_ty_param() || !self.receiver_is_assignable(actual, expected))
+            && (!(actual.mentions_ty_param() || actual.non_null().is_captured())
+                || !self.receiver_is_assignable(actual, expected))
         {
             self.report_assignability_error(declared_expected, declared_actual, span, ctx);
             return;

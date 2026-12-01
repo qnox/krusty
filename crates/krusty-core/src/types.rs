@@ -75,7 +75,7 @@ pub use crate::{
 pub use primitive_arrays::{prim_array_element, prim_array_name, primitive_array_creator_element};
 use std::fmt;
 use std::sync::OnceLock;
-pub use thin_handles::{IntersectionParts, TyList, TyParamName};
+pub use thin_handles::{CaptureBoundsRef, IntersectionParts, TyList, TyParamName};
 mod capture;
 pub use ty_kind::{CaptureBounds, CaptureId, TyKind};
 mod type_name_list;
@@ -463,11 +463,11 @@ impl Ty {
                 // capture's own upper bound, not part of what it is approximated back to.
                 return Ty::intern(TyKind::Captured(
                     id,
-                    CaptureBounds {
+                    CaptureBoundsRef::new(CaptureBounds {
                         projection: Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
                         upper: formal_bound,
                         lower: Ty::Nothing,
-                    },
+                    }),
                 ));
             }
             TyKind::OutProjection(upper) => (upper, Ty::Nothing),
@@ -476,11 +476,11 @@ impl Ty {
         };
         Ty::intern(TyKind::Captured(
             id,
-            CaptureBounds {
+            CaptureBoundsRef::new(CaptureBounds {
                 projection,
                 upper,
                 lower,
-            },
+            }),
         ))
     }
 

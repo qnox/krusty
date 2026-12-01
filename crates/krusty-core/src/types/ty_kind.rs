@@ -95,7 +95,7 @@ pub enum TyKind {
     /// `upper` bound and a supertype of its `lower` bound (`Nothing` unless the projection is
     /// `in X`). It is rigid like a type parameter and never reaches emission or `@Metadata`: every
     /// published type approximates it back to a projection.
-    Captured(CaptureId, CaptureBounds),
+    Captured(CaptureId, super::thin_handles::CaptureBoundsRef),
 }
 
 /// The identity of one capture of a projected type argument.
