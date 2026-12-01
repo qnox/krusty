@@ -201,10 +201,7 @@ pub(super) fn declarations(
             &mut state,
         )?;
     }
-    loop {
-        let Some((identity, member_class)) = next_pending(&mut state, &mut visited) else {
-            break;
-        };
+    while let Some((identity, member_class)) = next_pending(&mut state, &mut visited) {
         if !visited.insert(identity.clone()) {
             continue;
         }
