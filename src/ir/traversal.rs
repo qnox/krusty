@@ -127,10 +127,6 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 f(*start);
                 f(*end);
             }
-            IrCheckedOperation::ComparableRangeContains { lower, end, .. } => {
-                f(*lower);
-                f(*end);
-            }
             IrCheckedOperation::RangeLoop {
                 source,
                 body,
@@ -312,6 +308,23 @@ pub fn read_values(ir: &IrFile, root: ExprId) -> crate::fx_hash::HashSet<u32> {
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     read
+}
+
+/// How many times the trees under `roots` read `value`.
+pub fn count_value_reads(
+    ir: &IrFile,
+    roots: impl IntoIterator<Item = ExprId>,
+    value: u32,
+) -> usize {
+    let mut pending: Vec<ExprId> = roots.into_iter().collect();
+    let mut reads = 0;
+    while let Some(expression) = pending.pop() {
+        if matches!(ir.expr(expression), IrExpr::GetValue(read) if *read == value) {
+            reads += 1;
+        }
+        for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    reads
 }
 
 /// Whether evaluating `expr` can run NO code at all — a literal or a local read. Strictly conservative:
@@ -617,4 +630,22 @@ pub fn selected_values(expr: &IrExpr) -> impl Iterator<Item = ExprId> + '_ {
     let branches = branches.iter().map(|(_, value)| *value);
     let handlers = catches.iter().map(|catch| catch.body);
     branches.chain(body).chain(handlers)
+}
+
+/// Whether evaluating `e` runs kotlinc's implicit not-null assertion over an extension receiver
+/// (`asList(..).first()` asserts the Java list it hands to `first`). kotlinc keeps that checked
+/// value in a temporary while the operand is evaluated, which moves every slot the operand
+/// allocates above it.
+pub fn contains_extension_receiver_assertion(exprs: &[IrExpr], e: ExprId) -> bool {
+    if matches!(
+        &exprs[e as usize],
+        IrExpr::NotNullAssert { check, .. } if check.guards_extension_receiver()
+    ) {
+        return true;
+    }
+    let mut found = false;
+    for_each_child(exprs, e, &mut |child| {
+        found = found || contains_extension_receiver_assertion(exprs, child);
+    });
+    found
 }
