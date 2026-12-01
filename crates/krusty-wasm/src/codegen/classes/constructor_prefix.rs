@@ -90,6 +90,10 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
 // A field ordinal alone proves none of them.
 fn captured_receiver(ir: &IrFile, argument: &IrCtorArg, receiver: &IrCapturedReceiver) -> bool {
     match receiver {
+        IrCapturedReceiver::Enclosing {
+            classifier,
+            owner: None,
+        } => library_instance_receiver(ir, argument, *classifier),
         IrCapturedReceiver::Enclosing { .. } => enclosing_receiver(ir, argument, receiver),
         IrCapturedReceiver::Context { types, index, .. } => {
             context_parameter(argument, types, *index)
@@ -129,6 +133,16 @@ fn callable_receiver(argument: &IrCtorArg) -> bool {
         argument.capture_identity,
         None | Some(ClassCaptureIdentity::Receiver(_))
     ) && matches!(argument.ty.kind(), TyKind::Obj(_, _) | TyKind::Fun(_))
+}
+
+// A class a support unit lowers from a library body captures the instance its declaring function
+// received (`this` of a local class in the body) with no checked declaration or closure identity,
+// as `callable_receiver` accepts for an extension receiver. The captured value is the object of
+// the class the body's own lowering named.
+fn library_instance_receiver(ir: &IrFile, argument: &IrCtorArg, classifier: TypeName) -> bool {
+    argument.capture_identity.is_none()
+        && matches!(argument.ty.kind(), TyKind::Obj(name, _) if name == classifier)
+        && ir.class_id_by_name(classifier).is_some()
 }
 
 // A source enclosing receiver is an ordinary reference only after its selected declaration,

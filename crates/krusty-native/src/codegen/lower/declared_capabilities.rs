@@ -95,16 +95,93 @@ pub(super) fn declares_its_own_comparable(ir: &IrFile) -> bool {
                     .copied()
                     .filter_map(Ty::obj_internal),
             )
-            .any(super::super::super::intrinsics::is_comparable_supertype)
+            .any(crate::intrinsics::is_comparable_supertype)
     };
-    ir.classes
-        .iter()
-        .any(|class| !class.enum_entries.is_empty() || class.is_enum_entry || named(class))
-        || ir.function_overrides.values().flatten().any(|edge| {
-            matches!(
-                edge.overridden,
-                krusty::fir::ResolvedFunctionOverrideTarget::External(_)
-            ) && edge.overridden_semantic_role
-                == Some(krusty::types::SemanticCallRole::KotlinComparableCompareTo)
+    ir.classes.iter().any(|class| {
+        // The runtime orders an enum's constants by their ordinals, its own storage.
+        !(super::super::super::classes::is_enum(class) || class.is_enum_entry) && named(class)
+    }) || ir.function_overrides.values().flatten().any(|edge| {
+        matches!(
+            edge.overridden,
+            krusty::fir::ResolvedFunctionOverrideTarget::External(_)
+        ) && edge.overridden_semantic_role
+            == Some(krusty::types::SemanticCallRole::KotlinComparableCompareTo)
+    })
+}
+
+/// The capabilities the files of one program made unsafe for the runtime's own tables, kept across
+/// every file lowered: see [`declares_its_own_comparable`] and [`implemented_dependencies`].
+#[derive(Default)]
+pub struct ProgramDeclarations {
+    declares_its_own_comparable: bool,
+    implemented_dependencies: krusty::fx_hash::HashSet<krusty::types::TypeName>,
+}
+
+/// Whether `owner` is a dependency interface identified by its declaration alone (no collection
+/// or function role, which have representations of their own), or the enum base whose order the
+/// runtime owns. A program object standing behind such a type has no answer in the runtime's own
+/// tables, so a call through it dispatches to the object whichever unit declares its class.
+fn is_nominal_dependency_interface(
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    owner: krusty::types::TypeName,
+) -> bool {
+    crate::intrinsics::is_comparable_supertype(owner)
+        || classifiers.classifier(owner).is_some_and(|fact| {
+            fact.is_interface() && fact.role.is_none() && fact.klib_identity.is_some()
         })
+}
+
+impl ProgramDeclarations {
+    /// Take in, before any file is lowered, the dependency interfaces a source file of the program
+    /// implements: a dependency body calling through one must reach the program's objects by
+    /// dispatch, where the runtime's own answer covers only the objects it makes.
+    pub(in crate::codegen) fn absorb_comparable(
+        &mut self,
+        ir: &IrFile,
+        classifiers: &dyn krusty::backend::BackendClassifierSource,
+    ) {
+        self.declares_its_own_comparable |= declares_its_own_comparable(ir);
+        self.implemented_dependencies.extend(
+            implemented_dependencies(ir, |_| false)
+                .into_iter()
+                .filter(|&owner| is_nominal_dependency_interface(classifiers, owner)),
+        );
+    }
+
+    /// Whether `ir` or an earlier file of the program declares its own `Comparable`.
+    pub(super) fn declares_comparable_with(&self, ir: &IrFile) -> bool {
+        declares_its_own_comparable(ir) || self.declares_its_own_comparable
+    }
+
+    /// The dependency types `ir` puts a class of its own behind, with those of the files lowered
+    /// before it.
+    pub(super) fn implemented_dependencies_with(
+        &self,
+        ir: &IrFile,
+        laid_out: impl Fn(krusty::types::TypeName) -> bool,
+    ) -> krusty::fx_hash::HashSet<krusty::types::TypeName> {
+        let mut own = implemented_dependencies(ir, laid_out);
+        own.extend(self.implemented_dependencies.iter().copied());
+        own
+    }
+
+    /// Take in what a file of the program's own source declares. Only source files count: a
+    /// library class a support unit lays out answers through its own table, whichever type
+    /// reaches it.
+    pub(super) fn absorb(
+        &mut self,
+        ir: &IrFile,
+        classifiers: &dyn krusty::backend::BackendClassifierSource,
+        laid_out: impl Fn(krusty::types::TypeName) -> bool,
+    ) {
+        self.declares_its_own_comparable |= declares_its_own_comparable(ir);
+        // Only the runtime-provided interfaces are program-wide, as in `absorb_comparable`: any
+        // other interface a source unit implements stays a fact of that unit, and a file that
+        // implements none of its own reaches that unit's classes through the runtime's tables.
+        self.implemented_dependencies.extend(
+            implemented_dependencies(ir, laid_out)
+                .into_iter()
+                .filter(|&owner| is_nominal_dependency_interface(classifiers, owner)),
+        );
+    }
 }

@@ -212,6 +212,10 @@ impl std::error::Error for KlibDeclarationBodiesError {}
 /// never become executable call obligations merely by sharing this walk with callable edges.
 pub(crate) struct EmittedBody {
     pub(crate) callables: Vec<KlibDependencyCallable>,
+    /// The interface defaults the local classes the body constructs inherit as their
+    /// implementations. Each is also one of `callables`; the unit emits it with its class, so
+    /// dispatch through the interface reaches its body.
+    pub(crate) constructed_class_defaults: Vec<KlibDependencyCallable>,
     pub(crate) objects: Vec<KlibPublicIdSignature>,
     pub(crate) sam_classifiers: Vec<(KlibPublicIdSignature, TypeName)>,
     pub(crate) hierarchy_roots: Vec<TypeName>,
@@ -227,6 +231,7 @@ pub(crate) struct EmittedBody {
 #[derive(Default)]
 struct EmittedBodyInventory<'a> {
     callables: Vec<&'a KlibIrSymbol>,
+    constructed_class_defaults: Vec<&'a KlibIrSymbol>,
     objects: Vec<&'a KlibIrSymbol>,
     enum_entries: Vec<&'a KlibIrSymbol>,
     public_hierarchy_roots: Vec<TypeName>,
@@ -1371,6 +1376,17 @@ impl KlibDeclarationBodies {
         inherited: &dyn Fn(&KlibIrSignature) -> Option<KlibIrSignature>,
     ) -> EmittedBody {
         let inventory = self.emitted_body_symbols(identity, forms);
+        let constructed_class_defaults = inventory
+            .constructed_class_defaults
+            .iter()
+            .filter_map(|symbol| declaration_signature(&symbol.signature))
+            .filter_map(
+                |declaration| match self.linked_origin(&identity.module, &declaration) {
+                    KlibCalleeOrigin::Exact(callee) => Some(callee),
+                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                },
+            )
+            .collect();
         let callables = inventory
             .callables
             .into_iter()
@@ -1425,6 +1441,7 @@ impl KlibDeclarationBodies {
             .collect();
         EmittedBody {
             callables,
+            constructed_class_defaults,
             objects,
             sam_classifiers,
             hierarchy_roots: inventory.public_hierarchy_roots,
@@ -1494,6 +1511,7 @@ impl KlibDeclarationBodies {
             }
         }
         let mut classifiers = Vec::new();
+        let mut constructed_class_defaults = Vec::new();
         if let Some(file) = self.top_level_file(identity) {
             for initializer in self.module_file_initializers(&identity.module, file, false) {
                 let roots = vec![initializer.initializer];
@@ -1566,6 +1584,12 @@ impl KlibDeclarationBodies {
                 }
                 let mut roots = class_arena.class_member_roots(class);
                 roots.extend(class_arena.class_superclass_delegations(class));
+                let inherited = self.inherited_interface_default_symbols(
+                    &identity.module,
+                    &class.base.symbol.signature,
+                );
+                symbols.extend(inherited.iter().copied());
+                constructed_class_defaults.extend(inherited);
                 symbols.extend(class_arena.emitted_callable_symbols_from(roots.clone(), forms));
                 objects.extend(class_arena.emitted_object_symbols_from(roots.clone(), forms));
                 sams.extend(class_arena.emitted_sam_classifiers_from(roots.clone(), forms));
@@ -1575,6 +1599,7 @@ impl KlibDeclarationBodies {
         }
         EmittedBodyInventory {
             callables: symbols,
+            constructed_class_defaults,
             objects: read_objects,
             enum_entries: entries,
             public_hierarchy_roots: classifiers,

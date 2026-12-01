@@ -502,6 +502,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm does not check a non-null `as` to a type parameter bounded by a non-null type
+    /// (`value as T` with `T : Any`): a `null` passes it, and the function returns `null` as a `T`
+    /// that nothing rejects until a read casts it to a classifier. The JVM and Kotlin/Native throw
+    /// `NullPointerException` at the cast, as the language rule says. A backend quirk, which only
+    /// the Wasm backend tests.
+    WasmNonNullTypeParameterCastAcceptsNull {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
     /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers
     /// `false` makes `r == r` false. The JVM's answers identity first. A library quirk, which only

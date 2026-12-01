@@ -424,17 +424,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.continue_in(made);
             self.builder.seal_block(made);
             // A runtime member takes its receiver and every operand as a reference.
+            // A runtime function over machine scalars declares its own frame; every other
+            // crosses its operands and answer as references.
+            let (frame, framed_answer) =
+                super::super::super::intrinsics::scalar_runtime_frame(function)
+                    .unwrap_or_else(|| (vec![any(); operands.len() + 1], any()));
             let mut references = vec![object];
-            for &(value, source) in operands {
-                let Some(reference) = self.convert(value, source, any())? else {
+            for (&(value, source), &param) in operands.iter().zip(&frame[1..]) {
+                let Some(reference) = self.convert(value, source, param)? else {
                     return Ok(None);
                 };
                 references.push(reference);
             }
-            let produced =
-                self.runtime_call(function, &vec![any(); references.len()], any(), &references)?;
+            let produced = self.runtime_call(function, &frame, framed_answer, &references)?;
             let produced = match produced {
-                Some(value) if !self.terminated => self.convert(value, Some(any()), answer)?,
+                Some(value) if !self.terminated => {
+                    self.convert(value, Some(framed_answer), answer)?
+                }
                 _ => None,
             };
             self.jump_to_merge(merge, carried, produced);
@@ -467,6 +473,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             let function =
                 super::super::super::intrinsics::runtime_implementation(class, signature)
+                    .or_else(|| {
+                        super::super::super::intrinsics::scalar_member(
+                            super::super::super::intrinsics::DeclarationOwner::classifier(class),
+                            signature.name,
+                            signature.params,
+                        )
+                        .map(|(symbol, _, _)| symbol)
+                    })
                     .ok_or_else(|| {
                         declined!(
                             "the member `{}.{}` of the runtime's `{}`",

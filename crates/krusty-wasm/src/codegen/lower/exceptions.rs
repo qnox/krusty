@@ -709,6 +709,7 @@ impl NullOperand {
     /// declaration's result to the call's non-null substitution.
     pub(super) fn of(op: IrTypeOp, check: krusty::ir::IrTypeCheck) -> Self {
         match op {
+            IrTypeOp::CastNonNull if check.null_passes_unchecked => Self::Passes,
             IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion if check.null_is_class_cast => {
                 Self::ClassCast
             }

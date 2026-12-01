@@ -612,13 +612,14 @@ impl<'a> FileLowering<'a> {
                     // without knowing which of the two it has. The slot between is a property's
                     // `set`, which no type a function reference wears declares; it is filled
                     // rather than left short so the table has one shape.
-                    if let Some(declared) = self.reference_declaration_name(index as u32) {
+                    let reference_name = self.reference_declaration_name(index as u32);
+                    if let Some(declared) = &reference_name {
                         let name =
                             self.declare_local_function(&format!("{base}_name"), &[any()], any())?;
                         vtable.push(thunk);
                         vtable.push(thunk);
                         vtable.push(name);
-                        self.define_reference_name(name, &base, &declared)?;
+                        self.define_reference_name(name, &base, declared)?;
                     }
                     // `toString` on a function value prints this name, as `Function1` would on the
                     // JVM.
@@ -635,6 +636,11 @@ impl<'a> FileLowering<'a> {
                     if arity <= 22 {
                         markers.push(self.import_data(&format!("kt_type_function{arity}"))?);
                         markers.push(self.import_data("kt_type_function")?);
+                    }
+                    // A function REFERENCE is a `KFunction`, and so a `KCallable`; a lambda is neither.
+                    if reference_name.is_some() {
+                        markers.push(self.import_data("kt_type_kcallable")?);
+                        markers.push(self.import_data("kt_type_kfunction")?);
                     }
                     if let Some(source_arity) = suspend_source_arity {
                         if source_arity <= 22 {
@@ -829,6 +835,17 @@ impl<'a> FileLowering<'a> {
                 .ok_or("an interface of the module with no descriptor")?;
             if !interfaces.contains(&descriptor) {
                 interfaces.push(descriptor);
+            }
+        }
+        // A functional interface this file declares also implements the dependency interfaces its
+        // declaration and its local supertypes name; one another file of the module declares
+        // carries those memberships in that file's own descriptor.
+        if let Some(interface) = self.ir.class_id_by_name(target.classifier) {
+            let local_interfaces = self.model.interfaces[interface as usize].clone();
+            for descriptor in self.dependency_interface_memberships(interface, &local_interfaces)? {
+                if !interfaces.contains(&descriptor) {
+                    interfaces.push(descriptor);
+                }
             }
         }
         Ok(SamTables {

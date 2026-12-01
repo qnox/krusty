@@ -7,9 +7,7 @@
 //! each would pass by accident if the value were simply carried as the signed number — and each was
 //! why the whole family was declined until it could be answered.
 
-use super::common::{
-    expect_box_ok_with_stdlib, expect_native_box, expect_native_decline, kotlinc_box_result,
-};
+use super::common::{expect_box_ok_with_stdlib, expect_native_box, kotlinc_box_result};
 
 #[test]
 fn an_unsigned_value_renders_as_the_value_and_not_as_its_bits() {
@@ -255,22 +253,17 @@ fn an_unsigned_array_is_allocated_through_its_declared_constructor() {
     expect_native_box(source, "UnsignedArrayAllocation", "OK");
 }
 
-/// `UIntArray(n) { init }` is the library's inline function, not a compiler-provided array. This
-/// target has no splice of that body yet, so it declines the call by its declaration rather than
-/// allocating an array the library never asked for.
+/// `UIntArray(n) { init }` is the library's inline function, so the program runs its serialized
+/// body (an array allocation, a counter and a loop) rather than an array the library never asked for.
 #[test]
-fn an_unsigned_array_initializer_is_declined_by_its_library_declaration() {
+fn an_unsigned_array_initializer_runs_from_the_library_body() {
     let source = "@file:OptIn(ExperimentalUnsignedTypes::class)\n\
          fun box(): String {\n\
          \x20   val i = UIntArray(2) { (it + 4294967294L).toUInt() }\n\
          \x20   return if (\"${i[0]} ${i[1]}\" == \"4294967294 4294967295\") \"OK\" else \"fail\"\n\
          }\n";
     expect_box_ok_with_stdlib(source, "UnsignedArrayInitializer");
-    expect_native_decline(
-        source,
-        "UnsignedArrayInitializer",
-        "the declaration `kotlin.UIntArrayKt.UIntArray`",
-    );
+    expect_native_box(source, "UnsignedArrayInitializer", "OK");
 }
 
 /// A stride is not a name: an unsigned array carries its OWN type, not the signed array's.
@@ -404,20 +397,16 @@ fn a_signed_value_converts_to_an_unsigned_one_by_its_own_signedness() {
     );
 }
 
-/// A FLOAT converted to an unsigned type still declines on this path: the e2e Native inputs here
-/// do not realize `toUInt` for a `Double`. That is a gap of this path, not a rule. The conversion's
-/// result, saturating at zero for a negative, is pinned where the library body does run:
-/// `box_regressions/floatToUnsignedSaturates.kt` passes on the JVM and every KLIB lane.
+/// A FLOAT converted to an unsigned type runs the library body of `toUInt`, saturating at zero for
+/// a negative. The JVM oracle accepts the program first.
 #[test]
-fn a_float_converted_to_an_unsigned_type_is_declined() {
-    expect_native_decline(
-        "fun box(): String {\n\
+fn a_float_converted_to_an_unsigned_type_saturates_at_zero() {
+    let program = "fun box(): String {\n\
          \x20   val d: Double = -1.5\n\
          \x20   return if (d.toUInt() == 0u) \"OK\" else \"fail\"\n\
-         }\n",
-        "FloatToUnsigned",
-        "toUInt",
-    );
+         }\n";
+    expect_box_ok_with_stdlib(program, "FloatToUnsignedOracle");
+    expect_native_box(program, "FloatToUnsigned", "OK");
 }
 
 /// An unsigned array renders as the value class it is, `UIntArray(storage=[…])`: the storage is
