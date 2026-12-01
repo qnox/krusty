@@ -209,37 +209,59 @@ pub(super) fn module_member_lambda_shape(
             .collect(),
         postponed: None,
     };
-    shape.postponed = generic_member.map(|plan| {
-        let formals = plan
-            .method
-            .signature
-            .formals
+    shape.postponed = generic_member.and_then(|plan| {
+        // Every source argument binds a parameter of the plan's signature; a plan that does not
+        // describe the selected member's parameters has no postponed shape, and its lambdas keep
+        // the ordinary argument path.
+        let argument_parameters = indices
             .iter()
-            .filter(|formal| !plan.call_bindings.contains_key(formal.as_str()))
-            .cloned()
-            .collect();
-        LambdaCallShape {
-            generic_formals: formals,
-            fixed_input_bindings: plan.call_bindings.clone(),
-            argument_parameters: indices
+            .zip(&packed)
+            .map(|(&parameter, &packed)| {
+                plan.method
+                    .signature
+                    .params
+                    .get(parameter)
+                    .copied()
+                    .map(|declared| packed_vararg_element(declared, packed))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(LambdaCallShape {
+            generic_formals: plan
+                .method
+                .signature
+                .formals
                 .iter()
-                .map(|&parameter| plan.method.signature.params.get(parameter).copied())
-                .collect::<Option<Vec<_>>>()
-                .unwrap_or_default(),
+                .filter(|formal| !plan.call_bindings.contains_key(formal.as_str()))
+                .cloned()
+                .collect(),
+            fixed_input_bindings: plan.call_bindings.clone(),
+            argument_parameters,
+            // An argument whose parameter is not function-typed has no lambda inputs.
             param_types: Some(
                 shape
                     .param_types
                     .iter()
-                    .map(|parameters| parameters.clone().unwrap_or_default())
+                    .map(|inputs| inputs.clone().unwrap_or_default())
                     .collect(),
             ),
             expected_types: Some(shape.expected_types.clone()),
             fixed_expected_types: None,
             receivers: Some(shape.receivers.clone()),
-            context_counts: None,
+            // The context parameters of each expected function type; a parameter that is not
+            // function-typed has none.
+            context_counts: Some(
+                shape
+                    .expected_types
+                    .iter()
+                    .map(|expected| match expected.map(|ty| ty.non_null().kind()) {
+                        Some(TyKind::Fun(function)) => function.context_count,
+                        _ => 0,
+                    })
+                    .collect(),
+            ),
             boxes_captures: Some(shape.inlined.iter().map(|inlined| Some(!inlined)).collect()),
             inline: shape.inlined.iter().any(|inlined| *inlined),
-        }
+        })
     });
     Some(shape)
 }
