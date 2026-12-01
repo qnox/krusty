@@ -2287,7 +2287,6 @@ compiler/testData/diagnostics/tests/generics/RecursiveUpperBoundCheck.kt
 compiler/testData/diagnostics/tests/generics/TypeParameterBounds.kt
 compiler/testData/diagnostics/tests/generics/TypeParametersInTypeParameterBounds.kt
 compiler/testData/diagnostics/tests/generics/argumentsForT.kt
-compiler/testData/diagnostics/tests/generics/bareTypesWithStarProjections.kt
 compiler/testData/diagnostics/tests/generics/capturedParameters/captured.kt
 compiler/testData/diagnostics/tests/generics/capturedParameters/uncheckedCast.kt
 compiler/testData/diagnostics/tests/generics/conflictingStarAndTypeParameterBounds.kt
