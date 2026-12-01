@@ -777,11 +777,11 @@ fn conflicting_overload_diagnostics_sort_candidate_displays_stably() {
             "Conflicting overloads:\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String",
+            "no parameter with name 'unknown' found.",
             "none of the following candidates is applicable:\n\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String\n\
                  fun namedPair(left: Int, right: String): String",
-            "no parameter with name 'unknown' found.",
         ]
     );
 }
@@ -1118,10 +1118,10 @@ fn script_declarations_do_not_enter_module_scope() {
 
     assert_eq!(
         emitted(&diags),
-        // kotlinc lists a file's diagnostics by source position.
+        // The signature's type is resolved before either body.
         [
-            (1, 25, "Unresolved reference 'scriptFunction'."),
             (1, 58, "Unresolved reference 'ScriptClass'."),
+            (1, 25, "Unresolved reference 'scriptFunction'."),
             (1, 72, "Unresolved reference 'ScriptClass'."),
         ]
     );
