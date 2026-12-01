@@ -7949,13 +7949,13 @@ impl<'a> Checker<'a> {
                             .as_deref()
                             .is_none_or(|t| internal.qualifier_matches(t))
                     };
+                    let declared_supertypes =
+                        <Self as crate::assignable::TypeOracle>::direct_supertypes(
+                            self,
+                            dispatch_receiver.ty,
+                        );
                     if let Some(internal) = dispatch_receiver.ty.obj_internal() {
                         let declared_is_interface = self.classifier_is_interface(internal);
-                        let declared_supertypes =
-                            <Self as crate::assignable::TypeOracle>::direct_supertypes(
-                                self,
-                                dispatch_receiver.ty,
-                            );
                         let declared_super =
                             declared_supertypes
                                 .iter()
@@ -8142,8 +8142,24 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    self.diags
-                        .error(span, format!("krusty: unresolved super method '{name}'"));
+                    // The supertypes `matches_qual` already accepted. The diagnostic must not match
+                    // `super<T>` by spelling a second time.
+                    let searched = declared_supertypes
+                        .iter()
+                        .copied()
+                        .filter(|ty| ty.obj_internal().is_none_or(&matches_qual))
+                        .collect::<Vec<_>>();
+                    self.report_failed_super_call(
+                        scope,
+                        CallArgs {
+                            call,
+                            args,
+                            arg_tys: &arg_tys,
+                        },
+                        &name,
+                        &searched,
+                        expected,
+                    );
                     return Ty::Error;
                 }
                 // Resolve the receiver prefix once, from left to right. A value root stays a value;
@@ -27900,62 +27916,6 @@ impl<'a> Checker<'a> {
         Some(ty)
     }
 
-    fn select_super_instance(
-        &self,
-        recv: Ty,
-        name: &str,
-        args: &[CallArgKind],
-    ) -> Option<crate::libraries::LibraryMember> {
-        let (candidate_receiver, mut candidates, contains_body_local) =
-            self.body_local_member_overload_rung(recv, name);
-        if contains_body_local {
-            candidates.retain(|candidate| !candidate.flags.is_abstract);
-            return self
-                .resolver()
-                .select_receiver_callable_from_candidates(
-                    candidate_receiver,
-                    name,
-                    args,
-                    &[],
-                    candidates,
-                )
-                .map(|selected| selected.member);
-        }
-        if let Some(selected) = self.resolver().select_super_instance(recv, name, args) {
-            return Some(selected);
-        }
-        let class = recv
-            .non_null()
-            .obj_internal()
-            .and_then(|owner| self.resolver().classifier(owner))?;
-        let delegated_interfaces = class
-            .stable_declaration
-            .and_then(|declaration| {
-                self.resolved_index
-                    .and_then(|index| index.classifier_header(declaration))
-            })
-            .map(|header| {
-                header
-                    .interface_delegations
-                    .iter()
-                    .map(|delegation| delegation.interface.get())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mut delegated = delegated_interfaces.iter().filter_map(|interface| {
-            self.resolver()
-                .select_symbol(
-                    crate::symbol_resolver::SymRecv::Value(*interface),
-                    name,
-                    args,
-                    &[],
-                )
-                .and_then(crate::symbol_resolver::Symbol::call)
-                .map(|selected| selected.member)
-        });
-        let selected = delegated.next()?;
-        delegated.next().is_none().then_some(selected)
-    }
     fn select_classifier_callable(
         &self,
         internal: TypeName,
