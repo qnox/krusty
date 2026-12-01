@@ -720,11 +720,7 @@ impl<'a> Checker<'a> {
         kind: crate::ast::RangeKind,
     ) -> Ty {
         let convention = range_operator(kind);
-        for operator in [
-            convention.key,
-            SyntheticOperatorCall::Contains,
-            SyntheticOperatorCall::CompareTo,
-        ] {
+        for operator in [convention.key, SyntheticOperatorCall::Contains] {
             self.resolved_operator_calls.remove(&(e, operator));
             self.resolved_builtin_operator_accesses
                 .remove(&(e, operator));
@@ -765,18 +761,6 @@ impl<'a> Checker<'a> {
             // bounds of a range literal only after inlining. Common counted-loop realization does
             // the same from the selected declarations, so resolution selects both calls here.
             let contains = self.range_contains_call(scope, e, range_ty, vt, value);
-            let comparable_range = range_call.range_provider_realization()
-                == Some(crate::libraries::MemberRealization::Intrinsic(
-                    crate::libraries::CompilerIntrinsic::ComparableRangeTo,
-                ))
-                && matches!(
-                    contains,
-                    Some(SelectedOperator {
-                        ret: Ty::Boolean,
-                        call: ResolvedCall::Member(_),
-                        ..
-                    })
-                );
             let (contains, type_arguments) = match contains {
                 Some(selected) => (
                     Some((selected.ret, selected.call)),
@@ -790,64 +774,9 @@ impl<'a> Checker<'a> {
             if ty == Ty::Boolean {
                 self.publish_operator_type_arguments(e, type_arguments);
             }
-            if comparable_range
-                && ty == Ty::Boolean
-                && !self.select_comparable_range_ordering(e, range_ty)
-            {
-                self.diags.error(
-                    self.span(e),
-                    "internal error: the Comparable range has no single `compareTo` to order \
-                         its bounds"
-                        .to_string(),
-                );
-                return self.set(e, Ty::Error);
-            }
             ty
         };
         self.set(e, t)
-    }
-
-    /// kotlinc's `RangeContainsLowering` over a `ComparableRangeToHandler` range: the range's own
-    /// `contains` is replaced by `Comparable.compareTo` of the value with each bound. Select that
-    /// member on `Comparable<T>` for the range's element `T`, through the ordinary member
-    /// candidate selection, and record it beside the range and `contains` calls it stands in for.
-    /// The bounds keep the boundaries `rangeTo` gave them, so the selection sees only the element
-    /// type. Returns whether exactly one `compareTo` was selected: the provider role promises it,
-    /// so the caller fails closed without one.
-    fn select_comparable_range_ordering(&mut self, expression: ExprId, range_ty: Ty) -> bool {
-        let [element] = *range_ty.type_args() else {
-            return false;
-        };
-        let comparable = Ty::obj_args_name(crate::types::wk::comparable(), &[element]);
-        let (mut functions, _) = self
-            .stable_receiver_callables(comparable, "compareTo")
-            .into_parts();
-        functions.overloads.retain(|candidate| {
-            candidate.flags.operator
-                && candidate.kind == crate::libraries::FnKind::Member
-                && candidate.context_count == 0
-        });
-        let callables = crate::libraries::Callables::Functions(functions);
-        let crate::symbol_resolver::CandidateSelection::Selected((selected, params, Ty::Int)) =
-            self.resolver()
-                .select_receiver_function_with_params_tracking(
-                    comparable,
-                    "compareTo",
-                    crate::symbol_resolver::FamilyArguments::Shared(&[
-                        crate::symbol_resolver::CallArgKind::Typed(element),
-                    ]),
-                    &[],
-                    &callables,
-                    None,
-                )
-        else {
-            return false;
-        };
-        self.resolved_operator_calls.insert(
-            (expression, SyntheticOperatorCall::CompareTo),
-            selected_member_call(comparable, &selected, params, Ty::Int),
-        );
-        true
     }
 
     /// The `contains` operator call testing membership of `value` in a range of `range_ty`.
@@ -924,30 +853,6 @@ fn selected_member_call(
         suspend: selected.flags.suspend,
         origin: selected.callable.origin.clone(),
     })
-}
-
-impl ResolvedCall {
-    /// Provider realization attached to this exact selected range declaration. Normalized library
-    /// extensions carry compiler intrinsics beside their ordinary dispatch realization, so fold
-    /// those provider fields before deciding whether membership may bypass `contains`.
-    fn range_provider_realization(&self) -> Option<crate::libraries::MemberRealization> {
-        let realization = match self {
-            Self::Member(resolved) => resolved.member.realization,
-            Self::TopLevel(call) => call
-                .callable
-                .compiler_intrinsic
-                .map(crate::libraries::MemberRealization::Intrinsic)
-                .unwrap_or(call.callable.member_realization),
-            Self::Companion(member) => member.realization,
-            Self::Extension(extension) => extension
-                .callable
-                .compiler_intrinsic
-                .map(crate::libraries::MemberRealization::Intrinsic)
-                .unwrap_or(extension.callable.member_realization),
-            Self::MemberExtension { .. } | Self::LocalFunction(_) => return None,
-        };
-        Some(realization)
-    }
 }
 
 struct InRangeOperands {

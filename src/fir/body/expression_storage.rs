@@ -185,10 +185,7 @@ impl FirExprKind {
                 target_parameters, ..
             } => target_parameters.len() * std::mem::size_of::<ResolvedTy>(),
             FirExprKind::ComparisonCall { call, .. }
-            | FirExprKind::ContainmentCall { call, .. }
-            | FirExprKind::ComparableRangeContainment { lower: call, .. } => {
-                call.storage_payload_bytes()
-            }
+            | FirExprKind::ContainmentCall { call, .. } => call.storage_payload_bytes(),
             FirExprKind::Lambda {
                 type_parameters,
                 body,
