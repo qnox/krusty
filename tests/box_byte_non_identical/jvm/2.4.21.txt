@@ -50,7 +50,6 @@ arrays/arraysAreCloneable.kt
 arrays/arraysOfInlineClass/accessArrayOfInlineClass.kt
 arrays/arraysOfInlineClass/accessArrayOfUnsigned.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
-arrays/cloneArray.kt
 arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
 arrays/forInUnsignedArray/forInUnsignedArray.kt
@@ -112,7 +111,6 @@ bridges/methodWithDefaultParameter.kt
 bridges/multipleModules1.kt
 bridges/returnTypeSignature.kt
 bridges/special.kt
-bridges/substitutionInSuperClass/boundedTypeArguments.kt
 bridges/substitutionInSuperClass/delegation.kt
 bridges/test6.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
@@ -804,11 +802,9 @@ defaultArguments/suspendLambdaInTailrecDefault.kt
 delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
-delegatedProperty/capturePropertyInClosure.kt
 delegatedProperty/delegateToThis/delegateToOuterThis.kt
 delegatedProperty/delegateToThis/delegateToThis.kt
 delegatedProperty/delegateToThis/delegateToThisByExtension.kt
-delegatedProperty/delegateWithPrivateSet.kt
 delegatedProperty/delegatedByExtensionMemberProperty.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/extensionPropertyAndExtensionGetValue.kt
@@ -1676,7 +1672,6 @@ properties/lateinit/local/uninitializedMemberAccess.kt
 properties/lateinit/local/uninitializedRead.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
-properties/privatePropertyWithoutBackingField.kt
 ranges/contains/evaluationOrderForCollection.kt
 ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
@@ -2051,7 +2046,6 @@ regressions/nestedResultOnlyCallArgumentOfMemberCall.kt
 regressions/nestedSpreadArrayFactories.kt
 regressions/nonNullIntersectionPublishesAny.kt
 regressions/notNullDelegateLocalCapture.kt
-regressions/notNullDelegateMember.kt
 regressions/nothingBranchKeepsInferredResult.kt
 regressions/nullReceiverInvocationThrowsNpe.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
@@ -2214,8 +2208,6 @@ syntheticAccessors/functionsWithDefaultValues/topLevelFunctionTransitiveCase.kt
 syntheticAccessors/inline.kt
 syntheticAccessors/kt21258_indirect.kt
 syntheticAccessors/kt21258_simple.kt
-syntheticAccessors/protectedMemberReferenceAccessor/kt46597_crossinline_method.kt
-syntheticAccessors/protectedMemberReferenceAccessor/kt46597_crossinline_property.kt
 syntheticAccessors/protectedMemberReferenceAccessor/kt46597_method.kt
 syntheticAccessors/superCallFromMultipleSubclasses.kt
 traits/doubleGenericDiamond.kt

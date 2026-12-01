@@ -624,6 +624,16 @@ impl Translation<'_, '_> {
                 ..
             } if defaults.is_empty() => self.construction(expression, *internal, args),
             IrExpr::UnitInstance => Some(self.unit_value()),
+            // An `object` or companion read: Kotlin IR's `IrGetObjectValue` of the singleton's own
+            // class.
+            IrExpr::SingletonValue { classifier } => {
+                let logical = ir.logical_type(expression)?;
+                if !matches!(logical.kind(), TyKind::Obj(name, arguments) if name == *classifier && arguments.is_empty())
+                {
+                    return None;
+                }
+                self.push(logical, BodyKind::GetObject(*classifier))
+            }
             IrExpr::While {
                 cond,
                 body,

@@ -33,8 +33,8 @@ use crate::project::model::{ProjectModel, SourceRootKind};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DependencyDepth {
-    /// Nothing — the module is analyzed against its jar classpath alone. Fastest, and the honest
-    /// measure of "compiles against binary dependencies".
+    /// Nothing that was built. A JPS dependency whose class-output directory is absent still
+    /// contributes its sources: there is no jar to compile against.
     None,
     /// The module's declared dependencies (JPS export expansion already applied by the provider).
     #[default]
@@ -272,7 +272,7 @@ pub fn plan_modules(
         let (checked, own_java) = (checked.clone(), java.clone());
         let mut inferred = Vec::new();
         let mut dependency_java = Vec::new();
-        for dependency in dependency_indices(model, &index_of, index, options.depth) {
+        for dependency in resolution_dependencies(model, &index_of, index, options.depth) {
             let (kotlin, java) = &owned[dependency];
             inferred.extend(kotlin.iter().cloned());
             dependency_java.extend(java.iter().cloned());
@@ -336,6 +336,34 @@ fn language_features(kotlinc_args: &[String]) -> Vec<String> {
         }
     }
     features
+}
+
+/// Depth-selected dependencies, plus a JPS sibling whose class output directory is absent.
+///
+/// The absent directory is not a classpath jar. The sibling's sources are the metadata
+/// navigation and this plan resolve against.
+fn resolution_dependencies(
+    model: &ProjectModel,
+    index_of: &HashMap<&str, usize>,
+    start: usize,
+    depth: DependencyDepth,
+) -> Vec<usize> {
+    let mut indices = dependency_indices(model, index_of, start, depth);
+    if model.kind != crate::project::ProviderKind::Jps {
+        return indices;
+    }
+    for id in &model.modules[start].depends_on {
+        let Some(&index) = index_of.get(id.as_str()) else {
+            continue;
+        };
+        if index != start
+            && model.modules[index].class_output_is_absent()
+            && !indices.contains(&index)
+        {
+            indices.push(index);
+        }
+    }
+    indices
 }
 
 fn dependency_indices(
@@ -694,9 +722,76 @@ mod tests {
             .find(|plan| plan.module == "app")
             .unwrap()
         };
-        assert!(plan_with(DependencyDepth::None).inferred.is_empty());
+        // None used to leave `inferred` empty. A direct JPS dependency with no class-output
+        // directory is now inlined, because there is no jar to compile against. `mid` has no
+        // output directory, so None includes its source. None still does not walk the closure:
+        // `deep` stays out until All. Direct still sees only `mid`.
+        assert_eq!(
+            plan_with(DependencyDepth::None).inferred,
+            vec![PathBuf::from("/repo/mid/src/M.kt")]
+        );
         assert_eq!(plan_with(DependencyDepth::Direct).inferred.len(), 1);
         assert_eq!(plan_with(DependencyDepth::All).inferred.len(), 2);
+    }
+
+    #[test]
+    fn depth_none_keeps_an_unbuilt_jps_sibling_and_drops_a_built_one() {
+        let built_output = crate::project::TempTree::new("jps-built-output");
+        let classes = built_output.directory("out");
+        let mut built = module("built", vec![SourceRoot::source("/repo/built/src")], &[]);
+        built.outputs = vec![crate::project::model::ModuleOutput::classes(
+            classes.clone(),
+        )];
+        let mut unbuilt = module(
+            "unbuilt",
+            vec![SourceRoot::source("/repo/unbuilt/src")],
+            &[],
+        );
+        unbuilt.outputs = vec![crate::project::model::ModuleOutput::classes(
+            "/repo/unbuilt/out",
+        )];
+        let app = module(
+            "app",
+            vec![SourceRoot::source("/repo/app/src")],
+            &["built", "unbuilt", "mid"],
+        );
+        let mut mid = module("mid", vec![SourceRoot::source("/repo/mid/src")], &["deep"]);
+        mid.outputs = vec![crate::project::model::ModuleOutput::classes(classes)];
+        let model = model(vec![
+            app,
+            built,
+            unbuilt,
+            mid,
+            module("deep", vec![SourceRoot::source("/repo/deep/src")], &[]),
+        ]);
+        let listed = files(&[
+            ("/repo/app/src", &["/repo/app/src/A.kt"]),
+            ("/repo/built/src", &["/repo/built/src/Built.kt"]),
+            ("/repo/unbuilt/src", &["/repo/unbuilt/src/Unbuilt.kt"]),
+            ("/repo/mid/src", &["/repo/mid/src/M.kt"]),
+            ("/repo/deep/src", &["/repo/deep/src/D.kt"]),
+        ]);
+        let plan_with = |depth| {
+            plan_modules(
+                &model,
+                &listed,
+                PlanOptions {
+                    depth,
+                    ..PlanOptions::default()
+                },
+            )
+            .into_iter()
+            .find(|plan| plan.module == "app")
+            .unwrap()
+        };
+        let none = plan_with(DependencyDepth::None);
+        assert_eq!(
+            none.inferred,
+            vec![PathBuf::from("/repo/unbuilt/src/Unbuilt.kt")],
+            "only the sibling with no output directory is inlined"
+        );
+        assert_eq!(plan_with(DependencyDepth::Direct).inferred.len(), 3);
+        assert_eq!(plan_with(DependencyDepth::All).inferred.len(), 4);
     }
 
     #[test]

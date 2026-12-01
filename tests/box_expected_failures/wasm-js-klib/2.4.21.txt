@@ -344,8 +344,6 @@ inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/Int.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/pcla/substitutelambdaExtensionReceiverType.kt
-initializers/files/globalNotInitedAfterAccessingClassInternals.kt
-initializers/object.kt
 initializers/static_arrays.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
@@ -475,9 +473,6 @@ properties/eagerInitializationGlobal2.kt
 properties/genericPropertyMultiModule.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-properties/lazyInitialization.kt
-properties/lazyInitializationCyclicImports.kt
-properties/lazyInitializationSplitPerModule.kt
 ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/inComparableRange.kt
 ranges/contains/inDoubleRangeLiteralVsComparableRangeLiteral.kt
@@ -492,7 +487,6 @@ ranges/forInUntil/forInUntilChar.kt
 ranges/forInUntil/forInUntilInt.kt
 ranges/forInUntil/forInUntilLong.kt
 ranges/kt47492.kt
-reflection/noReflectAtRuntime/methodsFromAny/delegatedProperty.kt
 reflection/typeOf/definitelyNotNullType.kt
 reflection/typeOf/inNestedInline.kt
 reflection/typeOf/ktype1_anonymousObject.kt
