@@ -14,6 +14,9 @@
 //!
 //! A range `Comparable.rangeTo` builds is compared through `Comparable.compareTo` instead:
 //! `0 <= x.compareTo(a) && x.compareTo(b) <= 0`, with the same evaluation order.
+//!
+//! An `indices` range is `0 until size`, its size read from the `indices` receiver as kotlinc's
+//! `IndicesHandler` reads it.
 
 use crate::fir::FirRangeOperation;
 use crate::ir::{
@@ -22,7 +25,7 @@ use crate::ir::{
 use crate::types::Ty;
 
 use super::header::Direction;
-use super::membership_calls::ComparableMembership;
+use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
 use super::{constant_bound, integral_value, CounterLoopStyle, HeaderInlining, Realizer};
 
 /// A checked membership test in a range literal, compared in `comparison`.
@@ -54,6 +57,69 @@ struct Bounds {
 }
 
 impl Realizer<'_> {
+    /// The node testing membership in the `indices` of a receiver: `0 <= x && x < size`.
+    pub(super) fn indices_contains(&mut self, membership: &IndicesMembership) -> IrExpr {
+        let start = self.add_checked(IrExpr::Const(IrConst::Int(0)), Ty::Int);
+        let end = self.indices_size(membership.receiver, &membership.bound);
+        self.range_contains(&Membership {
+            operation: FirRangeOperation::Until,
+            value: membership.value,
+            start,
+            end,
+            comparison: membership.comparison,
+        })
+    }
+
+    /// The size an `indices` range of `receiver` ends before: an array's own size, or the selected
+    /// member read on the receiver as the class the `indices` extension declares it.
+    fn indices_size(&mut self, receiver: ExprId, bound: &IndicesBound) -> ExprId {
+        let (property, view) = match *bound {
+            IndicesBound::Array => {
+                return self.add_checked(
+                    IrExpr::Call {
+                        callee: Box::new(Callee::Intrinsic {
+                            operation: IrIntrinsic::ArraySize,
+                            ret: Ty::Int,
+                        }),
+                        dispatch_receiver: Some(receiver),
+                        args: Vec::new(),
+                    },
+                    Ty::Int,
+                );
+            }
+            IndicesBound::Member { property, view } => (property, view),
+        };
+        let class = view.non_null().obj_internal();
+        let receiver_class = self
+            .ir
+            .checked_type(receiver)
+            .and_then(|ty| ty.non_null().obj_internal());
+        let receiver = if receiver_class == class {
+            receiver
+        } else {
+            self.add_checked(IrExpr::type_op(IrTypeOp::Cast, receiver, view), view)
+        };
+        let read = self.add_checked(
+            IrExpr::Checked(Box::new(
+                crate::ir::IrCheckedOperation::ExternalPropertyRead {
+                    target: property.property,
+                    dispatch: crate::ir::IrPropertyDispatch::Ordinary,
+                    receiver: Some(receiver),
+                    arguments: Vec::new(),
+                    parameters: Vec::new(),
+                    result: property.ty,
+                    substitutions: Vec::new(),
+                    source_receiver: Some(view),
+                },
+            )),
+            property.ty,
+        );
+        if let Some(class) = class {
+            self.ir.dispatch_classes.insert(read, class);
+        }
+        read
+    }
+
     /// The node testing `membership` (before an `!in` negates it).
     pub(super) fn range_contains(&mut self, membership: &Membership) -> IrExpr {
         let comparison = membership.comparison;

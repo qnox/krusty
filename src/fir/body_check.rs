@@ -42,7 +42,6 @@ mod enum_entries;
 mod enum_reflection;
 mod failure;
 mod for_each;
-mod indices_membership;
 mod inline_body_plan;
 #[cfg(test)]
 mod invoke_tests;
@@ -60,6 +59,7 @@ mod local_classes;
 mod local_function_tests;
 mod local_functions;
 mod local_increments;
+mod operator_containment;
 mod outer_values;
 mod session;
 #[cfg(test)]
@@ -728,7 +728,6 @@ impl BodyFirChecker<'_> {
             | FirExprKind::TypeOperation { .. }
             | FirExprKind::NullablePrimitiveComparison { .. }
             | FirExprKind::NullableNumericComparison { .. }
-            | FirExprKind::IndicesContainment { .. }
             | FirExprKind::SafeCall { .. }
             | FirExprKind::Elvis { .. }
             | FirExprKind::StringTemplate(_)
@@ -1816,13 +1815,8 @@ impl BodyFirChecker<'_> {
                 }
                 Expr::Call { callee, args } => match self.file.expr(*callee) {
                     Expr::Member { receiver, .. } => {
-                        match self.indices_membership(expression, *receiver, args)? {
-                            Some(membership) => membership,
-                            None => {
-                                let call = self.qualified_call(expression, *receiver, args)?;
-                                self.operator_containment(expression, call)
-                            }
-                        }
+                        let call = self.qualified_call(expression, *receiver, args)?;
+                        self.operator_containment(expression, call)
                     }
                     Expr::IntLit(_)
                     | Expr::LongLit(_)
