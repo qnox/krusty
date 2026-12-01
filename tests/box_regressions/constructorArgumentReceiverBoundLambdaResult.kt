@@ -2,15 +2,6 @@
 // not completed by the lambda: `keep`'s `T` is the receiver's `Long` before the predicate runs.
 class Bag<E>(val items: Collection<E>)
 
-class Queue<E>(initial: Collection<E>) {
-    private val items = ArrayList(initial)
-    fun isNotEmpty() = items.isNotEmpty()
-    fun removeFirst(): E = items.removeAt(0)
-    operator fun plusAssign(item: E) {
-        items.add(item)
-    }
-}
-
 fun <T> Iterable<T>.keep(predicate: (T) -> Boolean): List<T> {
     val kept = ArrayList<T>()
     for (item in this) {
@@ -21,7 +12,7 @@ fun <T> Iterable<T>.keep(predicate: (T) -> Boolean): List<T> {
 
 fun reach(successors: Map<Long, List<Long>>, excluded: Long): Set<Long> {
     val reached = mutableSetOf<Long>()
-    val toVisit = Queue(successors.getValue(0L).keep { it != excluded })
+    val toVisit = ArrayDeque(successors.getValue(0L).keep { it != excluded })
     while (toVisit.isNotEmpty()) {
         val id = toVisit.removeFirst()
         if (!reached.add(id)) {
