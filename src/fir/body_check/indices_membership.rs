@@ -40,9 +40,7 @@ impl BodyFirChecker<'_> {
         // `IntRange.contains(Int?)` and any value not of a primitive numeric class are called.
         let value_ty = self.info.semantic_ty(value);
         let Some(comparison) = (range_contains && value_ty.is_numeric())
-            .then(|| {
-                crate::resolve::operator_calls::range_comparison_type(Ty::Int, Ty::Int, value_ty)
-            })
+            .then(|| Ty::range_comparison_type(Ty::Int, Ty::Int, value_ty))
             .flatten()
         else {
             return Ok(None);
@@ -61,5 +59,26 @@ impl BodyFirChecker<'_> {
             indices: Box::new(indices),
             comparison,
         }))
+    }
+
+    /// The checked `contains` call an `in` or `!in` wrote, as the containment kotlinc marks with its
+    /// `IN` statement origin. An explicit call of the same declaration stays a plain call. The `!in`
+    /// negation is its own source node.
+    pub(super) fn operator_containment(
+        &self,
+        expression: ExprId,
+        kind: FirExprKind,
+    ) -> FirExprKind {
+        match kind {
+            FirExprKind::Call(call)
+                if self.file.operator_token_spans.contains_key(&expression.0) =>
+            {
+                FirExprKind::ContainmentCall {
+                    call,
+                    negated: false,
+                }
+            }
+            kind => kind,
+        }
     }
 }

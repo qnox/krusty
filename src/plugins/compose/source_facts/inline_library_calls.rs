@@ -313,6 +313,23 @@ impl BodyScope<'_> {
                 locations.push(location);
             }
         }
+        // The markers around the body are keyed by where its statements lie in the lambda.
+        let statement_spans = stmts
+            .iter()
+            .filter_map(|&statement| self.source.expression_span(ir, statement))
+            .collect::<Vec<_>>();
+        // The first statement has a span: an empty lambda was refused above.
+        let (first, last) = (
+            statement_spans[0],
+            statement_spans[statement_spans.len() - 1],
+        );
+        let from_lambda =
+            |at: u32| self.positions.unit(at) as i32 - self.positions.unit(span.lo) as i32;
+        let key = super::super::durable_keys::placed_lambda_marker_key(
+            key,
+            from_lambda(first.lo),
+            from_lambda(last.hi),
+        );
         Some(ComposableLambda {
             lambda: argument.lambda,
             call: argument.call,

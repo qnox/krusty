@@ -1801,6 +1801,11 @@ impl ResolvedModuleIndex {
         );
     }
 
+    /// Every source that anchors a declaration, in source order.
+    pub(crate) fn declaring_sources(&self) -> Vec<SourceFileId> {
+        self.declarations.sources()
+    }
+
     /// Every declaration anchored in `source`, in declaration-id order, including headerless
     /// ancestry nodes the parser stream does not inventory. Per-file lowering reads this instead
     /// of scanning the module.

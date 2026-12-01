@@ -488,9 +488,15 @@ pub(super) fn declarations(
         if let Some(edge) = outside_edge.filter(|_| external_member) {
             authorized_member_edges.insert(identity.clone(), edge);
         }
+        // A final member of a class the target lays out is emitted from its body as a function of
+        // its receiver; the target realizes only what has no body of its own to emit.
+        let represented_final_member = member
+            && selected.class_contract().is_some_and(|class| {
+                crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+            });
         let emits_body = !externals.contains_key(&identity)
-            && !member
-            && (!external_member || object_default)
+            && (!member || represented_final_member)
+            && (!external_member || object_default || represented_final_member)
             && !constructor
             && (dispatched_member || primitive.is_none())
             && target.is_none()
@@ -519,6 +525,7 @@ pub(super) fn declarations(
                 !class.is_value
                     && !class.declares_instances()
                     && selected.kind() == ExternalCallableKind::Member
+                    && !represented_final_member
             }) {
                 state.pending.extend(
                     ordinary_class_constructors(platform, bodies, &facts, class)?
@@ -962,7 +969,11 @@ pub(super) fn ordinary_roots<'a>(
         // one the target lays out itself (an array's `IntIterator`), which only a class the target
         // represents has; every instance of any other class is built by a constructor of the
         // program.
+        let represented_final = selected.class_contract().is_some_and(|class| {
+            crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+        });
         if !callable.is_top_level()
+            && !represented_final
             && selected.class_contract().is_some_and(|class| {
                 !class.is_value
                     && class.modality != crate::metadata::semantic::KotlinModality::Final
@@ -974,10 +985,12 @@ pub(super) fn ordinary_roots<'a>(
         {
             continue;
         }
-        // A member of a classifier the target represents itself is the target's to realize.
-        if callees
-            .target_member(selected.identity(), target_represents_classifier)
-            .map_err(|reason| format!("an invalid target member declaration: {reason:?}"))?
+        // A member of a classifier the target represents itself is the target's to realize, unless
+        // it is a final one whose body the unit emits as a function of its receiver.
+        if !represented_final
+            && callees
+                .target_member(selected.identity(), target_represents_classifier)
+                .map_err(|reason| format!("an invalid target member declaration: {reason:?}"))?
         {
             continue;
         }
@@ -1479,7 +1492,7 @@ mod tests {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: None,
                 args: Vec::new(),

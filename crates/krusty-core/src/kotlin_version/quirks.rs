@@ -179,6 +179,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// The JVM optimizer's constant-condition elimination leaves a `goto` that carries a known
+    /// `int` to an `if<cond>` jumping there, instead of sending it straight to the branch that
+    /// constant takes: a materialized Boolean is tested again (`iconst_1; goto L; …; L: ifne`).
+    ConstantGotoNotThreadedToComparison {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {
@@ -289,6 +298,18 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// On Kotlin/Native a read-only collection built by the standard library (`listOf(1, 2, 3)`,
+    /// `emptyList()`) is no `MutableList`, so an `is` check against a mutable collection interface
+    /// answers false for it, where the JVM's `Arrays.asList` is a `java.util.List` and the same
+    /// check answers true. Only the Native backend tests it, which answers the check from the
+    /// runtime's mutable marker; without the quirk it asks the read-only interface's marker, as
+    /// the JVM's lists do.
+    ReadOnlyCollectionIsNoMutableCollection {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
     /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
     /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
     /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm
@@ -326,6 +347,17 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm before 2.5 initializes a file when a lambda declared in it runs, as well as on
+    /// the first access to one of its top-level properties or functions (KT-91167): a program that
+    /// only constructs the file's classes and calls a lambda of one of them runs the file's
+    /// top-level initializers at that call. Kotlin 2.5 and the JVM and Native initialize a file only
+    /// on top-level access. A backend quirk, which only the Wasm backend tests.
+    WasmLambdaRunInitializesItsFile {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
