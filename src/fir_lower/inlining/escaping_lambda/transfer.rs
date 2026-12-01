@@ -1943,8 +1943,6 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         | IrCheckedOperation::BackingFieldRead { .. }
         | IrCheckedOperation::BackingFieldWrite { .. }
         | IrCheckedOperation::RangeConstruction { .. }
-        | IrCheckedOperation::RangeContains { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. }
         | IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }

@@ -170,6 +170,9 @@ pub(super) struct ComposableCallSite {
     /// A library callee declares parameter defaults, so it takes a `$default` mask after its
     /// `$changed`, whether or not the call omits an argument.
     pub(super) library_mask: bool,
+    /// The library callee is inline: its body is inlined into the caller, and tests the `$default`
+    /// mask the call passes.
+    pub(super) inline_callee: bool,
     /// The first of `arguments` is the receiver of an extension function. It takes the first
     /// `$changed` slot but no `$default` bit, and is the call's dispatch receiver, not an argument.
     pub(super) receiver: bool,
@@ -519,6 +522,7 @@ refusal: true,
                     call,
                     arguments,
                     library_mask: false,
+                    inline_callee: false,
                     receiver: false,
                     stability: Vec::new(),
                     marker: None,
@@ -2062,6 +2066,14 @@ impl BodyScope<'_> {
             });
             return None;
         };
+        let inline_callee = match found.origin {
+            CalleeOrigin::Library(target) => self
+                .source
+                .checked
+                .dependency_shape(target)
+                .is_some_and(|shape| shape.inline),
+            _ => false,
+        };
         let library_mask = match found.origin {
             CalleeOrigin::Library(target) => self
                 .source
@@ -2077,6 +2089,7 @@ impl BodyScope<'_> {
                 call,
                 arguments,
                 library_mask,
+                inline_callee,
                 receiver: receiver.is_some() || file_receiver,
                 stability: Vec::new(),
                 marker,
