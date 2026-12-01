@@ -119,6 +119,23 @@ impl<'a> FileLowering<'a> {
         Ok(Some(id))
     }
 
+    /// Declare `kt_fileinit_<source>`, which [`Self::define_file_init`] defines once the file's
+    /// statics initializer exists.
+    pub(super) fn declare_file_init(
+        &mut self,
+        source: krusty::fir::SourceFileId,
+        linkage: Linkage,
+    ) -> Result<(), Unsupported> {
+        let void = Signature::new(CallConv::SystemV);
+        let symbol = super::super::super::symbols::file_init_symbol(self.module_name, source);
+        let id = self
+            .module
+            .declare_function(&symbol, linkage, &void)
+            .map_err(|error| format!("declaring `{symbol}` ({error})"))?;
+        self.file_init = Some(id);
+        Ok(())
+    }
+
     /// `kt_fileinit_<source>`: this file's top-level initializers, run at most once.
     ///
     /// The entry calls it before `main` or `box`. A call into this file from another file calls it
@@ -129,14 +146,11 @@ impl<'a> FileLowering<'a> {
         &mut self,
         source: krusty::fir::SourceFileId,
         statics: Option<FuncId>,
-        linkage: Linkage,
     ) -> Result<FuncId, Unsupported> {
         let void = Signature::new(CallConv::SystemV);
-        let symbol = super::super::super::symbols::file_init_symbol(self.module_name, source);
         let id = self
-            .module
-            .declare_function(&symbol, linkage, &void)
-            .map_err(|error| format!("declaring `{symbol}` ({error})"))?;
+            .file_init
+            .ok_or_else(|| "a file initializer defined before it was declared".to_string())?;
         let flag_name = format!("kt_fileinit_done_{}", source.raw());
         let flag = self
             .module
@@ -184,7 +198,12 @@ impl<'a> FileLowering<'a> {
         }
         self.module
             .define_function(id, &mut context)
-            .map_err(|error| format!("defining `{symbol}` ({error})"))?;
+            .map_err(|error| {
+                format!(
+                    "defining the initializer of file {} ({error})",
+                    source.raw()
+                )
+            })?;
         Ok(id)
     }
 }

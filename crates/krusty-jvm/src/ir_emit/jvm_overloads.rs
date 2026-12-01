@@ -245,7 +245,12 @@ impl FunctionOverloads<'_> {
         let formatter = JvmSignatureFormatter::new(ir, env);
         let signature =
             kept_signature(&formatter, ir, env.override_results, fid, kept, &descriptor);
-        let signature = method_signatures::written_signature(access, false, &descriptor, signature);
+        let signature = method_signatures::written_signature(
+            access,
+            method_signatures::SignatureKeeping::default(),
+            &descriptor,
+            signature,
+        );
         let declared_nullability::DeclaredNullability {
             result: result_nullability,
             parameters: declared_parameter_nullability,

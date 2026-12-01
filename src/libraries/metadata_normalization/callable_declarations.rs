@@ -331,6 +331,7 @@ pub(crate) fn declared_property(
     };
     let (associated_classifier, associated_access_owner) = placement.associated();
     PropertyInfo {
+        stores_backing_field: false,
         name: property.name.clone(),
         kind,
         receiver,

@@ -621,6 +621,15 @@ jobs:
       # separate jobs the conformance build compiled krusty a second time, with its test
       # dependencies' features.
       - name: build conformance, e2e, compiler and Gradle test binaries
+        env:
+          # The krusty library peaks at about 6 GB while it lowers to LLVM IR, after it has written
+          # its metadata. Pipelined, krusty-jvm, krusty-native, krusty-wasm and krusty-build compile
+          # inside that peak and take the build to 8.7 GB, which the 8 GB runners' OOM killer ends.
+          # Their start waits for the library to finish instead: 6.1 GB at most, and the same wall
+          # time (446 s against 450 s on four cores), as the library's own codegen gets every core.
+          # The later krusty-build-tests build reuses this library only under the same wrapper.
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
+          KRUSTY_UNPIPELINED_CRATES: krusty
         run: |
           set -euo pipefail
           source scripts/phase-timing.sh

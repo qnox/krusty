@@ -242,6 +242,7 @@ impl JvmLibraries {
                         ty,
                         f.access,
                         f.nullability,
+                        &f.type_argument_nullability,
                     ))
                 };
                 let constant = f.const_value.as_ref().map(|value| LibraryConst {
@@ -405,6 +406,7 @@ impl JvmLibraries {
         let companion_storage =
             self.companion_declaring_field(field.owner, &field.name, &field.descriptor);
         let mut property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: field.name,
             kind: PropKind::TopLevel,
@@ -679,6 +681,7 @@ impl JvmLibraries {
             Some(setter)
         });
         let mut property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: Some(mp.return_value_status),
             name: name.to_string(),
             kind: property_kind,

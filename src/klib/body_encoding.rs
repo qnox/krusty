@@ -6,7 +6,7 @@
 
 use super::body_tree::{
     BodyCatch, BodyExprId, BodyKind, BodyLambda, BodyLoop, BodyStatement, BodyVariable, CallTarget,
-    FunctionBody, JumpKind, ValueRef,
+    FunctionBody, JumpKind, ValueRef, VariableName,
 };
 use super::ir_tables::{
     lattice, symbol, IrTables, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL, FUNCTION_SYMBOL,
@@ -110,11 +110,14 @@ impl<'t> BodyEncoder<'t> {
         self.locals.insert(variable.local, declared);
         let origin = variable.origin;
         let name = match &variable.name {
-            Some(name) => name.clone(),
-            None => {
-                let name = format!("tmp{}", self.temporaries);
+            VariableName::Source(name) => name.clone(),
+            VariableName::Temporary(role) => {
+                let number = self.temporaries;
                 self.temporaries += 1;
-                name
+                match role {
+                    Some(role) => format!("tmp{number}_{role}"),
+                    None => format!("tmp{number}"),
+                }
             }
         };
         let mut base = Pb::new();

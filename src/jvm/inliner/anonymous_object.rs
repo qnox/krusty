@@ -1149,11 +1149,6 @@ fn write_metadata(
     if regeneration.call_site.public_inline_scope {
         flags |= METADATA_PUBLIC_ABI_FLAG;
     }
-    if flags == 0 {
-        return Err(RegenerationError::Unsupported(
-            "@Metadata without extra flags",
-        ));
-    }
     cw.set_kotlin_metadata(kind, regeneration.metadata_stamp, flags, &d1, &d2);
     Ok(())
 }
