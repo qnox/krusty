@@ -477,7 +477,6 @@ compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/
 compiler/testData/diagnostics/tests/inference/pcla/fixingTVForLambadaWithShallowDependencyToOuter2.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt43710b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt49263.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt51464.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt53422.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt53422b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt74819f.kt
