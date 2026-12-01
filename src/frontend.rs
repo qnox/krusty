@@ -1889,6 +1889,15 @@ where
             &files[..inferred_end],
             &mut symbols,
         );
+        // Declarations that finalized stay candidates, so their declaration annotations are
+        // published here too. A `DeprecationLevel.HIDDEN` fact is what removes that overload
+        // from candidate collection.
+        crate::resolve::publish_checked_declaration_annotations(
+            &files[..inferred_end],
+            &mut index,
+            &mut symbols,
+            diags,
+        );
         crate::resolve::publish_compile_time_constants(&mut index, &symbols);
         // Pass 2 checks each finalized declaration type against the spelling it was written with.
         crate::resolve::publish_declared_spellings(&mut index, &symbols);
