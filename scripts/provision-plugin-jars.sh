@@ -8,6 +8,10 @@
 # The test process fetches a missing one lazily, but under a shared 60-second budget a slow
 # transfer exhausts it and every later case fails with "needs the ... compiler plugin jar". This
 # step fetches them once, with retries, before any test runs, and fails loudly when it cannot.
+# A `klib-runtime = <group>:<artifact>:<version>` line names the KLIB form of a runtime the Native
+# and Wasm lanes link against; its `linuxx64`/`linuxarm64` (this host's Kotlin/Native target),
+# `wasm-js` and `wasm-wasi` variants are fetched too. Maven Central answers 429 to a client that
+# asks for several artifacts in a row, so a KLIB is retried with a growing wait.
 # Files land where `toolchain::ensure_maven` looks: `$KRUSTY_DEPS_CACHE/<artifact>-<version>.jar`,
 # `$HOME/.cache/krusty-deps` when it is unset. Export the same value for this script and the tests.
 set -euo pipefail
@@ -28,11 +32,39 @@ fetch() { # repository group artifact version
   mv "$file.download-$$" "$file"
 }
 
+fetch_klib() { # group artifact version
+  local file="$cache/$2-$3.klib" url wait code
+  [ -f "$file" ] && return 0
+  url="https://repo1.maven.org/maven2/${1//.//}/$2/$3/$2-$3.klib"
+  for wait in 0 30 90 180; do
+    sleep "$wait"
+    code=$(curl -sSL --connect-timeout 10 --max-time 120 -o "$file.download-$$" -w '%{http_code}' "$url" || echo "curl failed")
+    [ "$code" = 200 ] && { mv "$file.download-$$" "$file"; return 0; }
+    echo "$url answered $code" >&2
+    rm -f "$file.download-$$"
+  done
+  echo "cannot fetch $url" >&2
+  return 1
+}
+
+case "$(uname -m)" in
+  x86_64) native_suffix=linuxx64 ;;
+  aarch64 | arm64) native_suffix=linuxarm64 ;;
+  *) native_suffix="" ;;
+esac
+
 status=0
 while IFS= read -r line; do
   key="${line%%=*}"; key="${key// /}"
-  case "$key" in plugin-jar|runtime) ;; *) continue ;; esac
   value="${line#*=}"
+  if [ "$key" = klib-runtime ]; then
+    IFS=: read -r group artifact klib_version <<<"${value// /}"
+    for suffix in $native_suffix wasm-js wasm-wasi; do
+      fetch_klib "$group" "$artifact-$suffix" "$klib_version" || status=1
+    done
+    continue
+  fi
+  case "$key" in plugin-jar|runtime) ;; *) continue ;; esac
   # `dist:<jar> | maven:<group>:<artifact>:<version>`: the distribution's jar wins when it ships it.
   dist=""
   IFS='|' read -ra alternatives <<<"$value"
