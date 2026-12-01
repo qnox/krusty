@@ -1023,15 +1023,18 @@ jobs:
           echo "write=$write" >> "$GITHUB_OUTPUT"
       # kotlinc's KLIB bytes for each box case, keyed like the JVM recordings: restored from the
       # base, completed live for a missing entry, and saved only by a master push.
+      # The key names the version, so it must not hash the whole kotlin-versions manifest: any edit
+      # to that file (a new release, a `#modeled` line, a comment) would orphan every version's
+      # recordings and run each Wasm and Native row cold, past its deadline, until master re-saves.
       - name: restore KLIB box reference bytes
         if: matrix.target != 'jvm'
         id: klib-recordings
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/klib-references
-          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-${{ steps.base.outputs.sha }}
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ steps.base.outputs.sha }}
           restore-keys: |
-            box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-
+            box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-
       # A restore through `restore-keys` never reports a hit, so whether a master push saves is
       # decided by the entries it added: one archive per exact-input fingerprint, never rewritten.
       - name: list restored KLIB box reference bytes
@@ -1046,7 +1049,7 @@ jobs:
           # The checkout carries the box corpus, the mock JDK its tests compile against, the CLI
           # corpus, the diagnostics test data, the bytecode corpora, and the test-generator sources that select each target's
           # cases. A key hit is never re-saved, so the key changes whenever those inputs do.
-          key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('kotlin-versions', 'scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
+          key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
       # A hit must already hold every corpus input: provisioning then refuses to fetch.
       - name: forbid corpus fetches after a cache hit (${{ matrix.version }})
         if: steps.box-corpus.outputs.cache-hit == 'true'
@@ -1246,7 +1249,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/klib-references
-          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-${{ github.sha }}
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ github.sha }}
       - name: upload KLIB byte equality
         if: always() && matrix.target != 'jvm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
