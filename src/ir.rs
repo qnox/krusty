@@ -234,6 +234,19 @@ pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
 
+/// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInterfaceDelegationOrigin {
+    /// The delegated interface, as the class declares it.
+    pub interface: TypeName,
+    /// The class's delegations in declaration order.
+    pub delegation: u32,
+    /// The interface itself declares the forwarded member; otherwise a supertype does.
+    pub declared_by_interface: bool,
+    /// How the forwarded member is realized on its platform.
+    pub platform: crate::fir::PlatformMember,
+}
+
 /// What checking decided about a context argument's evaluation, recorded with the argument so a copy
 /// of the call keeps it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -292,6 +305,18 @@ pub struct IrCheckedSubstitution {
     /// [`crate::fir::FirTypeSubstitution::reified_runtime`].
     pub reified_runtime: Ty,
     pub additional_bounds: Vec<Ty>,
+}
+
+impl IrCheckedSubstitution {
+    /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
+    /// parameter of a dependency function: a call rewritten to another generic dependency function
+    /// that declares its parameters in the same order.
+    pub fn rebound_to(mut self, callable: ExternalCallableId) -> Self {
+        if let crate::fir::FirTypeParameterRef::External { ordinal, .. } = self.parameter {
+            self.parameter = crate::fir::FirTypeParameterRef::External { callable, ordinal };
+        }
+        self
+    }
 }
 
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
@@ -2306,6 +2331,10 @@ pub struct IrFile {
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier
     /// after returning `COROUTINE_SUSPENDED` unchanged.
     pub interface_delegation_forwarders: crate::fx_hash::HashSet<u32>,
+    /// For each interface-delegation forwarder (a property's accessors included), the delegation
+    /// that generated it. A backend that orders a delegation's members by a platform fact reads
+    /// it; no other phase does.
+    pub interface_delegation_origins: crate::fx_hash::HashMap<u32, IrInterfaceDelegationOrigin>,
     /// `FunId`s the source declared `tailrec` that KOTLIN loops and the checked lowering does not.
     /// The declaration promises constant stack and the body still recurses, so a backend that
     /// cannot supply the guarantee itself must decline the function rather than emit a program that
@@ -2917,7 +2946,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrCheckedOperation, IrModulePropertyReference};
+pub use checked_operation::IrCheckedOperation;
 mod construction_entries;
 mod exported_entries;
 mod function_parameters;

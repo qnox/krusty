@@ -778,6 +778,18 @@ pub(super) fn property_delegate_plan(
                 .and_then(|target| selected_delegate_call(index, span, storage_type, target))
         })
         .transpose()?;
+    let metadata = info
+        .delegated_property_metadata(delegate)
+        .ok_or(BodyCheckFailure {
+            span,
+            kind: BodyCheckFailureKind::MissingStableCallTarget,
+        })?;
+    let publish = |ty| {
+        ResolvedTy::new(ty).map_err(|error| BodyCheckFailure {
+            span,
+            kind: BodyCheckFailureKind::UnpublishableType(error),
+        })
+    };
     Ok(FirPropertyDelegatePlan {
         storage_type,
         // The classifier RESOLUTION answered with when it selected these conventions, not a name
@@ -792,6 +804,8 @@ pub(super) fn property_delegate_plan(
             span,
             kind: BodyCheckFailureKind::UnpublishableType(error),
         })?,
+        metadata_function_type: publish(metadata.function_type)?,
+        metadata_type: publish(metadata.ty)?,
         provide_delegate,
         get_value,
         set_value,

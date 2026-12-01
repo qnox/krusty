@@ -369,8 +369,11 @@ pub(super) fn class_table(
         }
     }
 
-    // Open or overriding properties with no source accessor still dispatch: synthesize the
-    // field access as a slot.
+    // A property the checker recorded as dispatching, or one that fills a slot a base or an
+    // interface numbers, takes a slot even with no source accessor: synthesize the field access
+    // as that slot. Only the first is a reason for an access through this class to dispatch
+    // ([`super::member_property_access`]); the others are what a caller naming the base or the
+    // interface reaches.
     for (property_index, property) in class.properties.iter().enumerate() {
         let target = local_property_target(ir, id, property_index);
         let overrides = target.is_some_and(|target| overridden_properties.contains_key(&target));
@@ -378,7 +381,7 @@ pub(super) fn class_table(
         // not it is `open` here: `class B : C, A<Int>()` implements `C.size` with the `size` that
         // `A` declares plainly, and the interface's number has to reach it. Kotlin needs no
         // `open` for that — B overrides nothing — so the declaration alone cannot say it.
-        if !property.is_open
+        if !property.dispatched
             && !overrides
             && !target.is_some_and(|target| implements_an_interface(ir, target))
         {
