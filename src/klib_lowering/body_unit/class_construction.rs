@@ -629,7 +629,7 @@ impl<'u, 's> Linker<'u, 's> {
                 "a value class without exactly one backing field",
             ));
         };
-        let stored = super::super::class_storage::declared_field(&header, field, &mut identities)?;
+        let stored = super::super::class_storage::declared_field(header, field, &mut identities)?;
         let identity = KlibDependencyCallable {
             module: contract.module.clone(),
             declaration: KlibDeclarationSignature::Public(contract.signature.clone()),
@@ -712,7 +712,7 @@ impl<'u, 's> Linker<'u, 's> {
         // one the program's closure selected, with every declaration it overrides. An override
         // left out keeps its slot unrealized, which a call reaching it declines on.
         let realized_earlier = self.realized_classes.contains(&classifier);
-        for function in value_class_overrides(&header) {
+        for function in value_class_overrides(header) {
             if self.selects_override(&contract.module, function) {
                 self.declare_dispatched(ir, member.clone(), header.arena, function)?;
             }
