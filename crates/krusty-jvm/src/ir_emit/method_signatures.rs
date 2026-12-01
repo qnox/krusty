@@ -95,7 +95,18 @@ pub(super) fn method_signature_parts(
         return formatter.method_signature_parts(generic, f, vararg);
     }
     if let Some(generic) = ir.signatures.get(&fid) {
-        let generic = value_class_signatures::physical_generic_signature(ir, fid, generic);
+        let mut generic = value_class_signatures::physical_generic_signature(ir, fid, generic);
+        // A shared mutable capture is passed as its cell, as in the non-generic signature
+        // (`signature_function_params`).
+        for ordinal in 0..generic.params.len() {
+            let key = (
+                fid,
+                u32::try_from(ordinal).expect("too many JVM function parameters"),
+            );
+            if let Some(element) = ir.shared_capture_parameters.get(&key) {
+                generic.to_mut().params[ordinal] = crate::shared_captures::holder_ty(element);
+            }
+        }
         return formatter.method_signature_parts(&generic, f, vararg);
     }
     if let (Some((params, ret)), Some(_)) = (

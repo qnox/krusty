@@ -1873,6 +1873,7 @@ impl Checker<'_> {
                                 rank: (score, std::cmp::Reverse(0), !call_sig.vararg),
                                 sam_signatures: vec![None; slots.args.len()],
                                 lambda_result_fits: true,
+                                unreachable_result: false,
                             })
                         },
                     },

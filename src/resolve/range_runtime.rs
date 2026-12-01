@@ -1,6 +1,6 @@
 //! Declarations selected for counted-loop and range-membership realization.
 
-use crate::ir::{IrRangeRuntime, IrRuntimeFunction};
+use crate::ir::{IrRangeRuntime, IrRuntimeFunction, IrRuntimeProperty};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
 
@@ -10,7 +10,49 @@ pub(super) fn selected(source: &dyn SymbolSource) -> IrRangeRuntime {
         uint_compare: unsigned_compare(source, Ty::UInt),
         ulong_compare: unsigned_compare(source, Ty::ULong),
         comparable_compare_to: comparable_compare_to(source),
+        collection_size: int_member_property(
+            source,
+            crate::types::wk::collection(),
+            crate::types::wk::SIZE,
+        ),
+        char_sequence_length: int_member_property(
+            source,
+            crate::types::wk::char_sequence(),
+            crate::types::wk::CHAR_SEQUENCE_LENGTH,
+        ),
+        unsigned_array_sizes: [Ty::UByte, Ty::UShort, Ty::UInt, Ty::ULong]
+            .into_iter()
+            .filter_map(|element| {
+                let class = Ty::array(element).obj_internal()?;
+                Some((
+                    class,
+                    int_member_property(source, class, crate::types::wk::SIZE)?,
+                ))
+            })
+            .collect(),
     }
+}
+
+/// The member property `class.name: Int` kotlinc's `IndicesHandler` bounds an `indices` range
+/// with (`Collection.size`, `CharSequence.length`): the one member property of `class` with that
+/// name and an `Int` type.
+fn int_member_property(
+    source: &dyn SymbolSource,
+    class: crate::types::TypeName,
+    name: &str,
+) -> Option<IrRuntimeProperty> {
+    let classifier = source.classifier(class)?;
+    let declared = classifier.declared_callables.get(name)?;
+    let mut candidates = declared.properties().iter().filter(|property| {
+        property.kind == crate::libraries::PropKind::Member && property.ty == Ty::Int
+    });
+    let (Some(selected), None) = (candidates.next(), candidates.next()) else {
+        return None;
+    };
+    Some(IrRuntimeProperty {
+        property: selected.getter.external_property_identity?,
+        ty: selected.ty,
+    })
 }
 
 /// The member `kotlin.Comparable.compareTo(other: T): Int` kotlinc's `RangeContainsLowering`
