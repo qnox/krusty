@@ -17,7 +17,7 @@ use krusty::frontend;
 #[cfg(test)]
 use krusty::libraries::SemanticPlatform;
 use krusty::source::SourceInput;
-use krusty::types::{Ty, TyKind};
+use krusty::types::{Ty, TyKind, TypeName, Visibility};
 use std::collections::HashMap;
 
 pub(crate) use completion::{CompletionDetails, CompletionKind, CompletionSymbols};
@@ -40,10 +40,24 @@ pub(crate) use signature_help::{SignatureCandidate, SignatureHelpCall, Signature
 
 const BOOLEAN_EXPRESSION_SIMPLIFICATION: &str = "Boolean expression can be simplified";
 
+/// Classifiers the header inventory publishes for a set of Kotlin sources.
+///
+/// This is the one read of a Kotlin header. A parse error publishes none of that file's
+/// classifiers. A top-level `Widget::class` is not a declaration of `Widget`.
+pub(crate) fn published_classifiers(
+    inputs: &[SourceInput<'_>],
+    features: &LangFeatures,
+) -> Vec<(TypeName, Visibility)> {
+    let mut diagnostics = DiagSink::new();
+    let module =
+        krusty::fir::stream_file_stub_inventory(inputs, features, &mut diagnostics, |_, _, _| {});
+    module.source_classifiers()
+}
+
 /// Classifiers the module's Kotlin sources declare, for a Java stub resolved beside them.
 ///
-/// A parse error drops the whole file: a language feature can decide whether a file that declares
-/// one of these classifiers parses at all.
+/// The names come from `published_classifiers`. A parse error drops the whole file: a language
+/// feature can decide whether a file that declares one of these classifiers parses at all.
 pub(crate) fn kotlin_classifiers_for_java_stubs(
     kotlin_sources: &[&str],
     features: &LangFeatures,
@@ -53,10 +67,9 @@ pub(crate) fn kotlin_classifiers_for_java_stubs(
         .copied()
         .map(SourceInput::kotlin)
         .collect::<Vec<_>>();
-    let mut diagnostics = DiagSink::new();
-    let module =
-        krusty::fir::stream_file_stub_inventory(&inputs, features, &mut diagnostics, |_, _, _| {});
-    module.source_classifiers().into_iter().collect()
+    published_classifiers(&inputs, features)
+        .into_iter()
+        .collect()
 }
 const UNUSED_EXTENSION_RECEIVER: &str = "Receiver parameter is never used";
 
