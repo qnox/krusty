@@ -118,10 +118,7 @@ pub(super) fn sam_conflict(
             .iter()
             .enumerate()
             .any(|(index, &adaptee)| {
-                let family = target
-                    .dispatch_methods
-                    .iter()
-                    .filter(|frame| frame.parameters.len() == target.declared_parameters.len())
+                let family = crate::override_results::sam_family_frames(target)
                     .map(|frame| frame.parameters[index]);
                 conflicting(
                     std::iter::once(target.declared_parameters[index])

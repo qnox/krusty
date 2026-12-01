@@ -710,15 +710,7 @@ pub(super) struct SamBootstrapDescriptors {
 /// ([`sam_bridge_descriptors`]).
 fn sam_family_slots(target: &krusty::ir::IrSamTarget) -> Vec<(Vec<Ty>, Ty)> {
     let mut slots: Vec<(Vec<Ty>, Ty)> = Vec::new();
-    for frame in &target.dispatch_methods {
-        if !matches!(
-            frame.method,
-            Some(krusty::ir::IrSamMethod::Module(_) | krusty::ir::IrSamMethod::External(_))
-        ) || frame.method == Some(target.method_target)
-            || frame.parameters.len() != target.declared_parameters.len()
-        {
-            continue;
-        }
+    for frame in crate::override_results::sam_family_frames(target) {
         let erased = (
             krusty::jvm::method_descriptors::jvm_tys(&frame.parameters),
             krusty::jvm::method_descriptors::jvm_declared_ty(&frame.result),
