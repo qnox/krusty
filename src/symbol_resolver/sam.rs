@@ -124,6 +124,7 @@ pub(crate) fn semantic_sam_signature(
     let receiver_annotations = &source.annotation_conventions().sam_with_receiver;
 
     let mut declarations: Vec<OverrideSlot> = Vec::new();
+    let mut property_defaults: Vec<SamMethodFrame> = Vec::new();
     // Each interface of the hierarchy with every interface it extends, for the override rule.
     let mut ancestors: crate::fx_hash::HashMap<TypeName, crate::fx_hash::HashSet<TypeName>> =
         crate::fx_hash::HashMap::default();
@@ -180,6 +181,18 @@ pub(crate) fn semantic_sam_signature(
             );
         }
 
+        // A concrete property of the interface is an effective default too: its accessors are
+        // members an implementor inherits, though they are not among the flat member records.
+        if !function_type {
+            for name in &classifier.declared_callable_order {
+                let (_, properties) =
+                    super::declared_member_declarations(source, applied, name).into_parts();
+                for property in properties.overloads {
+                    property_defaults.extend(property_default_frames(&property));
+                }
+            }
+        }
+
         // Arrow-function supertypes are semantic callable shapes, not nominal classifier edges.
         // Their inherited abstract `invoke` must nevertheless participate in the same SAM member
         // set. Materialize one short-lived normalized candidate here; no spelling or backend owner
@@ -214,7 +227,7 @@ pub(crate) fn semantic_sam_signature(
     }
 
     let mut abstract_method = None;
-    let mut default_methods = Vec::new();
+    let mut default_methods = property_defaults;
     for (_, declarations) in declarations {
         // A declaration is overridden where another declaration of the same member belongs to an
         // interface extending its own; the interface inherits the ones nothing overrides.
@@ -376,6 +389,36 @@ fn declared_result(member: &LibraryMember) -> Ty {
         .generic_sig
         .as_ref()
         .map_or(member.ret, |signature| signature.ret)
+}
+
+/// The accessors of a concrete member property an interface declares, each as a default frame: a
+/// getter taking nothing, and a setter taking the value. Only a dependency's accessors carry an
+/// identity a target can name.
+fn property_default_frames(property: &crate::libraries::PropertyInfo) -> Vec<SamMethodFrame> {
+    use crate::libraries::PropKind;
+    if property.kind != PropKind::Member
+        || property.visibility != Visibility::Public
+        || property.getter.is_abstract
+    {
+        return Vec::new();
+    }
+    let frame = |accessor: &crate::libraries::LibraryCallable| {
+        accessor.external_identity.map(|identity| SamMethodFrame {
+            declaration: Some(SamMethodDeclaration::External(identity)),
+            parameters: accessor.params.clone(),
+            result: accessor.ret,
+        })
+    };
+    frame(&property.getter)
+        .into_iter()
+        .chain(
+            property
+                .setter
+                .as_deref()
+                .filter(|_| property.setter_visibility == Visibility::Public)
+                .and_then(frame),
+        )
+        .collect()
 }
 
 /// The declaration identity a provider published for a classifier member.
