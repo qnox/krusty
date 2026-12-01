@@ -351,13 +351,12 @@ fn is_suspend_literal(ir: &IrFile, expression: ExprId) -> bool {
 }
 
 /// The suspensions of `body` that sit in the literal lambda of a call whose callee the method
-/// inliner places in this frame, in encounter order: a classpath inline function with reified type
-/// parameters, or a classpath inline suspend function spliced from its `$$forInline` copy. kotlinc's
-/// coroutine transformer takes them once the method inliner has placed the lambda. A reified body
-/// has no other route, since the byte splice never specializes one; a suspend callee's copy carries
-/// its own suspension markers, so the transformer takes the suspensions of the copy and of the
-/// lambda in one machine. `None` when a spliced body suspends anywhere else, or a placed lambda
-/// nests another spliced body, since those keep the emit-time machine.
+/// inliner places in this frame, in encounter order: a classpath inline function that does not
+/// suspend, or a classpath inline suspend function spliced from its `$$forInline` copy. kotlinc's
+/// coroutine transformer takes them once the method inliner has placed the lambda. A suspend
+/// callee's copy carries its own suspension markers, so the transformer takes the suspensions of
+/// the copy and of the lambda in one machine. `None` when a spliced body suspends anywhere else, or
+/// a placed lambda nests another spliced body, since those keep the emit-time machine.
 pub(crate) fn placed_lambda_suspensions(
     ir: &IrFile,
     body: ExprId,
@@ -467,9 +466,11 @@ impl HostedSearch<'_> {
 /// Whether the method inliner places the literal lambdas of `call`, a call to an inline function,
 /// in this frame, where kotlinc's coroutine transformer then takes their suspensions.
 ///
-/// A reified callee that does not suspend is one: only the method inliner specializes it. So is a
-/// callable inline suspend callee, whose `$$forInline` copy is what the emitter splices (the same
-/// rule as `try_splice_static_inline`): the copy is the untransformed body, its call to another
+/// Every callee that does not suspend is one: kotlinc's method inliner places the lambda, reified
+/// or not (`repeat`, `forEach`, `run`), and its transformer then builds the caller's one machine
+/// over the inlined bytecode, the lambda's suspensions included. So is a callable inline suspend
+/// callee, whose `$$forInline` copy is what the emitter splices (the same rule as
+/// `try_splice_static_inline`): the copy is the untransformed body, its call to another
 /// suspend function marked as kotlinc's codegen marks one, so the transformer builds a single
 /// machine over the copy, the placed lambda and the caller, and the call is no state of its own.
 /// A reified suspend callee is neither: it splices no `$$forInline` copy. A same-module callee
@@ -495,7 +496,7 @@ fn places_literal_lambdas(ir: &IrFile, call: ExprId, suspend_set: &HashSet<u32>)
         );
         return !reified && can_inline && ir.suspend_calls.contains_key(&call);
     }
-    reified
+    true
 }
 
 /// One search for the suspensions a frame runs: what it counts, and what it has found so far.

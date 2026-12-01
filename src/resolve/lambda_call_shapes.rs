@@ -152,6 +152,37 @@ impl Checker<'_> {
             && self.semantic_sam_signature(target.non_null()).is_none()
     }
 
+    /// Whether a lambda argument of `call` is inlined by an inline-only overload of its
+    /// top-level family: the shared argument mapper admits the call's arguments against that
+    /// overload's parameters, and one of them is function-shaped. An unrelated inline-only overload
+    /// of the same name (`listOf()`) is no evidence for `listOf({ x: Int -> x })`.
+    pub(super) fn family_inlines_lambda_arguments(
+        &self,
+        family: &crate::libraries::FunctionSet,
+        call: ExprId,
+        args: &[ExprId],
+    ) -> bool {
+        let names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
+        let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
+        args.iter()
+            .any(|&argument| matches!(self.file.expr(argument), Expr::Lambda { .. }))
+            && family.top_level().any(|overload| {
+                let parameters = overload.value_params();
+                overload.flags.inline.must_inline()
+                    && map_call_sig_args_with_trailing(
+                        args,
+                        names,
+                        parameters.len(),
+                        &overload.call_sig,
+                        trailing_lambda,
+                    )
+                    .is_ok()
+                    && parameters
+                        .iter()
+                        .any(|&parameter| self.functional_parameter_shape(parameter).is_some())
+            })
+    }
+
     /// Collect an argument's symbolic result before overload selection without finalizing whether
     /// a result-only type variable is uninferrable. The selected parameter immediately rechecks the
     /// argument and exclusively owns that diagnostic decision.
@@ -382,6 +413,16 @@ impl Checker<'_> {
                     semantic.params.get(parameter_index).copied().map(|param| {
                         crate::symbol_resolver::ty_subst_keep_unbound(param, &binds)
                     })?;
+                let param = packed_vararg_element(
+                    param,
+                    is_packed_vararg_argument(
+                        candidate.call_sig.vararg_index,
+                        parameter_index,
+                        arg_names,
+                        source_index,
+                        self.file.is_spread_arg(args[source_index]),
+                    ),
+                );
                 functional_argument_expectation(
                     self.libraries,
                     &self.fed_source(),
@@ -752,16 +793,18 @@ impl Checker<'_> {
             .enumerate()
             .map(|(argument, &parameter)| {
                 let declared = semantic.params.get(parameter).copied()?;
-                let packed_element = overload.call_sig.vararg_index == Some(parameter)
-                    && !whole_array_varargs.get(argument).copied().unwrap_or(false)
-                    && !args
+                let whole_array = whole_array_varargs.get(argument).copied().unwrap_or(false)
+                    || args
                         .get(argument)
                         .is_some_and(|argument| self.file.is_spread_arg(*argument));
-                Some(if packed_element {
-                    declared.array_read_elem().unwrap_or(declared)
-                } else {
-                    declared
-                })
+                let packed = is_packed_vararg_argument(
+                    overload.call_sig.vararg_index,
+                    parameter,
+                    None,
+                    argument,
+                    whole_array,
+                );
+                Some(packed_vararg_element(declared, packed))
             })
             .collect::<Option<Vec<_>>>()?;
         shape.generic_formals = semantic.formals.clone();

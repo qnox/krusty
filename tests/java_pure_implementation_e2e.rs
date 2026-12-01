@@ -159,3 +159,77 @@ fn an_inherited_java_member_takes_the_rigid_slot_it_intersects() {
         ]
     );
 }
+
+const CONCURRENT_MAP_SOURCE: &str = "import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentMap
+import java.util.concurrent.ConcurrentSkipListMap
+
+fun nullableValues(map: ConcurrentMap<String, String?>) {}
+fun nullableKeys(map: ConcurrentMap<String?, String>) {}
+fun rigid(map: ConcurrentMap<String, String>) {}
+fun mutable(map: MutableMap<String, String?>) {}
+
+fun maps(hash: ConcurrentHashMap<String, String>, skip: ConcurrentSkipListMap<String, String>) {
+    nullableValues(hash)
+    nullableKeys(skip)
+    rigid(ConcurrentHashMap<String, String?>())
+    mutable(hash)
+}
+";
+
+/// `ConcurrentMapPurelyImplemented` makes the concurrent maps purely implement `ConcurrentMap`, so
+/// their supertype states its arguments rigidly; without it the Java edge's flexible arguments admit
+/// the nullable ones.
+fn concurrent_map_diagnostics(feature: &str) -> (Vec<String>, Vec<String>) {
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Use.kt", CONCURRENT_MAP_SOURCE)],
+        &[],
+        &["-no-reflect".to_string(), feature.to_string()],
+    );
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    (
+        render(common::compiler_errors(&krusty_output)),
+        render(common::compiler_errors(&result.reference_stderr)),
+    )
+}
+
+/// Whether the reference release declares `ConcurrentMapPurelyImplemented`; an older one ignores
+/// the setting.
+fn release_declares_the_feature() -> bool {
+    krusty::features::FeatureTable::for_version(krusty::kotlin_version::environment_release())
+        .and_then(|table| table.get("ConcurrentMapPurelyImplemented").map(|_| ()))
+        .is_some()
+}
+
+const FLEXIBLE_EDGE_ERRORS: [&str; 2] = [
+    "Use.kt:13:11: argument type mismatch: actual type is 'ConcurrentHashMap<String, String?>', but 'ConcurrentMap<String, String>' was expected.",
+    "Use.kt:14:13: argument type mismatch: actual type is 'ConcurrentHashMap<String, String>', but 'MutableMap<String, String?>' was expected.",
+];
+
+#[test]
+fn the_concurrent_maps_purely_implement_concurrent_map_when_the_feature_is_on() {
+    let (krusty, kotlinc) =
+        concurrent_map_diagnostics("-XXLanguage:+ConcurrentMapPurelyImplemented");
+    assert_eq!(krusty, kotlinc);
+    if release_declares_the_feature() {
+        assert_eq!(
+            kotlinc,
+            [
+                "Use.kt:11:20: argument type mismatch: actual type is 'ConcurrentHashMap<String, String>', but 'ConcurrentMap<String, String?>' was expected.",
+                "Use.kt:12:18: argument type mismatch: actual type is 'ConcurrentSkipListMap<String, String>', but 'ConcurrentMap<String?, String>' was expected.",
+                FLEXIBLE_EDGE_ERRORS[0],
+                FLEXIBLE_EDGE_ERRORS[1],
+            ]
+        );
+    } else {
+        assert_eq!(kotlinc, FLEXIBLE_EDGE_ERRORS);
+    }
+}
+
+#[test]
+fn the_concurrent_maps_keep_their_flexible_concurrent_map_edge_when_the_feature_is_off() {
+    let (krusty, kotlinc) =
+        concurrent_map_diagnostics("-XXLanguage:-ConcurrentMapPurelyImplemented");
+    assert_eq!(krusty, kotlinc);
+    assert_eq!(kotlinc, FLEXIBLE_EDGE_ERRORS);
+}

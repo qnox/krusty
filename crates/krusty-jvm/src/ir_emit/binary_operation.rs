@@ -13,7 +13,9 @@ impl Emitter<'_> {
     pub(super) fn mark_value_expression_start(&mut self, expression: u32, code: &mut CodeBuilder) {
         // A plain local operand of an inline-only unsigned member is loaded with no line of its
         // own (`genOrGetLocal`).
-        if self.operand_lines.suppress_unsigned_local_line {
+        if self.operand_lines.suppress_unsigned_local_line
+            || self.operand_lines.synthesized_branch_unit == Some(expression)
+        {
             return;
         }
         if crate::line_numbers::marks_value_line_at_start(

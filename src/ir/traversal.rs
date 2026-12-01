@@ -120,17 +120,6 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 f(*index);
                 operands.iter().for_each(|&operand| f(operand));
             }
-            IrCheckedOperation::RangeContains {
-                value, start, end, ..
-            } => {
-                f(*value);
-                f(*start);
-                f(*end);
-            }
-            IrCheckedOperation::ComparableRangeContains { lower, end, .. } => {
-                f(*lower);
-                f(*end);
-            }
             IrCheckedOperation::RangeLoop {
                 source,
                 body,
@@ -531,6 +520,18 @@ pub fn value_namespace_expressions(ir: &IrFile, body: ExprId) -> Vec<ExprId> {
         expressions.push(current);
     }
     expressions
+}
+
+/// The classifier whose instances the expression `e` reads: an object's value, or a read of an
+/// enum's constants (one constant, `values()`, `valueOf` or `entries`). A library classifier read
+/// this way is initialized by its own module's code, so a unit materializes it.
+pub fn instances_read(ir: &IrFile, e: ExprId) -> Option<TypeName> {
+    match ir.expr(e) {
+        IrExpr::SingletonValue { classifier } | IrExpr::EnumEntry { classifier, .. } => {
+            Some(*classifier)
+        }
+        node => crate::backend::enums::StaticMember::of(node).map(|(classifier, _)| classifier),
+    }
 }
 
 /// Shift every value index (`GetValue`/`SetValue`/`Variable`) `>= threshold` by `by`, throughout the
