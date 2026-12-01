@@ -22,11 +22,14 @@ pub(super) enum NullProvenRead {
 }
 
 impl NullProvenRead {
-    /// The proof a `read` names, when it is a field read on a value.
+    /// The proof a `read` names, when it is a field read on a value or a read of a value.
     fn field_read(
         arena: &crate::metadata::klib_ir::tree::KlibIrArena,
         read: KlibIrExprId,
     ) -> Option<Self> {
+        if let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(read).kind {
+            return Some(Self::Value(symbol.clone()));
+        }
         let KlibIrExprKind::GetField {
             symbol,
             super_qualifier: None,
@@ -219,6 +222,12 @@ impl BodyLowering<'_> {
         if !self.null_proven.contains(&proof) {
             return None;
         }
+        // A safe-call temporary is read afresh under the cast its null test proves.
+        if matches!(proof, NullProvenRead::Value(_)) {
+            if let Ok(Some(cast)) = self.null_proven_receiver(read, expected) {
+                return Some(cast);
+            }
+        }
         self.definitely_non_null_view(lowered, actual, expected)
     }
 
@@ -234,6 +243,31 @@ impl BodyLowering<'_> {
         expected: Ty,
     ) -> Option<ExprId> {
         if !actual.is_nullable() || !actual.non_null().is_ty_param() {
+            return None;
+        }
+        self.definitely_non_null_view(lowered, actual, expected)
+    }
+
+    /// `read`, already lowered as `lowered` of the nullable `actual`, as a value of the non-null
+    /// `expected`, when it reads an immutable local or a parameter: kotlinc smart casts such a
+    /// read after a null test and serializes the smart cast to a non-null type as the bare read.
+    /// `None` for any other read, which has no stable value to have been narrowed.
+    pub(super) fn stable_read_smart_cast(
+        &mut self,
+        read: KlibIrExprId,
+        lowered: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<ExprId> {
+        let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
+            return None;
+        };
+        let stable = self.header.value(symbol).is_some()
+            || self
+                .locals
+                .get(symbol)
+                .is_some_and(|local| local.stability() == crate::ir::IrBindingStability::Stable);
+        if !stable || !actual.is_nullable() {
             return None;
         }
         self.definitely_non_null_view(lowered, actual, expected)

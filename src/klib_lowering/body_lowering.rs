@@ -1167,6 +1167,9 @@ impl<'a> BodyLowering<'a> {
         if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
             return Ok(narrowed);
         }
+        if let Some(narrowed) = self.stable_read_smart_cast(id, lowered, actual, expected) {
+            return Ok(narrowed);
+        }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
             return Ok(lowered);
         }

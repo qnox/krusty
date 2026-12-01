@@ -1111,7 +1111,18 @@ fn cross_check(
             )));
         }
         let chosen = &selected.parameter_identities()[selected_index];
-        if let Some(identity) = identity.filter(|identity| identity != chosen) {
+        // A setter's value parameter is passed by position: the library's IR names the one of a
+        // default setter `<set-?>`, while its metadata names it `value` once the setter carries a
+        // modifier, so the two spellings of that one parameter agree.
+        let setter_value = selected
+            .accessor()
+            .is_some_and(crate::libraries::KlibBodyAccessor::is_setter)
+            && matches!(
+                identity,
+                Some(ResolvedParameterIdentity::PropertySetterValue)
+            )
+            && matches!(chosen, ResolvedParameterIdentity::Source(_));
+        if let Some(identity) = identity.filter(|identity| identity != chosen && !setter_value) {
             return Err(mismatch(format!(
                 "parameter {index} is {identity:?} serialized and {chosen:?} selected"
             )));
