@@ -32,35 +32,16 @@ impl BodyLowering<'_, '_, '_> {
             let Callee::External { params, ret, .. } = &callee else {
                 unreachable!("a frozen dependency accessor is an external call")
             };
-            // Until an accessor bridge carries distinct declaration and applied shapes, preserve
-            // the exact declared frame. The accessor adapter also rejects unchecked generic
-            // substitutions, rather than treating an erased reference as a scalar result.
+            if access.arguments.len() != params.len() {
+                return Err("an interface property with an invalid accessor operand count".into());
+            }
+            // Each implementor publishes the accessor under the declared frame, bridging its own
+            // representation (`ClosedDoubleRange.start: Double`) into it.
             let declared_params = realization
                 .declared_params
                 .as_deref()
                 .unwrap_or(&realization.params);
             let declared_ret = realization.declared_ret.unwrap_or(realization.ret);
-            // A type parameter the declaring interface erases to a reference is applied at another
-            // reference type (`ClosedRange<String>.start`): the frame is the declared one. A
-            // scalar, or a reference applied where the declaration has a scalar, needs a bridge.
-            let same_frame = |applied: Ty, declared: Ty| {
-                applied == declared
-                    || (declared.non_null().is_ty_param()
-                        && self.file.carrier(applied) == Carrier::Ref
-                        && self.file.carrier(declared) == Carrier::Ref)
-            };
-            if params.len() != declared_params.len()
-                || !params
-                    .iter()
-                    .zip(declared_params)
-                    .all(|(applied, declared)| same_frame(*applied, *declared))
-                || !same_frame(*ret, declared_ret)
-            {
-                return Err("a dependency interface property requiring an accessor bridge".into());
-            }
-            if access.arguments.len() != params.len() {
-                return Err("an interface property with an invalid accessor operand count".into());
-            }
             let receiver = access
                 .receiver
                 .ok_or("an interface property without its receiver")?;
@@ -77,9 +58,13 @@ impl BodyLowering<'_, '_, '_> {
                     realization.declaration_owner,
                 ),
                 &realization.name,
-                &realization.params,
-                realization.ret,
+                declared_params,
+                declared_ret,
             );
+            // The stub takes the accessor as the interface declares it. A site that applies the
+            // interface's type parameters (`ClosedRange<Double>.start`) crosses its operands into
+            // that declared frame and the declared result back to the applied one, as kotlinc's
+            // call through the erased accessor followed by its cast does.
             self.dependency_interface_stub(
                 member,
                 signature,

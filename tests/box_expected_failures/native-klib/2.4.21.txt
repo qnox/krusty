@@ -367,8 +367,6 @@ properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
 properties/genericPropertyMultiModule.kt
 properties/kt2786.kt
-ranges/contains/generated/doubleRangeTo.kt
-ranges/contains/generated/floatRangeTo.kt
 ranges/contains/inComparableRange.kt
 ranges/contains/inCustomObjectRange.kt
 ranges/contains/inRangeWithCustomContains.kt
@@ -408,7 +406,6 @@ reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
 regressions/directInvokeNameBasedDestructuring.kt
-regressions/floatingRangeContainsMixedWidths.kt
 regressions/kt2017.kt
 regressions/kt2060.kt
 regressions/kt2246.kt

@@ -80,10 +80,6 @@ pub(super) fn is_closed_range(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/ranges/ClosedRange"])
 }
 
-pub(super) fn is_closed_floating_range(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/ranges/ClosedFloatingPointRange"])
-}
-
 pub(super) fn integral_range_element(internal: TypeName) -> Option<IntegralRangeElement> {
     Some(
         if is_identity(
@@ -514,9 +510,17 @@ pub(super) fn has_runtime_representation(
     classifiers: &dyn BackendClassifierSource,
     internal: TypeName,
 ) -> bool {
-    classifiers
-        .classifier(internal)
-        .is_some_and(|fact| fact.role.is_some())
+    let role = classifiers.classifier(internal).and_then(|fact| fact.role);
+    // Every published role is one of these representations. A role added later is a new
+    // representation, and this match makes the decision for it explicit.
+    match role {
+        Some(
+            ClassifierRole::MappedCollection(_)
+            | ClassifierRole::FunctionOfArity(_)
+            | ClassifierRole::SuspendFunctionOfArity(_),
+        ) => true,
+        None => false,
+    }
 }
 
 /// The physical FunctionN marker for a published function classifier. A suspend function's
