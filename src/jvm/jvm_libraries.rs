@@ -43,6 +43,7 @@ mod inline_body_plan;
 mod inline_capability;
 mod interface_holders;
 use interface_holders::{attach_interface_holder, interface_holder_method};
+mod java_field_types;
 mod java_nullability;
 mod java_operator_convention;
 mod mapped_builtin_member_status;
@@ -79,8 +80,9 @@ use generic_signatures::{
 };
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
+use java_field_types::parse_declared_concrete_field_gsig;
 use java_nullability::{
-    java_field_type, java_result_enhancement, java_type_nullability, supertype_template_nullability,
+    java_result_enhancement, java_type_nullability, supertype_template_nullability,
 };
 use mapped_builtin_member_status::{
     mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
@@ -128,6 +130,9 @@ pub struct JvmLibraries {
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` callables newer than this
     /// level; the shared classpath keeps one record cache per API version so views never mix.
     api_version: LanguageVersion,
+    /// `ConcurrentMapPurelyImplemented` for this compilation: whether `ConcurrentHashMap` and
+    /// `ConcurrentSkipListMap` purely implement `ConcurrentMap`.
+    concurrent_map_purely_implemented: bool,
     /// Classifiers whose `@SinceKotlin` callable of a given name this compilation withheld.
     /// Keyed by the declaration's receiver or owner, not by the shared classpath cache.
     api_withheld:
@@ -975,6 +980,7 @@ impl JvmLibraries {
             optional_annotations,
             builtins_customizer: JvmBuiltInsCustomizer,
             api_version: LanguageVersion::default(),
+            concurrent_map_purely_implemented: false,
             api_withheld: Default::default(),
             building_types: Default::default(),
         })
@@ -2168,24 +2174,20 @@ impl JvmLibraries {
                         .map(|(_, _, supertypes)| supertypes)
                 })
                 .unwrap_or_default();
-            let purely_implemented = super::pure_implementations::purely_implemented_supertype(
+            let purely_implemented = super::pure_implementations::purely_implemented_supertypes(
                 internal_name,
                 &ci.annotations,
                 &type_params,
                 &type_param_bounds,
+                self.concurrent_map_purely_implemented,
             );
-            // kotlinc gives a pure implementation the interface it purely implements as a supertype
-            // of its own, where no Java edge already names that interface.
-            if let Some(interface) = purely_implemented.and_then(Ty::obj_internal) {
-                if !supertypes.iter_ids().any(|supertype| {
-                    super::jvm_class_map::type_names_map_to_same_jvm_internal(supertype, interface)
-                }) {
-                    supertypes.push_name(interface);
-                }
-            }
+            super::pure_implementations::add_missing_supertypes(
+                &mut supertypes,
+                &purely_implemented,
+            );
             let declared_supertype_templates = supertype_template_nullability(
                 declared_supertype_templates,
-                purely_implemented,
+                &purely_implemented,
                 is_mapped_builtin,
                 has_kotlin_metadata,
             );
@@ -2950,32 +2952,16 @@ impl JvmLibraries {
                 .filter(|field| !field.is_private() || overloads.is_empty())
             {
                 let erased_ty = declared_desc_to_ty(&field.descriptor);
-                let field_ty = field
-                    .signature
-                    .as_deref()
-                    .and_then(|signature| {
-                        parse_field_gsig(
-                            signature,
-                            &field.descriptor,
-                            &self.member_class_formal_bounds(&ci),
-                        )
-                        .map(|(ty, _)| self.semanticize_jvm_type(ty))
-                    })
-                    .unwrap_or(erased_ty);
                 let metadata = self.metadata_property_for_field(cn, &field.name, &field.descriptor);
-                let field_ty = metadata
-                    .as_ref()
-                    .and_then(|property| static_properties::declared_property_ty(property, None))
-                    .unwrap_or(field_ty);
                 let field_ty = if ci.meta.is_present() {
-                    field_ty
+                    metadata
+                        .as_ref()
+                        .and_then(|property| {
+                            static_properties::declared_property_ty(property, None)
+                        })
+                        .unwrap_or_else(|| self.kotlin_field_signature_type(field, erased_ty, &ci))
                 } else {
-                    self.java_raw_occurrences(java_field_type(
-                        field_ty,
-                        field.access,
-                        field.nullability,
-                        &field.type_argument_nullability,
-                    ))
+                    self.java_instance_field_type(field, erased_ty, &ci)
                 };
                 let visibility = super::classreader::visibility_of_access(field.access);
                 let getter_source_name = name.to_string();
@@ -3193,7 +3179,7 @@ impl JvmLibraries {
         }
         if let Some(hit) = self
             .cp
-            .cached_library_type_name(self.api_version, internal_name)
+            .cached_library_type_name(self.class_view(), internal_name)
         {
             return hit;
         }
@@ -3211,7 +3197,7 @@ impl JvmLibraries {
                 std::sync::Arc::new(shape)
             });
             self.cp
-                .cache_library_type_name(self.api_version, internal_name, built.clone());
+                .cache_library_type_name(self.class_view(), internal_name, built.clone());
             return built;
         }
         // A classpath `typealias` (`kotlin/collections/ArrayList` → `java/util/ArrayList`) has no class of
@@ -3308,7 +3294,7 @@ impl JvmLibraries {
         }
         .or_else(|| self.optional_annotations.classifier(internal_name));
         self.cp
-            .cache_library_type_name(self.api_version, internal_name, built.clone());
+            .cache_library_type_name(self.class_view(), internal_name, built.clone());
         built
     }
 
@@ -3334,7 +3320,7 @@ impl JvmLibraries {
         name: &str,
     ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
         use crate::libraries::{Callables, ResolvedSymbols};
-        if let Some(cached) = self.cp.cached_symbols(self.api_version, namespace, name) {
+        if let Some(cached) = self.cp.cached_symbols(self.class_view(), namespace, name) {
             return cached;
         }
         // A typealias is a declaration in the namespace, not a JVM nested class. Package aliases
@@ -3512,7 +3498,7 @@ impl JvmLibraries {
         let importable_declaration =
             core.importable_declaration || static_field.is_some() || hidden;
         self.cp.memoize_symbols(
-            self.api_version,
+            self.class_view(),
             namespace,
             name,
             ResolvedSymbols {
@@ -5087,7 +5073,7 @@ mod tests {
                 .select_member_property(Ty::obj_args("sample/Holder", &[Ty::String]), "values")
                 .map(|property| property.ty),
             Some(Ty::platform_nullable(Ty::obj_args(
-                "kotlin/collections/List",
+                "kotlin/collections/MutableList",
                 &[Ty::String]
             ))),
             "the property type must be substituted through the receiver hierarchy"

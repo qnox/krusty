@@ -17,6 +17,7 @@
 //! | `plugin-jar` | the reference compiler's plugin jar, an [artifact](Artifact) |
 //! | `plugin-option` | `<plugin id>:<option>=<value>`, passed as `-P plugin:<id>:<option>`; repeatable |
 //! | `runtime` | a jar the case compiles and runs against, an [artifact](Artifact); repeatable |
+//! | `klib-runtime` | `<group>:<artifact>:<version>`: the Native and Wasm KLIB form of the runtime. Maven Central publishes it per target as `<artifact>-linuxx64`, `<artifact>-wasm-js` and `<artifact>-wasm-wasi`; JVM and JS have none. Repeatable |
 //! | `upstream` | a `JetBrains/kotlin` directory holding the plugin's cases, read at the tag `v<Kotlin version>`; repeatable |
 //! | `support` | a `JetBrains/kotlin` source file every case compiles with, as another file of its module; repeatable |
 //! | `stubs` | a directory of Java sources, relative to the descriptor, compiled into a runtime the cases link against |
@@ -251,6 +252,31 @@ pub enum CaseCheck {
     Classes,
 }
 
+/// The Native and Wasm KLIB form of a plugin's runtime: one Maven Central coordinate whose artifact
+/// carries the target's name as a suffix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KlibRuntime {
+    pub group: String,
+    pub artifact: String,
+    pub version: String,
+}
+
+impl KlibRuntime {
+    fn parse(text: &str) -> Result<Self, String> {
+        let parts: Vec<&str> = text.split(':').collect();
+        match parts.as_slice() {
+            [group, artifact, version] if parts.iter().all(|part| !part.is_empty()) => Ok(Self {
+                group: (*group).to_string(),
+                artifact: (*artifact).to_string(),
+                version: (*version).to_string(),
+            }),
+            _ => Err(format!(
+                "klib runtime `{text}` is not `<group>:<artifact>:<version>`"
+            )),
+        }
+    }
+}
+
 /// A compiler plugin's box corpus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginCorpus {
@@ -262,6 +288,7 @@ pub struct PluginCorpus {
     pub plugin_jar: Option<Artifact>,
     pub options: Vec<PluginOption>,
     pub runtime: Vec<Artifact>,
+    pub klib_runtime: Vec<KlibRuntime>,
     pub upstream: Vec<String>,
     pub support: Vec<String>,
     pub stubs: Option<String>,
@@ -277,6 +304,7 @@ impl PluginCorpus {
         let mut plugin_jar = None;
         let mut options = Vec::new();
         let mut runtime = Vec::new();
+        let mut klib_runtime = Vec::new();
         let mut upstream = Vec::new();
         let mut support = Vec::new();
         let mut stubs = None;
@@ -320,6 +348,7 @@ impl PluginCorpus {
                     });
                 }
                 "runtime" => runtime.push(Artifact::parse(value)?),
+                "klib-runtime" => klib_runtime.push(KlibRuntime::parse(value)?),
                 "upstream" => upstream.push(value.to_string()),
                 other => return Err(format!("unknown descriptor key `{other}`")),
             }
@@ -346,6 +375,7 @@ impl PluginCorpus {
             plugin_jar,
             options,
             runtime,
+            klib_runtime,
             upstream,
             support,
             stubs,
@@ -369,6 +399,35 @@ impl PluginCorpus {
     /// The runtime jars, provisioned on first use; `None` when any one fails to provision.
     pub fn runtime_jars(&self) -> Option<Vec<PathBuf>> {
         self.runtime.iter().map(Artifact::resolve).collect()
+    }
+
+    /// The runtime KLIBs `target` links, provisioned on first use; empty for the targets without a
+    /// KLIB form (JVM and JS). `Err` says why one could not be provisioned.
+    pub fn klib_runtime_libraries(
+        &self,
+        target: crate::compilation_target::CompilationTarget,
+    ) -> Result<Vec<PathBuf>, String> {
+        use crate::compilation_target::CompilationTarget;
+        let suffix = match target {
+            CompilationTarget::Native => crate::native_target::NativeTarget::host()
+                .and_then(|host| host.konan_name())
+                .map(|konan| konan.replace('_', ""))
+                .ok_or_else(|| "this host has no Kotlin/Native target".to_string())?,
+            CompilationTarget::WasmJs => "wasm-js".to_string(),
+            CompilationTarget::WasmWasi => "wasm-wasi".to_string(),
+            CompilationTarget::Jvm | CompilationTarget::Js => return Ok(Vec::new()),
+        };
+        self.klib_runtime
+            .iter()
+            .map(|runtime| {
+                crate::toolchain::fetch_maven_artifact_or_reason(
+                    &runtime.group,
+                    &format!("{}-{suffix}", runtime.artifact),
+                    &runtime.version,
+                    "klib",
+                )
+            })
+            .collect()
     }
 
     /// The reference jar of the runtime artifact `artifact` the corpus pins.
@@ -474,7 +533,7 @@ mod tests {
     fn a_descriptor_reads_every_key() {
         let corpus = PluginCorpus::parse(
             "# comment\nplugin = demo\ndirective = WITH_DEMO\nplugin-jar = dist:demo.jar\n\
-             plugin-option = demo.id:flag=true\nruntime = maven:g:a:1.0 | dist:a.jar\n\
+             plugin-option = demo.id:flag=true\nruntime = maven:g:a:1.0 | dist:a.jar\nklib-runtime = g:a:1.0\n\
              upstream = plugins/demo/testData/box\nsupport = plugins/demo/testData/lib.kt\n\
              stubs = stubs\ncheck = classes\nkotlin = 2.4.0..2.4.20\n",
         )
@@ -501,6 +560,11 @@ mod tests {
                         },
                         ArtifactSource::Dist("a.jar".into())
                     ]
+                }],
+                klib_runtime: vec![KlibRuntime {
+                    group: "g".into(),
+                    artifact: "a".into(),
+                    version: "1.0".into()
                 }],
                 upstream: vec!["plugins/demo/testData/box".into()],
                 support: vec!["plugins/demo/testData/lib.kt".into()],

@@ -2270,11 +2270,6 @@ impl<'a> Parser<'a> {
     fn parse_call_argument_items(
         &mut self,
     ) -> (Vec<ExprId>, Vec<Option<String>>, Vec<Option<Span>>) {
-        // A delegation guard applies to the delegate expression's OUTER postfix chain only. Calls
-        // nested inside its parentheses still own their trailing lambdas (`by make({ x.apply {
-        // ... } })`); carrying the guard into the argument parser split those lambdas into unrelated
-        // expressions and left the member spelling unresolved during checking.
-        let outer_trailing_lambda_guard = std::mem::replace(&mut self.no_trailing_lambda, false);
         let mut args = Vec::new();
         let mut names: Vec<Option<String>> = Vec::new();
         let mut name_spans: Vec<Option<Span>> = Vec::new();
@@ -2304,7 +2299,6 @@ impl<'a> Parser<'a> {
             }
             self.skip_semicolons();
         }
-        self.no_trailing_lambda = outer_trailing_lambda_guard;
         (args, names, name_spans)
     }
 

@@ -54,7 +54,10 @@ impl Checker<'_> {
                 ret: expected_ret,
                 bound_contexts,
                 context_arguments,
-                type_variable_inputs: self.active_reference_type_variable_inputs(),
+                type_variable_inputs: expected_params.map_or_else(
+                    || self.active_reference_type_variable_inputs(),
+                    |expected| self.reference_type_variable_inputs_resolving(expected),
+                ),
                 profile: self.file.language.reference,
             },
             |actual, bound| self.generic_bound_admits(actual, bound),

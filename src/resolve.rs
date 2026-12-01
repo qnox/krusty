@@ -42,6 +42,9 @@ mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
 mod source_constructor_failure;
+use enclosing_receiver_labels::enclosing_receiver_labels;
+use intersection_receiver_selection::IndexedGetThroughIntersection;
+mod enclosing_receiver_labels;
 mod this_delegation_candidates;
 use source_constructor_failure::ConstructorValueParameters;
 mod symbol_table;
@@ -78,6 +81,7 @@ mod char_sequence_protocol;
 mod coroutine_runtime;
 mod enum_entries_factory;
 mod equality_argument_admission;
+mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
@@ -341,7 +345,7 @@ mod primitive_reference;
 mod synthetic_property_references;
 use operator_calls::{
     builtin_inc_dec_result, builtin_unary_result, is_builtin_operator_method, range_operator,
-    OperatorOperand, ResolvedInRangeComparison, SelectedBuiltinOperatorAccess,
+    OperatorOperand, SelectedBuiltinOperatorAccess,
 };
 mod declaration_publication;
 mod declaring_receivers;
@@ -1374,6 +1378,11 @@ pub struct TypeInfo {
     /// substitutions, intersection bounds, and reified declaration identities cannot come from
     /// different overload winners.
     selected_generic_calls: HashMap<ExprId, intersection_inference::SelectedGenericCall>,
+    /// Calls kotlinc types at the intersection of an intersection override's results
+    /// (`list[1]` on a `List<String>` smart cast to `MutableList<*>`). The checked type stays the
+    /// selected member's result, which a consumer requiring it casts to; a string concatenation
+    /// appends the value at the intersection, uncast, as kotlinc does.
+    pub(crate) intersection_override_results: crate::fx_hash::HashSet<ExprId>,
     /// Exact flow projection selected at a committed value boundary whose declared storage type
     /// does not satisfy the target. This includes call arguments, interface delegates, receivers,
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
@@ -1428,10 +1437,6 @@ pub struct TypeInfo {
     /// `a.rangeTo(b)` and `<range>.contains(x)` from one `Expr::InRange`; lowering reads these selections
     /// instead of re-running operator/member resolution.
     pub resolved_operator_calls: HashMap<(ExprId, SyntheticOperatorCall), ResolvedCall>,
-    /// Frontend-selected primitive comparison plan for a direct `x in a..b` check. Provider-normalized
-    /// provenance stays attached because the selected declaration's realization, not the operand
-    /// spelling, authorizes bypassing the ordinary `range*` + `contains` calls.
-    pub(crate) resolved_in_range_comparisons: HashMap<ExprId, ResolvedInRangeComparison>,
     /// Statement-level synthetic operator calls selected while checking, e.g. `a[i] = v` resolving to
     /// `a.set(i, v)` or `a.put(i, v)`. Lowering reads this table instead of selecting the setter again.
     pub resolved_stmt_operator_calls: HashMap<(StmtId, SyntheticOperatorCall), ResolvedCall>,
@@ -5641,7 +5646,16 @@ impl<'a> Checker<'a> {
                     else {
                         continue;
                     };
-                    for (formal, actual) in contextual {
+                    for (formal, actual) in self.expected_result_bindings(
+                        &signature,
+                        self.partial_argument_evidence(
+                            &signature,
+                            (&indices, partial),
+                            candidate.call_sig.vararg_index,
+                        ),
+                        (Some(&indices), args),
+                        contextual,
+                    ) {
                         bindings.entry(formal).or_insert(actual);
                     }
                 }
@@ -10374,6 +10388,16 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
+                    let argument_inferred = toplevel_partial.as_ref().map(|partial| {
+                        self.known_signature_argument_bindings(
+                            generic,
+                            partial,
+                            known_sig
+                                .as_ref()
+                                .and_then(|signature| signature.vararg_index),
+                            (known_argument_parameters.as_deref(), args),
+                        )
+                    });
                     if let Some(expected) = expected {
                         let result_bindings =
                             match self.contextual_lambda_result_bindings(generic, expected) {
@@ -10393,7 +10417,12 @@ impl<'a> Checker<'a> {
                                     return self.set(call, Ty::Error);
                                 }
                             };
-                        for (formal, actual) in result_bindings {
+                        for (formal, actual) in self.expected_result_bindings(
+                            generic,
+                            argument_inferred.clone().unwrap_or_default(),
+                            (known_argument_parameters.as_deref(), args),
+                            result_bindings,
+                        ) {
                             bindings.entry(formal).or_insert(actual);
                         }
                     }
@@ -10410,33 +10439,8 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                    if let Some(partial) = toplevel_partial.as_ref() {
-                        let vararg_index = known_sig
-                            .as_ref()
-                            .and_then(|signature| signature.vararg_index);
-                        let inferred = crate::symbol_resolver::infer_generic_call_bindings(
-                            generic,
-                            partial.iter().enumerate().filter_map(|(argument, actual)| {
-                                let actual = (*actual)?;
-                                let parameter = known_argument_parameters
-                                    .as_ref()
-                                    .and_then(|parameters| parameters.get(argument))
-                                    .copied()
-                                    .unwrap_or(argument);
-                                let whole_array = vararg_index == Some(parameter)
-                                    && args.get(argument).is_some_and(|expression| {
-                                        self.file.is_spread_arg(*expression)
-                                            || self
-                                                .resolved_whole_array_vararg_args
-                                                .contains(expression)
-                                    });
-                                Some((parameter, actual, whole_array))
-                            }),
-                            vararg_index,
-                        );
-                        for (formal, actual) in inferred {
-                            bindings.entry(formal).or_insert(actual);
-                        }
+                    for (formal, actual) in argument_inferred.into_iter().flatten() {
+                        bindings.entry(formal).or_insert(actual);
                     }
                     bindings
                 } else {
@@ -10481,12 +10485,7 @@ impl<'a> Checker<'a> {
                 let toplevel_must_inline = !lexical_value_claims_call
                     && !self.module_declares(&fname)
                     && known_sig.is_none()
-                    && args
-                        .iter()
-                        .any(|&a| matches!(self.file.expr(a), Expr::Lambda { .. }))
-                    && top_level_functions
-                        .top_level()
-                        .any(|o| o.flags.inline.must_inline());
+                    && self.family_inlines_lambda_arguments(&top_level_functions, call, args);
                 let this_member_partial = if has_lambda_argument {
                     Some(
                         args.iter()
@@ -23400,6 +23399,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         contextual_constructor_signatures: HashMap::default(),
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
+        intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
@@ -23433,7 +23433,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
             &selected_external_members,
         ),
         resolved_builtin_operator_accesses: HashMap::default(),
-        resolved_in_range_comparisons: HashMap::default(),
         resolved_stmt_operator_calls: selected_external_members::SelectionTable::new(
             &selected_external_members,
         ),
@@ -23662,60 +23661,6 @@ fn anonymous_enclosing_instance_classifier(
             .then(|| capture.ty.obj_internal())
             .flatten()
         })
-}
-
-/// Build receiver labels for one or more semantic enclosing-class roots. `roots` is nearest-first;
-/// each root's `inner_of` chain is expanded through the same path, deduplicated, then returned
-/// outermost-first. Ordinary inner classes and structurally owned anonymous objects feed this helper
-/// different roots but share the graph traversal and label construction policy.
-fn enclosing_receiver_labels(
-    symbols: &SymbolTable,
-    roots: impl IntoIterator<Item = TypeName>,
-) -> Vec<ReceiverLabel> {
-    let mut owners = Vec::new();
-    for root in roots {
-        let mut current = Some(root);
-        while let Some(internal) = current {
-            if owners.contains(&internal) {
-                break;
-            }
-            owners.push(internal);
-            current = symbols
-                .class_by_type_name(internal)
-                .and_then(ClassSig::inner_of_name);
-        }
-    }
-    owners
-        .into_iter()
-        .rev()
-        .filter_map(|internal| {
-            let signature = symbols.class_by_type_name(internal)?;
-            let declaration = symbols
-                .class_simple_name(internal)
-                .unwrap_or_else(|| "<anonymous>".to_string());
-            Some((
-                class_declaration_label(&declaration).to_string(),
-                Ty::obj_args_name(
-                    signature.internal_name(),
-                    &signature
-                        .type_params
-                        .iter()
-                        .zip(signature.type_param_bounds.iter())
-                        .chain(
-                            signature
-                                .captured_type_parameters
-                                .type_params
-                                .iter()
-                                .zip(signature.captured_type_parameters.type_param_bounds.iter()),
-                        )
-                        .map(|(name, bound)| Ty::ty_param(name, *bound))
-                        .collect::<Vec<_>>(),
-                ),
-                true,
-                None,
-            ))
-        })
-        .collect()
 }
 
 /// Translate storage ordinals recorded by direct anonymous children while `owner` still exposed
@@ -24445,7 +24390,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         extension_receiver_expr_uses,
         extension_receiver_stmt_uses,
         resolved_operator_calls,
-        resolved_in_range_comparisons,
         resolved_stmt_operator_calls,
         resolved_stmt_operator_arg_slots,
         resolved_inc_dec,
@@ -24484,8 +24428,14 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         failed_local_declaration_bindings,
         checked_operator_equals_relations,
         lambda_body_results,
+        inferred_expression_intersections,
+        intersection_override_calls,
         ..
     } = c;
+    let intersection_override_results = intersection_override_calls
+        .into_iter()
+        .filter(|call| inferred_expression_intersections.contains_key(call))
+        .collect();
     let expr_lowers = expr_lowers.into_entries();
     let stmt_lowers = stmt_lowers.into_entries();
     let resolved_calls = resolved_calls.into_entries();
@@ -24753,6 +24703,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         inferred_declaration_publications,
         checked_local_supertypes,
         selected_generic_calls,
+        intersection_override_results,
         selected_value_smartcasts,
         selected_bound_receivers,
         unnarrowed_dispatch_calls,
@@ -24768,7 +24719,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         inspection_source_declarations: std::sync::Arc::default(),
         used_extension_receivers,
         resolved_operator_calls,
-        resolved_in_range_comparisons,
         resolved_stmt_operator_calls,
         resolved_stmt_operator_arg_slots,
         resolved_inc_dec,
@@ -25364,7 +25314,7 @@ struct Checker<'a> {
     /// Per callable-reference argument, the inputs its selected parameter declares as call type
     /// variables, as `reference_type_variable_inputs` records them.
     reference_type_variable_inputs:
-        HashMap<ExprId, callable_reference_selection::TypeVariableInputs>,
+        HashMap<ExprId, reference_type_variable_inputs::ReferenceInputOrigins>,
     /// The callable-reference expression whose concrete postponed shape is being rechecked.
     /// Candidate selection uses this semantic ownership marker to leave a shape mismatch to the
     /// enclosing call without suppressing diagnostics produced inside the reference itself.
@@ -25545,6 +25495,9 @@ struct Checker<'a> {
     /// lexical intersection narrowing; checked FIR later carries only the selected concrete view.
     inferred_expression_intersections:
         HashMap<ExprId, intersection_inference::InferredIntersection>,
+    /// Calls whose result is the intersection of an intersection override's results. See
+    /// [`TypeInfo::intersection_override_results`].
+    intersection_override_calls: crate::fx_hash::HashSet<ExprId>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
@@ -25614,7 +25567,6 @@ struct Checker<'a> {
     /// their exact semantic dispatch classifier for qualified-access diagnostics.
     resolved_builtin_operator_accesses:
         HashMap<(ExprId, SyntheticOperatorCall), SelectedBuiltinOperatorAccess>,
-    resolved_in_range_comparisons: HashMap<ExprId, ResolvedInRangeComparison>,
     resolved_stmt_operator_calls:
         selected_external_members::SelectionTable<(StmtId, SyntheticOperatorCall), ResolvedCall>,
     /// Statement counterpart of [`Self::resolved_builtin_operator_accesses`].
@@ -26790,7 +26742,11 @@ impl<'a> Checker<'a> {
             callable: Box::new(target),
             stable_declaration: function.stable_declaration,
         };
-        let adapted = !Self::adapted_ref_plan_is_identity(&argument_mapping);
+        let adapted = !callable_reference_selection::function_reference_is_unadapted(
+            &argument_mapping,
+            expected,
+            &function,
+        );
         self.expr_lowers.insert(
             expression,
             if adapted {
@@ -27518,14 +27474,6 @@ impl<'a> Checker<'a> {
         )
     }
 
-    fn adapted_ref_plan_is_identity(plan: &[AdaptedRefArgument]) -> bool {
-        Self::adapted_ref_plan_is_identity_from(plan, 0)
-    }
-
-    fn adapted_ref_plan_is_identity_from(plan: &[AdaptedRefArgument], value_offset: usize) -> bool {
-        callable_reference_selection::plan_is_identity_from(plan, value_offset)
-    }
-
     /// Preserve an argument-mapping failure only when every otherwise visible candidate rejects the
     /// source argument list in exactly the same way. A candidate whose arguments map successfully
     /// makes this a type/applicability failure instead, so callers must use the overload diagnostic.
@@ -27865,17 +27813,13 @@ impl<'a> Checker<'a> {
                 member.ret,
                 &argument_mapping,
             );
-        let identity_mapping = Self::adapted_ref_plan_is_identity_from(
+        let exact_shape = callable_reference_selection::reference_is_unadapted(
             &argument_mapping,
             usize::from(unbound_receiver.is_some()),
+            Some(expected),
+            member.ret,
+            member.suspend(),
         );
-        let TyKind::Fun(resolved_signature) = signature.kind() else {
-            unreachable!("adapted callable-reference signature is always a function")
-        };
-        let exact_shape = identity_mapping
-            && resolved_signature.params == natural_params
-            && resolved_signature.ret == member.ret
-            && resolved_signature.suspend == member.suspend();
         self.record_reference_diagnostic(
             expression,
             Self::library_member_candidate_display(&member.name, &member),
@@ -33749,28 +33693,7 @@ impl<'a> Checker<'a> {
                                 })
                                 .map(|candidate| candidate.callable.owner)
                         });
-                        let message = if let Some(owner) = final_owner {
-                            format!(
-                                "'{}' in '{}' is final and cannot be overridden.",
-                                m.name,
-                                owner.segment().replace('$', ".")
-                            )
-                        } else {
-                            let potential = declaration_rendering::potential_overrides(
-                                &source,
-                                self.resolved_index,
-                                declarations
-                                    .iter()
-                                    .copied()
-                                    .filter(|candidate| !candidate.flags.is_final),
-                            );
-                            format!("'{}' overrides nothing.{potential}", m.name)
-                        };
-                        self.diags.error(
-                            m.override_span
-                                .expect("an override function must retain its modifier span"),
-                            message,
-                        );
+                        self.report_unmatched_function_override(cl, m, final_owner, &declarations);
                     }
                 }
                 if !self.signature_defaults_only || default_owned_class {
@@ -40158,6 +40081,11 @@ impl<'a> Checker<'a> {
                 }
             });
             if let Some((selected, params, ret, bindings)) = selected_get {
+                let through = match selected_receiver {
+                    None => self.indexed_get_through_intersection(scope, array, selected, at, ret),
+                    Some(_) => IndexedGetThroughIntersection::selected(selected, at, ret),
+                };
+                let (selected, at, ret) = (through.selected, through.receiver, through.ret);
                 let vararg = selected
                     .call_sig
                     .vararg_index
@@ -40171,6 +40099,9 @@ impl<'a> Checker<'a> {
                     e, &selected, &bindings, &params, vararg, &indices,
                 ) {
                     return self.set(e, Ty::Error);
+                }
+                if let Some((committed, results)) = through.intersection {
+                    self.record_intersection_member_result(e, committed, results);
                 }
                 let semantic = selected.semantic_signature();
                 let context_count = selected.context_count.min(semantic.params.len());
@@ -40491,7 +40422,7 @@ impl<'a> Checker<'a> {
         nullable: bool,
     ) -> Ty {
         let t = {
-            let operand_ty = self.expr(scope, operand);
+            let operand_ty = self.type_operator_operand(scope, operand, nullable);
             let tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
                 checker.runtime_type_ref_ty(scope, &ty)
             });
@@ -43638,7 +43569,7 @@ impl<'a> Checker<'a> {
         self.active_reference_rejects_functions = previous_rejects_functions;
         self.active_callable_reference = previous_callable_reference;
         let misfit = self.misfit_callable_references.remove(&e);
-        self.publish_callable_reference_constraints(e);
+        self.publish_callable_reference_constraints(e, nominal);
         if nominal.mentions_error() || nominal.mentions_pending() {
             self.selected_callable_reference_diagnostics.remove(&e);
         }
@@ -43937,12 +43868,12 @@ impl<'a> Checker<'a> {
                             expression,
                             type_arguments.into_iter().map(Some).collect(),
                         );
-                        let exact = Self::adapted_ref_plan_is_identity(&plan)
-                            && expected_function.is_some_and(|expected| {
-                                expected.params == member.params
-                                    && expected.ret == member.ret
-                                    && expected.suspend == member.suspend()
-                            });
+                        let exact = callable_reference_selection::reference_is_exact(
+                            &plan,
+                            expected_function,
+                            member.ret,
+                            member.suspend(),
+                        );
                         self.expr_lowers.insert(
                             expression,
                             if exact {
@@ -44056,27 +43987,12 @@ impl<'a> Checker<'a> {
                     candidate.statement,
                     candidate.signature.ret,
                 );
-                if let Some((plan, suspend_conversion)) = &candidate.adaptation {
-                    if Self::adapted_ref_plan_is_identity(plan) && !suspend_conversion {
-                        self.mark_local_function_ref(expression, candidate.statement, false);
-                    } else {
-                        self.expr_lowers.insert(
-                            expression,
-                            ExprLowering::AdaptedLocalFunctionRef {
-                                stmt_id: candidate.statement,
-                                bound_receiver: false,
-                                argument_mapping: plan.clone(),
-                                signature: Ty::from(TyKind::Fun(
-                                    expected_function.expect("adapted reference"),
-                                )),
-                                suspend_conversion: *suspend_conversion,
-                                bound_context_types: Vec::new(),
-                            },
-                        );
-                    }
-                } else {
-                    self.mark_local_function_ref(expression, candidate.statement, false);
-                }
+                self.record_local_function_reference(
+                    expression,
+                    &candidate,
+                    expected_function,
+                    false,
+                );
                 let ty = expected_function.map_or_else(
                     || {
                         if candidate.signature.is_suspend() {
@@ -44566,7 +44482,12 @@ impl<'a> Checker<'a> {
                             if let Some((member, plan, type_arguments)) =
                                 self.select_adapted_instance_ref(&candidates.overloads, expected)
                             {
-                                let identity = Self::adapted_ref_plan_is_identity(&plan);
+                                let identity = callable_reference_selection::reference_is_exact(
+                                    &plan,
+                                    Some(expected),
+                                    member.ret,
+                                    member.suspend(),
+                                );
                                 if !identity {
                                     self.replace_call_type_arguments(
                                         e,
@@ -44869,27 +44790,7 @@ impl<'a> Checker<'a> {
                         candidate.statement,
                         candidate.signature.ret,
                     );
-                    if let Some((plan, suspend_conversion)) = &candidate.adaptation {
-                        if Self::adapted_ref_plan_is_identity(plan) && !suspend_conversion {
-                            self.mark_local_function_ref(e, candidate.statement, true);
-                        } else {
-                            self.expr_lowers.insert(
-                                e,
-                                ExprLowering::AdaptedLocalFunctionRef {
-                                    stmt_id: candidate.statement,
-                                    bound_receiver: true,
-                                    argument_mapping: plan.clone(),
-                                    signature: Ty::from(TyKind::Fun(
-                                        expected_function.expect("adapted reference"),
-                                    )),
-                                    suspend_conversion: *suspend_conversion,
-                                    bound_context_types: Vec::new(),
-                                },
-                            );
-                        }
-                    } else {
-                        self.mark_local_function_ref(e, candidate.statement, true);
-                    }
+                    self.record_local_function_reference(e, &candidate, expected_function, true);
                     let ty = expected_function.map_or_else(
                         || {
                             if candidate.signature.is_suspend() {

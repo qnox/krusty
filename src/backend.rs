@@ -5,6 +5,7 @@
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;
+pub mod file_initialization;
 pub use class_tables::is_declared_in_executable_code;
 pub mod construction_entries;
 mod constructor_initializers;
@@ -16,6 +17,7 @@ mod dependency_accessor;
 mod dependency_call_shape;
 mod dependency_facts;
 mod dependency_metadata;
+pub mod fragment_actualization;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;

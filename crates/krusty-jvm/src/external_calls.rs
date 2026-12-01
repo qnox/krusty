@@ -477,7 +477,7 @@ fn realize_expressions(
                     substitutions: substitutions.to_vec(),
                     defaults: Vec::new(),
                     extension_receiver_parameter,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: *receiver,
                 args: arguments.to_vec(),
@@ -1249,7 +1249,6 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::TrimMargin
                 | krusty::libraries::CompilerIntrinsic::FloatingRangeMembership
                 | krusty::libraries::CompilerIntrinsic::ClosedRangeContains
-                | krusty::libraries::CompilerIntrinsic::ComparableRangeTo
                 | krusty::libraries::CompilerIntrinsic::RangeDownTo
                 | krusty::libraries::CompilerIntrinsic::RangeUntil
                 | krusty::libraries::CompilerIntrinsic::ProgressionStep

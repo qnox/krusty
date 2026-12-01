@@ -440,26 +440,37 @@ fn place_lambda(
         unreachable!("a placed lambda's template is a block");
     };
     let mut statements = Vec::with_capacity(stmts.len() + 2);
+    let first_statement = stmts.first().copied();
     if let Some(information) = &lambda.source_information {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(lambda.key)));
         let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
-        statements.push(runtime::call(
+        let start = runtime::call(
             ir,
             &runtime.source_information_marker_start,
             None,
             vec![composer, key, text],
-        ));
+        );
+        // kotlinc lines the opening marker with the body's first statement.
+        if let Some(first) = first_statement {
+            ir.copy_position(first, start);
+        }
+        statements.push(start);
     }
     statements.extend(stmts);
     if lambda.source_information.is_some() {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
-        statements.push(runtime::call(
+        let end = runtime::call(
             ir,
             &runtime.source_information_marker_end,
             None,
             vec![composer],
-        ));
+        );
+        // So does the closing one, whatever statement the body ends with.
+        if let Some(first) = first_statement {
+            ir.copy_position(first, end);
+        }
+        statements.push(end);
     }
     ir.exprs[template as usize] = IrExpr::Block {
         stmts: statements,
@@ -882,6 +893,7 @@ fn pass_composer(
         call,
         ref arguments,
         library_mask,
+        inline_callee,
         receiver,
         ref stability,
         marker: _,
@@ -937,6 +949,8 @@ fn pass_composer(
         }
         physical.push(composer);
         physical.extend(changed);
+        // The extension receiver, which realization puts first, is no operand of `physical` yet.
+        let mask_operand = physical.len() as u32 + u32::from(receiver);
         if library_mask {
             let mask = ir.add_expr(IrExpr::Const(IrConst::Int(omitted)));
             ir.mark_positionless(mask);
@@ -950,6 +964,19 @@ fn pass_composer(
             defaults.clear();
         }
         *args = physical;
+        // An inline callee's body tests the mask itself: the inliner resolves those tests with
+        // this call's constant, as it does a `$default` bridge's.
+        if library_mask && inline_callee {
+            let first = u32::from(receiver);
+            let parameters = (first..first + declared.len() as u32).collect();
+            ir.inline_default_masks.insert(
+                call,
+                crate::ir::IrInlineDefaultMask {
+                    mask: mask_operand,
+                    parameters,
+                },
+            );
+        }
         return;
     }
     // Another file's composable takes them too, once that file's own pass gives it them: the call

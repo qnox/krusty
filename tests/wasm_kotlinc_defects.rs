@@ -92,6 +92,13 @@ const DEFECTS: &[WasmDefect] = &[
         arguments: &[],
     },
     WasmDefect {
+        stem: "wasmLambdaRunInitializesItsFile",
+        source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
+        observed: Observed::Answer("S;built;initialized;lambda;called;"),
+        targets: BOTH,
+        arguments: &[],
+    },
+    WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),
@@ -127,12 +134,29 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let work = std::env::temp_dir().join(format!("{stem}-{}", target.name()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
-    let reference_source = work.join(format!("{stem}.kt"));
-    std::fs::write(
-        &reference_source,
-        format!("{}\nfun main() {{\n    println(box())\n}}\n", defect.source),
-    )
-    .unwrap();
+    // A program of several files (`// FILE:`) gives kotlinc-wasm one source file each.
+    let reference_sources = if defect.source.contains("// FILE:") {
+        let (units, _) = krusty::conformance::split_files(defect.source)
+            .expect("the defect program names its files");
+        let mut paths = Vec::new();
+        for (name, text) in &units {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).unwrap();
+            paths.push(path);
+        }
+        let entry = work.join("entry.kt");
+        std::fs::write(&entry, "fun main() {\n    println(box())\n}\n").unwrap();
+        paths.push(entry);
+        paths
+    } else {
+        let path = work.join(format!("{stem}.kt"));
+        std::fs::write(
+            &path,
+            format!("{}\nfun main() {{\n    println(box())\n}}\n", defect.source),
+        )
+        .unwrap();
+        vec![path]
+    };
     let arguments = defect
         .arguments
         .iter()
@@ -141,7 +165,7 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let reference = crate::reference_wasm_program::run_wasm_reference_program_with(
         compilation_target(target),
         &work,
-        &[reference_source],
+        &reference_sources,
         &arguments,
     )
     .expect("the exact Kotlin/Wasm reference compiler is provisioned");
@@ -170,12 +194,17 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
         ),
     };
     let program = defect.source.replacen("fun box()", "fun observed()", 1);
-    let source = format!(
-        "// FILE: {stem}.kt\n{program}\nfun box(): String {{\n    val seen = observed()\n    \
+    let wrapper = format!(
+        "fun box(): String {{\n    val seen = observed()\n    \
          return if (seen == \"{expected}\") \"OK\" else \"FAIL \" + seen\n}}\n"
     );
-    let (units, _) =
-        krusty::conformance::split_files(&source).expect("the defect program names its one file");
+    // A program of several files takes its wrapper in its last file.
+    let source = if program.contains("// FILE:") {
+        format!("{program}\n{wrapper}")
+    } else {
+        format!("// FILE: {stem}.kt\n{program}\n{wrapper}")
+    };
+    let (units, _) = krusty::conformance::split_files(&source).expect("the defect program splits");
     let outcome = lane.compile_and_run(&work, stem, &units, &source);
     match defect.observed {
         Observed::Answer(_) => assert_eq!(
