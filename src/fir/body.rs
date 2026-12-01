@@ -1213,15 +1213,6 @@ pub enum FirExprKind {
         call: FirCall,
         negated: bool,
     },
-    /// `value in start..end` over the closed range `Comparable.rangeTo` builds (kotlinc's
-    /// `RangeContainsLowering` with a `ComparableRangeToHandler` header): `lower` is the selected
-    /// `Comparable.compareTo` of the value with `start`; the value is compared with `upper_bound`
-    /// through the same member. Neither the range nor its `contains` is called.
-    ComparableRangeContainment {
-        lower: FirCall,
-        upper_bound: FirExprId,
-        negated: bool,
-    },
     /// `value in receiver.indices` (kotlinc's `RangeContainsLowering` over an `IndicesHandler`
     /// header): `0 <= value && value < size`, compared in `comparison`. Neither `indices` nor
     /// `contains` is called.
@@ -2609,8 +2600,7 @@ impl FirBody {
             match &expression.kind {
                 FirExprKind::Call(call)
                 | FirExprKind::ComparisonCall { call, .. }
-                | FirExprKind::ContainmentCall { call, .. }
-                | FirExprKind::ComparableRangeContainment { lower: call, .. } => {
+                | FirExprKind::ContainmentCall { call, .. } => {
                     if let Some(callable) = call.target.module() {
                         callables.insert(callable);
                     }

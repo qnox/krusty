@@ -1248,7 +1248,7 @@ impl CheckedBackendCallables {
         provider: &dyn SymbolSource,
         classifiers: &dyn super::BackendClassifierSource,
     ) -> Result<(), DependencyFactError> {
-        let orderings = super::counted_loops::unsigned_membership_orderings(ir, self, classifiers);
+        let orderings = super::counted_loops::membership_orderings(ir, self, classifiers);
         self.freeze_callables(orderings, |identity| provider.external_callable(identity))
     }
 

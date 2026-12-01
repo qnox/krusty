@@ -4,12 +4,34 @@ use crate::ir::{IrRangeRuntime, IrRuntimeFunction};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
 
-/// The unsigned orderings range realization may need for this compilation.
+/// The orderings range realization may need for this compilation.
 pub(super) fn selected(source: &dyn SymbolSource) -> IrRangeRuntime {
     IrRangeRuntime {
         uint_compare: unsigned_compare(source, Ty::UInt),
         ulong_compare: unsigned_compare(source, Ty::ULong),
+        comparable_compare_to: comparable_compare_to(source),
     }
+}
+
+/// The member `kotlin.Comparable.compareTo(other: T): Int` kotlinc's `RangeContainsLowering`
+/// calls for a `ComparableRangeInfo` header: the one member function of `Comparable` with that
+/// name, one value parameter and an `Int` result.
+pub(super) fn comparable_compare_to(source: &dyn SymbolSource) -> Option<IrRuntimeFunction> {
+    let comparable = source.classifier(crate::types::wk::comparable())?;
+    let declared = comparable.declared_callables.get("compareTo")?;
+    let mut candidates = declared.functions().iter().filter(|function| {
+        function.kind == crate::libraries::FnKind::Member
+            && function.callable.params.len() == 1
+            && function.callable.ret == Ty::Int
+    });
+    let (Some(selected), None) = (candidates.next(), candidates.next()) else {
+        return None;
+    };
+    Some(IrRuntimeFunction {
+        function: selected.callable.external_identity?,
+        parameters: selected.callable.params.clone(),
+        result: selected.callable.ret,
+    })
 }
 
 /// The stdlib's `kotlin.uintCompare(Int, Int): Int` or `kotlin.ulongCompare(Long, Long): Int`,

@@ -140,10 +140,11 @@ pub fn realize(
     realize_memberships(ir, callables, classifiers, style, inlining, &mut next_slot);
 }
 
-/// The unsigned orderings the memberships of `ir`'s emitted bodies compare with once
-/// [`realize`] replaces their `contains` calls: the same recognition, taken before realization so
-/// the orderings are frozen as dependency edges with the file's other calls.
-pub(crate) fn unsigned_membership_orderings(
+/// The orderings the memberships of `ir`'s emitted bodies call once [`realize`] replaces their
+/// `contains` calls (an unsigned counter's `uintCompare`/`ulongCompare`, `Comparable.compareTo`):
+/// the same recognition, taken before realization so the orderings are frozen as dependency edges
+/// with the file's other calls.
+pub(crate) fn membership_orderings(
     ir: &IrFile,
     callables: &super::CheckedBackendCallables,
     classifiers: &dyn super::BackendClassifierSource,
@@ -154,9 +155,14 @@ pub(crate) fn unsigned_membership_orderings(
         .filter_map(|expression| {
             membership_calls::recognize(ir, callables, classifiers, expression)
         })
-        .filter_map(|call| {
-            ir.range_runtime
-                .unsigned_compare(call.membership.comparison)
+        .filter_map(|call| match call.test {
+            membership_calls::MembershipTest::Scalar(membership) => {
+                ir.range_runtime.unsigned_compare(membership.comparison)
+            }
+            membership_calls::MembershipTest::Element(_) => None,
+            membership_calls::MembershipTest::Comparable(_) => {
+                ir.range_runtime.comparable_compare_to.as_ref()
+            }
         })
         .map(|compare| compare.function)
         .collect()
@@ -178,10 +184,14 @@ fn realize_memberships(
             membership_calls::recognize(ir, callables, classifiers, expression as ExprId)
         {
             let first_generated = ir.exprs.len();
-            let unsigned_compare = ir
-                .range_runtime
-                .unsigned_compare(call.membership.comparison)
-                .cloned();
+            let unsigned_compare = match &call.test {
+                membership_calls::MembershipTest::Scalar(membership) => ir
+                    .range_runtime
+                    .unsigned_compare(membership.comparison)
+                    .cloned(),
+                _ => None,
+            };
+            let compare_to = ir.range_runtime.comparable_compare_to.clone();
             let mut realizer = Realizer {
                 next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
                 ir: &mut *ir,
@@ -193,10 +203,20 @@ fn realize_memberships(
                 represented: Vec::new(),
                 derived_constants: Vec::new(),
             };
-            let contains = if call.widened {
-                realizer.element_contains(&call.membership)
-            } else {
-                realizer.range_contains(&call.membership)
+            let contains = match &call.test {
+                membership_calls::MembershipTest::Scalar(membership) => {
+                    realizer.range_contains(membership)
+                }
+                membership_calls::MembershipTest::Element(membership) => {
+                    realizer.element_contains(membership)
+                }
+                membership_calls::MembershipTest::Comparable(membership) => realizer
+                    .comparable_range_contains(
+                        membership,
+                        compare_to
+                            .as_ref()
+                            .expect("a comparable membership is recognized with its compareTo"),
+                    ),
             };
             *next_slot = Some(realizer.next_slot);
             let inlined_calls = std::mem::take(&mut realizer.inlined_calls);
@@ -213,39 +233,6 @@ fn realize_memberships(
                 &derived_constants,
             );
             continue;
-        }
-        if let IrExpr::Checked(ref checked_op) = ir.exprs[expression] {
-            if let IrCheckedOperation::ComparableRangeContains {
-                lower,
-                end,
-                negated,
-            } = **checked_op
-            {
-                let first_generated = ir.exprs.len();
-                let mut realizer = Realizer {
-                    next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
-                    ir: &mut *ir,
-                    style,
-                    inlining: HeaderInlining::None,
-                    until_steps: UntilSteps::Built,
-                    unsigned_compare: None,
-                    inlined_calls: Vec::new(),
-                    represented: Vec::new(),
-                    derived_constants: Vec::new(),
-                };
-                let contains = realizer.comparable_range_contains(lower, end);
-                *next_slot = Some(realizer.next_slot);
-                finish_membership(
-                    ir,
-                    expression as ExprId,
-                    contains,
-                    negated,
-                    first_generated,
-                    &[],
-                    &[],
-                );
-                continue;
-            }
         }
         let IrExpr::Checked(checked_op) = ir.exprs[expression].clone() else {
             continue;

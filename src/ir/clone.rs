@@ -309,20 +309,6 @@ fn copied_lifting_position(
     copied
 }
 
-/// A copy of `source` alone whose direct operands are `map`ped, with its sparse semantic/source
-/// facts: a second use of one checked operation over other operands.
-pub(crate) fn clone_with_operands(
-    ir: &mut IrFile,
-    source: ExprId,
-    map: impl FnMut(ExprId) -> ExprId,
-) -> ExprId {
-    let mut expression = ir.exprs[source as usize].clone();
-    remap_direct_children(&mut expression, map);
-    let target = ir.add_expr(expression);
-    copy_expression_facts(ir, source, target);
-    target
-}
-
 /// Relocate one operation to a structurally identical expression with remapped direct operands.
 /// Source/value facts are copied to the replacement while operation-owned selection facts follow
 /// the new operation identity and are retired from the old expression slot.
@@ -510,10 +496,6 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
             } => {
                 *value = map(*value);
                 *start = map(*start);
-                *end = map(*end);
-            }
-            IrCheckedOperation::ComparableRangeContains { lower, end, .. } => {
-                *lower = map(*lower);
                 *end = map(*end);
             }
             IrCheckedOperation::RangeLoop {
