@@ -923,6 +923,7 @@ fn pass_composer(
         ref arguments,
         library_mask,
         inline_callee,
+        ref value_parameters,
         receiver,
         ref stability,
         marker: _,
@@ -1003,6 +1004,7 @@ fn pass_composer(
                 crate::ir::IrInlineDefaultMask {
                     mask: mask_operand,
                     parameters,
+                    value_parameters: value_parameters.clone(),
                 },
             );
         }

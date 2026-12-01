@@ -185,6 +185,9 @@ pub(super) struct ComposableCallSite {
     /// The library callee is inline: its body is inlined into the caller, and tests the `$default`
     /// mask the call passes.
     pub(super) inline_callee: bool,
+    /// For an inline library callee, the value-parameter ordinals that declare a default and
+    /// receive an argument ([`inline_library_calls::value_parameters`]).
+    pub(super) value_parameters: Vec<u32>,
     /// The first of `arguments` is the receiver of an extension function. It takes the first
     /// `$changed` slot but no `$default` bit, and is the call's dispatch receiver, not an argument.
     pub(super) receiver: bool,
@@ -535,6 +538,7 @@ refusal: true,
                     arguments,
                     library_mask: false,
                     inline_callee: false,
+                    value_parameters: Vec::new(),
                     receiver: false,
                     stability: Vec::new(),
                     marker: None,
@@ -2086,6 +2090,24 @@ impl BodyScope<'_> {
                 .is_some_and(|shape| shape.inline),
             _ => false,
         };
+        let first = usize::from(receiver.is_some() || file_receiver);
+        let value_parameters = match found.origin {
+            CalleeOrigin::Library(target) => self
+                .source
+                .checked
+                .dependency_shape(target)
+                .map(|shape| {
+                    inline_library_calls::value_parameters(
+                        &shape,
+                        (0u32..)
+                            .zip(&arguments[first..])
+                            .filter(|(_, argument)| **argument != ArgumentState::Omitted)
+                            .map(|(ordinal, _)| ordinal),
+                    )
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let library_mask = match found.origin {
             CalleeOrigin::Library(target) => self
                 .source
@@ -2102,6 +2124,7 @@ impl BodyScope<'_> {
                 arguments,
                 library_mask,
                 inline_callee,
+                value_parameters,
                 receiver: receiver.is_some() || file_receiver,
                 stability: Vec::new(),
                 marker,

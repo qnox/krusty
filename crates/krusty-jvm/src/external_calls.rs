@@ -1639,12 +1639,7 @@ fn realize_expressions(
             false,
             declared_params,
         );
-        let inline_modifiers = value_defaulted_parameters(
-            ir,
-            expression,
-            inline_modifiers,
-            callable.default_parameters,
-        );
+        let inline_modifiers = value_defaulted_parameters(ir, expression, inline_modifiers);
         publish_inline_modifiers(
             ir,
             expression,
@@ -2035,32 +2030,20 @@ fn publish_declared_call_params(
     }
 }
 
-/// The modifiers of an inline call whose callee tests its own default mask: a parameter that
-/// declares a default and takes an argument is no inline parameter, since the body stores the
-/// default into it. kotlinc passes a lambda for it as a function value and the body invokes that;
-/// only a parameter the call omits keeps its role, for the default lambda the body takes inlined.
+/// The modifiers of an inline call whose callee tests its own default mask: a parameter the call
+/// supplies and the callee's body stores its default into is no inline parameter. kotlinc passes a
+/// lambda for it as a function value, which the body invokes.
 fn value_defaulted_parameters(
     ir: &IrFile,
     expression: krusty::ir::ExprId,
     roles: Box<[InlineParameterModifier]>,
-    defaulted: krusty::libraries::ParamFlags,
 ) -> Box<[InlineParameterModifier]> {
     let Some(fact) = ir.inline_default_masks.get(&expression) else {
         return roles;
     };
-    let IrExpr::Call { args, .. } = ir.expr(expression) else {
-        return roles;
-    };
-    let Some(&mask) = args.get(fact.mask as usize) else {
-        return roles;
-    };
-    let IrExpr::Const(krusty::ir::IrConst::Int(bits)) = ir.expr(mask) else {
-        return roles;
-    };
     let mut roles = roles.into_vec();
-    for (ordinal, role) in roles.iter_mut().enumerate() {
-        let omitted = ordinal < 32 && bits & (1i32 << ordinal) != 0;
-        if defaulted.get(ordinal) == Some(&true) && !omitted {
+    for &ordinal in &fact.value_parameters {
+        if let Some(role) = roles.get_mut(ordinal as usize) {
             *role = InlineParameterModifier::Noinline;
         }
     }

@@ -15,6 +15,23 @@ pub(super) enum LambdaPlacement {
     Value,
 }
 
+/// Of the value-parameter `supplied` ordinals of a call of an inline library composable, those that
+/// declare a default. The callee's body stores that default into the parameter, so a lambda passed
+/// for one is a function value instead of inlined: the one rule the Compose pass and the JVM
+/// realization (through [`crate::ir::IrInlineDefaultMask::value_parameters`]) share.
+pub(super) fn value_parameters(
+    shape: &crate::plugins::DependencyCallableShape,
+    supplied: impl IntoIterator<Item = u32>,
+) -> Vec<u32> {
+    if !shape.inline {
+        return Vec::new();
+    }
+    supplied
+        .into_iter()
+        .filter(|&ordinal| shape.default_parameters.get(ordinal as usize) == Some(&true))
+        .collect()
+}
+
 /// Whether `call` is a call of a dependency function with a result.
 pub(super) fn has_result(ir: &IrFile, call: ExprId) -> bool {
     matches!(
@@ -168,9 +185,9 @@ impl BodyScope<'_> {
     }
 
     /// Whether `lambda`, an argument of the call of an inline library composable, goes to a
-    /// parameter that declares a default. The callee's body stores that default into the
-    /// parameter, so kotlinc passes the lambda as a function value the body invokes, built where
-    /// it is written and not memoized, instead of placing its body.
+    /// parameter whose default the callee's body stores into it, so that kotlinc passes the lambda
+    /// as a function value the body invokes, built where it is written and not memoized
+    /// ([`value_parameters`]).
     pub(super) fn stores_default_into(&self, ir: &IrFile, call: ExprId, lambda: ExprId) -> bool {
         let IrExpr::Call { callee, args, .. } = &ir.exprs[call as usize] else {
             return false;
@@ -195,7 +212,7 @@ impl BodyScope<'_> {
             Some(receiver) if receiver < parameter => parameter - 1,
             _ => parameter,
         };
-        shape.inline && shape.default_parameters.get(value_parameter as usize) == Some(&true)
+        value_parameters(&shape, [value_parameter]).contains(&value_parameter)
     }
 
     /// The lambdas the `direct` calls pass to parameters their inline library callees inline, other
