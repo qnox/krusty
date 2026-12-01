@@ -13552,8 +13552,10 @@ impl<'a> Checker<'a> {
             Some(d) => self.expr_declared(scope, init, d),
             _ => self.expr(scope, init),
         };
+        // A declared type reports its mismatch first: the variables the mismatching call leaves
+        // open are that error's to report, so the open formals follow the assignability check.
         let unbound_initializer =
-            self.report_initializer_open_formals(scope, init, declared.is_some());
+            declared.is_none() && self.report_initializer_open_formals(scope, init, false);
         let error_provenance = if declared.is_some() || (it != Ty::Error && !unbound_initializer) {
             ErrorProvenance::None
         } else if self.diags.diags[init_diag_mark..]
@@ -13581,6 +13583,9 @@ impl<'a> Checker<'a> {
                         self.value_diagnostic_span(init, actual),
                         "initializer",
                     );
+                }
+                if self.receiver_is_assignable(it, d) {
+                    self.report_initializer_open_formals(scope, init, true);
                 }
                 d
             }

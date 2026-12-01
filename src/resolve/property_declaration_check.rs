@@ -451,7 +451,9 @@ impl Checker<'_> {
                 }
             });
             let declared_type = p.declared_ty().is_some();
-            self.report_initializer_open_formals(scope, init, declared_type);
+            if !declared_type {
+                self.report_initializer_open_formals(scope, init, false);
+            }
             if !declared_type {
                 if let Some(declaration) = stable_property {
                     self.record_inferred_property_publication(
@@ -473,6 +475,13 @@ impl Checker<'_> {
                         "property initializer",
                     );
                 }
+            }
+            // The declared type reports its mismatch first; the variables the call leaves open
+            // follow it.
+            if declared_type
+                && declared.is_some_and(|declared| self.receiver_is_assignable(it, declared))
+            {
+                self.report_initializer_open_formals(scope, init, true);
             }
             // A `const val`'s initializer is part of its stable declaration payload. Fold it only
             // after ordinary checking has bound every constant read and selected every operator;
