@@ -598,9 +598,7 @@ impl Checker<'_> {
                                 scope,
                                 argument_expr,
                                 expected,
-                                declared.is_some_and(|declared| {
-                                    ty_mentions_param(declared, &unbound_formals)
-                                }),
+                                declared.map(|declared| (declared, unbound_formals.as_slice())),
                             );
                         };
                         let Some(expected) = expected else {
@@ -700,14 +698,11 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         argument: ExprId,
         expected: Option<Ty>,
-        declared_has_unbound_formal: bool,
+        declared_with_unbound_formals: Option<(Ty, &[crate::types::TyParamName])>,
     ) -> bool {
         let Expr::CallableRef { receiver, name } = self.file.expr(argument) else {
             return true;
         };
-        if declared_has_unbound_formal {
-            return true;
-        }
         let Some(expected) =
             expected.map(|expected| self.declared_function_semantic_type(expected))
         else {
@@ -716,9 +711,52 @@ impl Checker<'_> {
         let TyKind::Fun(expected_function) = expected.non_null().kind() else {
             return true;
         };
-        if expected.mentions_ty_param() {
+        // A shape that still mentions an unbound callee formal fixes no parameter or result type
+        // yet, but it does fix how many values the reference must accept. Probe the reference
+        // against the shape with each position the declaration types by such a formal left open
+        // (an error type), so `::ClassA` cannot fit `(T1) -> R`. The expectation may already have
+        // erased the formal to its bound, so the openness is read from the declared shape.
+        let unbound = declared_with_unbound_formals.filter(|(declared, formals)| {
+            !formals.is_empty() && ty_mentions_param(*declared, formals)
+        });
+        let expected = if let Some((declared, formals)) = unbound {
+            let TyKind::Fun(declared_function) = self
+                .declared_function_semantic_type(declared)
+                .non_null()
+                .kind()
+            else {
+                return true;
+            };
+            if declared_function.params.len() != expected_function.params.len() {
+                return true;
+            }
+            let open = |declared: Ty, expected: Ty| {
+                if ty_mentions_param(declared, formals) {
+                    Ty::Error
+                } else {
+                    expected
+                }
+            };
+            Ty::fun_with_shape(
+                declared_function
+                    .params
+                    .iter()
+                    .zip(expected_function.params.iter())
+                    .map(|(&declared, &expected)| open(declared, expected))
+                    .collect(),
+                open(declared_function.ret, expected_function.ret),
+                expected_function.context_count,
+                expected_function.has_receiver,
+                expected_function.suspend,
+            )
+        } else if expected.mentions_ty_param() {
             return true;
-        }
+        } else {
+            expected
+        };
+        let TyKind::Fun(expected_function) = expected.non_null().kind() else {
+            return true;
+        };
         receiver.map_or_else(
             || self.callable_reference_adapts_to(scope, argument, expected),
             |receiver| {
