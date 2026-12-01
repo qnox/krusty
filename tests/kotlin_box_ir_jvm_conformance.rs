@@ -839,6 +839,11 @@ fn compose_remembered_lambdas_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_library_property_reads_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("libraryPropertyReads");
+}
+
+#[test]
 fn compose_remember_calls_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("rememberCall");
 }
