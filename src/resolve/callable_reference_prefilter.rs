@@ -112,6 +112,30 @@ impl Checker<'_> {
         let InheritedNestedClassifier::Found(internal) = self.select_classifier(scope, name) else {
             return None;
         };
+        // A same-named local function or implicit-receiver callable stays postponed until the
+        // call supplies its types; same-named top-level factories are mapped below with the
+        // constructors.
+        if self.names_scoped_receiverless_function(scope, name) {
+            return Some(true);
+        }
+        let factory_fits = self
+            .resolver()
+            .top_level_candidates(name)
+            .into_iter()
+            .any(|function| {
+                function.kind == crate::libraries::FnKind::TopLevel
+                    && !function.is_extension()
+                    && self
+                        .callable_ref_parameter_plan(
+                            &function.callable.params,
+                            &function.call_sig,
+                            &expected.params,
+                        )
+                        .is_some()
+            });
+        if factory_fits {
+            return Some(true);
+        }
         let source = self.fed_source();
         let classifier = source.classifier(internal)?;
         if classifier.is_interface() || classifier.outer_instance.is_some() {
@@ -131,5 +155,18 @@ impl Checker<'_> {
             )
             .is_some()
         }))
+    }
+
+    /// Whether a receiver-less reference name also denotes a local function or a member or
+    /// extension of an implicit receiver.
+    fn names_scoped_receiverless_function(&self, scope: &CheckerScope<'_>, name: &str) -> bool {
+        self.lookup_local_fun_overloads(scope, name).is_some()
+            || self.implicit_rungs(scope).into_iter().any(|rung| {
+                let implicit_rungs::ImplicitRung::Receiver(receiver) = rung else {
+                    return false;
+                };
+                let candidates = self.callable_ref_candidates(receiver.ty, name);
+                candidates.method.is_some() || !candidates.overloads.is_empty()
+            })
     }
 }
