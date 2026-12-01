@@ -139,7 +139,7 @@ fn a_parent_compiled_without_the_plugin_declines() {
         fixture.krusty_rejects("main", &[("Main.kt", PLAIN_MAIN)], &classpath, &switches);
     assert_eq!(
         diagnostics,
-        "<fixture>/main/src/Main.kt:1:1: error: krusty: this construct is not yet supported by the IR backend\n\
+        "<fixture>/main/src/Main.kt:1:1: error: krusty: JVM emission declined the file: an unspecialized `serialization` plugin placeholder `undescribed-serializable-superclass`\n\
          import kotlinx.serialization.Serializable\n\
          ^\n"
     );
@@ -245,6 +245,7 @@ fn a_parent_element_type_with_a_contextual_argument_declines() {
         "serializable-parent-type-use-contextual",
         TYPE_USE_CONTEXTUAL_LIBRARY,
         TYPE_USE_WRAPPER_MAIN,
+        "undescribed-serializable-superclass",
     );
 }
 
@@ -256,6 +257,7 @@ fn a_parent_element_type_with_a_polymorphic_argument_declines() {
         "serializable-parent-type-use-polymorphic",
         TYPE_USE_POLYMORPHIC_LIBRARY,
         TYPE_USE_WRAPPER_MAIN,
+        "undescribed-serializable-superclass",
     );
 }
 
@@ -300,7 +302,7 @@ fn a_parent_overriding_an_inherited_element_declines() {
     krusty_cp.push(krusty_lib);
     assert_eq!(
         fixture.krusty_rejects("main-krusty", &sources, &krusty_cp, &switches),
-        "<fixture>/main-krusty/src/Main.kt:1:1: error: krusty: this construct is not yet supported by the IR backend\n\
+        "<fixture>/main-krusty/src/Main.kt:1:1: error: krusty: JVM emission declined the file: an unspecialized `serialization` plugin placeholder `undescribed-serializable-superclass`\n\
          import kotlinx.serialization.Serializable\n\
          ^\n"
     );
@@ -508,6 +510,7 @@ fn a_parent_element_with_a_serial_info_annotation_declines() {
         "serializable-parent-serial-info",
         SERIAL_INFO_LIBRARY,
         SERIAL_INFO_MAIN,
+        "undescribed-serializable-superclass",
     );
 }
 
@@ -532,6 +535,7 @@ fn a_required_parent_element_declines() {
         "serializable-parent-required",
         REQUIRED_LIBRARY,
         REQUIRED_MAIN,
+        "undescribed-serializable-superclass",
     );
 }
 
@@ -569,12 +573,18 @@ fn a_parent_element_with_a_serializer_class_declines() {
         "serializable-parent-serializer-class",
         SERIALIZER_CLASS_LIBRARY,
         SERIALIZER_CLASS_MAIN,
+        "element-serializer",
     );
 }
 
 /// kotlinc compiles `main` over `library`; krusty declines it over either compiler's build of the
 /// library.
-fn assert_parent_declines(name: &str, library: &[(&str, &str)], main: &str) {
+fn assert_parent_declines(
+    name: &str,
+    library: &[(&str, &str)],
+    main: &str,
+    residual_placeholder: &str,
+) {
     let (plugin, runtime) = plugin_and_runtime()
         .expect("the serialization plugin and runtime must be available to this regression");
     let switches = vec![format!("-Xplugin={}", plugin.display())];
@@ -589,15 +599,19 @@ fn assert_parent_declines(name: &str, library: &[(&str, &str)], main: &str) {
     krusty_cp.push(krusty_lib);
     assert_eq!(
         fixture.krusty_rejects("main", &sources, &krusty_cp, &switches),
-        "<fixture>/main/src/Main.kt:1:1: error: krusty: this construct is not yet supported by the IR backend\n\
-         import kotlinx.serialization.Serializable\n\
-         ^\n"
+        format!(
+            "<fixture>/main/src/Main.kt:1:1: error: krusty: JVM emission declined the file: an unspecialized `serialization` plugin placeholder `{residual_placeholder}`\n\
+             import kotlinx.serialization.Serializable\n\
+             ^\n"
+        )
     );
     assert_eq!(
         fixture.krusty_rejects("main-on-kotlinc-lib", &sources, &reference_cp, &switches),
-        "<fixture>/main-on-kotlinc-lib/src/Main.kt:1:1: error: krusty: this construct is not yet supported by the IR backend\n\
-         import kotlinx.serialization.Serializable\n\
-         ^\n"
+        format!(
+            "<fixture>/main-on-kotlinc-lib/src/Main.kt:1:1: error: krusty: JVM emission declined the file: an unspecialized `serialization` plugin placeholder `{residual_placeholder}`\n\
+             import kotlinx.serialization.Serializable\n\
+             ^\n"
+        )
     );
 }
 

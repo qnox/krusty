@@ -33,7 +33,8 @@ pub(crate) use bound_relations::{
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
     infer_generic_call_constraints_with_argument_ordinals,
-    infer_generic_call_constraints_with_receiver_from_symbols, publish_denotable_upper_bindings,
+    infer_generic_call_constraints_with_receiver_from_symbols,
+    integer_literal_adapts_to_existing_bindings, publish_denotable_upper_bindings,
     seed_denotable_upper_placeholders, AssignabilityConstraints, GenericBoundViolation,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
@@ -1392,11 +1393,20 @@ pub(super) fn unify_inferred_ty_impl(
                     ));
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.insert(merge_inferred_ty_from_symbols(
-                        source,
-                        *entry.get(),
-                        actual.projection_inner().unwrap_or(actual),
-                    ));
+                    let actual = actual.projection_inner().unwrap_or(actual);
+                    // An open variable of an enclosing call is no type yet: it adds nothing to a
+                    // type the formal already has, and a type adds everything to it. Joining
+                    // them would widen `T` of `Plugins<T> : CP<T, T>` to `Any` against
+                    // `CP<Int, O>` instead of leaving `O` to be solved from `T = Int`.
+                    let is_open_variable = |ty: Ty| matches!(ty.kind(), TyKind::Var(..));
+                    let merged = if is_open_variable(actual) {
+                        *entry.get()
+                    } else if is_open_variable(*entry.get()) {
+                        actual
+                    } else {
+                        merge_inferred_ty_from_symbols(source, *entry.get(), actual)
+                    };
+                    entry.insert(merged);
                 }
             }
         }

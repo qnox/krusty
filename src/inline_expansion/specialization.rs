@@ -640,8 +640,7 @@ fn specialize_checked_operation(
         // A designated field's storage type is its class's, which no inline binding names.
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => {}
+        | IrCheckedOperation::AtomicArrayElement { .. } => {}
         IrCheckedOperation::PropertyReference {
             target,
             substitutions,

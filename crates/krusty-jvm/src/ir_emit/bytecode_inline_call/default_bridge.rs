@@ -28,6 +28,17 @@ impl Emitter<'_> {
         leading_non_argument_operands: usize,
         physical: &[Ty],
     ) -> Result<Option<DefaultMasks>, &'static str> {
+        if let Some(fact) = self.ir.inline_default_masks.get(&call_expression) {
+            return self
+                .in_body_default_masks(
+                    call_expression,
+                    fact,
+                    args,
+                    leading_non_argument_operands,
+                    physical,
+                )
+                .map(Some);
+        }
         let Some(plan) = self.default_call_operands.matching(call_expression, args) else {
             if self.default_call_operands.contains(call_expression) {
                 return Err("a default call's operand plan does not match its inlined operands");
@@ -100,7 +111,64 @@ impl Emitter<'_> {
             masks,
             parameters,
             inline_lambdas,
+            handler: true,
         }))
+    }
+
+    /// The masks of a call whose inline callee takes its omission mask as an ordinary final
+    /// parameter, which its own body tests: the same constants resolve those tests as a bridge's,
+    /// but no method handle follows the mask.
+    fn in_body_default_masks(
+        &self,
+        call_expression: u32,
+        fact: &krusty::ir::IrInlineDefaultMask,
+        args: &[u32],
+        leading_non_argument_operands: usize,
+        physical: &[Ty],
+    ) -> Result<DefaultMasks, &'static str> {
+        let mask = *args
+            .get(fact.mask as usize)
+            .ok_or("a default mask operand is missing from its call")?;
+        let IrExpr::Const(IrConst::Int(bits)) = self.ir.expr(mask) else {
+            return Err("a default call's mask is not an integer constant");
+        };
+        let bits = *bits;
+        let mut slots = Vec::with_capacity(physical.len());
+        let mut slot = 0u16;
+        for &ty in physical {
+            slots.push(slot);
+            slot = slot
+                .checked_add(slot_words(ty))
+                .ok_or("a default call's parameter slots overflow the JVM local range")?;
+        }
+        let slot_of = |operand: u32| {
+            slots
+                .get(operand as usize)
+                .copied()
+                .ok_or("a default call's parameter mapping names a missing operand")
+        };
+        let mut parameters = Vec::with_capacity(fact.parameters.len());
+        let mut inline_lambdas = Vec::new();
+        for (ordinal, &operand) in fact.parameters.iter().enumerate() {
+            let slot = slot_of(operand)?;
+            parameters.push((ordinal, slot));
+            let omitted = ordinal < 32 && bits & (1i32 << ordinal) != 0;
+            let inline_parameter = (operand as usize)
+                .checked_sub(leading_non_argument_operands)
+                .and_then(|operand| {
+                    crate::inline_parameters::is_inline_parameter(self.ir, call_expression, operand)
+                });
+            if omitted && inline_parameter == Some(true) {
+                inline_lambdas.push(slot);
+            }
+        }
+        Ok(DefaultMasks {
+            start: slot_of(fact.mask)?,
+            masks: vec![bits],
+            parameters,
+            inline_lambdas,
+            handler: false,
+        })
     }
 
     /// The callee's body as the inliner takes it, beside the body as the class file declares it,
@@ -220,6 +288,26 @@ impl Emitter<'_> {
         args: &[u32],
         index: usize,
     ) -> Option<Supply> {
+        if let Some(fact) = self.ir.inline_default_masks.get(&call_expression) {
+            let IrExpr::Const(IrConst::Int(bits)) = self.ir.expr(*args.get(fact.mask as usize)?)
+            else {
+                return None;
+            };
+            return if index == fact.mask as usize {
+                Some(Supply::MaskOperand)
+            } else if fact
+                .parameters
+                .iter()
+                .enumerate()
+                .any(|(ordinal, &operand)| {
+                    operand as usize == index && ordinal < 32 && bits & (1i32 << ordinal) != 0
+                })
+            {
+                Some(Supply::Omitted)
+            } else {
+                None
+            };
+        }
         let plan = self.default_call_operands.matching(call_expression, args)?;
         let operand = plan.get(index)?;
         if operand.is_abi_suffix() {

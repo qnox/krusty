@@ -61,6 +61,9 @@ pub(super) struct StringBuilders {
     pub(super) append_clamped_range: u32,
     /// `(builder, value: Char) -> builder`.
     pub(super) append_char: u32,
+    /// `(builder, index: Int, value: String?) -> builder`: places `value`, or `"null"`, at the
+    /// unit `index`, which the caller checked lies within the units in use.
+    pub(super) insert_string: u32,
     /// `(builder) -> String`: the units in use, copied.
     pub(super) to_string: u32,
     /// `(builder) -> Int`.
@@ -133,6 +136,7 @@ impl StringBuilders {
             append_range: module.declare(),
             append_clamped_range: module.declare(),
             append_char: module.declare(),
+            insert_string: module.declare(),
             to_string,
             length: module.declare(),
             get: module.declare(),
@@ -159,6 +163,7 @@ impl StringBuilders {
         builders.define_append_range(module, layout, reserve, builders.append_clamped_range, true);
         builders.define_append_string(module, layout);
         builders.define_append_char(module, layout, reserve);
+        builders.define_insert_string(module, layout, reserve);
         builders.define_to_string(module, layout, objects);
         builders.define_length(module, layout);
         builders.define_get(module, layout);
@@ -300,6 +305,45 @@ impl StringBuilders {
                 code,
             },
         );
+    }
+
+    fn define_insert_string(&self, module: &mut Module, layout: Layout, reserve: u32) {
+        let string = ValType::nullable(layout.string);
+        let ty = module.func_type(vec![REFERENCE, ValType::I32, string], vec![REFERENCE]);
+        let (builder, index, value, source, length, at) = (0, 1, 2, 3, 4, 5);
+        let mut code = Code::default();
+        layout.length(&mut code, builder);
+        code.local_set(length);
+        layout.units_or_null(&mut code, value);
+        code.local_set(source);
+        code.local_get(builder)
+            .local_get(source)
+            .array_len()
+            .call(reserve)
+            .local_set(at);
+        // The tail moves up first: array.copy dst dst_offset src src_offset length, which
+        // handles overlapping ranges.
+        layout.storage(&mut code, builder);
+        code.local_get(index)
+            .local_get(source)
+            .array_len()
+            .op(ADD32);
+        layout.storage(&mut code, builder);
+        code.local_get(index)
+            .local_get(length)
+            .local_get(index)
+            .op(SUB32)
+            .array_copy(layout.chars, layout.chars);
+        layout.storage(&mut code, builder);
+        code.local_get(index)
+            .local_get(source)
+            .i32_const(0)
+            .local_get(source)
+            .array_len()
+            .array_copy(layout.chars, layout.chars);
+        code.local_get(builder);
+        let locals = vec![ValType::reference(layout.chars), ValType::I32, ValType::I32];
+        module.define(self.insert_string, Function { ty, locals, code });
     }
 
     fn define_claim_unit(&self, module: &mut Module, layout: Layout) {

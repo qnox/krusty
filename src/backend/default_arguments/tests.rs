@@ -1313,7 +1313,7 @@ fn an_entry_keeps_the_checked_facts_frozen_for_its_defaults() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
