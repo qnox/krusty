@@ -213,11 +213,12 @@ impl Emitter<'_> {
         let end = code.new_label();
         let after = code.new_label();
 
-        self.bind(start, code);
         // kotlinc opens every protected region with a `nop` carrying the `try` keyword's line, so the
         // region starts at an instruction of its own rather than sharing the body's first one. The
-        // exception table's `from` is that `nop`.
+        // exception table's `from` is that `nop`. `visitTry` marks the line before its region's
+        // start label is bound, so that label stands after the line number, right before the `nop`.
         self.mark_expression_start(expression, code);
+        self.bind(start, code);
         code.nop();
         let body_diverges = if is_stmt {
             self.discarding_diverges(body)

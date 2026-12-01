@@ -17,9 +17,27 @@ use krusty::conformance::split_modules;
 use super::box_byte_score;
 use super::box_reference_classes;
 use super::common;
+use krusty::features::Session;
 
 /// Time spent compiling single-source cases (ns, accumulated across all files and threads).
 pub(super) static T_EMIT: AtomicU64 = AtomicU64::new(0);
+
+/// A refused command line as the driver reports it: the messages and the exit status.
+#[derive(Debug)]
+pub(super) struct CommandLineRefusal {
+    pub messages: Vec<String>,
+    pub status: i32,
+}
+
+impl CommandLineRefusal {
+    /// A refusal the driver ends with exit status 1, as kotlinc's `COMPILATION_ERROR`.
+    fn exiting_1(messages: Vec<String>) -> Self {
+        Self {
+            messages,
+            status: 1,
+        }
+    }
+}
 
 /// Why krusty compiled a case to no classes.
 #[derive(Debug)]
@@ -28,8 +46,9 @@ pub(super) enum CompileFailure {
     /// rendered report of every diagnostic.
     Rejected { errors: Vec<String>, report: String },
     /// krusty refused the command line the case selects before reading a source: its messages, in
-    /// the order it reported them, as kotlinc's `error: <message>` lines.
-    CommandLineRefused(Vec<String>),
+    /// the order it reported them, as kotlinc's `error: <message>` lines, and the exit status the
+    /// driver ends with.
+    CommandLineRefused(CommandLineRefusal),
     /// The harness could not set up or finish the compilation: a command line krusty refuses, a
     /// `// MODULE:` shape it cannot split, javac refusing the case's Java, or a scratch write.
     Harness(String),
@@ -213,7 +232,7 @@ pub(super) fn unit_options<'a>(
     unit: impl IntoIterator<Item = &'a str>,
 ) -> Result<krusty_cli::cli::Options, String> {
     command_line(case, unit).map_err(|failure| match failure {
-        CompileFailure::CommandLineRefused(refusals) => refusals.join("\n"),
+        CompileFailure::CommandLineRefused(refusal) => refusal.messages.join("\n"),
         CompileFailure::Harness(reason) => reason,
         CompileFailure::Rejected { report, .. } => report,
     })
@@ -228,20 +247,21 @@ fn command_line<'a>(
     let configuration =
         krusty::conformance::unit_compiler_configuration(case, unit).map_err(harness)?;
     let mut options = krusty_cli::cli::parse(configuration.arguments.clone());
-    let refusals: Vec<&str> = options
+    let refusals: Vec<String> = options
         .argument_errors
         .iter()
         .chain(&options.errors)
-        .map(String::as_str)
+        .cloned()
         .collect();
     if !refusals.is_empty() {
-        return Err(CompileFailure::CommandLineRefused(
-            refusals.into_iter().map(str::to_string).collect(),
-        ));
+        return Err(CompileFailure::CommandLineRefused(CommandLineRefusal {
+            messages: refusals,
+            status: options.refusal_exit_status(),
+        }));
     }
     if !options.configuration_errors.is_empty() {
         return Err(CompileFailure::CommandLineRefused(
-            options.configuration_errors.clone(),
+            CommandLineRefusal::exiting_1(options.configuration_errors.clone()),
         ));
     }
     options.inline_scopes_numbers = configuration.inline_scopes_numbers;
@@ -259,7 +279,9 @@ fn command_line<'a>(
         let feature_settings = options.language_settings.feature_settings();
         options
             .override_language_versions(language_version, api_version, &feature_settings)
-            .map_err(|refusal| CompileFailure::CommandLineRefused(vec![refusal]))?;
+            .map_err(|refusal| {
+                CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(vec![refusal]))
+            })?;
     }
     Ok(options)
 }
@@ -311,7 +333,9 @@ fn compile_source(
     let mut options = command_line(src, [src])?;
     options.jdk_home = jdk_modules.and_then(jdk_home_of).map(Path::to_path_buf);
     options.check_jdk_release().map_err(|errors| {
-        CompileFailure::CommandLineRefused(errors.iter().map(ToString::to_string).collect())
+        CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(
+            errors.iter().map(ToString::to_string).collect(),
+        ))
     })?;
     // The stdlib is on krusty's classpath only for `// WITH_STDLIB` tests — the caller passes the
     // located jar (or `None`), exactly as a drop-in `kotlinc` user supplies `-classpath`.
@@ -330,20 +354,17 @@ fn compile_source(
     let platform = Box::new(jvm_libraries(&cp, &options));
     let inputs = [krusty::source::SourceInput::kotlin(src).with_file_stem(stem)];
     let stems = [stem.to_string()];
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         provider(platform)?,
-        &options.language_settings.features,
+        &Session::new(
+            options.language_settings.features.clone(),
+            box_reference_classes::MAIN_MODULE,
+        ),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = krusty::compiler::emit_analyzed(
-        analysis,
-        &stems,
-        &backend,
-        box_reference_classes::MAIN_MODULE,
-        &mut diags,
-    );
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     T_EMIT.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     emitted(
         outputs,
@@ -407,15 +428,16 @@ pub(super) fn compile_multifile(
     // cannot be ordered first — fall back to the KOTLIN-FIRST pipeline: signature stubs → krusty →
     // real javac.
     let mut java_classes: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut declared_java: Vec<(String, Vec<u8>)> = Vec::new();
     if !java_blocks.is_empty() {
-        match common::javac_compile(&java_blocks, cp_jars) {
-            Some((javadir, classes)) => {
-                // The classes were read into memory (BoxRunner loads from bytes, and krusty sees
-                // them as an overlay on the shared jar classpath), so the scratch tree can go now.
-                if let Some(root) = javadir.parent() {
-                    let _ = fs::remove_dir_all(root);
-                }
-                java_classes = classes;
+        match javac_first(
+            &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
+            &java_blocks,
+            cp_jars,
+        ) {
+            Some(classes) => {
+                java_classes = classes.shipped;
+                declared_java = classes.declared;
             }
             None => {
                 let sources = UnitSources {
@@ -439,11 +461,53 @@ pub(super) fn compile_multifile(
         java: &[],
         compiled_java: &java_blocks,
     };
-    let compiled =
-        compile_blocks_mixed(src, sources, cp_jars, &[], jdk_modules, None, &java_classes);
+    let compiled = compile_blocks_mixed(
+        src,
+        sources,
+        cp_jars,
+        &[],
+        jdk_modules,
+        None,
+        &declared_java,
+    );
     let mut out = compiled?;
     out.extend(java_classes);
     Ok(out)
+}
+
+/// A unit's Java compiled by javac before its Kotlin, read into memory (BoxRunner loads from bytes).
+struct JavacFirst {
+    /// The classes as kotlinc's box infrastructure's javac emits them: these ship and are scored.
+    shipped: Vec<(String, Vec<u8>)>,
+    /// The same Java compiled with `-parameters`: krusty's overlay. kotlinc reads the Java sources,
+    /// parameter names included, and these class files carry the names the sources declare.
+    declared: Vec<(String, Vec<u8>)>,
+}
+
+/// Compile `java` against `cp` ahead of the Kotlin, or `None` when javac rejects it on its own
+/// (the Java references Kotlin declarations, so it cannot be ordered first).
+fn javac_first(
+    target: &common::JavacTarget,
+    java: &[(String, String)],
+    cp: &[PathBuf],
+) -> Option<JavacFirst> {
+    let read = |compiled: Option<common::JavacOutput>| {
+        let (dir, classes) = compiled?;
+        if let Some(root) = dir.parent() {
+            let _ = fs::remove_dir_all(root);
+        }
+        Some(classes)
+    };
+    Some(JavacFirst {
+        shipped: read(common::javac_compile_on(target, java, cp, &[], &[]))?,
+        declared: read(common::javac_compile_on(
+            target,
+            java,
+            cp,
+            &[],
+            &["-parameters"],
+        ))?,
+    })
 }
 
 /// Kotlin-first mixed compilation for a test whose Java references Kotlin declarations. Kotlin and
@@ -472,8 +536,14 @@ fn compile_kotlin_first(
         write_classes_to_dir(&kotlin_classes, &kotlindir)?;
         let mut javac_cp = cp_jars.to_vec();
         javac_cp.push(kotlindir);
-        let (javadir, java_classes) = common::javac_compile(java_blocks, &javac_cp)
-            .ok_or_else(|| harness("javac rejected the Java sources against krusty's classes"))?;
+        let (javadir, java_classes) = common::javac_compile_on(
+            &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
+            java_blocks,
+            &javac_cp,
+            &[],
+            &[],
+        )
+        .ok_or_else(|| harness("javac rejected the Java sources against krusty's classes"))?;
         if let Some(jroot) = javadir.parent() {
             let _ = fs::remove_dir_all(jroot);
         }
@@ -560,7 +630,9 @@ fn compile_blocks_mixed(
     let mut options = command_line(case, unit)?;
     options.jdk_home = jdk_modules.and_then(jdk_home_of).map(Path::to_path_buf);
     options.check_jdk_release().map_err(|errors| {
-        CompileFailure::CommandLineRefused(errors.iter().map(ToString::to_string).collect())
+        CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(
+            errors.iter().map(ToString::to_string).collect(),
+        ))
     })?;
     // A folded `dependsOn` chain is a multiplatform compilation even when the fixture does not
     // repeat the feature as a `// LANGUAGE:` directive. The common/platform source roles already
@@ -605,14 +677,14 @@ fn compile_blocks_mixed(
             .iter()
             .map(|(stem, content)| krusty::source::SourceInput::java(content).with_file_stem(stem)),
     );
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         provider(platform)?,
-        &options.language_settings.features,
+        &Session::new(options.language_settings.features.clone(), module),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, module, &mut diags);
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     emitted(outputs, module, &inputs, &stems, &diags)
 }
 
@@ -779,11 +851,15 @@ fn compile_module_units(
                 &[],
             )?
         } else {
-            match common::javac_compile(java_files, &cp) {
-                Some((javadir, java_classes)) => {
-                    if let Some(root) = javadir.parent() {
-                        let _ = fs::remove_dir_all(root);
-                    }
+            match javac_first(
+                &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
+                java_files,
+                &cp,
+            ) {
+                Some(JavacFirst {
+                    shipped: java_classes,
+                    declared,
+                }) => {
                     // A Java-only module has no Kotlin to compile.
                     let mut kotlin = if files.is_empty() {
                         Vec::new()
@@ -804,7 +880,7 @@ fn compile_module_units(
                             &friend_paths,
                             jdk_modules,
                             None,
-                            &java_classes,
+                            &declared,
                         )?
                     };
                     kotlin.extend(java_classes);
@@ -833,6 +909,37 @@ fn compile_module_units(
         flat: all,
         module_ranges,
     })
+}
+
+/// The JDK a case's Java sources compile on. A case that runs on an installed JDK names it through
+/// that JDK's `lib/modules`; its `release` file gives the feature release javac is told next to
+/// `--enable-preview`. Every other case compiles on the harness JDK.
+pub(super) fn javac_target(jdk_modules: Option<&Path>, preview: bool) -> common::JavacTarget {
+    let home = jdk_modules
+        .filter(|modules| modules.file_name().is_some_and(|name| name == "modules"))
+        .and_then(Path::parent)
+        .filter(|lib| lib.file_name().is_some_and(|name| name == "lib"))
+        .and_then(Path::parent)
+        .filter(|home| home.join("release").is_file());
+    let Some(home) = home else {
+        return common::JavacTarget {
+            preview,
+            ..common::JavacTarget::default()
+        };
+    };
+    let release = fs::read_to_string(home.join("release"))
+        .ok()
+        .and_then(|text| {
+            let version = text
+                .lines()
+                .find_map(|line| line.strip_prefix("JAVA_VERSION=\""))?;
+            version.split(['.', '"', '-']).next()?.parse::<u32>().ok()
+        });
+    common::JavacTarget {
+        home: Some(home.to_path_buf()),
+        release,
+        preview,
+    }
 }
 
 /// Compile one box case with krusty through the topology its markers select: `// MODULE:` builds,

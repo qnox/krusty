@@ -14,13 +14,13 @@ public typealias InvalidBound = Bound<String>
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
             crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
                 .expect("JVM provider initialization"),
         )),
-        &LangFeatures::from_source(source),
+        &crate::features::Session::from(LangFeatures::from_source(source)),
         &mut diagnostics,
     );
     let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
@@ -55,7 +55,7 @@ public typealias InvalidBound = Bound<String>
                 0,
                 Span::new(invalid, invalid + 6),
                 Severity::Error,
-                "type argument is not within its bounds: type parameter 'T (of class Bound<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
+                "Type argument is not within its bounds: type parameter 'T (of class Bound<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
             ),
         ]
     );

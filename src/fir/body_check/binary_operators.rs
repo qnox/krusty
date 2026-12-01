@@ -47,7 +47,7 @@ impl BodyFirChecker<'_> {
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Some("compareTo"),
             BinOp::And | BinOp::Or | BinOp::RefEq | BinOp::RefNe => None,
         };
-        if let Some((operation, lhs_target, rhs_target)) = selected_name
+        if let Some((operation, lhs_target, rhs_target, zero_divisor)) = selected_name
             .and_then(|name| self.selected_primitive_binary_operation(expression, name))
         {
             let span = self
@@ -64,7 +64,7 @@ impl BodyFirChecker<'_> {
                 ty: self.expression_type(rhs)?,
                 target: Some(self.resolved_type(span, rhs_target)?),
             };
-            return self.checked_binary_expression_at_targets(operation, lhs, rhs);
+            return self.checked_binary_expression_at_targets(operation, lhs, rhs, zero_divisor);
         }
         if matches!(
             source_operation,
@@ -124,8 +124,14 @@ impl BodyFirChecker<'_> {
         rhs: ExprId,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         debug_assert!(matches!(source_operation, BinOp::Eq | BinOp::Ne));
-        let lhs_ty = equality_operand_type(self.info.semantic_ty(lhs));
-        let rhs_ty = equality_operand_type(self.info.semantic_ty(rhs));
+        // The checker records an operand's type before a smart cast where the equality uses it.
+        let [lhs_ty, rhs_ty] = self
+            .info
+            .equality_operand_types
+            .get(&expression)
+            .copied()
+            .unwrap_or_else(|| [lhs, rhs].map(|operand| self.info.semantic_ty(operand)))
+            .map(equality_operand_type);
         crate::trace_compiler!(
             "fir",
             "checked equality expression={expression:?} lhs={lhs_ty:?} rhs={rhs_ty:?}"
@@ -264,14 +270,21 @@ impl BodyFirChecker<'_> {
                 ty: rhs_type,
                 target: promoted,
             },
+            super::compiler_intrinsics::primitive_arithmetic(operation).and_then(|operation| {
+                crate::ir::ZeroDivisorCheck::for_primitive(
+                    operation,
+                    self.info.semantic_ty(expression),
+                )
+            }),
         )
     }
 
-    pub(super) fn checked_binary_expression_at_targets(
+    fn checked_binary_expression_at_targets(
         &mut self,
         operation: FirBinaryOperation,
         lhs: BinaryOperand,
         rhs: BinaryOperand,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let operand =
             |checker: &mut Self, operand: BinaryOperand| -> Result<FirExprId, BodyCheckFailure> {
@@ -326,6 +339,7 @@ impl BodyFirChecker<'_> {
             operation,
             lhs,
             rhs,
+            zero_divisor,
         })
     }
 }

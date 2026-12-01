@@ -31,11 +31,18 @@ use super::write::{KlibPlatform, KlibStamp, KlibWriter};
 pub const DECLINE_PREFIX: &str = "krusty: the KLIB writer does not support ";
 
 /// Writes a module as a KLIB.
+#[derive(Clone)]
 pub struct KlibBackend {
     platform: KlibPlatform,
     stamp: KlibStamp,
     native_target: Option<NativeKlibTarget>,
     annotations_in_metadata: bool,
+    /// The `unique_name` of each library the module was compiled against, which its manifest
+    /// records as `depends`.
+    dependencies: Vec<String>,
+    /// A library a program links must carry the module's complete executable IR; metadata alone
+    /// leaves its functions without bodies.
+    requires_executable_ir: bool,
 }
 
 /// One validated pairing of krusty's target model with Kotlin/Native's serialized identity.
@@ -83,7 +90,23 @@ impl KlibBackend {
             stamp,
             native_target: None,
             annotations_in_metadata: true,
+            dependencies: Vec::new(),
+            requires_executable_ir: false,
         }
+    }
+
+    /// Decline a module whose executable IR the writer cannot serialize completely, instead of
+    /// writing metadata a consumer cannot link: the library is for a program to link.
+    pub fn requiring_executable_ir(mut self) -> Self {
+        self.requires_executable_ir = true;
+        self
+    }
+
+    /// Record the libraries (by manifest `unique_name`) the module was compiled against, as the
+    /// manifest's `depends` lists them.
+    pub fn with_dependencies(mut self, dependencies: Vec<String>) -> Self {
+        self.dependencies = dependencies;
+        self
     }
 
     /// Bind Native library output to the exact target selected by executable emission.
@@ -332,6 +355,23 @@ impl KlibBackend {
             return DependencyExportSignatures::default();
         };
         let file_name = format!("{simple_stem}.kt");
+        // What another file of the module calls this file's functions by. A generic function is
+        // left out: a call of it passes type arguments common IR does not record yet.
+        for (callable, function) in &ir.checked_callable_functions {
+            let generic = ir
+                .signatures
+                .get(function)
+                .is_some_and(|generic| !generic.type_params.is_empty());
+            if let (Some((signature, _)), Some(declared), false) = (
+                package_exports.declarations.get(*function),
+                ir.functions.get(*function as usize),
+                generic,
+            ) {
+                state
+                    .module_functions
+                    .insert(*callable, (signature.clone(), declared.dispatch_receiver));
+            }
+        }
         let facts = super::inline_ir::BodyFacts {
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
@@ -346,35 +386,84 @@ impl KlibBackend {
             &package_exports.declarations,
             &facts,
         );
-        let top_level = inline_functions
+        let properties = super::property_ir::package_properties(
+            ir,
+            &file_name,
+            &package_exports.declarations,
+            &facts,
+        );
+        let functions = inline_functions
             .iter()
             .filter(|function| function.dispatch_receiver.is_none())
-            .count();
-        // Ordinary IR is an all-or-nothing module channel. The narrow writer currently owns one
-        // exact file component, so publish it only for a single-source module whose every metadata
-        // declaration is one of the exact serialized declarations. Otherwise retain the
-        // independently valid prepared component without claiming that it is the module's
-        // complete body graph.
-        let complete = state.fragments.is_empty()
-            && ir.package_properties.is_empty()
-            && ir.package_type_aliases.is_empty()
-            && ir.package_functions.len() == top_level;
-        state.main = match (state.main.take(), complete, prepared_classes) {
-            (None, true, Some(classes)) => Some(super::inline_ir::MainFile {
-                package: segments
-                    .iter()
-                    .map(|segment| (*segment).to_owned())
-                    .collect(),
-                classes,
-            }),
+            .cloned()
+            .collect::<Vec<_>>();
+        // Ordinary IR is an all-or-nothing module channel: it is published only while every
+        // metadata declaration of every file of the module is one of the exact serialized
+        // declarations. Otherwise the module retains the independently valid prepared component
+        // without claiming that it is the module's complete body graph. A type alias is not among
+        // them: kotlinc records it in metadata only, and a body's types are already expanded.
+        let complete = ir.package_functions.len() == functions.len();
+        state.ordinary = match (
+            state.ordinary.take(),
+            complete,
+            prepared_classes,
+            properties,
+        ) {
+            (Some(mut files), true, Some(classes), Some(properties)) => {
+                files.push(super::inline_ir::MainFile {
+                    file_name,
+                    package: segments
+                        .iter()
+                        .map(|segment| (*segment).to_owned())
+                        .collect(),
+                    functions,
+                    classes,
+                    properties,
+                });
+                Some(files)
+            }
             _ => None,
         };
+        if self.requires_executable_ir && state.ordinary.is_none() {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                format!(
+                    "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
+                     top-level functions, properties and classes"
+                ),
+            );
+            return DependencyExportSignatures::default();
+        }
         state.inline_functions.extend(inline_functions);
         state.fragments.push((package, fragment));
         package_exports.executables
     }
 
-    fn finish(&self, state: KlibModule, module_name: &str) -> Vec<Artifact> {
+    /// Declines a library whose executable IR is required while a call between its files does
+    /// not link, which would leave the whole module's ordinary IR unwritten.
+    fn check_links(&self, state: &KlibModule, diags: &mut DiagSink) {
+        let module = &state.module_functions;
+        let links = state
+            .inline_functions
+            .iter()
+            .all(|function| function.links(module))
+            && state
+                .ordinary
+                .iter()
+                .flatten()
+                .all(|file| file.links(module));
+        if self.requires_executable_ir && !links {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                format!(
+                    "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
+                     a call between its files to a generic or inherited function"
+                ),
+            );
+        }
+    }
+
+    fn finish(&self, mut state: KlibModule, module_name: &str) -> Vec<Artifact> {
         let mut writer = KlibWriter::new(module_name, self.stamp, self.platform);
         if let Some(target) = self.native_target {
             writer.set_property("native_targets", target.konan_name());
@@ -382,17 +471,46 @@ impl KlibBackend {
         for (package, fragment) in state.fragments {
             writer.add_fragment(&package, fragment);
         }
-        let inline_ir = super::inline_ir::artifacts(&state.inline_functions, state.main.as_ref());
-        if !inline_ir.is_empty() {
-            // The serialized types use Kotlin built-ins. This is the standard module edge a full
-            // KLIB records; metadata-only libraries did not previously need one.
-            writer.set_property(
-                "depends",
-                match self.platform {
-                    KlibPlatform::Native => "stdlib",
-                    KlibPlatform::WasmJs | KlibPlatform::WasmWasi => "kotlin",
-                },
-            );
+        let module = std::rc::Rc::new(std::mem::take(&mut state.module_functions));
+        // A prepared copy that calls another file's function it cannot name is not written, as
+        // one this writer cannot translate is not.
+        let prepared = state.inline_functions.len();
+        state
+            .inline_functions
+            .retain(|function| function.links(&module));
+        let ordinary = (prepared == state.inline_functions.len())
+            .then_some(state.ordinary)
+            .flatten()
+            .filter(|files| files.iter().all(|file| file.links(&module)))
+            .map(|mut files| {
+                // kotlinc lists a module's files sorted by their paths, whatever order its sources
+                // were given in. Every file of a module this writer names by its file name alone,
+                // the order of one directory's paths.
+                files.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+                files
+            });
+        let inline_ir = super::inline_ir::artifacts(
+            &state.inline_functions,
+            ordinary.as_deref().unwrap_or_default(),
+            &module,
+        );
+        // The serialized inline-function types use Kotlin built-ins, so a library that carries
+        // them depends on the platform's built-ins module, the standard edge a full KLIB records.
+        let builtins = (!inline_ir.is_empty()).then_some(match self.platform {
+            KlibPlatform::Native => "stdlib",
+            KlibPlatform::WasmJs | KlibPlatform::WasmWasi => "kotlin",
+        });
+        let mut depends = Vec::new();
+        for name in builtins
+            .into_iter()
+            .chain(self.dependencies.iter().map(String::as_str))
+        {
+            if !depends.contains(&name) {
+                depends.push(name);
+            }
+        }
+        if !depends.is_empty() {
+            writer.set_property("depends", &depends.join(" "));
         }
         for (path, bytes) in inline_ir {
             writer.add_file(&path, bytes);
@@ -403,12 +521,25 @@ impl KlibBackend {
 
 /// What the backend accumulates across the files of one module: each file's fragment and the
 /// package it declares into, in compilation order.
-#[derive(Default)]
 pub struct KlibModule {
     fragments: Vec<(String, Vec<u8>)>,
     inline_functions: Vec<super::inline_ir::PreparedFunction>,
-    /// The module's one source file, while every declaration of it is written.
-    main: Option<super::inline_ir::MainFile>,
+    /// The module's source files in compilation order (the finished library lists them sorted by
+    /// name), while every declaration of each is written; `None` once one is not.
+    ordinary: Option<Vec<super::inline_ir::MainFile>>,
+    /// What the module's files publish for the calls between them.
+    module_functions: super::body_tree::ModuleFunctions,
+}
+
+impl Default for KlibModule {
+    fn default() -> Self {
+        Self {
+            fragments: Vec::new(),
+            inline_functions: Vec::new(),
+            ordinary: Some(Vec::new()),
+            module_functions: Default::default(),
+        }
+    }
 }
 
 impl Backend for KlibBackend {
@@ -416,6 +547,12 @@ impl Backend for KlibBackend {
 
     fn compilation_target(&self) -> CompilationTarget {
         self.target()
+    }
+
+    // kotlinc serializes a call to a dependency's public inline function as a call: the program
+    // linking the library inlines that function's prepared copy, the one its link keeps.
+    fn expands_dependency_inline_calls(&self) -> bool {
+        false
     }
 
     fn lower_ir_file(
@@ -426,6 +563,10 @@ impl Backend for KlibBackend {
     ) -> Vec<Artifact> {
         let _ = self.record_file(&file, state, diags);
         Vec::new()
+    }
+
+    fn check_module(&self, state: &Self::State, diags: &mut DiagSink) {
+        self.check_links(state, diags);
     }
 
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact> {
@@ -447,6 +588,10 @@ impl DependencyMetadata for KlibBackend {
         diags: &mut DiagSink,
     ) -> DependencyExportSignatures {
         self.record_file(file, state, diags)
+    }
+
+    fn check_module(&self, state: &Self::State, diags: &mut DiagSink) {
+        self.check_links(state, diags);
     }
 
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact> {
@@ -1043,7 +1188,7 @@ fn record_class_property_exports(
                             setter,
                             receiver: None,
                             context_parameters,
-                            delegate: None,
+                            delegate,
                         },
                     ) if context_parameters.is_empty()
                         && ir
@@ -1051,10 +1196,32 @@ fn record_class_property_exports(
                             .properties_of(name)
                             .nth(*index)
                             .is_some_and(|property| {
-                                property.getter == Some(*getter) && property.setter == *setter
+                                property.getter == Some(*getter)
+                                    && property.setter == *setter
+                                    && property.storage == *delegate
                             }) =>
                     {
                         Some((Some(*property), Some(*getter), *setter, false))
+                    }
+                    (
+                        PropertyOrigin::CompanionBlock(index),
+                        crate::ir::IrLocalPropertyLayout::TopLevelStorage {
+                            storage,
+                            getter,
+                            setter,
+                            qualifier: None,
+                        },
+                    ) if ir
+                        .companion_blocks
+                        .properties_of(name)
+                        .nth(*index)
+                        .is_some_and(|property| {
+                            property.storage == Some(*storage)
+                                && property.getter == *getter
+                                && property.setter == *setter
+                        }) =>
+                    {
+                        Some((Some(*property), *getter, *setter, true))
                     }
                     _ => None,
                 });
@@ -1121,6 +1288,9 @@ fn record_class_property_exports(
             }
             (None, getter, setter, false)
         };
+        // A block property's accessors are receiver-less statics even when an interface declares
+        // it, so the interface's rules for member accessors do not apply to it.
+        let block_property = matches!(origin, PropertyOrigin::CompanionBlock(_));
         let accessor = |accessor| {
             package_property_accessor_signature(container, declaration, accessor)
                 .map(|signature| crate::libraries::KlibDependencyCallable {
@@ -1177,7 +1347,7 @@ fn record_class_property_exports(
                         exports.record_member_receiver(function, receiver);
                     }
                 }
-            } else if !source.is_interface
+            } else if (!source.is_interface || block_property)
                 && modifiers.is_default
                 && !modifiers.modality.is_abstract()
                 && !modifiers.is_external
@@ -1204,7 +1374,7 @@ fn record_class_property_exports(
                 };
                 exports.record_property_accessor(operation, accessor(role)?);
             } else if property.is_some()
-                && !source.is_interface
+                && (!source.is_interface || block_property)
                 && !modifiers.modality.is_abstract()
                 && !modifiers.is_external
                 && !declaration.is_external
@@ -1402,14 +1572,14 @@ fn unsupported_class_construct(ir: &IrFile, class: &IrClass) -> Option<&'static 
     None
 }
 
-/// Accessor-only block properties use the ordinary class metadata and exact receiver-less
-/// accessor export protocol. Stored properties still need their class initialization/storage
-/// publication; accepting their metadata alone would silently lose executable behavior.
+/// Block properties the writer can publish: an accessor-only property, whose accessors are
+/// receiver-less functions with bodies, or a stored one, whose declared accessors are the same and
+/// whose default accessors are exported as operations on its checked storage, or a delegated one,
+/// whose storage is its `$delegate` and whose accessors are declared functions with bodies. The
+/// defining module initializes the owning class around each access.
 fn companion_accessor_bodies(ir: &IrFile, property: &crate::ir::IrCompanionBlockProperty) -> bool {
-    property.storage.is_none()
-        && property.getter.is_some()
-        && (!property.is_var || property.setter.is_some())
-        && property
+    let declared_accessors_have_bodies = || {
+        property
             .getter
             .into_iter()
             .chain(property.setter)
@@ -1417,6 +1587,15 @@ fn companion_accessor_bodies(ir: &IrFile, property: &crate::ir::IrCompanionBlock
                 let function = &ir.functions[function as usize];
                 function.dispatch_receiver.is_none() && function.body.is_some()
             })
+    };
+    match property.storage {
+        None => {
+            property.getter.is_some()
+                && (!property.is_var || property.setter.is_some())
+                && declared_accessors_have_bodies()
+        }
+        Some(_) => declared_accessors_have_bodies(),
+    }
 }
 
 /// The value a class `const val`'s static storage is initialized with.

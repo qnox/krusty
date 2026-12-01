@@ -26,6 +26,9 @@ pub struct IrWhenFacts {
     /// one block (`JvmSafeCallChainFoldingLowering`), so a later link opens no elvis block of its
     /// own and its code takes the position the chain starts at.
     pub elvis_chain_links: HashSet<ExprId>,
+    /// The guard and cast of an `as?` form one operation. The flag is whether the written target
+    /// was nullable before the guard removed its outer nullability.
+    pub safe_casts: HashMap<ExprId, bool>,
 }
 
 impl InheritedFacts for IrWhenFacts {
@@ -35,11 +38,13 @@ impl InheritedFacts for IrWhenFacts {
             source_lines,
             elvises,
             elvis_chain_links,
+            safe_casts,
         } = self;
         exhaustive.inherit(source, target);
         source_lines.inherit(source, target);
         elvises.inherit(source, target);
         elvis_chain_links.inherit(source, target);
+        safe_casts.inherit(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
@@ -47,6 +52,7 @@ impl InheritedFacts for IrWhenFacts {
         self.source_lines.truncate_from(first);
         self.elvises.truncate_from(first);
         self.elvis_chain_links.truncate_from(first);
+        self.safe_casts.truncate_from(first);
     }
 }
 
@@ -60,7 +66,10 @@ impl super::IrFile {
             has_else || result == Ty::Unit,
             "a `when` without an `else` is a `Unit` statement, not a {result:?}"
         );
-        let when = self.add_expr(IrExpr::When { branches });
+        let when = self.add_expr(IrExpr::When {
+            branches,
+            origin: crate::ir::IrWhenOrigin::Synthesized,
+        });
         if has_else {
             self.whens.exhaustive.insert(when, result);
         }
@@ -83,7 +92,7 @@ impl super::IrFile {
     pub fn unrecorded_when_result(&self) -> Option<ExprId> {
         self.exprs.iter().enumerate().find_map(|(id, expression)| {
             let id = ExprId::try_from(id).expect("too many expressions");
-            let IrExpr::When { branches } = expression else {
+            let IrExpr::When { branches, .. } = expression else {
                 return None;
             };
             (branches.iter().any(|(condition, _)| condition.is_none())

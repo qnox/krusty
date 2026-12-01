@@ -86,6 +86,7 @@ impl BodyLowering<'_> {
             _ if concatenation.is_some() => {
                 let parts = concatenation.expect("guarded by the arm");
                 let runs = self.constants.template_runs(self.body, &parts);
+                let form = self.concatenation_form(expression_id, &runs, origin)?;
                 let parts = runs
                     .iter()
                     .map(|run| match run {
@@ -121,7 +122,7 @@ impl BodyLowering<'_> {
                 // Like a call's operands, a concatenation's parts stay direct when one of them
                 // suspends: kotlinc builds the `StringBuilder` and appends the earlier parts first,
                 // and the coroutine transformer saves the builder across the suspension.
-                self.ir.add_expr(IrExpr::StringConcat(parts))
+                self.ir.add_expr(IrExpr::StringConcat(parts, form))
             }
             _ if folded.is_some() => {
                 let folded = folded.expect("guarded by the arm");
@@ -363,7 +364,9 @@ impl BodyLowering<'_> {
                 };
                 self.declaration_result(lowered, declared_result, expression.ty.get(), source_line)
             }
-            FirExprKind::ConstructorCall(call) => self.checked_constructor_call(call)?,
+            FirExprKind::ConstructorCall(call) => {
+                self.checked_constructor_call(call, expression.ty.get())?
+            }
             FirExprKind::AnonymousObject(object) => self.anonymous_object(object)?,
             FirExprKind::ComparisonCall { operation, call } => {
                 let call = self
@@ -378,16 +381,19 @@ impl BodyLowering<'_> {
                     ..
                 } = &mut self.ir.exprs[call as usize]
                 {
-                    if let Callee::Intrinsic {
-                        operation:
-                            IrIntrinsic::PrimitiveCompare {
-                                relational_operator,
-                                ..
-                            },
-                        ..
-                    } = &mut **call_callee
-                    {
-                        *relational_operator = true;
+                    match &mut **call_callee {
+                        Callee::Intrinsic {
+                            operation:
+                                IrIntrinsic::PrimitiveCompare {
+                                    relational_operator,
+                                    ..
+                                },
+                            ..
+                        } => *relational_operator = true,
+                        Callee::External { operator, .. } => {
+                            *operator = Some(crate::ir::IrCallOperator::Relational);
+                        }
+                        _ => {}
                     }
                 }
                 let zero = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
@@ -404,40 +410,18 @@ impl BodyLowering<'_> {
                 // negation for `!in`. The outer FIR expression records the negation's type, not
                 // this nested call's, so preserve the checker-owned result before building it.
                 self.ir.set_logical_type(call, Ty::Boolean);
+                // kotlinc's `RangeContainsLowering` folds only the `contains` call an `in` wrote,
+                // never an explicit call of the same declaration.
+                if let IrExpr::Call { callee, .. } = &mut self.ir.exprs[call as usize] {
+                    if let Callee::External { operator, .. } = &mut **callee {
+                        *operator = Some(crate::ir::IrCallOperator::In);
+                    }
+                }
                 if *negated {
                     self.ir.add_negation(call)
                 } else {
                     call
                 }
-            }
-            FirExprKind::ComparableRangeContainment {
-                lower,
-                upper_bound,
-                negated,
-            } => {
-                let lower = self.checked_call(
-                    lower,
-                    self.body.expression_debug_lines(expression_id).source,
-                )?;
-                if !matches!(
-                    self.ir.expr(lower),
-                    IrExpr::Call {
-                        dispatch_receiver: Some(_),
-                        args,
-                        ..
-                    } if args.len() == 1
-                ) {
-                    return Err(FirLoweringFailure::InvalidComparableRangeOrdering { origin });
-                }
-                self.ir.set_logical_type(lower, Ty::Int);
-                let end = self.expression(*upper_bound)?;
-                self.ir.add_expr(IrExpr::Checked(Box::new(
-                    crate::ir::IrCheckedOperation::ComparableRangeContains {
-                        lower,
-                        end,
-                        negated: *negated,
-                    },
-                )))
             }
             FirExprKind::ClassLiteral { classifier, value } => {
                 self.checked_class_literal(*classifier, *value)?
@@ -556,12 +540,13 @@ impl BodyLowering<'_> {
                     .ty
                     .get();
                 let operand = self.expression(operand_id)?;
-                let operand =
-                    if operand_ty == Ty::Unit && !matches!(operation, FirTypeOperation::SafeCast) {
-                        self.unit_value_after_effect(operand)
-                    } else {
-                        operand
-                    };
+                let operand = if operand_ty == Ty::Unit
+                    && !matches!(operation, FirTypeOperation::SafeCast(_))
+                {
+                    self.unit_value_after_effect(operand)
+                } else {
+                    operand
+                };
                 match operation {
                     FirTypeOperation::NotNullAssertion => {
                         let asserted = self.ir.add_expr(IrExpr::NotNullAssert {
@@ -579,8 +564,8 @@ impl BodyLowering<'_> {
                             asserted
                         }
                     }
-                    FirTypeOperation::SafeCast => {
-                        self.safe_cast_expression(operand_id, target.get())?
+                    FirTypeOperation::SafeCast(plan) => {
+                        self.safe_cast_expression(operand_id, target.get(), plan.erased)?
                     }
                     FirTypeOperation::Is(plan) => self.type_test(
                         false,
@@ -596,12 +581,15 @@ impl BodyLowering<'_> {
                         target.get(),
                         plan.same_erased_upper_bound,
                     ),
-                    FirTypeOperation::Cast => {
-                        let cast = self.ir.add_expr(IrExpr::type_op(
-                            lower_type_operation(*operation, target.get()),
-                            operand,
-                            target.get(),
-                        ));
+                    FirTypeOperation::Cast(plan) => {
+                        let cast = self.ir.add_expr(
+                            IrExpr::type_op(
+                                lower_type_operation(*operation, target.get()),
+                                operand,
+                                target.get(),
+                            )
+                            .with_erased(plan.erased),
+                        );
                         self.ir.written_casts.insert(cast);
                         cast
                     }
@@ -705,6 +693,7 @@ impl BodyLowering<'_> {
                 operation,
                 lhs,
                 rhs,
+                zero_divisor,
             } => {
                 let lhs = self.expression(*lhs)?;
                 match operation {
@@ -740,9 +729,13 @@ impl BodyLowering<'_> {
                         if op.yields_boolean() {
                             self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
                         } else {
-                            // The checked type of the operator call is the selected operator's
-                            // declared result: `Int.plus(Long): Long`, `Char.minus(Char): Int`.
-                            self.ir.add_arithmetic(op, lhs, rhs, expression.ty.get())
+                            self.ir.add_checked_arithmetic(
+                                op,
+                                lhs,
+                                rhs,
+                                expression.ty.get(),
+                                *zero_divisor,
+                            )
                         }
                     }
                 }
@@ -891,6 +884,7 @@ impl BodyLowering<'_> {
                         (Some(rhs_is_null), rhs_null_result),
                         (None, present_comparison),
                     ],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 self.ir.set_logical_type(lhs_present_result, Ty::Boolean);
                 let lhs_is_null = null_test(self, lhs_temporary);
@@ -905,6 +899,7 @@ impl BodyLowering<'_> {
                         (Some(lhs_is_null), lhs_null_result),
                         (None, lhs_present_result),
                     ],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 self.ir.set_logical_type(result, Ty::Boolean);
                 self.ir.add_expr(IrExpr::Block {
@@ -944,28 +939,6 @@ impl BodyLowering<'_> {
                     )))
                 }
             }
-            FirExprKind::InRange {
-                operation,
-                provenance: _,
-                comparison,
-                unsigned_compare,
-                value,
-                start,
-                end,
-                negated,
-            } => self.in_range_expression(super::ranges::InRangeLowering::new(
-                *operation,
-                comparison.get(),
-                unsigned_compare.clone(),
-                [*value, *start, *end],
-                *negated,
-                origin,
-            ))?,
-            FirExprKind::IndicesContainment {
-                value,
-                indices,
-                comparison,
-            } => self.indices_contains_expression(*value, indices, comparison.get())?,
             FirExprKind::StringTemplate(_) => {
                 unreachable!("a string template folds to a constant or is a concatenation")
             }
@@ -979,6 +952,7 @@ impl BodyLowering<'_> {
                     array_type: expression.ty.get(),
                     spreads: vec![false; elements.len()],
                     elements,
+                    spreads_read_when_filled: Default::default(),
                 })
             }
             FirExprKind::FunctionInvoke {
@@ -1108,6 +1082,7 @@ impl BodyLowering<'_> {
                 let lhs = self.coerce_result(lhs, expression.ty.get());
                 let result = self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(condition), rhs), (None, lhs)],
+                    origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 self.ir.set_logical_type(result, expression.ty.get());
                 // The fold's right-side condition marks the elvis's line. Where the right side is
@@ -1191,6 +1166,7 @@ impl BodyLowering<'_> {
                     self.expression_with_conversion(*else_branch, *else_conversion)?;
                 let conditional = self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(condition), then_branch), (None, else_branch)],
+                    origin: crate::ir::IrWhenOrigin::If,
                 });
                 // The checker decided whether fir2ir types this `if` by its checked result; a
                 // `Unit` one is a statement, whatever its branches' values.
@@ -1808,6 +1784,9 @@ impl BodyLowering<'_> {
                 expression,
                 to.get(),
             )),
+            // The bound a member was selected through names the call's dispatch class; the value
+            // itself is not converted.
+            FirConversionKind::BoundView { .. } => expression,
             FirConversionKind::SmartCast { to } => self.ir.add_expr(IrExpr::type_op(
                 if to.get().is_reference() {
                     IrTypeOp::Cast
@@ -2028,6 +2007,7 @@ impl BodyLowering<'_> {
         let false_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), rhs), (None, false_value)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir
             .short_circuits
@@ -2040,6 +2020,7 @@ impl BodyLowering<'_> {
         let true_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), true_value), (None, rhs)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir
             .short_circuits
@@ -2136,6 +2117,7 @@ impl BodyLowering<'_> {
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         self.ir.whens.exhaustive.insert(guarded, result_type);
         self.ir.set_logical_type(guarded, result_type);
@@ -2211,6 +2193,7 @@ impl BodyLowering<'_> {
         };
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         // The checker already selected the safe-call result. Record that semantic join on the
         // common-IR `when`; a backend may choose its physical representation but must not
@@ -2554,7 +2537,7 @@ impl BodyLowering<'_> {
 /// has no signed integral case narrower than `Int` and no `UByte`/`UShort` case, so the checked type
 /// is the only thing carrying those widths. What primitive ends up holding an unsigned value is not
 /// decided here — see [`IrConst::UByte`].
-fn lower_constant(
+pub(super) fn lower_constant(
     constant: &FirConstant,
     ty: Ty,
     origin: crate::fir::OriginId,
@@ -2642,8 +2625,8 @@ fn lower_type_operation(operation: FirTypeOperation, target: crate::types::Ty) -
     match operation {
         FirTypeOperation::Is(_) => IrTypeOp::InstanceOf,
         FirTypeOperation::NotIs(_) => IrTypeOp::NotInstanceOf,
-        FirTypeOperation::Cast => IrTypeOp::cast_to(target),
-        FirTypeOperation::SafeCast => {
+        FirTypeOperation::Cast(_) => IrTypeOp::cast_to(target),
+        FirTypeOperation::SafeCast(_) => {
             unreachable!("safe casts expand to checked control flow before common IR")
         }
         FirTypeOperation::NotNullAssertion => unreachable!("lowered as NotNullAssert"),

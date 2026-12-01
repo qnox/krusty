@@ -88,7 +88,7 @@ impl Emitter<'_> {
         if let Some(result) = self.ir.when_result_type(expression) {
             return ir_ty_to_jvm(&result);
         }
-        let IrExpr::When { branches } = self.ir.expr(expression) else {
+        let IrExpr::When { branches, .. } = self.ir.expr(expression) else {
             unreachable!("only a `when` has a when result");
         };
         if branches.iter().any(|(condition, _)| condition.is_none()) {
@@ -238,7 +238,7 @@ impl Emitter<'_> {
     /// position the joined `Unit` is popped (`PopBackwardPropagation` drops both where the method
     /// is small enough for it).
     pub(super) fn is_unit_switch(&self, expression: u32) -> bool {
-        let IrExpr::When { branches } = self.ir.expr(expression) else {
+        let IrExpr::When { branches, .. } = self.ir.expr(expression) else {
             return false;
         };
         let has_else = branches.iter().any(|(c, _)| c.is_none());
@@ -254,7 +254,7 @@ impl Emitter<'_> {
     /// last statement of a block, whose `Unit` value kotlinc discards after the block's locals
     /// end.
     pub(super) fn emit_unit_switch_value(&mut self, expression: u32, code: &mut CodeBuilder) {
-        let IrExpr::When { branches } = self.ir.expr(expression).clone() else {
+        let IrExpr::When { branches, .. } = self.ir.expr(expression).clone() else {
             unreachable!("a unit switch is a `when`");
         };
         self.emit_when_as(expression, &branches, true, true, code);
@@ -297,6 +297,10 @@ impl Emitter<'_> {
                 .any(|(_, body)| self.ends_in_polymorphic_call(*body));
         let is_stmt = is_stmt && !keeps_value;
         let terminal_target = is_stmt.then_some(enclosing_terminal_target).flatten();
+        if self.emit_erased_any_safe_cast(expression, branches, code) {
+            discard_joined_value(discarded, result_ty, code);
+            return;
+        }
         // A `when` comparing ONE Int, Char or String local against constants is a JVM switch in kotlinc, not a chain
         // of comparisons. Everything above (the result type, the statement/value decision, the entry
         // height) applies unchanged; only the dispatch differs.
@@ -411,7 +415,18 @@ impl Emitter<'_> {
             self.emit(body, code);
             self.discarding_diverges(body)
         } else {
+            let saved = self.operand_lines.synthesized_branch_unit;
+            if let IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } = self.ir.expr(body)
+            {
+                if !stmts.is_empty() && matches!(self.ir.expr(*value), IrExpr::UnitInstance) {
+                    self.operand_lines.synthesized_branch_unit = Some(*value);
+                }
+            }
             self.emit_value(body, code);
+            self.operand_lines.synthesized_branch_unit = saved;
             self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             self.diverges(body)

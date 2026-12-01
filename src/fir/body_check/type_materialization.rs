@@ -27,8 +27,7 @@ impl BodyFirChecker<'_> {
         let call = match kind {
             FirExprKind::Call(call)
             | FirExprKind::ComparisonCall { call, .. }
-            | FirExprKind::ContainmentCall { call, .. }
-            | FirExprKind::ComparableRangeContainment { lower: call, .. } => call,
+            | FirExprKind::ContainmentCall { call, .. } => call,
             _ => return Ok(()),
         };
         super::inline_body_plan::finalize(&self.body, call).map_err(|_| {
@@ -246,6 +245,13 @@ impl BodyFirChecker<'_> {
                     BodyCheckFailureKind::UnpublishableType(crate::fir::UnpublishableType::Error),
                 )
             })?
+        } else if let Some(declared) = self.unnarrowed_top_level_read(source, &kind) {
+            self.resolved_type(
+                self.file
+                    .expr_span(source)
+                    .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
+                declared,
+            )?
         } else {
             self.expression_type(source)?
         };
@@ -256,6 +262,15 @@ impl BodyFirChecker<'_> {
             self.body.record_source_form(expression, form);
         }
         Ok(expression)
+    }
+
+    /// The declared type a smart-cast top-level property read keeps where the checker classified
+    /// it before its smart cast, as an equality operand.
+    fn unnarrowed_top_level_read(&self, source: ExprId, kind: &FirExprKind) -> Option<Ty> {
+        (matches!(kind, FirExprKind::PropertyRead { .. })
+            && matches!(self.file.expr(source), crate::ast::Expr::Name(_)))
+        .then(|| self.info.unnarrowed_dispatch_calls.get(&source).copied())
+        .flatten()
     }
 
     /// The source form of `source` that checking it to `kind` does not show: a constant that is
@@ -286,6 +301,20 @@ impl BodyFirChecker<'_> {
                     && matches!(self.file.expr(source), crate::ast::Expr::Member { .. }) =>
             {
                 Some(crate::fir::FirSourceForm::PropertyRead)
+            }
+            FirExprKind::Block { .. }
+                if self
+                    .file
+                    .incdec_accesses
+                    .get(&source)
+                    .is_some_and(|access| {
+                        matches!(
+                            self.file.stmt(access.store),
+                            crate::ast::Stmt::AssignIndex { .. }
+                        )
+                    }) =>
+            {
+                Some(crate::fir::FirSourceForm::IndexedUpdate)
             }
             _ => None,
         }
@@ -442,7 +471,15 @@ impl BodyFirChecker<'_> {
         // manufactures a second singleton nor leaves the original slot value on the stack.
         let stored_unit_view = storage_ty.get().canonical_semantic() == Ty::Unit
             && result_ty.get() == crate::types::stored_value_ty(Ty::Unit);
-        let conversion = (!stored_unit_view)
+        // A read view only ever narrows its storage. Between two nullable references that is a
+        // smart cast (`a is String?` on a `CharSequence?`), not the nullability widening an
+        // argument boundary would read the same pair as.
+        let nullable_narrowing = storage_ty != result_ty
+            && storage_ty.get().is_nullable()
+            && result_ty.get().is_nullable()
+            && storage_ty.get().is_reference()
+            && result_ty.get().is_reference();
+        let conversion = (!stored_unit_view && !nullable_narrowing)
             .then(|| self.selected_type_conversion(storage_ty, result_ty, origin))
             .flatten()
             .or_else(|| {

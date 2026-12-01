@@ -10,6 +10,7 @@ mod callable_registry;
 mod classes;
 mod interface_members;
 mod laid_out_classes;
+pub(crate) mod library_behavior;
 mod lower;
 mod module_tables;
 mod property_registry;
@@ -71,6 +72,9 @@ pub struct WasmModule {
     declined: bool,
     /// The function the program starts in, and the file that declares it, once one has.
     entry: Option<(u32, String)>,
+    /// The function that initializes the file declaring the entry, which the program touches
+    /// first, when that file initializes lazily.
+    entry_file_initialization: Option<u32>,
     /// The interface member numbers of the source module being lowered, by its name.
     slot_plan: Option<(
         String,
@@ -79,10 +83,10 @@ pub struct WasmModule {
     /// What the files lowered so far contribute to whether a call through `kotlin.Any`'s slots
     /// reaches another file's slot with no body.
     reach: any_member_reach::ModuleReach,
-    /// Each file's top-level property initializer, in file order. They all run before the entry,
-    /// as the native target runs them at program start: a program's first touch of a file is
-    /// through its entry or a call that follows it, so starting with every initializer is the same
-    /// order the JVM's lazy facade initialization observes for a program declared in one file.
+    /// The top-level property initializer of each file that initializes eagerly, in file order:
+    /// they all run before the entry. A source file initializes lazily instead, on its first
+    /// top-level property access, as kotlinc does; a dependency's file has no such access path
+    /// from another dependency's.
     initializers: Vec<u32>,
 }
 
@@ -97,13 +101,14 @@ struct Started {
 }
 
 impl Started {
-    fn new(target: WasmTarget) -> Self {
+    /// A module of files whose kotlinc library behaviour is `library`.
+    fn new(target: WasmTarget, library: crate::runtime::LibraryBehavior) -> Self {
         let mut module = Module::default();
         // The object model's types come first, so their indices are the ones `lower` names.
         Runtime::declare_types(&mut module);
         let mut host = Host::import(&mut module, target);
         host.declare(&mut module);
-        let runtime = Runtime::start(&mut module, &host);
+        let runtime = Runtime::start(&mut module, &host, library);
         Self {
             module,
             host,
@@ -284,9 +289,21 @@ impl Backend for WasmBackend {
             decline(state, "a local delegated property".to_string());
             return Vec::new();
         };
+        // The common realizations above add type operations; record what each KLIB platform
+        // checks on them.
+        file.ir.record_klib_checks();
+        let library = library_behavior::of(file.ir.reference);
         let started = state
             .started
-            .get_or_insert_with(|| Started::new(self.target));
+            .get_or_insert_with(|| Started::new(self.target, library));
+        if started.runtime.library() != library {
+            decline(
+                state,
+                "files of one module that reproduce different kotlinc library behaviour"
+                    .to_string(),
+            );
+            return Vec::new();
+        }
         if file.kind == krusty::backend::CheckedIrUnitKind::Source {
             // A support unit has no source `CallableId`s. It is emitted immediately before the
             // source file that selected it, so rotating the source registry here would discard
@@ -344,6 +361,23 @@ impl Backend for WasmBackend {
                 dependency_exports: &file.dependency_exports,
                 module_name: file.module_name,
                 plan,
+                initialization: match file.kind {
+                    krusty::backend::CheckedIrUnitKind::Source
+                        if !file
+                            .classifiers
+                            .module()
+                            .eager_initialization_files()
+                            .contains(&file.source) =>
+                    {
+                        lower::FileInitialization::Lazy(file.source)
+                    }
+                    krusty::backend::CheckedIrUnitKind::Source => {
+                        lower::FileInitialization::EagerEntry(file.source)
+                    }
+                    krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                        lower::FileInitialization::Eager
+                    }
+                },
             },
             lower::ModuleState {
                 module: &mut started.module,
@@ -386,7 +420,10 @@ impl Backend for WasmBackend {
                         self.entry.kind.declaration()
                     ),
                 ),
-                None => state.entry = Some((entry, stem)),
+                None => {
+                    state.entry = Some((entry, stem));
+                    state.entry_file_initialization = lowered.file_initialization;
+                }
             }
         }
         Vec::new()
@@ -439,6 +476,9 @@ impl Backend for WasmBackend {
         let mut locals = Vec::new();
         for initializer in &state.initializers {
             code.call(*initializer);
+        }
+        if let Some(file) = state.entry_file_initialization {
+            code.call(file);
         }
         match self.entry.kind {
             Entry::Main => {
@@ -578,20 +618,19 @@ mod tests {
             .map(|(source, stem)| SourceInput::kotlin(source).with_file_stem(stem))
             .collect::<Vec<_>>();
         let mut diags = DiagSink::new();
-        let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+        let analysis = krusty::frontend::analyze_source_set_streaming(
             &inputs,
             krusty::frontend::PlatformProvider::new(
                 krusty::compiler::Backend::compilation_target(&WasmBackend::new(target)),
                 provider,
             ),
-            &krusty::features::LangFeatures::new(),
+            &krusty::features::Session::default(),
             &mut diags,
         );
         let outputs = krusty::compiler::emit_analyzed(
             analysis,
             &stems,
             &WasmBackend::new(target).with_entry(entry),
-            "main",
             &mut diags,
         );
         let messages = diags.diags.iter().map(|diag| diag.msg.clone()).collect();
@@ -866,8 +905,10 @@ mod tests {
     fn a_published_inline_reader_compiles_with_its_shared_capture() {
         let source =
             include_str!("../../../tests/box_regressions/PublishedInlineCaptureBindings.kt");
+        // `read()` answers a `T` read as `String`, which kotlinc-wasm checks as a cast
+        // (`NullCastToNonNullTypeIsClassCast`), so the stdlib declares the exception it throws.
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile(target, source);
+            let (outputs, diagnostics) = compile_program_with_stdlib(target, Entry::Box, &[source]);
             assert_eq!(diagnostics, Vec::<String>::new());
             assert_eq!(outputs.len(), 2);
         }
@@ -1017,13 +1058,26 @@ mod tests {
     fn an_unsupported_construct_declines_the_whole_compilation_by_name() {
         let (outputs, diagnostics) = compile(
             WasmTarget::Js,
-            "fun box(): String { var s = 0.0f; s %= 2f; return \"OK\" }",
+            "fun box(): String { var s = 1u; s /= 2u; return \"OK\" }",
         );
         assert_eq!(outputs, Vec::<Artifact>::new());
         assert_eq!(
             diagnostics,
-            ["krusty: the wasm backend does not support the operator Rem on `kotlin.Float` yet"]
+            ["krusty: the wasm backend does not support an ordinary operator on `kotlin.UInt` yet"]
         );
+    }
+
+    #[test]
+    fn a_floating_remainder_compiles_on_both_targets() {
+        for target in WasmTarget::ALL {
+            let (outputs, diagnostics) = compile(
+                target,
+                "fun box(): String { var f = 5.5f; f %= 2f; var d = 5.5; d %= 2.0; \
+                 return if (f == 1.5f && d == 1.5) \"OK\" else \"fail\" }",
+            );
+            assert_eq!(diagnostics, Vec::<String>::new());
+            assert!(!outputs.is_empty());
+        }
     }
 
     #[test]
@@ -1285,17 +1339,16 @@ mod tests {
                 .zip(&stems)
                 .map(|(source, stem)| SourceInput::kotlin(source).with_file_stem(stem))
                 .collect::<Vec<_>>();
-            let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+            let analysis = krusty::frontend::analyze_source_set_streaming(
                 &inputs,
                 krusty::frontend::PlatformProvider::new(
                     krusty::compiler::Backend::compilation_target(&backend),
                     Box::new(EmptySymbolSource),
                 ),
-                &krusty::features::LangFeatures::new(),
+                &krusty::features::Session::new(krusty::features::LangFeatures::new(), name),
                 &mut diags,
             );
-            let Some(module) = session.emit_module(analysis, &stems, &metadata, name, &mut diags)
-            else {
+            let Some(module) = session.emit_module(analysis, &stems, &metadata, &mut diags) else {
                 break;
             };
             assert!(

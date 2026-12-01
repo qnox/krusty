@@ -10,7 +10,20 @@ use crate::ir::{
     Callee, ExprId, IrCheckedArgument, IrCheckedOperation, IrCheckedSubstitution, IrExpr,
     IrIntrinsic, IrSamTarget, IrValueClassSuspendResult,
 };
-use crate::types::{Ty, TyKind};
+use crate::types::{ty_subst_keep_unbound, Ty, TyKind};
+
+/// Whether a type operation's runtime check changes once `bindings` fix reified type parameters.
+/// The JVM checks an erased classifier, and only a type parameter itself, or an array of one,
+/// names another classifier when it is fixed (`as T`, `is Array<T>`). A class's type arguments
+/// (`as Listener<E>`) are erased from the check, so a closure that only coerces to such a type
+/// executes no reified operation and kotlinc does not regenerate it.
+pub(crate) fn type_operation_reifies(type_operand: Ty, bindings: &HashMap<String, Ty>) -> bool {
+    let mut checked = type_operand.non_null();
+    while let Some(element) = checked.array_elem() {
+        checked = element.non_null();
+    }
+    checked.is_ty_param() && ty_subst_keep_unbound(checked, bindings) != checked
+}
 
 /// Specialize one expression copied across an inline boundary. A local delegated-property access
 /// keeps the checker-selected declaration plan: kotlinc's local-delegate helper remains the erased
@@ -165,7 +178,7 @@ fn specialize_typed_expression(
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }
@@ -193,6 +206,7 @@ fn specialize_typed_expression(
         | IrExpr::ReifiedTypeOp { .. }
         | IrExpr::Lambda { sam: None, .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }
@@ -322,7 +336,19 @@ fn specialize_checked_argument(argument: &mut IrCheckedArgument, bindings: &Hash
     }
 }
 
-fn specialize_intrinsic(operation: &mut IrIntrinsic, bindings: &HashMap<String, Ty>) {
+fn specialize_intrinsic(operation: &mut IrIntrinsic, runtime: &HashMap<String, Ty>) {
+    if let Some(operand) = intrinsic_type_operand_mut(operation) {
+        specialize_ty(operand, runtime);
+    }
+}
+
+/// The type an intrinsic executes on, which inline specialization substitutes from the call's
+/// runtime bindings. A copy of a closure must exist wherever substituting it would change it.
+pub(crate) fn intrinsic_type_operand(mut operation: IrIntrinsic) -> Option<Ty> {
+    intrinsic_type_operand_mut(&mut operation).copied()
+}
+
+fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
     match operation {
         IrIntrinsic::PrimitiveCompare { operand, .. }
         | IrIntrinsic::UnsignedCompare { operand }
@@ -341,9 +367,9 @@ fn specialize_intrinsic(operation: &mut IrIntrinsic, bindings: &HashMap<String, 
         | IrIntrinsic::Ieee754Equals { operand }
         | IrIntrinsic::GeneratedPropertyHash { ty: operand }
         | IrIntrinsic::GeneratedPropertyArrayToString { ty: operand }
-        | IrIntrinsic::TypeOf { ty: operand } => specialize_ty(operand, bindings),
+        | IrIntrinsic::TypeOf { ty: operand } => Some(operand),
         IrIntrinsic::Assert { .. }
-        | IrIntrinsic::ArrayGet
+        | IrIntrinsic::ArrayGet { .. }
         | IrIntrinsic::ArraySet
         | IrIntrinsic::ArraySize
         | IrIntrinsic::StringGet
@@ -351,7 +377,7 @@ fn specialize_intrinsic(operation: &mut IrIntrinsic, bindings: &HashMap<String, 
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
         | IrIntrinsic::NullableAnyToString
-        | IrIntrinsic::CoroutineContext => {}
+        | IrIntrinsic::CoroutineContext => None,
     }
 }
 
@@ -608,15 +634,12 @@ fn specialize_checked_operation(
             specialize_ty(end_type, bindings);
             specialize_ty(result, bindings);
         }
-        IrCheckedOperation::RangeContains { counter, .. }
-        | IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
-        IrCheckedOperation::IllegalProgressionStep { .. }
-        | IrCheckedOperation::AtomicField { .. }
+        IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
+        IrCheckedOperation::AtomicField { .. }
         // A designated field's storage type is its class's, which no inline binding names.
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => {}
+        | IrCheckedOperation::AtomicArrayElement { .. } => {}
         IrCheckedOperation::PropertyReference {
             target,
             substitutions,

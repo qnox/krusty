@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: StringBuilderReversedRangeIsIllegalArgument
 // `CharSequence.subSequence` on a `StringBuilder` copies the range of the units in use and rejects
 // one outside them.
 fun box(): String {

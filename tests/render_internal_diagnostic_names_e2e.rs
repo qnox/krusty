@@ -34,8 +34,6 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
         arguments: &'static [&'static str],
         code: i32,
         diagnostics: Vec<String>,
-        /// What krusty prints after kotlinc's ledger.
-        krusty_summary: Option<&'static str>,
     }
 
     let krusty = common::krusty_binary();
@@ -65,14 +63,12 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
                 format!("{location}:1:1: warning: visibility must be specified in explicit API mode."),
                 format!("{location}:1:5: warning: return type must be specified in explicit API mode."),
             ],
-            krusty_summary: None,
         },
         Case {
             tag: "named-source-warnings",
             arguments: &["-Xexplicit-api=warning", "-Xrender-internal-diagnostic-names"],
             code: 0,
             diagnostics: vec![named_visibility.clone(), named_return.clone()],
-            krusty_summary: None,
         },
         Case {
             tag: "named-source-errors",
@@ -82,7 +78,6 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
                 format!("{location}:1:1: error: [NO_EXPLICIT_VISIBILITY_IN_API_MODE] Visibility must be specified in explicit API mode."),
                 format!("{location}:1:5: error: [NO_EXPLICIT_RETURN_TYPE_IN_API_MODE] Return type must be specified in explicit API mode."),
             ],
-            krusty_summary: Some("krusty: 2 error(s)"),
         },
         Case {
             tag: "named-module-warning",
@@ -97,7 +92,6 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
                 named_visibility.clone(),
                 named_return.clone(),
             ],
-            krusty_summary: None,
         },
         Case {
             tag: "named-command-line-warning",
@@ -112,7 +106,6 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
                 named_visibility.clone(),
                 named_return.clone(),
             ],
-            krusty_summary: None,
         },
         Case {
             tag: "werror-summary-stays-unnamed",
@@ -127,7 +120,6 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
                 named_visibility.clone(),
                 named_return.clone(),
             ],
-            krusty_summary: None,
         },
         Case {
             tag: "named-level-disables-a-source-warning",
@@ -138,7 +130,6 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             ],
             code: 0,
             diagnostics: vec![named_return],
-            krusty_summary: None,
         },
         Case {
             tag: "named-level-promotes-the-module-warning",
@@ -152,7 +143,6 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             diagnostics: vec![
                 "error: [OPT_IN_REQUIREMENT_MARKER_IS_UNRESOLVED] Opt-in requirement marker 'does.not.Exist' is unresolved. Make sure it's present in the module dependencies.".to_string(),
             ],
-            krusty_summary: Some("krusty: 1 error(s)"),
         },
         Case {
             tag: "no-level-reaches-the-pre-release-warning",
@@ -173,7 +163,6 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             ]
             .map(str::to_string)
             .to_vec(),
-            krusty_summary: None,
         },
     ];
 
@@ -211,11 +200,9 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             .output()
             .expect("run krusty");
         assert_eq!(result.status.code(), Some(case.code), "{}", case.tag);
-        let mut expected = case.diagnostics.clone();
-        expected.extend(case.krusty_summary.map(str::to_string));
         assert_eq!(
             diagnostic_ledger(&result.stderr),
-            expected,
+            case.diagnostics,
             "{}: krusty diagnostics",
             case.tag
         );
@@ -243,8 +230,6 @@ fn named_errors_render_their_names_like_kotlinc() {
         source: &'static str,
         arguments: &'static [&'static str],
         diagnostics: &'static [&'static str],
-        /// krusty's error count.
-        errors: usize,
     }
 
     let cases = [
@@ -283,7 +268,6 @@ fun f5(b: Boolean) = ra(if (b) C12() else D12())
                 "Errors.kt:12:18: error: [DEFINITELY_NON_NULLABLE_AS_REIFIED] Cannot use definitely-non-nullable type as a reified type argument.",
                 "Errors.kt:18:22: error: [TYPE_INTERSECTION_AS_REIFIED_ERROR] Type argument for reified type parameter 'T' was inferred to the intersection of ['I1' & 'I2']. Reification of an intersection type results in the common supertype being used. This may lead to subtle issues and an explicit type argument is encouraged.",
             ],
-            errors: 10,
         },
         // Every position krusty reports an unresolved name from: an import, an annotation, a
         // supertype, a declared type, a read, a call, a member read, call and write, a callable
@@ -324,7 +308,6 @@ fun f(b: Box, s: String, n: Number?): Missing {
                 "Unresolved.kt:14:15: error: [UNRESOLVED_REFERENCE] Unresolved reference 'lost'.",
                 "Unresolved.kt:16:6: error: [UNRESOLVED_REFERENCE] Unresolved reference 'inc' for operator '++' on receiver of type 'String'.",
             ],
-            errors: 11,
         },
         // Every expected-type position krusty checks an expression against.
         Case {
@@ -352,7 +335,6 @@ fun f() {
                 "Mismatch.kt:9:9: error: [CONDITION_TYPE_MISMATCH] Condition type mismatch: inferred type is 'String' but 'Boolean' was expected.",
                 "Mismatch.kt:10:10: error: [NULL_FOR_NONNULL_TYPE] Null cannot be a value of a non-null type 'Int'.",
             ],
-            errors: 7,
         },
         // Every value-argument form kotlinc reports as an argument, and the do-while condition.
         Case {
@@ -372,7 +354,6 @@ fun f() {
                 "ArgumentPositions.kt:5:14: error: [ARGUMENT_TYPE_MISMATCH] Argument type mismatch: actual type is 'String', but 'Int' was expected.",
                 "ArgumentPositions.kt:6:18: error: [CONDITION_TYPE_MISMATCH] Condition type mismatch: inferred type is 'String' but 'Boolean' was expected.",
             ],
-            errors: 3,
         },
         // The other positions krusty names, each pinned by kotlinc's report: delegation, getter,
         // local and lambda bodies, local and default-value initializers, every condition form and
@@ -416,7 +397,6 @@ fun f(b: Boolean, a: Any) {
                 "MismatchPositions.kt:16:22: error: [RETURN_TYPE_MISMATCH] Return type mismatch: expected 'Int', actual 'String'.",
                 "MismatchPositions.kt:17:20: error: [INITIALIZER_TYPE_MISMATCH] Initializer type mismatch: expected 'Int', actual 'String'.",
             ],
-            errors: 14,
         },
         // A construct whose language feature the compilation does not enable: one a later
         // language version enables, and an experimental one.
@@ -434,7 +414,6 @@ value class V(val a: Int, val b: Int)
                 "Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5",
                 "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '-XXLanguage:+FullValueClasses', but note that no stability guarantees are provided.",
             ],
-            errors: 2,
         },
         // A context-parameter clause under a language version before the feature's.
         Case {
@@ -448,7 +427,6 @@ fun f(): String = a
                 "warning: [DEPRECATED_LANGUAGE_VERSION] Language version 2.1 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.",
                 "ContextOff.kt:1:1: error: [UNSUPPORTED_FEATURE] The feature \"context parameters\" is only available since language version 2.4",
             ],
-            errors: 1,
         },
         // Checker errors that kotlinc reports under their own names.
         Case {
@@ -472,7 +450,6 @@ fun e(s: String?) = s.trim()
                 "Checks.kt:7:22: error: [VAL_REASSIGNMENT] 'val' cannot be reassigned.",
                 "Checks.kt:8:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
             ],
-            errors: 6,
         },
         // Definite-assignment errors of deferred locals.
         Case {
@@ -488,7 +465,6 @@ fun c(f: Boolean) { val x: Int; if (f) x = 1; x = 2 }
                 "Flow.kt:2:33: error: [CAPTURED_VAL_INITIALIZATION] Captured values cannot be initialized because of possible reassignments.",
                 "Flow.kt:3:47: error: [VAL_REASSIGNMENT] 'val' cannot be reassigned.",
             ],
-            errors: 3,
         },
         // A call whose type parameter inference leaves without a type.
         Case {
@@ -501,7 +477,6 @@ fun use() { make() }
             diagnostics: &[
                 "Infer.kt:2:13: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
             ],
-            errors: 1,
         },
         // Equally specific top-level, member and `invoke` candidates, listed in declaration order.
         Case {
@@ -524,7 +499,6 @@ fun use(c: C) { tie(1); c.m(1); c(1) }
                 "fun invoke(a: Long): Unit",
                 "fun invoke(a: Byte): Unit",
             ],
-            errors: 3,
         },
         // Declarations sharing one identity: each lists the others with their resolved results.
         Case {
@@ -550,7 +524,33 @@ class D { fun m(a: Int): Int = 1; fun m(a: Int) {}; fun m(a: Int): String = \"\"
                 "fun m(a: Int): Int",
                 "fun m(a: Int): Unit",
             ],
-            errors: 5,
+        },
+        // Type arguments outside their bounds: an alias's own expansion has a name of its own,
+        // a classifier nested inside it does not. A call rejected by them names its candidate,
+        // and so does a call rejected by its receiver alone.
+        Case {
+            file: "Bounds.kt",
+            source: "\
+class Box<T : Number>(val t: T)
+typealias B<X> = Box<X>
+typealias L<X> = List<Box<X>>
+fun direct(): Box<String>? = null
+fun expanded(): B<String>? = null
+fun nested(): L<String>? = null
+fun <T : Number> f(t: T) = t
+fun call() = f<String>(\"\")
+fun Int.ext() = 1
+fun receiver(): Int { return \"\".ext() }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Bounds.kt:4:19: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
+                "Bounds.kt:5:19: error: [UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
+                "Bounds.kt:6:17: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
+                "Bounds.kt:8:14: error: [INAPPLICABLE_CANDIDATE] Inapplicable candidate(s): fun <T : Number> f(t: T): T",
+                "Bounds.kt:8:16: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of fun <T : Number> f)' must be subtype of 'Number', but actual: 'String'.",
+                "Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.",
+            ],
         },
         // A parameter without a default that the call leaves unpassed: source, constructor,
         // annotation and library callees all report it at the callee's name.
@@ -570,7 +570,6 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
                 "Missing.kt:5:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'x'.",
                 "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
             ],
-            errors: 4,
         },
         Case {
             file: "Forbidden.kt",
@@ -592,7 +591,6 @@ fun p() = (kotlin).collections.listOf(1)
                 "Forbidden.kt:6:28: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed when static member is accessed.",
                 "Forbidden.kt:7:11: error: [PARENTHESIZED_PACKAGE_QUALIFIER_ERROR] Wrapping package qualifiers in parentheses is not allowed.",
             ],
-            errors: 5,
         },
     ];
 
@@ -649,11 +647,9 @@ fun p() = (kotlin).collections.listOf(1)
             .output()
             .expect("run krusty");
         assert_eq!(result.status.code(), Some(1), "{}", case.file);
-        let mut krusty_expected = expected.clone();
-        krusty_expected.push(format!("krusty: {} error(s)", case.errors));
         assert_eq!(
             source_ledger(&result.stderr, case.source),
-            krusty_expected,
+            expected,
             "{}: krusty diagnostics",
             case.file
         );

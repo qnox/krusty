@@ -11,8 +11,9 @@ use super::cinterop::link_facts;
 use super::linker::{ImportLibrary, ProgramLinkError};
 use crate::NativeTarget;
 use krusty::klib_libraries::{
-    KlibLibraries, KlibLibrariesOpenError, KlibLibraryInput, OpenedKlibLibraries,
+    KlibLibraries, KlibLibrariesOpenError, KlibLibraryInput, KlibSignatureLink, OpenedKlibLibraries,
 };
+use std::path::{Path, PathBuf};
 
 /// The complete Native view of one selected set of KLIB inputs.
 ///
@@ -22,22 +23,64 @@ use krusty::klib_libraries::{
 pub struct NativeKlibInputs {
     libraries: KlibLibraries,
     imports: Vec<ImportLibrary>,
+    /// Each opened archive's path and its manifest's `unique_name`, read from the same snapshot.
+    modules: Vec<(PathBuf, String)>,
+}
+
+/// How a program compiled under `profile` links a signature several of its libraries declare: as
+/// kotlinc-native does, to the last library declaring it
+/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), or to the
+/// declaration each call was bound to.
+pub fn signature_link(
+    profile: krusty::kotlin_version::ReferenceProfile,
+) -> krusty::klib_libraries::KlibSignatureLink {
+    if profile.has(krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt) {
+        krusty::klib_libraries::KlibSignatureLink::LastLibrary
+    } else {
+        krusty::klib_libraries::KlibSignatureLink::DeclaringModule
+    }
 }
 
 impl NativeKlibInputs {
-    /// Open `inputs` once for `target`, refusing malformed declarations or Native link facts.
+    /// Open `inputs` once for `target`, for a program that links a signature several of them
+    /// serialize as `link` says, refusing malformed declarations or Native link facts.
     pub fn open(
         inputs: &[KlibLibraryInput],
         target: NativeTarget,
+        link: KlibSignatureLink,
     ) -> Result<Self, NativeKlibInputsOpenError> {
         let opened = OpenedKlibLibraries::open_native(inputs)
             .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
         let imports = interop_link_libraries(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
+        let modules = opened
+            .input_modules()
+            .map(|(path, module)| (path.to_path_buf(), module.to_owned()))
+            .collect();
         let libraries = opened
+            .linking_signatures(link)
             .into_libraries()
             .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
-        Ok(Self { libraries, imports })
+        Ok(Self {
+            libraries,
+            imports,
+            modules,
+        })
+    }
+
+    /// The module name (manifest `unique_name`) of the library opened from `path`, read from the
+    /// same archive generation the declarations came from.
+    pub fn module_name(&self, path: &Path) -> Option<&str> {
+        let identity = std::fs::canonicalize(path).ok();
+        self.modules
+            .iter()
+            .find(|(opened, _)| {
+                opened == path
+                    || identity.as_ref().is_some_and(|identity| {
+                        std::fs::canonicalize(opened).ok().as_ref() == Some(identity)
+                    })
+            })
+            .map(|(_, name)| name.as_str())
     }
 
     /// Transfer the common semantic provider and frozen Native linker inputs together.
@@ -173,7 +216,29 @@ mod tests {
             .into_iter()
             .map(KlibLibraryInput::dependency)
             .collect::<Vec<_>>();
-        NativeKlibInputs::open(&inputs, target)
+        NativeKlibInputs::open(&inputs, target, KlibSignatureLink::default())
+    }
+
+    #[test]
+    fn a_library_is_found_by_any_spelling_of_its_path() {
+        let scratch = Scratch::new("spelling");
+        let library = scratch.klib("spelled", &[("native_targets", "linux_x64")], None);
+        let inputs = open_dependencies(vec![library.clone()], LINUX_X64).expect("assembled");
+        let indirect = library
+            .parent()
+            .expect("a parent directory")
+            .join("..")
+            .join(
+                library
+                    .parent()
+                    .and_then(Path::file_name)
+                    .expect("a directory name"),
+            )
+            .join("spelled.klib");
+        assert_ne!(indirect, library);
+        assert_eq!(inputs.module_name(&library), Some("spelled"));
+        assert_eq!(inputs.module_name(&indirect), Some("spelled"));
+        assert_eq!(inputs.module_name(&scratch.0.join("other.klib")), None);
     }
 
     #[test]
@@ -289,7 +354,7 @@ mod tests {
             directory.clone(),
             KlibStdlibSemantics::Native,
         )];
-        let first = NativeKlibInputs::open(&first_inputs, LINUX_X64)
+        let first = NativeKlibInputs::open(&first_inputs, LINUX_X64, KlibSignatureLink::default())
             .expect("assemble the first selected generation");
         let first_snapshot = first
             .libraries()
@@ -318,8 +383,9 @@ mod tests {
             directory,
             KlibStdlibSemantics::Native,
         )];
-        let second = NativeKlibInputs::open(&second_inputs, LINUX_X64)
-            .expect("assemble the replacement generation");
+        let second =
+            NativeKlibInputs::open(&second_inputs, LINUX_X64, KlibSignatureLink::default())
+                .expect("assemble the replacement generation");
         assert_ne!(
             &first_snapshot,
             second

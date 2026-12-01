@@ -38,6 +38,7 @@ mod module_symbols;
 mod overrides;
 mod parameters;
 mod retained_bodies;
+mod return_value_facts;
 mod signature;
 mod signature_extract;
 mod signature_source;
@@ -63,6 +64,11 @@ pub use dependency_superclasses::*;
 pub use entry_point::{MainEntryShape, ResolvedEntryPoint};
 pub use enum_entries_factory::EnumEntriesFactory;
 pub use header::*;
+// The candidate facts an unactualized declaration's report lists, for the frontend's renderer.
+pub(crate) use header::actualization::{
+    IncompatibilityReason, IncompatibleActual, IncompatibleCandidate, InheritedDependencyMember,
+    ShapeMismatch,
+};
 pub use inherited_defaults::*;
 pub use inline_body::*;
 pub use interface_delegation::*;

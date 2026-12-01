@@ -3,10 +3,10 @@
 use super::{
     infer_generic_call_bindings_from_symbols, merge_call_argument_bindings,
     merge_specialized_return, seed_undeclared_return_bindings, seeded_gsig_binds, ty_subst,
-    ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind, GSigBinds,
+    ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind, CallSig, GSigBinds,
 };
 use crate::libraries::{
-    GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,
+    FunctionInfo, GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,
     InlineIterationTraversal, LibraryCallable, LibraryMember, PropertyInfo,
 };
 use crate::symbol_source::SymbolSource;
@@ -449,6 +449,108 @@ fn specialize_member_type_with_unbound(
     }
 }
 
+/// What a Java type variable that a slot binds to a type parameter becomes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundTypeParameters {
+    /// An override slot: the overriding declaration states its own type parameters, which stay
+    /// rigid, so a Kotlin override that drops the flexibility does not match.
+    Rigid,
+    /// A result slot: substituting the caller's `T` for the flexible variable gives `T!`
+    /// (`Arrays.asList(t)` is a `List<T!>`), as any other substituted type.
+    Flexible,
+    /// A parameter slot: as [`Flexible`](Self::Flexible), and a variable bound to a nullable type
+    /// `N` is `(N & Any)..N`, so the parameter admits the not-null argument as well
+    /// (`Class<T>` with `T = Matcher?` takes a `Class<Matcher>`). A result keeps the nullable
+    /// element it was given (`singletonList(x)` for `x: String?` is a `List<String?>`).
+    FlexibleInput,
+}
+
+/// `specialized` with each classifier argument that the declaration wrote as a Java type variable
+/// (`Class<? extends T>`) kept flexible. Such a variable is `T!` at that occurrence: its bound
+/// records the Java flexibility, so binding it to a not-null `File` gives `Class<out File!>`, which
+/// a Kotlin override may state with either face. A variable bound to a type parameter follows
+/// `type_parameters`. The specialization itself (raw erasure, refreshed bounds) is already done;
+/// where the two shapes differ there is no argument to rewrap.
+pub(crate) fn retain_flexible_type_arguments(
+    declared: Ty,
+    specialized: Ty,
+    type_parameters: BoundTypeParameters,
+) -> Ty {
+    let argument =
+        |declared: Ty, specialized: Ty| flexible_argument(declared, specialized, type_parameters);
+    match (declared.kind(), specialized.kind()) {
+        (TyKind::Obj(declared_owner, declared_arguments), TyKind::Obj(owner, arguments))
+            if declared_owner == owner
+                && !arguments.is_empty()
+                && declared_arguments.len() == arguments.len() =>
+        {
+            Ty::obj_args_name(
+                owner,
+                &declared_arguments
+                    .iter()
+                    .zip(arguments.iter())
+                    .map(|(declared, specialized)| argument(*declared, *specialized))
+                    .collect::<Vec<_>>(),
+            )
+        }
+        (TyKind::PlatformNullable(declared), TyKind::PlatformNullable(specialized)) => {
+            Ty::platform_nullable(retain_flexible_type_arguments(
+                declared,
+                specialized,
+                type_parameters,
+            ))
+        }
+        (TyKind::Nullable(declared), TyKind::Nullable(specialized)) => Ty::nullable(
+            retain_flexible_type_arguments(declared, specialized, type_parameters),
+        ),
+        (TyKind::MutabilityFlexible(declared), TyKind::MutabilityFlexible(specialized)) => {
+            Ty::mutability_flexible(retain_flexible_type_arguments(
+                declared,
+                specialized,
+                type_parameters,
+            ))
+        }
+        _ => specialized,
+    }
+}
+
+/// One classifier argument of [`retain_flexible_type_arguments`].
+fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypeParameters) -> Ty {
+    match (declared.kind(), specialized.kind()) {
+        (TyKind::OutProjection(declared), TyKind::OutProjection(specialized)) => {
+            Ty::out_projection(flexible_argument(declared, specialized, type_parameters))
+        }
+        (TyKind::InProjection(declared), TyKind::InProjection(specialized)) => {
+            Ty::in_projection(flexible_argument(declared, specialized, type_parameters))
+        }
+        (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), _)
+            if bound.is_platform_nullable()
+                && specialized.is_reference()
+                && !specialized.is_nullable()
+                && !specialized.is_platform_nullable()
+                && match type_parameters {
+                    BoundTypeParameters::Rigid => !specialized.is_ty_param(),
+                    BoundTypeParameters::Flexible => true,
+                    // A parameter keeps a not-null argument as written; only a nullable one
+                    // gains the not-null face.
+                    BoundTypeParameters::FlexibleInput => false,
+                } =>
+        {
+            Ty::platform_nullable(specialized)
+        }
+        // A Java type variable binds to a nullable type as `(N & Any)..N`, so `Class<T>` with
+        // `T = Matcher?` admits `Class<Matcher>` as well as `Class<Matcher?>`.
+        (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), TyKind::Nullable(inner))
+            if bound.is_platform_nullable()
+                && type_parameters == BoundTypeParameters::FlexibleInput
+                && inner.is_reference() =>
+        {
+            Ty::platform_nullable(inner)
+        }
+        _ => retain_flexible_type_arguments(declared, specialized, type_parameters),
+    }
+}
+
 pub(super) fn specialize_member_type(
     source: &dyn SymbolSource,
     ty: Ty,
@@ -509,7 +611,41 @@ pub(crate) fn instantiate_input_slot(
     (ty, projection)
 }
 
+/// A result or parameter slot keeps the Java flexibility of a type variable its declaration wrote
+/// as a type argument: `<E> List<E> of(E)` instantiated with `E = String` returns
+/// `(Mutable)List<String!>!`, so the elements admit `null`, and `Class<T>` with `T = String?`
+/// takes a `Class<String>`. [`retain_flexible_type_arguments`] is the one walker for that rule,
+/// shared with the override slot.
 fn instantiate_slot_with_input_projection(
+    source: &dyn SymbolSource,
+    signature: Option<&GenericSig>,
+    ty: Ty,
+    bindings: &GSigBinds,
+    position: TypePosition,
+    unbound: UnboundSpecialization,
+    input_projection: &mut Option<InputProjection>,
+) -> Ty {
+    let instantiated = instantiate_declared_slot(
+        source,
+        signature,
+        ty,
+        bindings,
+        position,
+        unbound,
+        input_projection,
+    );
+    match (signature, position) {
+        (Some(_), TypePosition::Out) => {
+            retain_flexible_type_arguments(ty, instantiated, BoundTypeParameters::Flexible)
+        }
+        (Some(_), TypePosition::In) => {
+            retain_flexible_type_arguments(ty, instantiated, BoundTypeParameters::FlexibleInput)
+        }
+        _ => instantiated,
+    }
+}
+
+fn instantiate_declared_slot(
     source: &dyn SymbolSource,
     signature: Option<&GenericSig>,
     ty: Ty,
@@ -954,6 +1090,79 @@ pub(super) fn specialize_call_sig(
         *receiver =
             receiver.map(|ty| specialize_member_type(source, ty, bindings, TypePosition::Out));
     }
+}
+
+/// Specialize the selected member's lambda-parameter slots from concrete argument evidence.
+///
+/// This is shared by Java SAM and Kotlin function-type expectations; naming it after either
+/// origin would encourage the checker to grow parallel specialization paths for semantically
+/// identical lambda arguments.
+pub(crate) fn specialized_member_params(
+    member: &LibraryMember,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    specialized_params(
+        &member.params,
+        member.generic_sig.as_ref(),
+        Some(&member.call_sig),
+        args,
+        type_args,
+    )
+}
+
+/// Specialize a function candidate while leaving unresolved lambda-owned variables unbound. A
+/// materialized lambda's concrete type is ordinary evidence, matching overload selection; graph
+/// evaluation invokes this only after selection, without publishing its temporary `Error` probe.
+pub(crate) fn specialized_function_params(
+    function: &FunctionInfo,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    let parameters = function.applied_params();
+    specialized_params(
+        parameters.as_ref(),
+        function.generic_sig.as_ref(),
+        Some(&function.call_sig),
+        args,
+        type_args,
+    )
+}
+
+fn specialized_params(
+    params: &[Ty],
+    generic_sig: Option<&GenericSig>,
+    call_sig: Option<&CallSig>,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    let Some(gsig) = generic_sig.filter(|sig| sig.params.len() == params.len()) else {
+        return params.to_vec();
+    };
+    // Explicit call type arguments bind the formals before argument inference. `CallArgKind`
+    // deliberately owns the syntactic lambda/literal provenance, so this generic specialization
+    // never has to keep parallel boolean slices aligned with the argument types.
+    let mut binds = seeded_gsig_binds(gsig, type_args);
+    for (index, (&param, arg)) in gsig.params.iter().zip(args).enumerate() {
+        if call_sig.is_some_and(|call_sig| !call_sig.parameter_contributes_to_inference(index)) {
+            continue;
+        }
+        if !arg.is_omitted_default()
+            && (!arg.is_lambda_literal() || arg.contributes_type_to_inference())
+        {
+            super::unify_inferred_ty(param, arg.type_for(param), &mut binds);
+        }
+    }
+    let mut specialized = params.to_vec();
+    for (index, parameter) in specialized.iter_mut().enumerate() {
+        if args
+            .get(index)
+            .is_some_and(|argument| argument.is_lambda_literal())
+        {
+            *parameter = ty_subst_keep_unbound(gsig.params[index], &binds);
+        }
+    }
+    specialized
 }
 
 #[cfg(test)]

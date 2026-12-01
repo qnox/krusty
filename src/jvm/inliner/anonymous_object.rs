@@ -123,6 +123,8 @@ pub struct Regeneration<'a> {
     pub prior_classes: &'a [(String, String)],
     /// The call's reified arguments, which specialize `reifiedOperationMarker` in the copy.
     pub reified: &'a crate::jvm::reified_arguments::ReifiedArguments,
+    /// How the copy reads the entries of an enum its reified markers name.
+    pub enum_entries: &'a dyn crate::jvm::reified_arguments::EnumEntriesSource,
     /// The caller's class-file version.
     pub version: crate::jvm::classfile::ClassFileVersion,
     /// The `@Metadata` stamp the caller writes.
@@ -139,6 +141,8 @@ pub struct Regeneration<'a> {
     pub classes: &'a dyn ClassRoles,
     /// The caller's value classes, which the copy's code boxes like the caller's.
     pub value_classes: &'a Rc<ValueClassDescriptors>,
+    /// The caller's optimizer quirks, which the copy's code is optimized under like the caller's.
+    pub optimizer_quirks: crate::kotlin_version::ReferenceProfile,
     /// The state machine whose continuation this copy is, when it is the continuation of a copied
     /// suspend method (`isContinuation`).
     pub continuation: Option<&'a ContinuationMachine>,
@@ -266,6 +270,7 @@ pub fn regenerate(
         cw.set_signature(signature);
     }
     cw.set_value_classes(Rc::clone(regeneration.value_classes));
+    cw.set_optimizer_quirks(Some(regeneration.optimizer_quirks));
     cw.set_access(original.access);
     if original.deprecated {
         cw.set_deprecated();
@@ -348,8 +353,7 @@ pub fn regenerate(
     }
     let call_desc = constructor.desc.as_str();
     let mut constructor_code = constructor_code.clone();
-    let mut reified_parameters_remain =
-        specialize_copied(&mut constructor_code, regeneration.reified)?;
+    let mut reified_parameters_remain = specialize_copied(&mut constructor_code, regeneration)?;
     let declared: Vec<DeclaredCapture<'_>> = original
         .fields
         .iter()
@@ -395,6 +399,8 @@ pub fn regenerate(
     let mut nested = Vec::new();
     let mut field_retypes: Vec<(String, String)> = Vec::new();
     let mut sam_wrappers = Vec::new();
+    // The originals of the SAM wrappers and nested objects the copy's methods regenerated.
+    let mut regenerated_originals = Vec::<String>::new();
     let regenerates_objects = plan.body.instructions().any(|insn| {
         references_other_regenerated_class(insn, regeneration.classes, old, &continuations)
     });
@@ -408,6 +414,7 @@ pub fn regenerate(
             method: "<init>",
             descriptor: &plan.desc,
             renamed: Vec::new(),
+            singletons: Vec::new(),
             classes: Vec::new(),
             sam_wrappers: Vec::new(),
             reified_parameters_remain: false,
@@ -424,6 +431,7 @@ pub fn regenerate(
         field_retypes.extend(objects.renamed.iter().cloned());
         nested.extend(objects.classes);
         sam_wrappers.extend(objects.sam_wrappers);
+        regenerated_originals.extend(objects.singletons);
         reified_parameters_remain |= objects.reified_parameters_remain;
         body
     } else {
@@ -456,7 +464,7 @@ pub fn regenerate(
         }
         let mut method = method.clone();
         if let Some(code) = &mut method.code {
-            reified_parameters_remain |= specialize_copied(code, regeneration.reified)?;
+            reified_parameters_remain |= specialize_copied(code, regeneration)?;
             if method.name == "<clinit>" {
                 // kotlinc's copy of a class whose own type names a reified parameter initializes
                 // its singleton unguarded: the site that loads it carries the marker when a
@@ -514,6 +522,7 @@ pub fn regenerate(
                         .unwrap_or(&method.name),
                     descriptor: &method.desc,
                     renamed: Vec::new(),
+                    singletons: Vec::new(),
                     classes: Vec::new(),
                     sam_wrappers: Vec::new(),
                     reified_parameters_remain: false,
@@ -530,6 +539,7 @@ pub fn regenerate(
                 field_retypes.extend(objects.renamed.iter().cloned());
                 nested.extend(objects.classes);
                 sam_wrappers.extend(objects.sam_wrappers);
+                regenerated_originals.extend(objects.singletons);
                 reified_parameters_remain |= objects.reified_parameters_remain;
                 code
             } else {
@@ -671,26 +681,35 @@ pub fn regenerate(
         if dropped_continuations.contains(&inner.name) {
             continue;
         }
-        // The copy's code names a SAM wrapper's copy, but kotlinc rewrites only the `new` for it,
-        // so the class's own `InnerClasses` row still names the original wrapper.
-        let copied_wrapper = sam_wrappers
-            .iter()
-            .any(|wrapper: &SamWrapperCopy| wrapper.original == inner.name);
+        // The copy's code names a nested singleton's or a SAM wrapper's copy, but kotlinc visits
+        // the class's `InnerClasses` rows before it transforms the methods, so a row still names
+        // the original. A nested object built with `new` and captures is renamed in its row.
+        let regenerated_in_turn = regenerated_originals.contains(&inner.name)
+            || sam_wrappers
+                .iter()
+                .any(|wrapper| wrapper.original == inner.name);
         let spec = InnerClassSpec {
-            inner: if copied_wrapper {
+            inner: if regenerated_in_turn {
                 inner.name.clone()
             } else {
                 remapper.map_type(&inner.name)?
             },
-            outer: inner
-                .outer_name
-                .as_deref()
-                .map(|outer| remapper.map_type(outer))
-                .transpose()?,
-            name: inner
-                .inner_name
-                .as_deref()
-                .map(|simple| remapper.map_inner_class_name(&inner.name, simple)),
+            outer: if regenerated_in_turn {
+                inner.outer_name.clone()
+            } else {
+                inner
+                    .outer_name
+                    .as_deref()
+                    .map(|outer| remapper.map_type(outer))
+                    .transpose()?
+            },
+            name: inner.inner_name.as_deref().map(|simple| {
+                if regenerated_in_turn {
+                    simple.to_string()
+                } else {
+                    remapper.map_inner_class_name(&inner.name, simple)
+                }
+            }),
             access: inner.access,
         };
         // `ClassWriter.visitInnerClass` interns the row as it is visited.
@@ -746,12 +765,12 @@ fn add_spill_fields(cw: &mut ClassWriter, original: &ClassNode, machine: &Contin
 /// function to specialize in turn.
 fn specialize_copied(
     body: &mut MethodNode,
-    reified: &crate::jvm::reified_arguments::ReifiedArguments,
+    regeneration: &Regeneration<'_>,
 ) -> Result<bool, RegenerationError> {
     super::reified::specialize(
         body,
-        reified,
-        &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
+        regeneration.reified,
+        &mut crate::jvm::reified_arguments::SharedEnumEntriesReads(regeneration.enum_entries),
     )
     .map_err(|error| RegenerationError::Inlining(Box::new(error)))?;
     Ok(super::reified::has_reified_markers(body))
@@ -1233,11 +1252,6 @@ fn write_metadata(
     let mut flags = extra & !METADATA_PUBLIC_ABI_FLAG;
     if regeneration.call_site.public_inline_scope {
         flags |= METADATA_PUBLIC_ABI_FLAG;
-    }
-    if flags == 0 {
-        return Err(RegenerationError::Unsupported(
-            "@Metadata without extra flags",
-        ));
     }
     cw.set_kotlin_metadata(kind, regeneration.metadata_stamp, flags, &d1, &d2);
     Ok(())

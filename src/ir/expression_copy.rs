@@ -167,6 +167,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         physical_call_parameters,
         construction_targets,
         static_extension_receivers,
+        inline_default_masks,
         call_inline_modifiers,
         synthesized_accessor_calls,
         private_property_accessor_calls,
@@ -198,6 +199,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         // plan and its language-member role. Operation relocation moves them with the call.
         jvm_member_targets,
         jvm_overridden_call_realizations,
+        jvm_inline_member_dispatch,
         semantic_call_roles,
         // Keyed by the property operation identity, which a copy keeps (`IrFile::add_expr`), not
         // by the expression.
@@ -213,6 +215,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         source_debug: _,
         recursive_type_of: _,
         reference: _,
+        null_receiver_is_unchecked: _,
         file_annotations: _,
         file_annotations_attached: _,
         functions: _,
@@ -362,7 +365,9 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         top_level_inline_functions: _,
         suspend_funs: _,
         coroutine_runtime: _,
+        range_runtime: _,
         interface_delegation_forwarders: _,
+        interface_delegation_origins: _,
         unlooped_tailrec: _,
         fresh_method_decls: _,
         suspend_declared_sigs: _,
@@ -381,6 +386,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         ctor_open_lines: _,
         secondary_ctor_lines: _,
         ctor_visibilities: _,
+        ctor_return_value_statuses: _,
         declared_class_statics: _,
         prop_decl_lines: _,
         function_positions: _,
@@ -512,6 +518,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         (call_declared_params, true),
         (physical_call_parameters, true),
         (static_extension_receivers, true),
+        (inline_default_masks, true),
         (call_inline_modifiers, true),
         (synthesized_accessor_calls, true),
         (private_property_accessor_calls, true),
@@ -527,6 +534,8 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         (value_class_null_safe_unbox_type_operation_edges, false),
         (jvm_member_targets, false),
         (jvm_overridden_call_realizations, false),
+        // A copied call still dispatches to the member its realization selected.
+        (jvm_inline_member_dispatch, true),
     ];
     for (facts, copy_on_clone) in operation_facts {
         match action {
@@ -725,6 +734,7 @@ mod tests {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            operator: None,
         };
         let source = ir.add_expr(IrExpr::Call {
             callee: Box::new(source_callee.clone()),

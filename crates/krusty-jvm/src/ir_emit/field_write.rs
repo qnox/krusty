@@ -1,7 +1,7 @@
 //! JVM realization of checked instance-field writes.
 
 use super::{
-    emit_num_conv, instance_field_jvm_name, jvm_value_ty, slot_words, static_storage,
+    emit_num_conv, field_in_static_storage, instance_field_jvm_name, jvm_value_ty, slot_words,
     type_descriptor, Emitter,
 };
 use crate::constructor_debug::property_store_line;
@@ -97,7 +97,7 @@ impl Emitter<'_> {
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
         let owner = class_decl.fq_name();
-        if static_storage(self.ir, class_decl) {
+        if field_in_static_storage(self.ir, class_decl, index as usize) {
             let store = (statement, receiver, value);
             self.emit_static_storage_field(store, &owner, &name, field_ty, code);
             return;
@@ -152,10 +152,11 @@ impl Emitter<'_> {
         // that ran on another line hands the line back to the statement.
         // A property initializer whose value was inlined forgot the line in effect
         // (`markLineNumberAfterInlineIfNeeded`), so its `putfield` writes that line again: an
-        // entry of the inlined call's, which the constructor's curated table keeps.
+        // entry of the inlined call's, which the constructor's curated table keeps. A delegate's
+        // store is on its property's line, which its `x$delegate` field records.
         if self.ir.property_initializer_stores.contains(&statement) {
             super::debug_lines::restore_initializer_store_line(
-                self.ir.statement_line(statement),
+                initializer_line.or_else(|| self.ir.statement_line(statement)),
                 code,
             );
         }

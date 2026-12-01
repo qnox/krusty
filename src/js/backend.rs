@@ -25,7 +25,12 @@ impl Backend for JsBackend {
         diags: &mut DiagSink,
     ) -> Vec<Artifact> {
         let stem = &file.stems[file.source.raw() as usize];
-        crate::backend::counted_loops::realize(&mut file.ir, COUNTED_LOOPS);
+        crate::backend::counted_loops::realize(
+            &mut file.ir,
+            &file.callables,
+            &file.classifiers,
+            COUNTED_LOOPS,
+        );
         super::provider_operations::realize(&mut file.ir, &file.callables);
         if let Err(target) = crate::backend::local_properties::realize(&mut file.ir) {
             diags.error(
@@ -77,22 +82,17 @@ mod tests {
         for (_, source) in sources {
             features.apply_source_directives(source);
         }
-        let analysis = crate::frontend::analyze_source_set_streaming_with_features(
+        let analysis = crate::frontend::analyze_source_set_streaming(
             &inputs,
             crate::frontend::PlatformProvider::new(
                 CompilationTarget::Js,
                 Box::new(EmptySymbolSource),
             ),
-            &features,
+            &crate::features::Session::from(features.clone()),
             &mut diags,
         );
-        let outputs = crate::compiler::emit_analyzed(
-            analysis,
-            &stems,
-            &super::JsBackend::new(),
-            "main",
-            &mut diags,
-        );
+        let outputs =
+            crate::compiler::emit_analyzed(analysis, &stems, &super::JsBackend::new(), &mut diags);
         (outputs, diags)
     }
 

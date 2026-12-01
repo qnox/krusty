@@ -1,7 +1,7 @@
 //! `krusty kotlinc-native`: Kotlin/Native's `kotlinc-native` compiler, taking its options.
 //!
-//! It produces a program. A library is not written yet, because krusty's KLIBs do not carry
-//! ordinary function bodies: a first-party library's sources are compiled into the program instead.
+//! It produces a program, or with `-produce library` a KLIB (packed, or a directory with
+//! `-nopack`) that a later compilation takes with `-library`.
 //!
 //! The options are spelled as Kotlin/Native 2.4.20's `kotlinc-native -help` lists them, and an
 //! option's value follows it (`-o app`) or is joined to it by `=` (`-produce=library`). An option
@@ -15,16 +15,22 @@
 use std::path::PathBuf;
 
 use krusty::kotlin_version::QuirkFixes;
-use krusty_native::{NativeCompileOptions, NativeSource, NativeTarget};
+use krusty_native::{NativeCompileOptions, NativeProduct, NativeSource, NativeTarget};
 
 use crate::cli::LanguageArgument;
 
 /// The shared compiler arguments other than the language settings that a native compilation
-/// honors: the multiplatform fragment structure and the opt-ins.
+/// honors: the multiplatform fragment structure, the opt-ins and the compiler plugins.
 const SHARED_ARGUMENTS: &[&str] = &[
+    "-Xplugin",
+    "-Xcompiler-plugin",
+    "-P",
     "-Xfragments",
     "-Xfragment-sources",
     "-Xfragment-refines",
+    "-Xseparate-kmp-compilation",
+    "-Xfragment-dependency",
+    "-Xfragment-friend-dependency",
     "-Xexpect-actual-classes",
     "-opt-in",
     "-Xopt-in",
@@ -34,18 +40,24 @@ pub const HELP: &str = "\
 Usage: krusty kotlinc-native <options> <source files>
 Options:
     -library, -l <path> -> link with the library (a .klib or an unpacked library directory)
-    -produce, -p {program} -> what to produce [program]
-    -output, -o <name> -> the program to write; .kexe is appended [program]
+    -produce, -p {program|library} -> what to produce [program]
+    -output, -o <name> -> the program or library to write; .kexe or .klib is appended [program]
+    -nopack -> don't pack the library into a klib file; write it as a directory
     -target <target> -> native target to compile to (linux_x64, linux_arm64) [host]
     -module-name <name> -> the program's module name [the output's file name]
     -no-default-libs -> don't link the libraries from dist/klib automatically
+    -nostdlib -> accepted; the standard library is always the distribution's
+    -Xseparate-kmp-compilation -> compile each -Xfragments fragment in its own session; with
+        -Xmulti-platform, -Xfragment-dependency=<fragment>:<klib> names a common fragment's library
+    -Xplugin=<jar>,<jar>, -P plugin:<id>:<key>=<value> -> compiler plugins, run as krusty's own
+        implementations of them
     -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, instead of
         reproducing them (krusty's own)
     -Xjvm-platform-behavior[=<quirk>,...] -> behave as kotlinc on the JVM where kotlinc-native
         differs from it, or only in the quirks named (krusty's own)
     -help, -h -> usage info
-The language settings, -opt-in, -Xmulti-platform and the -Xfragments structure are read as
-kotlinc reads them.
+The language settings, -opt-in, -Xmulti-platform, the -Xfragments structure and the compiler
+plugin options are read as kotlinc reads them.
 ";
 
 /// What a `kotlinc-native` command line asks for.
@@ -66,6 +78,8 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut libraries = Vec::new();
     let mut output = None;
     let mut target = None;
+    let mut library = false;
+    let mut nopack = false;
     let mut module_name = None;
     let mut fixes = QuirkFixes::NONE;
     let mut arguments = arguments.iter();
@@ -91,28 +105,25 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             "-help" | "-h" => return Ok(Invocation::Help),
             "-library" | "-l" => libraries.push(PathBuf::from(value()?)),
             "-produce" | "-p" => match value()?.as_str() {
-                "program" => {}
-                "library" => {
-                    return Err(
-                        "-produce library is not supported yet: krusty's KLIBs do not \
-                                carry function bodies; compile the library's sources into the \
-                                program"
-                            .to_string(),
-                    )
-                }
+                "program" => library = false,
+                "library" => library = true,
                 other => {
                     return Err(format!(
                         "-produce {other} is not supported: krusty kotlinc-native produces a \
-                         program"
+                         program or a library"
                     ))
                 }
             },
+            "-nopack" => nopack = true,
             "-output" | "-o" => output = Some(PathBuf::from(value()?)),
             "-target" => target = Some(value()?),
             "-module-name" => module_name = Some(value()?),
             // krusty never links the platform libraries implicitly: a compilation is always what
             // `-no-default-libs` makes.
             "-no-default-libs" | "-nodefaultlibs" => {}
+            // The compilation's standard library is always the distribution's, so the one a command
+            // line names with `-library` beside this is the same KLIB, not a replacement.
+            "-nostdlib" => {}
             other if other.starts_with('-') => {
                 let occupancy = if SHARED_ARGUMENTS.contains(&other) {
                     crate::cli::argument_occupancy(release, argument)
@@ -151,7 +162,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     if !has_sources {
         return Err("no source files".to_string());
     }
-    let read = crate::cli::parse(shared);
+    let read = crate::cli::parse_native(shared);
     let problems = read
         .argument_errors
         .iter()
@@ -179,9 +190,16 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
         .collect();
     let mut options = NativeCompileOptions::new(sources, target);
     options.features = read.language_settings.features.with_fixes(fixes);
+    options.api_version = read.language_settings.api_version;
     options.libraries = libraries;
+    options.plugins = read.plugins;
     options.output = output;
     options.module_name = module_name;
+    options.separate_fragment_libraries = read.separate_fragment_libraries.clone();
+    // `-nopack` only shapes a library; a program has no packed form to decline.
+    if library {
+        options.produce = NativeProduct::Library { packed: !nopack };
+    }
     Ok(Invocation::Compile(Box::new(options)))
 }
 
@@ -217,6 +235,73 @@ mod tests {
         expected.output = Some(PathBuf::from("out/app"));
         expected.module_name = Some("app".to_string());
         assert_eq!(*options, expected);
+    }
+
+    #[test]
+    fn a_library_is_packed_unless_asked_not_to() {
+        let produced = |line: &str| {
+            let Invocation::Compile(options) = parse(&arguments(line)).expect("parses") else {
+                panic!("not a compilation");
+            };
+            (options.produce, options.output_path())
+        };
+        assert_eq!(
+            produced("-p library -o out/lib lib.kt"),
+            (
+                NativeProduct::Library { packed: true },
+                PathBuf::from("out/lib.klib")
+            )
+        );
+        assert_eq!(
+            produced("-produce=library -nopack -o out/lib lib.kt"),
+            (
+                NativeProduct::Library { packed: false },
+                PathBuf::from("out/lib")
+            )
+        );
+        assert_eq!(
+            produced("-p library lib.kt"),
+            (
+                NativeProduct::Library { packed: true },
+                PathBuf::from("library.klib")
+            )
+        );
+        // A later `-produce program` wins, and a program has no packed form to decline.
+        assert_eq!(
+            produced("-p library -p program -nopack -o app main.kt"),
+            (NativeProduct::Program, PathBuf::from("app.kexe"))
+        );
+    }
+
+    #[test]
+    fn a_common_fragments_libraries_are_kept_for_a_separate_compilation() {
+        let structure = "-Xmulti-platform -Xfragments=common -Xfragment-sources=common:a.kt \
+                         -Xfragments=main -Xfragment-sources=main:b.kt \
+                         -Xfragment-refines=main:common a.kt b.kt";
+        let Invocation::Compile(options) = parse(&arguments(&format!(
+            "-Xseparate-kmp-compilation -Xfragment-dependency=common:lib.klib \
+             -Xfragment-friend-dependency=common:friend.klib {structure}"
+        )))
+        .expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(
+            options.separate_fragment_libraries,
+            vec![PathBuf::from("lib.klib"), PathBuf::from("friend.klib")]
+        );
+        let Invocation::Compile(options) = parse(&arguments(structure)).expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(options.separate_fragment_libraries, Vec::<PathBuf>::new());
+        assert_eq!(
+            parse(&arguments(&format!(
+                "-Xfragment-dependency=common:lib.klib {structure}"
+            ))),
+            Err(
+                "-Xfragment-dependency flag could be used only with -Xseparate-kmp-compilation"
+                    .to_string()
+            )
+        );
     }
 
     #[test]
@@ -289,7 +374,8 @@ mod tests {
         assert_eq!(
             parse(&arguments("-p dynamic main.kt")),
             Err(
-                "-produce dynamic is not supported: krusty kotlinc-native produces a program"
+                "-produce dynamic is not supported: krusty kotlinc-native produces a program or \
+                 a library"
                     .to_string()
             )
         );
@@ -300,18 +386,6 @@ mod tests {
                  linux_arm64"
                     .to_string()
             )
-        );
-        assert_eq!(
-            parse(&arguments("-p library lib.kt")),
-            Err(
-                "-produce library is not supported yet: krusty's KLIBs do not carry function \
-                 bodies; compile the library's sources into the program"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse(&arguments("-nopack main.kt")),
-            Err("option -nopack is not supported by krusty kotlinc-native".to_string())
         );
         assert_eq!(
             parse(&arguments("-o app")),

@@ -268,11 +268,15 @@ impl<'a> CommonIrBodySink<'a> {
         finalize_data_classes(index, self.ir)?;
         super::module_declarations::publish_referenced(index, self.ir)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);
+        super::class_activation::record(index, self.ir);
         // Equality with a safe-call operand short-circuits the other operand when the receiver is
         // null. Record that source evaluation order in common IR before any backend consumes it.
         super::safe_call_equality::fold_safe_call_equalities(self.ir);
         // Every inline lambda reaching a backend carries whether it leaves non-locally.
         self.ir.record_lambda_exits();
+        // Every type operation, array literal and array read carries what each KLIB platform
+        // checks there.
+        self.ir.record_klib_checks();
         self.ir
             .validate_determined_types()
             .map_err(FirFileLoweringFailure::UndeterminedType)?;
@@ -1753,7 +1757,7 @@ impl<'a> CommonIrBodySink<'a> {
                 roots,
                 result,
                 lowered.implicit_return,
-                false,
+                super::CallableBodyShape::DECLARED,
                 Some(super::UnitReturnLine::ExpressionEnd),
                 origin,
             )

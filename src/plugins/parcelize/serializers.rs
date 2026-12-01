@@ -640,6 +640,7 @@ fn call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            operator: None,
         }),
         dispatch_receiver: Some(receiver),
         args,

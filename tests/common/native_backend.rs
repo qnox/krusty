@@ -205,15 +205,17 @@ fn native_box_outcome(src: &str, stem: &str, target: krusty_native::NativeTarget
 /// `None` when this build has no stdlib to analyze against.
 pub fn native_analysis(
     sources: &[(&str, &str)],
+    module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    analyze_natively(sources, &[], false, diags)
+    analyze_natively(sources, &[], false, module_name, diags)
 }
 
 pub(crate) fn analyze_natively(
     sources: &[(&str, &str)],
     libraries: &[std::path::PathBuf],
     plugins: bool,
+    module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
     use krusty::source::SourceInput;
@@ -247,9 +249,14 @@ pub(crate) fn analyze_natively(
         .map(|(stem, _)| (*stem).to_string())
         .collect();
     let mut features = krusty::features::LangFeatures::from_environment();
-    for (_, src) in sources {
+    let mut fixes = krusty::kotlin_version::QuirkFixes::NONE;
+    for (stem, src) in sources {
+        let source_fixes = krusty::kotlin_version::QuirkFixes::from_test_directives(src)
+            .unwrap_or_else(|error| panic!("{stem}.kt: {error}"));
+        fixes = fixes.union(source_fixes);
         features.apply_source_directives(src);
     }
+    let features = features.with_fixes(fixes);
     // Every Native test analyzes for the Native target, so Native rules are not a choice this
     // helper can get wrong.
     let target = krusty::compilation_target::CompilationTarget::Native;
@@ -258,8 +265,11 @@ pub(crate) fn analyze_natively(
     } else {
         krusty::frontend::PlatformProvider::new(target, platform)
     };
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
-        &inputs, platform, &features, diags,
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        platform,
+        &krusty::features::Session::new(features, module_name),
+        diags,
     );
     Some((analysis, stems))
 }
@@ -286,7 +296,8 @@ pub fn native_objects(
     use krusty_native::{CraneliftBackend, Entry};
 
     let mut diags = DiagSink::new();
-    let Some((analysis, stems)) = native_analysis(sources, &mut diags) else {
+    let module_name = sources.first().map(|(stem, _)| *stem).unwrap_or("module");
+    let Some((analysis, stems)) = native_analysis(sources, module_name, &mut diags) else {
         return Err(NativeBox::Unavailable);
     };
     if let Some(refusal) = diags.diags.first() {
@@ -303,9 +314,7 @@ pub fn native_objects(
         Entry::Main
     };
     let backend = CraneliftBackend::new(target).with_entry(entry).verified();
-    let module_name = sources.first().map(|(stem, _)| *stem).unwrap_or("module");
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, module_name, &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     if let Some(decline) = diags
         .diags
         .iter()

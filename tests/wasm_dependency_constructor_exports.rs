@@ -382,16 +382,16 @@ fn compile_against_official_producer(
         .map(|((_, source), stem)| krusty::source::SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             compilation_target,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::new(krusty::features::LangFeatures::from_environment(), "box"),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "box", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     OfficialConsumer {
         lane,
         work,
@@ -417,6 +417,16 @@ fn wasm_official_dependency_anonymous_object_runs_its_inherited_interface_defaul
     run_against_official_producer(
         include_str!("box_regressions/libraryAnonymousObjectInheritedDefault.kt"),
         "AnonymousObjectInheritedDefault",
+    );
+}
+
+/// An official producer's object extends a sealed class and overrides an interface member: the
+/// consumer names the declarations the override implements with the object.
+#[test]
+fn wasm_official_dependency_object_names_the_declarations_its_overrides_implement() {
+    run_against_official_producer(
+        include_str!("box_regressions/libraryObjectOverridesThroughSealedSuperclass.kt"),
+        "ObjectOverridesThroughSealedSuperclass",
     );
 }
 

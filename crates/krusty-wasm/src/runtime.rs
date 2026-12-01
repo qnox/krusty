@@ -27,6 +27,16 @@ mod string_slice;
 
 pub(super) use object_strings::ObjectStrings;
 
+/// Where the kotlinc-wasm standard library a module reproduces behaves differently from the JVM's.
+/// The code generator decides it from the files' kotlinc behaviour; the runtime only builds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LibraryBehavior {
+    /// `String.compareTo` answers only the sign of the order on `wasm-js`.
+    pub(crate) string_compare_answers_only_the_sign: bool,
+    /// A `StringBuilder` range checks itself and calls a reversed range an illegal argument.
+    pub(crate) builder_reversed_range_is_illegal_argument: bool,
+}
+
 use krusty::fx_hash::HashMap;
 
 use super::array_objects::ArrayObjects;
@@ -40,6 +50,7 @@ use super::encode::{
     BlockType, Code, CompositeType, FieldType, Function, HeapType, Module, StorageType, ValType,
 };
 use super::exception_transport::ExceptionTransport;
+use super::floating_remainder::FloatingRemainder;
 use super::function_values::FunctionShapes;
 use super::hashing::Hashing;
 use super::host::Host;
@@ -65,10 +76,16 @@ pub(super) struct Runtime {
     pub(super) string_equals: u32,
     /// `String.compareTo(String)`, once a call needs it.
     string_compare: Option<u32>,
+    /// Whether `String.compareTo` answers only the sign of the order, as kotlinc-wasm's `wasm-js`
+    /// library does.
+    string_order_is_sign: bool,
+    /// The kotlinc library behaviour the module's files reproduce.
+    library: LibraryBehavior,
     /// `String.subSequence(Int, Int)`, once a call needs it.
     string_sub_sequence: Option<u32>,
     /// The range-checked copy of the units in use of a string or a builder, once a slice needs it.
     units_sub_sequence: Option<u32>,
+    builder_sub_sequence: Option<u32>,
     /// `CharArray.concatToString` for a whole array and for a start-end range, once a call needs
     /// each.
     char_array_text: [Option<u32>; 2],
@@ -95,6 +112,8 @@ pub(super) struct Runtime {
     pub(super) char_sequence_appends: CharSequenceAppends,
     /// Kotlin's `hashCode()` rules.
     pub(super) hashing: Hashing,
+    /// Kotlin's `%` on `Float` and `Double`.
+    pub(super) floating_remainder: FloatingRemainder,
     pub(super) exceptions: ExceptionTransport,
     /// `toString()` of a runtime reference, and `kotlin.Any`'s and `kotlin.Throwable`'s defaults.
     pub(super) object_strings: ObjectStrings,
@@ -149,7 +168,12 @@ impl Runtime {
 
     /// Declare the object model's types and the runtime functions, and define their bodies. Must
     /// run after every import is declared and before any program function.
-    pub(super) fn start(module: &mut Module, host: &Host) -> Self {
+    /// The kotlinc library behaviour the module's files reproduce.
+    pub(super) fn library(&self) -> LibraryBehavior {
+        self.library
+    }
+
+    pub(super) fn start(module: &mut Module, host: &Host, library: LibraryBehavior) -> Self {
         let (chars, string) = Self::declare_types(module);
         let mut objects = ObjectRoot::declare(module, chars, string);
         let identity = IdentityObjects::declare(module, &objects);
@@ -170,6 +194,7 @@ impl Runtime {
             CallableReferences::declare(module, &objects, object_equals, references);
         let string_concat = module.declare();
         let hashing = Hashing::declare(module);
+        let floating_remainder = FloatingRemainder::declare(module);
         let class_tokens = ClassTokens::declare(
             module,
             &mut objects,
@@ -186,8 +211,12 @@ impl Runtime {
             arrays,
             string_equals: module.declare(),
             string_compare: None,
+            string_order_is_sign: host.target() == crate::target::WasmTarget::Js
+                && library.string_compare_answers_only_the_sign,
+            library,
             string_sub_sequence: None,
             units_sub_sequence: None,
+            builder_sub_sequence: None,
             char_array_text: [None; 2],
             floating_strings: Default::default(),
             object_equals,
@@ -209,6 +238,7 @@ impl Runtime {
                 host.target() == crate::target::WasmTarget::Wasi,
             ),
             hashing,
+            floating_remainder,
             class_tokens,
             js_functions: Default::default(),
             exceptions,
@@ -234,6 +264,7 @@ impl Runtime {
         runtime.define_string_or_null(module);
         runtime.define_write_string(module, host);
         runtime.define_division(module);
+        runtime.floating_remainder.define(module);
         runtime.define_object_strings(module);
         runtime.define_reference_array_to_string(module, array_to_string);
         runtime
@@ -684,8 +715,8 @@ impl Runtime {
     }
 
     /// Kotlin's integer division: as `div_s`, except that `MIN_VALUE / -1` answers `MIN_VALUE`
-    /// (two's complement wraparound) where wasm traps. Division by zero still traps; Kotlin throws
-    /// `ArithmeticException` there, which needs exceptions this backend does not have yet.
+    /// (two's complement wraparound) where Wasm traps. Callers emit their checked divisor guard
+    /// before entering this helper when the exception class is available.
     fn define_division(&self, module: &mut Module) {
         for (index, value, minus_one, sub, div) in [
             (
@@ -753,6 +784,7 @@ impl Code {
 
 /// The numeric opcodes this file and the code generator use, named as the text format names them.
 pub(super) const EQZ32: u8 = 0x45;
+pub(super) const EQZ64: u8 = 0x50;
 pub(super) const EQ32: u8 = 0x46;
 pub(super) const NE32: u8 = 0x47;
 pub(super) const LT_S32: u8 = 0x48;

@@ -11,6 +11,7 @@ pub(super) struct ImplicitPropertyWriteResolution {
     pub(super) setter: Option<crate::symbol_resolver::ResolvedPropertySetter>,
     extension: Option<ResolvedPropertyAccess>,
     stable_declaration: Option<crate::fir::DeclarationId>,
+    pub(super) shadowing_kotlin_property: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
 }
 
 pub(super) enum PropertyWriteSelection {
@@ -134,15 +135,23 @@ impl Checker<'_> {
                 ..receiver
             });
         if let Some(property) = self.checked_body_local_property_for_write(receiver.ty, name) {
+            // A scope without a value for one of its context parameters cannot write it through
+            // this receiver, as for a provider property.
+            let Ok(access) =
+                self.body_local_property_context_access(scope, receiver.ty, name, property)
+            else {
+                return Ok(None);
+            };
             return Ok(Some(ImplicitPropertyWriteResolution {
                 receiver,
                 property_ty: property.ty,
                 is_var: property.mutable,
-                context_args: Vec::new(),
+                context_args: access.map_or_else(Vec::new, |access| access.context_args),
                 getter: None,
                 setter: None,
                 extension: None,
                 stable_declaration: property.stable_declaration,
+                shadowing_kotlin_property: None,
             }));
         }
         let selected = self
@@ -153,7 +162,7 @@ impl Checker<'_> {
                     .ok()
                     .map(|_| {
                         (
-                            self.receiver_property_accessible(
+                            self.receiver_callable_accessible(
                                 property.visibility,
                                 property.owner,
                                 receiver.ty,
@@ -168,6 +177,7 @@ impl Checker<'_> {
                 return Err(candidates);
             }
             let selected_ty = selected.ty;
+            let shadowing_kotlin_property = selected.shadowing_kotlin_property;
             let Some(property) = selected.property else {
                 return Ok(None);
             };
@@ -203,6 +213,7 @@ impl Checker<'_> {
                 setter,
                 extension: None,
                 stable_declaration: property.stable_declaration,
+                shadowing_kotlin_property,
             }));
         }
         let type_variables = self.postponed_type_variables_in(receiver.ty);
@@ -233,6 +244,7 @@ impl Checker<'_> {
                     context_args,
                 }),
                 stable_declaration: None,
+                shadowing_kotlin_property: None,
             }));
         }
         Ok(None)
@@ -281,6 +293,25 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// A write through an implicit receiver to a protected companion property of a superclass.
+    pub(super) fn report_companion_protected_property_write(
+        &mut self,
+        resolution: &ImplicitPropertyWriteResolution,
+        span: Span,
+    ) {
+        let Some(setter) = resolution.setter.as_ref() else {
+            return;
+        };
+        self.report_companion_protected_subclass_use(
+            setter.visibility,
+            setter.callable.owner,
+            resolution.stable_declaration,
+            setter.callable.external_identity,
+            false,
+            span,
+        );
     }
 
     pub(super) fn record_implicit_property_write(

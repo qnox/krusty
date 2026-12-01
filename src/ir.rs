@@ -54,6 +54,7 @@ mod callee;
 mod cast_targets;
 mod catches;
 mod checked_types;
+mod class_activation;
 mod companion_blocks;
 mod compiled_inline_calls;
 pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
@@ -77,22 +78,28 @@ pub(crate) use expression_copy::{
 };
 mod expression_provenance;
 pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+mod cast_erasure;
 pub mod field_flags;
 pub mod fields;
 mod function_scope;
+pub use cast_erasure::cast_erasure;
 mod generic_signature;
 pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
 mod inline_copies;
+mod range_runtime;
 pub use coroutine_runtime::IrCoroutineRuntime;
 mod inline_return_frame_bodies;
 mod specialized_copies;
+pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;
+mod klib_checks;
+pub use klib_checks::{IrKlibChecks, IrTypeCheck};
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
@@ -129,6 +136,7 @@ pub mod referenced_classifiers;
 mod references;
 mod reified_markers;
 mod reified_templates;
+mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
@@ -151,6 +159,7 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 pub use crate::fir::{
     CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, SourceFileId,
 };
+pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
 pub use crate::types::EqualityMode;
 pub(crate) use annotations::PackagePropertyAnnotations;
@@ -165,11 +174,12 @@ pub use bridges::{
     Bridge, BridgeAccessorRole, BridgeKind, BridgeParameter, BridgePropertyImplementation,
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
-pub use callee::{Callee, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
+pub use callee::{Callee, IrCallOperator, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
 pub use catches::IrCatch;
+pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};
 pub use constants::IrConst;
-pub use constructors::IrSecondaryConstructorRole;
+pub use constructors::{CtorDelegateTarget, IrSecondaryConstructorRole};
 pub use constructors::{
     IrCapturedReceiver, IrConstructorCapture, IrCtorParameterProvenance,
     IrJvmValueClassSecondaryCtor,
@@ -184,7 +194,8 @@ pub use constructors::{
 };
 pub use enums::{EnumSwitchRegistration, IrCheckedEnumEntryBody, IrEnumEntry};
 pub use expression_provenance::{
-    EnumValueOfDeclaration, IrBuiltinCall, IrBuiltinCallKind, IrShortCircuitKind,
+    EnumValueOfDeclaration, IrBuiltinCall, IrBuiltinCallKind, IrConcatForm, IrConcatStep,
+    IrShortCircuitKind, IrWhenOrigin,
 };
 pub use field_flags::IrfFlags;
 pub use fields::IrField;
@@ -208,7 +219,7 @@ pub use overrides::{IrFunctionOverride, IrPropertyOverride};
 pub use package_declarations::{
     IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
 };
-pub use progression::{IrProgressionSource, IrRuntimeFunction};
+pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
     IrAccessorLines, IrCheckedProperty, IrInlinePropertySplice, IrInlineTypeSubstitution,
     IrMemberKind, IrModuleProperty, IrProperty, IrPropertyDeclarationSource, IrPropertyModality,
@@ -228,6 +239,19 @@ pub use static_properties::{IrStatic, IrStaticAccessor, IrStaticAccessors};
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
+
+/// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInterfaceDelegationOrigin {
+    /// The delegated interface, as the class declares it.
+    pub interface: TypeName,
+    /// The class's delegations in declaration order.
+    pub delegation: u32,
+    /// The interface itself declares the forwarded member; otherwise a supertype does.
+    pub declared_by_interface: bool,
+    /// How the forwarded member is realized on its platform.
+    pub platform: crate::fir::PlatformMember,
+}
 
 /// What checking decided about a context argument's evaluation, recorded with the argument so a copy
 /// of the call keeps it.
@@ -287,6 +311,29 @@ pub struct IrCheckedSubstitution {
     /// [`crate::fir::FirTypeSubstitution::reified_runtime`].
     pub reified_runtime: Ty,
     pub additional_bounds: Vec<Ty>,
+}
+
+impl IrCheckedSubstitution {
+    /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
+    /// parameter of a dependency function: a call rewritten to another generic dependency function
+    /// that declares its parameters in the same order.
+    pub fn rebound_to(mut self, callable: ExternalCallableId) -> Self {
+        if let crate::fir::FirTypeParameterRef::External { ordinal, .. } = self.parameter {
+            self.parameter = crate::fir::FirTypeParameterRef::External { callable, ordinal };
+        }
+        self
+    }
+}
+
+/// How a call passes the omission mask of an inline declaration that fills its own defaults: the
+/// mask is the call operand at `mask`, an integer constant whose set bits name the omitted
+/// parameters, and the declaration's body tests it. `parameters` gives the operand each source
+/// parameter's ordinal names, so a target that inlines the body resolves the tests with the call's
+/// own mask and enters each omitted parameter without a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInlineDefaultMask {
+    pub mask: u32,
+    pub parameters: Vec<u32>,
 }
 
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
@@ -448,6 +495,8 @@ pub enum IrExpr {
     /// branch with a `None` condition.
     When {
         branches: Vec<(Option<ExprId>, ExprId)>,
+        /// The source form the node realizes: kotlinc's IR keeps it as the `when`'s origin.
+        origin: IrWhenOrigin,
     },
     /// `IrTypeOperatorCall` — `is`/`!is`/`as`/`as?`/implicit casts/coercions. Build with
     /// [`IrExpr::type_op`]; a pattern names the fields it reads and ends in `..`.
@@ -455,6 +504,12 @@ pub enum IrExpr {
         op: IrTypeOp,
         arg: ExprId,
         type_operand: Ty,
+        /// What a cast checks at run time when `type_operand` is a type parameter: its erasure,
+        /// recorded by the checker. `None` for every other operation.
+        erased: Option<Ty>,
+        /// What the operation checks on each KLIB platform, recorded by
+        /// [`IrFile::record_klib_checks`].
+        klib: IrKlibChecks<IrTypeCheck>,
     },
     /// `IrWhile` loop. `update` (if present) runs after `body` each iteration, at the `continue`
     /// target — it carries a `for`-loop's increment so `continue` advances the loop rather than
@@ -499,14 +554,12 @@ pub enum IrExpr {
         /// suspension unless the value is still needed.
         named: bool,
     },
-    /// A built-in primitive binary operator (`+`/`-`/`<`/`==`/…) on numeric/boolean operands. One
-    /// parameterized node (not one-per-intrinsic): Kotlin IR models these as `IrCall` to the
-    /// operator function, but the built-in numeric/boolean ops are universal across backends, so a
-    /// single node lets each emit the native instruction (JVM `iadd`, JS `+`).
+    /// A built-in operator over primitive operands, carrying its checked zero-divisor outcome.
     PrimitiveBinOp {
         op: IrBinOp,
         lhs: ExprId,
         rhs: ExprId,
+        zero_divisor: Option<ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` whose mode was fixed by checking. Inlining copies `mode` unchanged; a
     /// backend realizes it and does not choose IEEE versus structural equality from the operand
@@ -526,7 +579,7 @@ pub enum IrExpr {
     /// values, with empty constant chunks dropped). The JVM backend emits it as kotlinc does: a single
     /// part → `String.valueOf(part)`; multiple parts → one `StringBuilder` with a typed `append` per part
     /// and a final `toString()` (vs the old `String.plus` chain, which made one StringBuilder per `+`).
-    StringConcat(Vec<ExprId>),
+    StringConcat(Vec<ExprId>, IrConcatForm),
     /// Read a PROPERTY of `owner` — the Kotlin operation, with no accessor in it. A property is a
     /// declaration, not a method: `Dispatchers.IO` names the property `IO` on `kotlinx/coroutines/
     /// Dispatchers`, and there is no `getIO` anywhere in the language. HOW the read is realized — a field
@@ -750,12 +803,9 @@ pub enum IrExpr {
         /// retains the original expression's result representation for the backend wrapper.
         kclass: bool,
     },
-    /// A reified `is`/`as` inside an EMITTED `inline fun <reified T>` body:
-    /// `reifiedOperationMarker(3|1, name)` then `instanceof`/`checkcast` against the erasure —
-    /// kotlinc's placeholder pair, patched at inline time. `negated` inverts the instanceof result.
+    /// The JVM marker and erased placeholder of a reified type operation in a compiled inline body.
     ReifiedTypeOp {
-        cast: bool,
-        negated: bool,
+        op: IrTypeOp,
         arg: ExprId,
         name: String,
         erased: TypeName,
@@ -781,6 +831,10 @@ pub enum IrExpr {
     /// kotlin/Unit.INSTANCE:Lkotlin/Unit;` — what a `Unit`-returning lambda body yields so its
     /// `FunctionN.invoke` returns an `Object`. Another backend realizes the unit value differently.
     UnitInstance,
+    /// The result of a callable whose body ends without producing one: a lambda whose last
+    /// expression reads a `Nothing` value, which kotlinc drops. The backend completes it with its
+    /// own default result for the callable's physical return.
+    NoResult,
     /// The enclosing suspend function's own `Continuation` — the receiver bound to the lambda parameter
     /// of `suspendCoroutineUninterceptedOrReturn { c -> … }`. Common lowering emits this placeholder;
     /// the CPS pass rewrites it to the real continuation value once the trailing `Continuation`
@@ -868,6 +922,9 @@ pub enum IrExpr {
         /// Parallel to `elements`; a set entry contributes an array rather than one scalar element.
         spreads: Vec<bool>,
         elements: Vec<ExprId>,
+        /// Where a spread's elements are taken when the array is filled, after the last element,
+        /// rather than when the spread is reached ([`IrFile::record_klib_checks`]).
+        spreads_read_when_filled: IrKlibChecks<bool>,
     },
     /// Allocate an uninitialized array of `size` elements (`anewarray` for a reference element,
     /// `newarray` for a primitive) — the sized constructor `Array<T>(n) { … }` / `arrayOfNulls<T>(n)`
@@ -1208,6 +1265,8 @@ pub struct IrClass {
     /// `Some(companion_fq)` on a class with a `companion object`: emit a `public static final
     /// <companion> Companion` field, initialized in this class's `<clinit>`.
     pub companion_class: Option<TypeName>,
+    /// What initializing this class initializes, and when ([`IrClassActivation`]).
+    pub activation: IrClassActivation,
     /// Kotlin names of compiler-generated classifiers this class publishes as direct nested
     /// declarations, in declaration order. Source-declared nested classifiers are represented by
     /// their own [`IrClass`] ownership; this list is only for generated declarations whose producer
@@ -1339,29 +1398,6 @@ impl IrClass {
     }
 }
 
-/// The delegation target of a secondary constructor.
-#[derive(Clone, Debug)]
-pub enum CtorDelegateTarget {
-    /// `this(args)` → `invokespecial` an own `<init>(target_params)` (the primary, or a sibling
-    /// secondary). The class init body runs in the reached constructor, not here.
-    This {
-        target_params: Vec<Ty>,
-        target: IrConstructorTarget,
-        default_masks: Vec<i32>,
-    },
-    /// `super(args)` (or implicit) → the exact checker-selected superclass constructor.
-    Super {
-        owner: TypeName,
-        target_params: Vec<Ty>,
-        target: IrConstructorTarget,
-        default_masks: Vec<i32>,
-    },
-    /// An enum secondary constructor with no written `this(…)` delegation. Kotlin implicitly
-    /// initializes the language enum base with the compiler-supplied entry name and ordinal; a
-    /// target backend chooses that base and its physical constructor prefix.
-    ImplicitEnumBase,
-}
-
 /// A JVM call bound to one synthesized property accessor.
 #[derive(Clone, Copy, Debug)]
 pub struct SynthesizedAccessorCall {
@@ -1427,6 +1463,11 @@ pub struct IrFile {
     /// What this file's compilation reproduces of kotlinc. Backends read their quirks from here,
     /// never from a process setting.
     pub reference: crate::kotlin_version::ReferenceProfile,
+    /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
+    /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's
+    /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
+    /// compilation; the KLIB backends realize it and never ask the profile.
+    pub null_receiver_is_unchecked: IrKlibChecks<bool>,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,
@@ -2209,11 +2250,17 @@ pub struct IrFile {
     /// for a file that declares a suspend function. `None` when the file has none or the
     /// compilation's classpath does not declare them.
     pub coroutine_runtime: Option<IrCoroutineRuntime>,
+    /// The stdlib declarations range realization calls on its own, selected by the handoff.
+    pub range_runtime: IrRangeRuntime,
     /// Functions that exist only to forward an interface member to its delegate (`: I by d`).
     /// A suspend forwarder threads its own continuation into that one call. It is not a user tail
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier
     /// after returning `COROUTINE_SUSPENDED` unchanged.
     pub interface_delegation_forwarders: crate::fx_hash::HashSet<u32>,
+    /// For each interface-delegation forwarder (a property's accessors included), the delegation
+    /// that generated it. A backend that orders a delegation's members by a platform fact reads
+    /// it; no other phase does.
+    pub interface_delegation_origins: crate::fx_hash::HashMap<u32, IrInterfaceDelegationOrigin>,
     /// `FunId`s the source declared `tailrec` that KOTLIN loops and the checked lowering does not.
     /// The declaration promises constant stack and the body still recurses, so a backend that
     /// cannot supply the guarantee itself must decline the function rather than emit a program that
@@ -2326,6 +2373,10 @@ pub struct IrFile {
     /// absent = public, or private for a singleton, whose constructor only a generated singleton
     /// records as public. It sets `@Metadata` `Constructor.flags` and the JVM access.
     pub ctor_visibilities: crate::fx_hash::HashMap<TypeName, crate::types::Visibility>,
+    /// The checker's return-value status of each class's PRIMARY constructor; absent = unspecified.
+    /// It sets `@Metadata` `Constructor.flags`.
+    pub ctor_return_value_statuses:
+        crate::fx_hash::HashMap<TypeName, crate::types::ReturnValueStatus>,
     /// Declaring class to indices in `statics` for class properties whose JVM field is static.
     pub declared_class_statics: crate::fx_hash::HashMap<TypeName, Vec<u32>>,
     /// (class internal name, property name) → 1-based source line of a BODY property's declaration.
@@ -2434,6 +2485,9 @@ pub struct IrFile {
     /// function/property override identities; emission never scans source/member spellings.
     pub jvm_overridden_call_realizations:
         crate::fx_hash::HashMap<ExprId, crate::libraries::OverriddenCallRealization>,
+    /// JVM call to a public inline member, realized as its inline handle → the virtual call its
+    /// dispatch-owner selection realized, which the call is when the splicer declines the body.
+    pub jvm_inline_member_dispatch: crate::fx_hash::HashMap<ExprId, Callee>,
     /// Exact provider-selected language-member roles retained on their call expressions. This is
     /// declaration identity data, not a spelling-based backend lookup.
     pub semantic_call_roles: crate::fx_hash::HashMap<ExprId, crate::types::SemanticCallRole>,
@@ -2497,6 +2551,9 @@ pub struct IrFile {
     /// Realized static call `ExprId` → the operand index its extension receiver was placed at. A
     /// JVM inliner reads an extension receiver differently from the parameters after it.
     pub static_extension_receivers: crate::fx_hash::HashMap<u32, u32>,
+    /// Call `ExprId` → how the inline declaration it calls takes the mask of the defaults the call
+    /// omits: as an ordinary parameter its own body tests, with no `$default` bridge.
+    pub inline_default_masks: crate::fx_hash::HashMap<ExprId, IrInlineDefaultMask>,
     /// Realized inline-call `ExprId` → each call operand's parameter `crossinline`/`noinline`
     /// modifier, published after the physical receiver operands are inserted.
     pub call_inline_modifiers:
@@ -2631,51 +2688,6 @@ impl IrFile {
             self.method_visibilities.insert(function, visibility);
         }
     }
-    pub(crate) fn record_class_source_qualified_name(
-        &mut self,
-        class: ClassId,
-        name: impl Into<String>,
-    ) {
-        assert!(
-            self.class_source_qualified_names
-                .insert(class, KtString::from(name.into()))
-                .is_none(),
-            "a source classifier has one qualified declaration name"
-        );
-    }
-
-    pub(crate) fn class_source_qualified_name(&self, class: ClassId) -> Option<KtString> {
-        self.class_source_qualified_names.get(&class).cloned()
-    }
-
-    pub fn record_class_source_order(&mut self, class: ClassId, source_order: u32) {
-        assert!(
-            self.class_source_orders
-                .insert(class, source_order)
-                .is_none(),
-            "a source classifier has one stable declaration order"
-        );
-    }
-
-    pub fn class_source_order(&self, class: ClassId) -> Option<u32> {
-        self.class_source_orders.get(&class).copied()
-    }
-
-    pub(crate) fn record_class_diagnostic_span(&mut self, class: ClassId, span: crate::diag::Span) {
-        if let Some(recorded) = self.class_diagnostic_spans.get(&class) {
-            assert_eq!(
-                *recorded, span,
-                "a source classifier has one exact diagnostic span"
-            );
-        } else {
-            self.class_diagnostic_spans.insert(class, span);
-        }
-    }
-
-    pub fn class_diagnostic_span(&self, class: ClassId) -> Option<crate::diag::Span> {
-        self.class_diagnostic_spans.get(&class).copied()
-    }
-
     pub fn with_package(package: Option<String>) -> Self {
         IrFile {
             package,
@@ -2772,19 +2784,6 @@ impl IrFile {
         })
     }
 
-    /// Preserve the source meaning of a value-class construction after the JVM pass replaces its
-    /// generic `New` node with a target helper call. The safety gate uses this pass-produced fact instead
-    /// of trusting generated method names, which are neither semantic identities nor reserved names.
-    pub fn record_erased_value_construction(
-        &mut self,
-        expression: ExprId,
-        owner: TypeName,
-        underlying: Ty,
-    ) {
-        self.erased_value_constructions
-            .insert(expression, (owner, underlying));
-    }
-
     /// The in-IR (same-file) `ClassId` for `internal`, or `None` when the name is an external/other-module
     /// class not compiled in this file. The bridge from the unified [`IrExpr::New`]'s owner name back to a
     /// `ClassId` for consumers that need the in-IR class (emit, function/property-reference detection).
@@ -2853,15 +2852,6 @@ impl IrFile {
         self.classes.push(c);
         id
     }
-
-    /// Record that `function` is a method of `class`. Specialization copies this edge instead of
-    /// scanning every class method list to rediscover it.
-    pub fn note_class_method(&mut self, class: u32, function: FunId) {
-        self.class_method_owners
-            .entry(function)
-            .or_default()
-            .push(class);
-    }
 }
 
 mod class_declaration_facts;
@@ -2885,7 +2875,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrCheckedOperation, IrModulePropertyReference};
+pub use checked_operation::IrCheckedOperation;
 mod construction_entries;
 mod exported_entries;
 mod function_parameters;
@@ -2898,8 +2888,8 @@ pub mod clone;
 pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
-    clone_class_method, clone_expression_with_own_lambdas, clone_function_implementation,
-    clone_with_operands, relocate_with_operands,
+    clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
+    clone_function_implementation, relocate_with_operands,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 mod box_jdk;
+mod box_modern_jdk;
 mod codegen_modes;
 mod compiler_arguments;
 mod coroutine_support;
@@ -17,6 +18,10 @@ mod wasm_options;
 pub use wasm_options::WasmCompilerOptions;
 
 pub use box_jdk::{box_jdk_kind, BoxJdk, BoxJdkKind, BoxJdkRoots};
+pub use box_modern_jdk::{
+    is_modern_jdk_case, modern_jdk, needs_preview, with_default_directives, ModernJdk,
+    DIRECTORY as MODERN_JDK_DIRECTORY,
+};
 pub use codegen_modes::{unsupported_codegen_mode_directive, UnitCodegenModes};
 pub use compiler_arguments::{
     case_kotlinc_arguments, platform_compiler_configuration, reference_only_kotlinc_arguments,
@@ -241,6 +246,17 @@ impl TestTarget {
             Self::Native => crate::compilation_target::CompilationTarget::Native,
             Self::WasmJs => crate::compilation_target::CompilationTarget::WasmJs,
             Self::WasmWasi => crate::compilation_target::CompilationTarget::WasmWasi,
+        }
+    }
+
+    /// The kotlinc this lane's reference programs come from.
+    pub fn kotlinc_platform(self) -> crate::kotlin_version::KotlincPlatform {
+        use crate::kotlin_version::KotlincPlatform;
+        match self {
+            Self::Jvm => KotlincPlatform::Jvm,
+            Self::Native => KotlincPlatform::Native,
+            Self::WasmJs => KotlincPlatform::WasmJs,
+            Self::WasmWasi => KotlincPlatform::WasmWasi,
         }
     }
 }

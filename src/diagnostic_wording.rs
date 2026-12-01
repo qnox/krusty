@@ -18,9 +18,10 @@ pub fn no_actual_for_expect(name: &str, module_name: &str, target: &str) -> Stri
     )
 }
 
-/// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the caller.
-pub fn actual_without_expect(rendered: &str) -> String {
-    format!("'{rendered}' has no corresponding 'expect' declaration")
+/// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the caller;
+/// `listing` is empty or starts with its own line break.
+pub fn actual_without_expect(rendered: &str, listing: &str) -> String {
+    format!("'{rendered}' has no corresponding 'expect' declaration{listing}")
 }
 
 /// `NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS`; `listing` starts with its own line break.
@@ -43,10 +44,55 @@ pub fn expected_delegated_property() -> &'static str {
     "'expect' property cannot be delegated."
 }
 
-/// A selected callable reference rejected by its receiver constraint: the diagnostic names that
-/// candidate.
-pub fn callable_reference_receiver_mismatch(candidate: &str) -> String {
-    format!("candidate '{candidate}' is inapplicable because of a receiver type mismatch.")
+/// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: the one candidate a call or reference names, rejected
+/// by its receiver type alone.
+pub fn unresolved_reference_wrong_receiver(candidate: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_REFERENCE_WRONG_RECEIVER,
+        message: format!(
+            "Candidate '{candidate}' is inapplicable because of a receiver type mismatch."
+        ),
+    }
+}
+
+/// `INAPPLICABLE_CANDIDATE`: the one candidate a call or reference selects, rejected by its
+/// arguments or type arguments.
+pub fn inapplicable_candidate(candidate: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::INAPPLICABLE_CANDIDATE,
+        message: format!("Inapplicable candidate(s): {candidate}"),
+    }
+}
+
+/// Where a type argument outside its bound was found. kotlinc reports the classifier an alias
+/// expands to directly under its own name; every other application keeps the plain name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundViolationSite {
+    Application,
+    TypealiasExpansion,
+}
+
+/// `UPPER_BOUND_VIOLATED` or `UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION`: a type argument that
+/// is not a subtype of its parameter's bound. `parameter` is the parameter with its owner,
+/// `T (of class Box<T : Number>)`.
+pub fn upper_bound_violated(
+    site: BoundViolationSite,
+    parameter: &str,
+    bound: &str,
+    actual: &str,
+) -> NamedMessage {
+    NamedMessage {
+        name: match site {
+            BoundViolationSite::Application => names::UPPER_BOUND_VIOLATED,
+            BoundViolationSite::TypealiasExpansion => {
+                names::UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION
+            }
+        },
+        message: format!(
+            "Type argument is not within its bounds: type parameter '{parameter}' must be \
+             subtype of '{bound}', but actual: '{actual}'."
+        ),
+    }
 }
 
 /// `UNRESOLVED_REFERENCE` for a name kotlinc resolves without a receiver type to report.
@@ -74,6 +120,14 @@ pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
         message: format!(
             "Cannot infer type for type parameter '{type_parameter}'. Specify it explicitly."
         ),
+    }
+}
+
+/// `ABSTRACT_SUPER_CALL`: `super.f()` where every `f` on that supertype is abstract.
+pub fn abstract_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::ABSTRACT_SUPER_CALL,
+        message: "Abstract member cannot be accessed directly.".to_string(),
     }
 }
 
@@ -180,5 +234,20 @@ pub fn unresolved_operator_reference_on(
     NamedMessage {
         name: names::UNRESOLVED_REFERENCE,
         message,
+    }
+}
+
+/// `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY` (KT-56386): a variable access that resolves to a Java
+/// field while a Kotlin property of the same name hides it; `property` is that property's
+/// `val name: Type` signature.
+pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY,
+        message: format!(
+            "this variable access is resolved to Java field, but it is clashed with Kotlin \
+             property '{property}' with backing field which leads to the incorrect bytecode \
+             generation and failure at runtime. So such calls are prohibited until corresponding \
+             bug will be fixed. See https://youtrack.jetbrains.com/issue/KT-56386 for more details."
+        ),
     }
 }

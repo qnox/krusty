@@ -173,6 +173,9 @@ pub enum IrClassifierCallable {
     /// A `fun interface` constructor (`::Action`). Equality compares the interface class, so the
     /// carrier is not a lambda even when the reference is used as a function value.
     SamConstructor,
+    /// An array classifier's constructor (`::Array`, `::IntArray`). The classifier is the array
+    /// class the reference constructs.
+    ArrayConstructor,
 }
 
 /// A checked callable-reference value after common invocation lowering. `adapter` is an exact
@@ -203,6 +206,96 @@ pub struct IrCallableReference {
 }
 
 impl IrCallableReference {
+    /// Whether the reference differs from a plain one to its declaration: it adapts the argument
+    /// list, the result, or the suspension. Context arguments bound by themselves are not an
+    /// adaptation.
+    pub fn is_adapted(&self) -> bool {
+        self.suspend_conversion()
+            || self
+                .adaptation
+                .as_deref()
+                .is_some_and(|adaptation| adaptation.changes_invocation(self.declaration_result))
+    }
+
+    /// Whether the reference names a constructor, a classifier's own or an array classifier's.
+    pub fn constructs(&self) -> bool {
+        matches!(
+            self.target,
+            IrCallableReferenceTarget::Constructor { .. }
+                | IrCallableReferenceTarget::Classifier {
+                    operation: IrClassifierCallable::ArrayConstructor,
+                    ..
+                }
+        )
+    }
+
+    /// Whether the function type is suspend where the declaration is not.
+    pub fn suspend_conversion(&self) -> bool {
+        matches!(
+            self.function_type.non_null().kind(),
+            crate::types::TyKind::Fun(signature) if signature.suspend
+        ) && !self.declaration_suspend
+    }
+
+    /// The conversion bits an adapted reference reports: vararg (1), suspend (2) and Unit (4).
+    /// kotlinc reports a vararg conversion only for a function; a constructor reference
+    /// collecting its inputs into a vararg keeps the plain flag.
+    pub fn adaptation_flags(&self) -> u8 {
+        let constructor = self.constructs();
+        let mut flags = u8::from(self.suspend_conversion()) << 1;
+        if let Some(adaptation) = self.adaptation.as_deref() {
+            let vararg_conversion = adaptation.vararg_conversion() && !constructor;
+            let unit_conversion =
+                adaptation.result_type.get() == Ty::Unit && self.declaration_result != Ty::Unit;
+            flags |= u8::from(vararg_conversion)
+                | (u8::from(adaptation.suspend_conversion) << 1)
+                | (u8::from(unit_conversion) << 2);
+        }
+        flags
+    }
+
+    /// How an adapted reference converts its invocation, in a form two references share only when
+    /// they convert it identically, which is what their equality compares besides the
+    /// declaration. `None` for a reference that is not adapted.
+    pub fn adaptation_identity(&self) -> Option<String> {
+        use crate::fir::FirAdaptedReferenceArgument as Argument;
+        let adaptation = self.adaptation.as_deref()?;
+        if !adaptation.changes_invocation(self.declaration_result) {
+            return None;
+        }
+        let arity = match self.function_type.non_null().kind() {
+            crate::types::TyKind::Fun(signature) => signature.params.len(),
+            _ => 0,
+        };
+        let arguments = adaptation
+            .arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::Value(ordinal) => format!("v{ordinal}"),
+                Argument::Context => "c".to_owned(),
+                Argument::Default => "d".to_owned(),
+                Argument::Vararg {
+                    values,
+                    whole_array,
+                    ..
+                } => format!(
+                    "g{}{}",
+                    u8::from(*whole_array),
+                    values
+                        .iter()
+                        .map(|value| format!("v{value}"))
+                        .collect::<String>()
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join("_");
+        Some(format!(
+            "a{arity}{}{}_{arguments}",
+            u8::from(adaptation.suspend_conversion),
+            u8::from(adaptation.result_type.get() == Ty::Unit)
+        ))
+    }
+
     /// The `captures` slots holding values bound for the declaration's context parameters. They
     /// are the leading captures, and two references to the same declaration are equal only when
     /// these values are equal as well, exactly as for the bound receiver.

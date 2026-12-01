@@ -30,14 +30,35 @@ pub enum NativeModulesOutcome {
 /// an answer. A folded `dependsOn` chain remains an HMPP compilation: its source files are
 /// assigned to their original fragments and its refinement edges are preserved.
 pub fn kotlin_native_multimodule_outcome(source: &str) -> Option<NativeModulesOutcome> {
+    kotlin_native_multimodule_outcome_with(source, FragmentCompilation::Together)
+}
+
+/// How a unit's fragments are compiled: all in one session, as kotlinc's own Native box runner does,
+/// or one session each, as a build that passes `-Xseparate-kmp-compilation` does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FragmentCompilation {
+    Together,
+    Separate,
+}
+
+/// [`kotlin_native_multimodule_outcome`] with the final unit's fragments compiled as `compilation`
+/// says.
+pub fn kotlin_native_multimodule_outcome_with(
+    source: &str,
+    compilation: FragmentCompilation,
+) -> Option<NativeModulesOutcome> {
     let recorded_source = [("modules.kt", source)];
-    let fingerprint_arguments = ["native-module-graph-v8-joint-fragments".to_string()];
+    let fingerprint_arguments = [match compilation {
+        FragmentCompilation::Together => "native-module-graph-v8-joint-fragments",
+        FragmentCompilation::Separate => "native-module-graph-v9-separate-fragments",
+    }
+    .to_string()];
     let files = recorded(
         CompilationTarget::Native,
         "multimodule-program",
         &recorded_source,
         &fingerprint_arguments,
-        |work| kotlin_native_multimodule_live(work, source),
+        |work| kotlin_native_multimodule_live(work, source, compilation),
     )?;
     if let Some(reason) = files.get("rejected") {
         return Some(NativeModulesOutcome::Rejected(
@@ -64,6 +85,16 @@ struct BuiltNativeModule {
     dependency_closure: Vec<PathBuf>,
 }
 
+/// The module graph one kotlinc-native unit is compiled against when its fragments are compiled one
+/// session each: parsed blocks, the folded source-set representatives, the KLIBs already built, and
+/// the standard library KLIB each common fragment names explicitly.
+struct NativeFragmentGraph<'a> {
+    module_blocks: &'a HashMap<&'a str, &'a krusty::conformance::ModuleBlock>,
+    representatives: &'a HashMap<String, String>,
+    built: &'a HashMap<String, BuiltNativeModule>,
+    stdlib: &'a Path,
+}
+
 /// Prepare the whole case before splitting so every module sees the Native placeholder
 /// expansion and the same case-wide language/API/opt-in configuration as the target compile.
 fn native_module_sources(source: &str) -> (Vec<krusty::conformance::ModuleBlock>, Vec<String>) {
@@ -79,8 +110,128 @@ fn native_module_sources(source: &str) -> (Vec<krusty::conformance::ModuleBlock>
     (modules, configuration.arguments)
 }
 
-fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<String, Vec<u8>>> {
+/// The final module of an exact `// MODULE:` graph, every other module of which kotlinc-native
+/// built into a KLIB.
+pub struct NativeModuleProgram {
+    /// kotlinc-native's arguments for the final module but its fragments, sources, libraries and
+    /// output.
+    arguments: Vec<OsString>,
+    /// The fragment arguments of the unit compiled in one session; empty for one fragment.
+    together: Vec<OsString>,
+    /// The fragment arguments of the unit compiled one session per fragment, each common fragment
+    /// naming its libraries; empty for one fragment.
+    separate: Vec<OsString>,
+    /// The standard library KLIB a separately compiled common fragment names as its own.
+    stdlib: PathBuf,
+    /// The final module's name, as kotlinc-native names it.
+    module_name: String,
+    /// The final module's sources, then the runner that prints its framed `box()` answer.
+    pub sources: Vec<PathBuf>,
+    /// The KLIBs the final module links, in the order the oracle passes them.
+    pub libraries: Vec<PathBuf>,
+}
+
+impl NativeModuleProgram {
+    /// kotlinc-native's arguments compiling this module: its sources against its libraries, all
+    /// but what it produces.
+    fn arguments(&self, compilation: FragmentCompilation) -> Vec<OsString> {
+        let mut arguments = self.arguments.clone();
+        arguments.extend(self.module_name_arguments());
+        arguments.extend(self.fragment_arguments(compilation).iter().cloned());
+        arguments.extend(
+            self.sources
+                .iter()
+                .map(|source| source.clone().into_os_string()),
+        );
+        arguments.extend(self.standard_library_arguments(compilation));
+        for library in &self.libraries {
+            arguments.push(OsString::from("-library"));
+            arguments.push(library.clone().into_os_string());
+        }
+        arguments
+    }
+
+    /// A separate session cannot attach kotlinc-native's implicit standard library to a common
+    /// fragment, so the platform leaf receives it through `-library` and each common fragment names
+    /// it with `-Xfragment-dependency`; no other compilation names it.
+    pub fn standard_library_arguments(&self, compilation: FragmentCompilation) -> Vec<OsString> {
+        if compilation == FragmentCompilation::Separate && !self.separate.is_empty() {
+            ["-nostdlib", "-library"]
+                .map(OsString::from)
+                .into_iter()
+                .chain([self.stdlib.clone().into_os_string()])
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// `-module-name`, naming the module as kotlinc-native does.
+    pub fn module_name_arguments(&self) -> [OsString; 2] {
+        ["-module-name".into(), self.module_name.clone().into()]
+    }
+
+    /// The `-Xfragments` structure of this module as `compilation` compiles it, for any compiler
+    /// of the module.
+    pub fn fragment_arguments(&self, compilation: FragmentCompilation) -> &[OsString] {
+        match compilation {
+            FragmentCompilation::Together => &self.together,
+            FragmentCompilation::Separate => &self.separate,
+        }
+    }
+}
+
+/// Build every module of `source`'s `// MODULE:` graph but the last into a KLIB with
+/// kotlinc-native, under `work`; `None` when kotlin-native is not provisioned.
+pub fn kotlin_native_module_klibs(work: &Path, source: &str) -> Option<NativeModuleProgram> {
+    Some(build_module_klibs(&kotlin_native_root()?, work, source))
+}
+
+fn kotlin_native_multimodule_live(
+    work: &Path,
+    source: &str,
+    compilation: FragmentCompilation,
+) -> Option<BTreeMap<String, Vec<u8>>> {
     let native_root = kotlin_native_root()?;
+    let program = kotlin_native_module_klibs(work, source)?;
+    let mut arguments = program.arguments(compilation);
+    arguments.extend(kotlin_native_program_arguments(&native_root));
+    arguments.extend(["-produce", "program", "-output"].map(OsString::from));
+    arguments.push(work.join("program").into_os_string());
+    let output = super::common::kotlin_native_server::kotlinc_native(&native_root, &arguments);
+    if output.status != 0 {
+        // Only a failure the compiler itself reports is its rejection of the program. A crash
+        // or a refused launch without such a line is an environment failure, and recording it
+        // would cache it as the oracle's answer.
+        if let Some(reason) = output
+            .stderr
+            .lines()
+            .find(|line| line.starts_with("exception:") || line.starts_with("error:"))
+        {
+            return Some(BTreeMap::from([(
+                "rejected".to_string(),
+                reason.as_bytes().to_vec(),
+            )]));
+        }
+    }
+    assert!(
+        output.status == 0,
+        "kotlinc-native rejected the final module (status {}):\n{}",
+        output.status,
+        output.stderr
+    );
+    let executable = work.join("program.kexe");
+    let run = run_program_bounded(Command::new(&executable));
+    assert!(
+        run.status.success(),
+        "the kotlinc-native multimodule program exited with {}:\n{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Some(BTreeMap::from([("stdout".to_string(), run.stdout)]))
+}
+
+fn build_module_klibs(native_root: &Path, work: &Path, source: &str) -> NativeModuleProgram {
     let compiler = native_root.join("bin/kotlinc-native");
     let (modules, compiler_arguments) = native_module_sources(source);
     // The libraries a case's directives add (the atomicfu runtime for `// WITH_ATOMICFU`), which
@@ -92,6 +243,27 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
         !units.is_empty(),
         "the kotlinc-native multimodule oracle requires a built unit"
     );
+    let stdlib = native_root.join("klib/common/stdlib");
+    assert!(
+        stdlib.is_dir(),
+        "the Kotlin/Native distribution has no stdlib KLIB at {}",
+        stdlib.display()
+    );
+    // `module_units` assigns a folded source set to its first built representative. Reconstruct
+    // that name map so a common fragment's own dependency declarations can name the KLIB the graph
+    // built for them.
+    let mut representatives = HashMap::<String, String>::default();
+    for unit in &units {
+        for fragment in &unit.fragments {
+            representatives
+                .entry(fragment.name.clone())
+                .or_insert_with(|| unit.name.clone());
+        }
+    }
+    let module_blocks = modules
+        .iter()
+        .map(|module| (module.name.as_str(), module))
+        .collect::<HashMap<_, _>>();
 
     let final_index = units.len() - 1;
     let mut built = HashMap::<String, BuiltNativeModule>::default();
@@ -141,56 +313,54 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
                     .clone()
             })
             .collect::<Vec<_>>();
-        // Kotlin/Native coalesces equal internal linker symbols from distinct KLIBs by library
-        // order even though frontend selection correctly admits only the friend. Releases before
-        // 2.4.20 select the first definition while 2.4.20 selects the last, so put the friend at
-        // the precedence position used by the pinned compiler.
-        order_libraries_for_native_linker(&mut libraries, &friend_paths);
-
         // Only the arguments are used: the persistent server runs the compiler.
         let mut command = Command::new(&compiler);
         command.args(&compiler_arguments);
-        command.args(&source_paths);
-        if let Some(runner_path) = &runner_path {
-            command.arg(runner_path);
-        }
-        command.args(["-module-name", unit.name.as_str()]);
-        for library in &libraries {
-            command.arg("-library").arg(library);
-        }
         if !friend_paths.is_empty() {
             command.arg("-friend-modules").arg(
                 std::env::join_paths(&friend_paths)
                     .expect("kotlinc-native friend KLIB paths are representable"),
             );
         }
-        native_fragment_arguments(&mut command, unit, &source_paths, runner_path.as_deref());
-
-        let klib = unit_root.join(format!("{}.klib", unit.name));
+        let arguments = command.get_args().map(OsString::from).collect();
+        let mut together = Command::new(&compiler);
+        native_fragment_arguments(
+            &mut together,
+            unit,
+            &source_paths,
+            runner_path.as_deref(),
+            None,
+        );
+        let mut separate = Command::new(&compiler);
+        native_fragment_arguments(
+            &mut separate,
+            unit,
+            &source_paths,
+            runner_path.as_deref(),
+            Some(&NativeFragmentGraph {
+                module_blocks: &module_blocks,
+                representatives: &representatives,
+                built: &built,
+                stdlib: &stdlib,
+            }),
+        );
+        let module = NativeModuleProgram {
+            module_name: unit.name.clone(),
+            arguments,
+            together: together.get_args().map(OsString::from).collect(),
+            separate: separate.get_args().map(OsString::from).collect(),
+            stdlib: stdlib.clone(),
+            sources: source_paths.into_iter().chain(runner_path).collect(),
+            libraries,
+        };
         if final_unit {
-            command.args(kotlin_native_program_arguments(&native_root));
-            command.args(["-produce", "program", "-output"]);
-            command.arg(work.join("program"));
-        } else {
-            command.args(["-produce", "library", "-output"]).arg(&klib);
+            return module;
         }
-        let arguments = command.get_args().map(OsString::from).collect::<Vec<_>>();
-        let output = super::common::kotlin_native_server::kotlinc_native(&native_root, &arguments);
-        if final_unit && output.status != 0 {
-            // Only a failure the compiler itself reports is its rejection of the program. A crash
-            // or a refused launch without such a line is an environment failure, and recording it
-            // would cache it as the oracle's answer.
-            if let Some(reason) = output
-                .stderr
-                .lines()
-                .find(|line| line.starts_with("exception:") || line.starts_with("error:"))
-            {
-                return Some(BTreeMap::from([(
-                    "rejected".to_string(),
-                    reason.as_bytes().to_vec(),
-                )]));
-            }
-        }
+        let klib = unit_root.join(format!("{}.klib", unit.name));
+        let mut arguments = module.arguments(FragmentCompilation::Together);
+        arguments.extend(["-produce", "library", "-output"].map(OsString::from));
+        arguments.push(klib.clone().into_os_string());
+        let output = super::common::kotlin_native_server::kotlinc_native(native_root, &arguments);
         assert!(
             output.status == 0,
             "kotlinc-native rejected module {} (status {}):\n{}",
@@ -198,42 +368,26 @@ fn kotlin_native_multimodule_live(work: &Path, source: &str) -> Option<BTreeMap<
             output.status,
             output.stderr
         );
-        if !final_unit {
-            assert!(
-                klib.is_file(),
-                "kotlinc-native accepted module {} but wrote no KLIB at {}",
-                unit.name,
-                klib.display()
-            );
-            built.insert(
-                unit.name.clone(),
-                BuiltNativeModule {
-                    klib,
-                    dependency_closure: libraries,
-                },
-            );
-        }
+        assert!(
+            klib.is_file(),
+            "kotlinc-native accepted module {} but wrote no KLIB at {}",
+            unit.name,
+            klib.display()
+        );
+        built.insert(
+            unit.name.clone(),
+            BuiltNativeModule {
+                klib,
+                dependency_closure: module.libraries,
+            },
+        );
     }
-
-    let executable = work.join("program.kexe");
-    let run = run_program_bounded(&executable);
-    assert!(
-        run.status.success(),
-        "the kotlinc-native multimodule program exited with {}:\n{}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
-    Some(BTreeMap::from([("stdout".to_string(), run.stdout)]))
-}
-
-/// kotlinc-native's linker gives a friend library the lowest precedence.
-fn order_libraries_for_native_linker(libraries: &mut [PathBuf], friends: &[PathBuf]) {
-    libraries.sort_by_key(|library| friends.contains(library));
+    unreachable!("the final unit returns its program")
 }
 
 /// Select the callable the final module's generated runner can invoke. Libraries are not in this
 /// source set, and only parsed top-level declarations can supply the box entry.
-fn box_call_in_final_unit(sources: &[(String, String)]) -> Result<String, &'static str> {
+pub(crate) fn box_call_in_final_unit(sources: &[(String, String)]) -> Result<String, &'static str> {
     let named = sources
         .iter()
         .map(|(name, source)| (name.as_str(), source.as_str()))
@@ -285,6 +439,14 @@ fn box_call_in_final_unit(sources: &[(String, String)]) -> Result<String, &'stat
     selected.ok_or("the final Native module has no executable top-level box() entry")
 }
 
+/// The `main` a reference program runs: it calls the selected `box` and prints its answer after
+/// [`krusty::backend::BOX_RESULT_FRAME`], the frame every runnable lane reads its verdict from. One
+/// `print` writes both, since Kotlin/Wasm's JavaScript `print` ends every call with a line break.
+pub(crate) fn box_runner_source(call: &str) -> String {
+    let frame = krusty::backend::BOX_RESULT_FRAME.replace('\0', "\\u0000");
+    format!("fun main() {{ val answer = {call}(); print(\"{frame}\" + answer) }}\n")
+}
+
 fn write_native_module_sources(
     unit_root: &Path,
     sources: &[(String, String)],
@@ -306,30 +468,29 @@ fn write_native_module_sources(
         let path = unit_root.join("KrustyNativeBoxRunner.kt");
         std::fs::create_dir_all(unit_root).expect("create final kotlinc-native module directory");
         let call = box_call_in_final_unit(sources).expect("select the final Native box entry");
-        let frame = krusty::backend::BOX_RESULT_FRAME.replace('\0', "\\u0000");
-        std::fs::write(
-            &path,
-            format!("fun main() {{ val answer = {call}(); print(\"{frame}\"); print(answer) }}\n"),
-        )
-        .expect("write kotlinc-native box runner");
+        std::fs::write(&path, box_runner_source(&call)).expect("write kotlinc-native box runner");
         path
     });
     (paths, runner)
 }
 
+/// The `-Xfragments` arguments of `unit`: all its fragments in one session, as kotlinc's own Native
+/// box runner compiles them (`graph` is `None`), or one session each (`graph`), where every common
+/// fragment also names the libraries it is compiled against.
 fn native_fragment_arguments(
     command: &mut Command,
     unit: &krusty::conformance::ModuleUnit,
     source_paths: &[PathBuf],
     runner_path: Option<&Path>,
+    graph: Option<&NativeFragmentGraph<'_>>,
 ) {
     if unit.fragments.len() <= 1 {
         return;
     }
-    // kotlinc's own Native box runner compiles a unit's fragments together: it names each fragment,
-    // its sources and what it refines, and every fragment sees the unit's `-library` KLIBs. It never
-    // passes `-Xseparate-kmp-compilation`, so neither does the oracle.
     command.arg("-Xmulti-platform");
+    if graph.is_some() {
+        command.arg("-Xseparate-kmp-compilation");
+    }
     let mut offset = 0;
     for (index, fragment) in unit.fragments.iter().enumerate() {
         command.arg(format!("-Xfragments={}", fragment.name));
@@ -352,6 +513,50 @@ fn native_fragment_arguments(
         }
         for refined in &fragment.refines {
             command.arg(format!("-Xfragment-refines={}:{refined}", fragment.name));
+        }
+        // The platform leaf takes its dependencies from `-library`/`-friend-modules`. Every common
+        // fragment must instead identify which of those KLIBs belongs to that fragment.
+        let Some(graph) = graph.filter(|_| index + 1 != unit.fragments.len()) else {
+            continue;
+        };
+        command.arg(format!(
+            "-Xfragment-dependency={}:{}",
+            fragment.name,
+            graph.stdlib.to_string_lossy()
+        ));
+        let block = graph
+            .module_blocks
+            .get(fragment.name.as_str())
+            .expect("every HMPP fragment came from a parsed module block");
+        for (dependencies, argument) in [
+            (&block.deps, "-Xfragment-dependency"),
+            (&block.friends, "-Xfragment-friend-dependency"),
+        ] {
+            for dependency in dependencies {
+                let representative = graph
+                    .representatives
+                    .get(dependency)
+                    .map(String::as_str)
+                    .unwrap_or(dependency);
+                if representative == unit.name {
+                    continue;
+                }
+                let klib = &graph
+                    .built
+                    .get(representative)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "kotlinc-native fragment {} dependency {representative} was not built",
+                            fragment.name
+                        )
+                    })
+                    .klib;
+                command.arg(format!(
+                    "{argument}={}:{}",
+                    fragment.name,
+                    klib.to_string_lossy()
+                ));
+            }
         }
     }
     assert_eq!(
@@ -432,7 +637,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(runner).expect("read generated runner"),
             format!(
-                "fun main() {{ val answer = `packageentry`.`when`.box(); print(\"{frame}\"); print(answer) }}\n"
+                "fun main() {{ val answer = `packageentry`.`when`.box(); print(\"{frame}\" + answer) }}\n"
             )
         );
     }
@@ -495,22 +700,6 @@ mod tests {
     }
 
     #[test]
-    fn friend_libraries_link_last() {
-        let friend = PathBuf::from("/work/friend.klib");
-        let sibling = PathBuf::from("/work/sibling.klib");
-        let transitive = PathBuf::from("/work/transitive.klib");
-        let other = PathBuf::from("/work/other.klib");
-        let mut libraries = vec![
-            friend.clone(),
-            sibling.clone(),
-            transitive.clone(),
-            other.clone(),
-        ];
-        order_libraries_for_native_linker(&mut libraries, std::slice::from_ref(&friend));
-        assert_eq!(libraries, [sibling, transitive, other, friend]);
-    }
-
-    #[test]
     fn a_unit_compiles_its_fragments_together_like_kotlincs_native_runner() {
         let modules = krusty::conformance::split_modules(
             "// MODULE: common\nexpect fun answer(): String\n\
@@ -527,7 +716,7 @@ mod tests {
         let runner = Path::new("/work/KrustyNativeBoxRunner.kt");
         let mut command = Command::new("kotlinc-native");
 
-        native_fragment_arguments(&mut command, &unit, &source_paths, Some(runner));
+        native_fragment_arguments(&mut command, &unit, &source_paths, Some(runner), None);
 
         let arguments = command.get_args().collect::<Vec<&OsStr>>();
         assert_eq!(

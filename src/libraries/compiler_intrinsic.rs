@@ -2,6 +2,76 @@
 
 use super::{PrimitiveBinaryIntrinsic, PrimitiveUnaryIntrinsic};
 
+/// The exceptional outcome of a checked integral division or remainder with a zero divisor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZeroDivisorCheck(Option<&'static str>);
+
+impl ZeroDivisorCheck {
+    const JVM_MESSAGE: &'static str = "/ by zero";
+
+    pub(crate) fn for_primitive(
+        operation: PrimitiveBinaryIntrinsic,
+        result: crate::types::Ty,
+    ) -> Option<Self> {
+        match operation {
+            PrimitiveBinaryIntrinsic::Divide | PrimitiveBinaryIntrinsic::Remainder => {
+                Self::for_integral_result(result)
+            }
+            _ => None,
+        }
+    }
+
+    fn for_integral_result(result: crate::types::Ty) -> Option<Self> {
+        use crate::types::Ty;
+        matches!(
+            result,
+            Ty::Byte
+                | Ty::Short
+                | Ty::Int
+                | Ty::Long
+                | Ty::UByte
+                | Ty::UShort
+                | Ty::UInt
+                | Ty::ULong
+        )
+        .then_some(Self(Some(Self::JVM_MESSAGE)))
+    }
+
+    pub fn exception(self) -> crate::libraries::RuntimeExceptionKind {
+        crate::libraries::RuntimeExceptionKind::Arithmetic
+    }
+
+    pub fn message(self) -> Option<&'static str> {
+        self.0
+    }
+
+    pub(crate) fn message_for(
+        target: crate::compilation_target::CompilationTarget,
+        profile: crate::kotlin_version::ReferenceProfile,
+    ) -> Option<&'static str> {
+        use crate::compilation_target::CompilationTarget;
+        use crate::kotlin_version::Quirk;
+        match target {
+            CompilationTarget::Native
+                if profile.has(Quirk::NativeIntegerDivisionByZeroHasNoMessage) =>
+            {
+                None
+            }
+            CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                if profile.has(Quirk::WasmIntegerDivisionByZeroHasPlatformMessage) =>
+            {
+                Some("Division by zero")
+            }
+            _ => Some(Self::JVM_MESSAGE),
+        }
+    }
+
+    pub(crate) fn with_message(mut self, message: Option<&'static str>) -> Self {
+        self.0 = message;
+        self
+    }
+}
+
 /// The exact library helper used to construct or inspect a failed `Result`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultFailureIntrinsic {
@@ -219,7 +289,7 @@ pub enum CompilerIntrinsic {
     /// `Double.rem`, and their mixed-operand overloads). Kotlin publishes these as semantic members,
     /// but the JVM has no corresponding virtual method; checked FIR turns the provider fact into its
     /// source-level binary operation after overload selection has fixed the declaration.
-    PrimitiveBinary(PrimitiveBinaryIntrinsic),
+    PrimitiveBinary(PrimitiveBinaryIntrinsic, Option<ZeroDivisorCheck>),
     /// Exact builtin scalar `compareTo` declaration. Its selected receiver and parameter determine
     /// the common comparison carrier; checked FIR publishes that carrier so backends implement the
     /// declaration without inventing a virtual wrapper method.
@@ -298,10 +368,6 @@ pub enum CompilerIntrinsic {
     /// kotlinc's `RangeContainsLowering` compares against the bounds of a range literal it is
     /// called on instead of calling it; a user extension of the same shape is called.
     ClosedRangeContains,
-    /// The `kotlin.ranges` `rangeTo` extension of a `Comparable` value (kotlinc's
-    /// `ComparableRangeToHandler`). Membership in the closed range it builds compares the value
-    /// with both bounds through `Comparable.compareTo` instead of building the range.
-    ComparableRangeTo,
     /// `kotlin.ranges` progression builders a counted `for` loop reads through instead of calling
     /// (kotlinc's `ForLoopsLowering` handlers). Outside a loop header they are ordinary calls.
     RangeDownTo,
@@ -398,6 +464,16 @@ impl IndicesReceiver {
             Self::Array => None,
             Self::Collection => Some(crate::types::wk::collection()),
             Self::CharSequence => Some(crate::types::wk::char_sequence()),
+        }
+    }
+}
+
+impl CompilerIntrinsic {
+    /// The zero-divisor outcome recorded when the provider authenticated this primitive operation.
+    pub fn zero_divisor_check(self) -> Option<ZeroDivisorCheck> {
+        match self {
+            Self::PrimitiveBinary(_, check) => check,
+            _ => None,
         }
     }
 }

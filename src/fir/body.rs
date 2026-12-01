@@ -38,8 +38,8 @@ mod call_storage;
 mod expression_storage;
 mod ranges;
 pub use ranges::{
-    FirIndices, FirProgressionClass, FirProgressionSource, FirRangeComparisonProvenance,
-    FirRangeCounterKind, FirRangeOperation, FirRuntimeFunction,
+    FirIndices, FirProgressionClass, FirProgressionSource, FirRangeCounterKind, FirRangeOperation,
+    FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
 pub use indexed_iteration::{FirBuiltinIterableKind, FirCharSequenceIndexing};
@@ -257,7 +257,11 @@ pub enum FirIntrinsic {
     ArrayGet,
     ArraySet,
     StringGet,
-    StringPlus,
+    /// `String.plus`, the member or the `String?` extension; `operator` when the source spelled it
+    /// `+` rather than calling `plus`.
+    StringPlus {
+        operator: bool,
+    },
     NullableAnyToString,
     PrimitiveCompare {
         operand: ResolvedTy,
@@ -280,6 +284,11 @@ pub enum FirIntrinsic {
     /// `enumValues<T>()` of a reified type parameter, inside the inline function that declares it.
     /// Inline specialization names the enum; until then `classifier` is that parameter.
     EnumValues {
+        classifier: ResolvedTy,
+    },
+    /// `enumEntries<T>()` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumEntries {
         classifier: ResolvedTy,
     },
 }
@@ -694,9 +703,18 @@ pub struct FirLocalCallableRef {
 pub enum FirTypeOperation {
     Is(FirTypeTestPlan),
     NotIs(FirTypeTestPlan),
-    Cast,
-    SafeCast,
+    Cast(FirCastPlan),
+    SafeCast(FirCastPlan),
     NotNullAssertion,
+}
+
+/// Resolver-finalized facts of a checked cast `x as T` or `x as? T`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FirCastPlan {
+    /// What the cast checks at run time when `T` is a type parameter: its erasure, the first
+    /// upper bound reached through nested parameters. `None` for any other target, which is
+    /// checked as written.
+    pub erased: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -889,6 +907,25 @@ pub struct FirReferenceAdaptation {
 }
 
 impl FirReferenceAdaptation {
+    /// Whether the reference differs from a plain one to the same declaration: binding context
+    /// arguments alone is not an adaptation, since kotlinc keeps the plain reference for a
+    /// reference whose value parameters pass through in order.
+    pub fn changes_invocation(&self, declaration_result: Ty) -> bool {
+        let mut next = None;
+        let identity = self.arguments.iter().all(|argument| match argument {
+            FirAdaptedReferenceArgument::Context => true,
+            FirAdaptedReferenceArgument::Value(ordinal) => {
+                let in_order = next.is_none_or(|expected| *ordinal == expected);
+                next = Some(*ordinal + 1);
+                in_order
+            }
+            _ => false,
+        });
+        !identity
+            || self.suspend_conversion
+            || (self.result_type.get() == Ty::Unit && declaration_result != Ty::Unit)
+    }
+
     /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
     /// kotlinc's argument mapping did not take as the whole array.
     pub fn vararg_conversion(&self) -> bool {
@@ -1181,23 +1218,6 @@ pub enum FirExprKind {
         call: FirCall,
         negated: bool,
     },
-    /// `value in start..end` over the closed range `Comparable.rangeTo` builds (kotlinc's
-    /// `RangeContainsLowering` with a `ComparableRangeToHandler` header): `lower` is the selected
-    /// `Comparable.compareTo` of the value with `start`; the value is compared with `upper_bound`
-    /// through the same member. Neither the range nor its `contains` is called.
-    ComparableRangeContainment {
-        lower: FirCall,
-        upper_bound: FirExprId,
-        negated: bool,
-    },
-    /// `value in receiver.indices` (kotlinc's `RangeContainsLowering` over an `IndicesHandler`
-    /// header): `0 <= value && value < size`, compared in `comparison`. Neither `indices` nor
-    /// `contains` is called.
-    IndicesContainment {
-        value: FirExprId,
-        indices: Box<FirIndices>,
-        comparison: ResolvedTy,
-    },
     CallableReference {
         target: FirCallableReferenceTarget,
         /// Exact callable shape selected by the checker. This remains a function type even when
@@ -1284,6 +1304,7 @@ pub enum FirExprKind {
         operation: FirBinaryOperation,
         lhs: FirExprId,
         rhs: FirExprId,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
     },
     /// Source `==`/`!=` with the equality mode the checker selected from the static operand types.
     Equality {
@@ -1327,22 +1348,6 @@ pub enum FirExprKind {
         end_type: ResolvedTy,
         ends_inlined_call: bool,
         declaration: Option<crate::fir::ExternalCallableId>,
-    },
-    InRange {
-        operation: FirRangeOperation,
-        /// Exact provider role which authorized bypassing the selected range declaration and
-        /// `contains`. Source syntax alone is never sufficient evidence for this path.
-        provenance: FirRangeComparisonProvenance,
-        /// Exact primitive comparison representation selected by the frontend. This is independent
-        /// of counted-loop support: `Double`/`Float` ranges are valid membership comparisons.
-        comparison: ResolvedTy,
-        /// Provider-selected unsigned ordering consumed by common range lowering. `None` for a
-        /// signed, character or floating-point comparison.
-        unsigned_compare: Option<FirRuntimeFunction>,
-        value: FirExprId,
-        start: FirExprId,
-        end: FirExprId,
-        negated: bool,
     },
     /// Null-guarded member/extension selection. The nested selector owns the receiver exactly once;
     /// lowering guards that selected receiver and never repeats lookup or overload selection.
@@ -2592,8 +2597,7 @@ impl FirBody {
             match &expression.kind {
                 FirExprKind::Call(call)
                 | FirExprKind::ComparisonCall { call, .. }
-                | FirExprKind::ContainmentCall { call, .. }
-                | FirExprKind::ComparableRangeContainment { lower: call, .. } => {
+                | FirExprKind::ContainmentCall { call, .. } => {
                     if let Some(callable) = call.target.module() {
                         callables.insert(callable);
                     }

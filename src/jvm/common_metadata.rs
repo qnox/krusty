@@ -323,7 +323,7 @@ mod tests {
     use super::super::{classpath::Classpath, jvm_libraries::JvmLibraries};
     use super::{common_package_function_role, CommonExpectationError, CommonExpectationIndex};
     use crate::diag::{DiagSink, Severity, Span};
-    use crate::features::LangFeatures;
+    use crate::features::Session;
     use crate::klib::KlibError;
     use crate::libraries::{CompilerIntrinsic, FnKind, FunctionInfo, LibraryCallable};
     use crate::metadata::id_signature::decode_public_id_signature;
@@ -740,10 +740,10 @@ mod tests {
 
         let provider = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib])));
         let mut diagnostics = DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[SourceInput::kotlin("fun answer() = 42")],
             crate::frontend::PlatformProvider::jvm(provider),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         assert_eq!(analysis.files.len(), 1);
@@ -918,12 +918,12 @@ mod tests {
         let klib = directory.join("kotlin-stdlib-wasm-js.klib");
         configure(&klib);
         let mut diagnostics = DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[SourceInput::kotlin("fun answer() = missing")],
             crate::frontend::PlatformProvider::jvm(JvmLibraries::new(std::rc::Rc::new(
                 Classpath::new(vec![stdlib]),
             ))),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         assert_eq!(analysis.files.len(), 1);
@@ -1023,12 +1023,12 @@ mod tests {
 
     fn analyze_with_stdlib(stdlib: &Path, source: &str) -> Vec<crate::diag::Diagnostic> {
         let mut diagnostics = DiagSink::new();
-        crate::frontend::analyze_source_set_with_features(
+        crate::frontend::analyze_source_set_in(
             &[SourceInput::kotlin(source)],
             crate::frontend::PlatformProvider::jvm(JvmLibraries::new(std::rc::Rc::new(
                 Classpath::new(vec![stdlib.to_path_buf()]),
             ))),
-            &LangFeatures::new(),
+            &Session::default(),
             &mut diagnostics,
         );
         diagnostics.diags

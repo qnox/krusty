@@ -18,13 +18,18 @@ enum ReferenceConstraintDiagnostic {
 }
 
 impl SelectedReferenceDiagnostic {
-    pub(super) fn into_message(self) -> String {
+    /// The selected declaration, rendered as kotlinc's `SYMBOL` argument.
+    pub(super) fn candidate(&self) -> &str {
+        &self.candidate
+    }
+
+    pub(super) fn into_message(self) -> crate::diag::NamedMessage {
         match self.kind {
             ReferenceConstraintDiagnostic::Callable => {
-                format!("inapplicable candidate(s): {}", self.candidate)
+                crate::diagnostic_wording::inapplicable_candidate(&self.candidate)
             }
             ReferenceConstraintDiagnostic::ExtensionReceiver => {
-                crate::diagnostic_wording::callable_reference_receiver_mismatch(&self.candidate)
+                crate::diagnostic_wording::unresolved_reference_wrong_receiver(&self.candidate)
             }
         }
     }
@@ -196,4 +201,127 @@ pub(super) fn lacks_reference_realization(selected: &crate::libraries::FunctionI
         && selected.callable.owner.matches("")
         && selected.source_key.is_none()
         && selected.stable_declaration.is_none()
+}
+
+impl Checker<'_> {
+    pub(super) fn record_callable_property_ref(
+        &mut self,
+        expression: ExprId,
+        binding: CallableReferenceBinding,
+        receiver: Ty,
+        mut property: crate::symbol_resolver::ResolvedPropertyRef,
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        crate::trace_compiler!(
+            "resolve",
+            "property ref target name={} binding={binding:?} getter={}.{}{} interface={} getter_visibility={:?} setter_visibility={:?}",
+            property.getter.name,
+            property.getter.owner.render(),
+            property.getter.name,
+            property.getter.descriptor,
+            property.getter.owner_is_interface,
+            property.getter_visibility,
+            property.setter_visibility,
+        );
+        if property.context_count > 0 && !self.file.language.callable_references_to_contextual {
+            return Some(
+                self.report_context_property_reference(
+                    expression,
+                    &property.name,
+                    reference_context_arguments::ContextualPropertyDisplay {
+                        context_names: &property.context_names,
+                        context_types: property.context_types(),
+                        extension_receiver: property
+                            .extension_facade
+                            .as_ref()
+                            .and_then(|_| property.getter.params.first().copied()),
+                        property_type: property.prop_ty,
+                        mutable: property.setter.is_some(),
+                    },
+                ),
+            );
+        }
+        if self.rejects_synthetic_property_reference(expression, &property) {
+            return Some(Ty::Error);
+        }
+        let name_span = self.member_name_span(expression, &property.name);
+        self.report_companion_protected_subclass_use(
+            property.getter_visibility,
+            property.getter.owner,
+            property.stable_declaration,
+            property.getter.external_identity,
+            property.is_const,
+            name_span,
+        );
+        if !self.property_reference_exposes_setter(&property, receiver) {
+            property.setter = None;
+        }
+        let property_ty = property.prop_ty;
+        let unbound = matches!(binding, CallableReferenceBinding::Unbound);
+        let (arity, type_args) = if unbound {
+            (1, vec![receiver, property_ty])
+        } else {
+            (0, vec![property_ty])
+        };
+        let ty = self
+            .property_ref_ty(arity, property.setter.is_some(), &type_args)
+            .or_else(|| match expected {
+                // A property reference is also a function value. Its nominal KProperty carrier is
+                // not required when a concrete function expectation already supplies the complete
+                // callable shape (notably while checking common expect defaults against a platform
+                // actual with a declaration-only symbol provider).
+                Some(function) if function.is_fun() => Some(function),
+                Some(_) | None => None,
+            })?;
+        self.expr_lowers.insert(
+            expression,
+            ExprLowering::CallableReference {
+                binding,
+                target: CallableReferenceTarget::Property(Box::new(property)),
+            },
+        );
+        Some(ty)
+    }
+
+    pub(super) fn record_classifier_property_ref(
+        &mut self,
+        expression: ExprId,
+        owner: TypeName,
+        name: &str,
+        property: crate::libraries::ClassifierProperty,
+    ) -> Option<Ty> {
+        let ty = self.property_ref_ty(0, false, &[property.ty])?;
+        self.expr_lowers.insert(
+            expression,
+            ExprLowering::CallableReference {
+                binding: CallableReferenceBinding::Bound,
+                target: CallableReferenceTarget::ClassifierProperty {
+                    owner,
+                    name: name.to_string(),
+                    property: Box::new(property),
+                },
+            },
+        );
+        Some(ty)
+    }
+
+    pub(super) fn select_callable_property_ref(
+        &self,
+        property: Option<&crate::symbol_resolver::ResolvedPropertyRef>,
+        callable_params: &[Ty],
+        expected: Option<Ty>,
+    ) -> Option<crate::symbol_resolver::ResolvedPropertyRef> {
+        property
+            .filter(|property| match expected.map(|ty| ty.kind()) {
+                Some(TyKind::Fun(expected)) => self.callable_ref_is_compatible(
+                    callable_params,
+                    property.prop_ty,
+                    false,
+                    expected,
+                    true,
+                ),
+                Some(_) | None => true,
+            })
+            .cloned()
+    }
 }

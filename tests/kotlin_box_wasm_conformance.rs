@@ -880,6 +880,14 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
     );
 }
 
+#[test]
+fn wasm_a_hash_set_copies_the_collection_it_is_given() {
+    expect_wasm_box(
+        include_str!("box_regressions/hashSetCopyConstructor.kt"),
+        "hashSetCopyConstructor",
+    );
+}
+
 /// A discarded value-class result is popped as the generic slot holds it. The program builds
 /// that slot with `arrayListOf`, whose private collection overrides `Collection.size`.
 #[test]
@@ -1000,7 +1008,7 @@ fn wasm_a_declined_required_stdlib_template_rejects_the_caller() {
         super::dependency_template_rejections::assert_required_inline_rejection(
             &stem,
             &outcome,
-            &super::dependency_template_rejections::declined_compare_by("kotlin"),
+            &super::dependency_template_rejections::declined_start_coroutine("kotlin"),
         );
     }
 }
@@ -1911,6 +1919,33 @@ fn wasm_js_kotlin_js_declarations_resolve_without_an_import() {
     assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.target.name());
 }
 
+// PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on
+// Wasm and Native, while the JVM ignores it and initializes the file on first use, so the JVM
+// result is no oracle for this program. The same file runs on Native in
+// `kotlin_box_native_conformance`; the shared `fileInitialization*` regressions cover the lazy
+// side on every lane.
+#[test]
+fn an_eager_initialization_property_initializes_its_file_at_start() {
+    let stem = "wasmFileInitializationEagerProperty";
+    let src = include_str!("platform_regressions/fileInitializationEagerProperty.kt");
+    let (units, _) = krusty::conformance::split_files(src)
+        .expect("the eager initialization fixture must have valid file directives");
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        assert_eq!(
+            lane.compile_and_run(&std::env::temp_dir(), stem, &units, src),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name()
+        );
+    }
+}
+
 #[path = "wasm_unsigned_decimal.rs"]
 mod unsigned_decimal;
 
@@ -1937,6 +1972,70 @@ fn wasm_generic_elvis_preserves_its_non_null_type_parameter() {
             "{stem} on {}",
             target.name()
         );
+    }
+}
+
+// PLATFORM-SPECIFIC: Kotlin/Wasm's order of class initialization (`class_initialization_order`).
+#[test]
+fn wasm_class_initialization_follows_kotlin_wasm() {
+    use krusty::compilation_target::CompilationTarget;
+
+    let stem = "classInitializationOrder";
+    let source =
+        super::class_initialization_order::program(super::class_initialization_order::WASM);
+    let modules = krusty::conformance::split_modules(&source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let [unit] = units.as_slice() else {
+        panic!("the common fragment folds into the main unit: {units:?}");
+    };
+    for (target, compilation_target) in [
+        (WasmTarget::Js, CompilationTarget::WasmJs),
+        (WasmTarget::Wasi, CompilationTarget::WasmWasi),
+    ] {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let work = crate::common::scratch_dir().expect("allocate the Wasm reference directory");
+        let mut paths = Vec::new();
+        for (name, text) in &unit.files {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).expect("write a reference source");
+            paths.push(path);
+        }
+        let entry = work.join("ReferenceMain.kt");
+        std::fs::write(&entry, "fun main() {\n    println(box())\n}\n")
+            .expect("write the reference entry point");
+        let common_sources = paths[..unit.common_file_count]
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        paths.push(entry);
+        let arguments = [
+            "-XXLanguage:+CompanionBlocksAndExtensions".to_string(),
+            "-Xmulti-platform".to_string(),
+            format!("-Xcommon-sources={common_sources}"),
+        ];
+        let reference = super::reference_wasm_program::run_wasm_reference_program_with(
+            compilation_target,
+            &work,
+            &paths,
+            &arguments,
+        )
+        .expect("the exact Kotlin/Wasm reference compiler is provisioned")
+        .unwrap_or_else(|error| panic!("{} reference: {error}", target.name()));
+        assert_eq!(
+            reference.trim_end(),
+            "OK",
+            "kotlinc-wasm's trace on {}",
+            target.name()
+        );
+        assert_eq!(
+            lane.compile_modules_and_run(&work, stem, &units, &source),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name()
+        );
+        std::fs::remove_dir_all(work).expect("remove the reference directory");
     }
 }
 
@@ -2094,6 +2193,30 @@ fn wasm_links_a_library_s_top_level_function_bodies_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_using_its_type_aliases_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryTypeAliases.kt"),
+        "wasmLibraryTypeAliases",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_top_level_properties_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
+        "wasmLibraryTopLevelProperties",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_of_several_files_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryMultipleFiles.kt"),
+        "wasmLibraryMultipleFiles",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_loops_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryLoopBodies.kt"),
@@ -2130,5 +2253,31 @@ fn wasm_links_a_library_s_inline_function_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt"),
         "wasmLibraryInlineFunctionBodies",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_public_inline_members_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!(
+            "box_regressions/multimodule/publicInlineMemberNonLocalReturnAcrossModules.kt"
+        ),
+        "wasmPublicInlineMemberNonLocalReturn",
+    );
+}
+
+/// kotlinc-wasm's own program is each Wasm lane's oracle for every owned box regression.
+#[test]
+fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
+    for target in [TestTarget::WasmJs, TestTarget::WasmWasi] {
+        super::box_klib_bytes::assert_reference_program_answers(target);
+    }
+}
+
+#[test]
+fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
+        "wasmLibraryObjectRead",
     );
 }

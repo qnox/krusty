@@ -1131,6 +1131,86 @@ fn an_implicit_cast_of_a_primitive_to_another_application_of_its_supertype_boxes
 }
 
 #[test]
+fn only_an_explicit_retyping_supplies_the_applied_supertype_at_a_return() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    struct ArrayListIsList;
+    impl crate::assignable::TypeOracle for ArrayListIsList {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            if ty == array_list() {
+                vec![Ty::obj_args("kotlin/collections/List", ty.type_args())]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn array_list() -> Ty {
+        Ty::obj_args(
+            "kotlin/collections/ArrayList",
+            &[Ty::nullable(Ty::obj("kotlin/Any"))],
+        )
+    }
+
+    let demo = demo(
+        &[
+            ("cast", &[T::ArrayListNullableAny], T::ListP),
+            ("uncast", &[T::ArrayListNullableAny], T::ListP),
+        ],
+        |name, body| {
+            let value = body.param(0);
+            let returned = if name == "cast" {
+                body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::ListP)
+            } else {
+                value
+            };
+            Some(vec![body.ret(returned)])
+        },
+    );
+    let classes = ArrayListIsList;
+    let facts = KlibCalleeFacts::default().with_type_oracle(&classes);
+    let mut uncast = DependencyBodyUnit::default();
+    let decline = uncast
+        .lower_function(demo.callable("uncast"), &demo.bodies, &facts)
+        .unwrap_err();
+    assert_eq!(decline.reason(), &KlibBodyDeclineReason::ImplicitConversion);
+    assert_unit_is_empty(&uncast);
+
+    let mut cast = DependencyBodyUnit::default();
+    cast.lower_function(demo.callable("cast"), &demo.bodies, &facts)
+        .expect("the serialized cast supplies the logical return type");
+    let ir = cast.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns its explicitly retyped value");
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.expr(returned)
+    else {
+        panic!(
+            "expected a representation coercion, got {:?}",
+            ir.expr(returned)
+        );
+    };
+    assert_eq!(
+        type_operand.obj_internal(),
+        Some(crate::types::type_name("kotlin/collections/List"))
+    );
+    assert!(matches!(type_operand.type_args(), [argument] if argument.is_ty_param()));
+    assert_eq!(ir.checked_type(returned), Some(*type_operand));
+    assert_eq!(ir.checked_type(*arg), Some(array_list()));
+}
+
+#[test]
 fn an_implicit_cast_to_the_value_type_adds_nothing() {
     let demo = demo(&[("f", &[T::Int], T::Int)], |_, body| {
         let a = body.param(0);
@@ -1693,75 +1773,9 @@ fn declared_range_to(
         .expect("exact declaration")
 }
 
-/// `Char.isSurrogate()` is `this in MIN_SURROGATE..MAX_SURROGATE`: a membership in a
-/// range literal, which lowers to a comparison with the bounds, constructing no range.
-#[test]
-fn stdlib_range_literal_membership_is_a_bounds_comparison() {
-    let Some(root) = distribution_root() else {
-        return;
-    };
-    let libraries = stdlib(&root);
-    let range_to = declared_range_to(&libraries, "kotlin/Char", Ty::Char);
-    let fact = frozen_function(
-        &libraries,
-        "kotlin/text",
-        "isSurrogate",
-        Some(Ty::Char),
-        &[],
-    );
-    let facts = KlibCalleeFacts::with_declarations([], [range_to.klib_body_callable().unwrap()]);
-    let mut unit = DependencyBodyUnit::default();
-    let function = unit
-        .lower_function(
-            fact.klib_body_callable().expect("signed"),
-            libraries.declaration_bodies(),
-            &facts,
-        )
-        .unwrap_or_else(|decline| panic!("{decline}"));
-    validated(unit.ir());
-    // The source-side oracle here has no stdlib to resolve `Char..Char`, so the rendering is
-    // checked against the range membership checked FIR lowering records for that source.
-    assert_eq!(
-        lowered_body(&unit, function),
-        "scope {scope {return@Some(0) Through<kotlin/Char>(v0!: kotlin/Char in Char(55296): \
-         kotlin/Char, Char(57343): kotlin/Char): Boolean: Nothing}: Nothing}"
-    );
-}
-
-/// Dependency preparation omits a range literal's `contains` edge, so a membership whose range
-/// operator is not an authenticated range construction declines the body rather than calling
-/// that unprepared `contains`.
-#[test]
-fn stdlib_range_literal_membership_without_a_range_construction_declines() {
-    let Some(root) = distribution_root() else {
-        return;
-    };
-    let libraries = stdlib(&root);
-    let fact = frozen_function(
-        &libraries,
-        "kotlin/text",
-        "isSurrogate",
-        Some(Ty::Char),
-        &[],
-    );
-    let mut unit = DependencyBodyUnit::default();
-    assert_eq!(
-        unit.lower_function(
-            fact.klib_body_callable().expect("signed"),
-            libraries.declaration_bodies(),
-            &KlibCalleeFacts::default(),
-        )
-        .expect_err("no range construction is declared")
-        .to_string(),
-        "the KLIB body of `kotlin.text.isSurrogate` (it uses a membership in another range than \
-         a builtin range construction)"
-    );
-    assert_unit_is_empty(&unit);
-}
-
-/// A `contains` a checked source edge selected stays that call: the fold never replaces a
-/// declaration another obligation needs. The support unit then declines at that member call,
-/// which it does not link.
+/// `Char.isSurrogate()` is `this in MIN_SURROGATE..MAX_SURROGATE`: the range literal's
+/// `contains` stays that call, which counted-loop realization compares with the bounds after
+/// the body is linked. The support unit declines at that member call, which it does not link.
 #[test]
 fn stdlib_range_literal_membership_keeps_a_selected_contains() {
     use crate::symbol_source::SymbolSource;
@@ -1808,35 +1822,115 @@ fn stdlib_range_literal_membership_keeps_a_selected_contains() {
     );
 }
 
-/// `checkRadix` tests `radix !in MIN_RADIX..MAX_RADIX`: the negated membership lowers, and the
-/// body declines only at its exception's constructor.
+/// `checkRadix` tests `radix !in MIN_RADIX..MAX_RADIX`: the membership is its ordinary
+/// `rangeTo` and `contains` calls, which the checked dependency graph freezes like any other
+/// member call, so the body declines only at its exception's constructor.
 #[test]
 fn stdlib_range_literal_negation_lowers_past_the_membership() {
     let Some(root) = distribution_root() else {
         return;
     };
     let libraries = stdlib(&root);
-    let range_to = declared_range_to(&libraries, "kotlin/Int", Ty::Int);
     let fact = frozen_function(&libraries, "kotlin/text", "checkRadix", None, &[Ty::Int]);
     let callable = fact.klib_body_callable().expect("signed");
+    let checked = crate::resolve::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        [callable],
+        &[],
+    )
+    .expect("checkRadix has checked call edges");
+    let members = super::sam_conversions::checked_member_declarations(&libraries, &checked);
+    let facts = KlibCalleeFacts::with_reference_declarations(
+        [callable],
+        members.iter().filter_map(|(target, declaration)| {
+            declaration
+                .klib_body_callable()
+                .map(|callable| (*target, callable))
+        }),
+    )
+    .with_checked_dependency_facts(&checked);
     let mut unit = DependencyBodyUnit::default();
     assert_eq!(
-        unit.lower_function(
-            callable,
-            libraries.declaration_bodies(),
-            &KlibCalleeFacts::default()
-        )
-        .expect_err("no range construction is declared")
-        .to_string(),
-        "the KLIB body of `kotlin.text.checkRadix` (it uses a membership in another range than a \
-         builtin range construction)"
-    );
-    let facts = KlibCalleeFacts::with_declarations([], [range_to.klib_body_callable().unwrap()]);
-    assert_eq!(
         unit.lower_function(callable, libraries.declaration_bodies(), &facts)
-            .expect_err("the exception constructor declines")
-            .to_string(),
-        "the KLIB body of `kotlin.text.checkRadix` (it calls `kotlin.IllegalArgumentException.<init>`)"
+            .map(|function| lowered_body(&unit, function))
+            .map_err(|decline| decline.to_string()),
+        Err(
+            "the KLIB body of `kotlin.text.checkRadix` (it calls `kotlin.IllegalArgumentException.<init>`)"
+                .to_owned()
+        )
     );
     assert_unit_is_empty(&unit);
+}
+
+/// `Char.isSurrogate()` is `this in MIN_SURROGATE..MAX_SURROGATE`. The serialized `IN` origin
+/// marks its `contains` call as the operator's, so counted-loop realization compares the value
+/// with the bounds, as kotlinc's `RangeContainsLowering` does for a KLIB body, and builds no range.
+#[test]
+fn stdlib_range_literal_membership_is_a_bounds_comparison_after_realization() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let fact = frozen_function(
+        &libraries,
+        "kotlin/text",
+        "isSurrogate",
+        Some(Ty::Char),
+        &[],
+    );
+    let callable = fact.klib_body_callable().expect("signed");
+    // A target laying out `CharRange` itself, as Native and Wasm do: the range operator is the
+    // construction checked FIR lowers a source `a..b` to.
+    let represents_every_classifier = |_: crate::types::TypeName| true;
+    let checked = crate::resolve::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        [callable],
+        &[],
+    )
+    .expect("isSurrogate has checked call edges");
+    let members = super::sam_conversions::checked_member_declarations(&libraries, &checked);
+    let facts = KlibCalleeFacts::with_reference_declarations(
+        [callable],
+        members.iter().filter_map(|(target, declaration)| {
+            declaration
+                .klib_body_callable()
+                .map(|callable| (*target, callable))
+        }),
+    )
+    .with_checked_dependency_facts(&checked)
+    .with_target_classifiers(&represents_every_classifier);
+    let mut unit = DependencyBodyUnit::default();
+    let function = unit
+        .lower_function_with_intrinsics(
+            callable,
+            libraries.declaration_bodies(),
+            &facts,
+            libraries.intrinsic_facts(),
+        )
+        .unwrap_or_else(|decline| panic!("{decline}"));
+    let module = crate::backend::BackendModuleFacts::from_classifiers([], [])
+        .expect("no module classifiers");
+    let classifiers = crate::backend::CheckedBackendClassifiers::new(&module, &libraries);
+    let mut ir = unit.into_ir();
+    let callables = crate::backend::CheckedBackendCallables::freeze_with_class_declarations(
+        &ir,
+        &libraries,
+        &classifiers,
+    )
+    .expect("dependency facts of the body");
+    crate::backend::counted_loops::realize(
+        &mut ir,
+        &callables,
+        &classifiers,
+        crate::js::backend::COUNTED_LOOPS,
+    );
+    validated(&ir);
+    assert_eq!(
+        super::render(&ir, ir.functions[function as usize].body.expect("a body")),
+        "scope {scope {return@Some(0) when[Le(Char(55296): kotlin/Char, v0: kotlin/Char): \
+         Boolean -> Le(v0: kotlin/Char, Char(57343): kotlin/Char): Boolean, else -> \
+         Boolean(false): Boolean]: Boolean: Nothing}: Nothing}"
+    );
 }

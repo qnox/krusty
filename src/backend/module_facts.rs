@@ -52,6 +52,14 @@ pub trait BackendClassifierSource {
         }
     }
 
+    /// The dependency module whose declaration of `classifier` the module's own declaration
+    /// redeclares, the way a platform module's class replaces a common module's on its classpath:
+    /// the KLIB module the dependency's classifier record names, when the module declares
+    /// `classifier` too. Only a view that federates the module with its dependencies can tell.
+    fn redeclared_dependency_module(&self, _classifier: TypeName) -> Option<String> {
+        None
+    }
+
     /// Whether `ancestor` is `classifier` or one of the supertypes its facts publish, transitively.
     fn is_subclassifier(&self, classifier: TypeName, ancestor: TypeName) -> bool {
         is_subclassifier(self, classifier, ancestor)
@@ -195,6 +203,8 @@ struct SourceDeclaration {
     serialization_companion_accessor: Option<(Box<str>, TypeName, usize)>,
     /// The serial elements the serialization plugin committed to for the class.
     serializable_elements: Option<crate::types::SerializableClassElements>,
+    /// The entries of an enum with the annotations each entry declaration states.
+    enum_entries: Option<Vec<crate::types::EnumEntryFacts>>,
 }
 
 impl BackendClassifierFact {
@@ -274,6 +284,9 @@ pub struct BackendModuleFacts {
     source_declarations: HashMap<TypeName, SourceDeclaration>,
     /// Each source's checked file-annotation applications, for sources that declare any.
     file_annotations: HashMap<crate::fir::SourceFileId, Box<[crate::types::ResolvedAnnotation]>>,
+    /// The sources that declare a top-level property marked `@EagerInitialization`, in source
+    /// order: the program's start initializes each of them.
+    eager_initialization_files: Box<[crate::fir::SourceFileId]>,
     /// The dispatch shape of every named class, for a target that numbers slots itself.
     classes: super::class_tables::module_classes::ModuleClasses,
     /// The superclass and instance functions of every named source classifier, whichever file
@@ -575,6 +588,25 @@ impl BackendModuleFacts {
                         .serialization_companion_accessor(declaration)
                         .map(|(field, companion, arity)| (Box::from(field), companion, arity)),
                     serializable_elements: index.serializable_class_elements(declaration).cloned(),
+                    enum_entries: (kind == crate::libraries::TypeKind::Enum).then(|| {
+                        index
+                            .owned_declarations(declaration)
+                            .iter()
+                            .filter(|&&child| {
+                                index.declaration_header(child).is_some_and(|header| {
+                                    header.kind == crate::fir::DeclarationKind::EnumEntry
+                                })
+                            })
+                            .filter_map(|&child| {
+                                Some(crate::types::EnumEntryFacts {
+                                    name: index.declaration_name(child)?.to_string(),
+                                    annotations: index
+                                        .declaration_applied_annotations(child)
+                                        .to_vec(),
+                                })
+                            })
+                            .collect()
+                    }),
                 },
             );
             if let Some(underlying) = value_underlying {
@@ -625,6 +657,7 @@ impl BackendModuleFacts {
                 .filter(|(_, applications)| !applications.is_empty())
                 .map(|(source, applications)| (source, Box::from(applications)))
                 .collect(),
+            eager_initialization_files: eager_initialization_files(index),
             classes: Default::default(),
             source_class_members,
             source_member_annotations,
@@ -678,6 +711,7 @@ impl BackendModuleFacts {
             inherited_defaults: HashMap::default(),
             source_declarations: HashMap::default(),
             file_annotations: HashMap::default(),
+            eager_initialization_files: Box::default(),
             classes: Default::default(),
             source_class_members: HashMap::default(),
             source_member_annotations: Default::default(),
@@ -816,6 +850,12 @@ impl BackendModuleFacts {
             .map(|(dependency, implementors)| (*dependency, &implementors[..]))
     }
 
+    /// The sources whose top-level properties include one marked `@EagerInitialization`, in
+    /// source order.
+    pub fn eager_initialization_files(&self) -> &[crate::fir::SourceFileId] {
+        &self.eager_initialization_files
+    }
+
     /// `source`'s checked file-annotation applications, empty when it declares none.
     pub fn file_annotations(
         &self,
@@ -825,6 +865,37 @@ impl BackendModuleFacts {
             .get(&source)
             .map_or(&[], |applications| &applications[..])
     }
+}
+
+/// The sources that declare a top-level property marked `@EagerInitialization`, in source order.
+/// A member or local property carrying it does not make its file initialize at program start.
+fn eager_initialization_files(
+    index: &crate::fir::ResolvedModuleIndex,
+) -> Box<[crate::fir::SourceFileId]> {
+    // Kotlin/Native declares its own annotation of the name beside the common one.
+    let eager = [
+        crate::types::wk::eager_initialization(),
+        crate::types::wk::native_eager_initialization(),
+    ];
+    index
+        .declaring_sources()
+        .into_iter()
+        .filter(|source| {
+            index
+                .declarations_in_source(*source)
+                .iter()
+                .any(|declaration| {
+                    index.property_for_declaration(*declaration).is_some()
+                        && index
+                            .declaration_header(*declaration)
+                            .is_some_and(|header| header.owner.is_none())
+                        && index
+                            .declaration_annotations(*declaration)
+                            .iter()
+                            .any(|annotation| eager.contains(annotation))
+                })
+        })
+        .collect()
 }
 
 /// An instantiable source class that stands behind a dependency classifier, and its file.
@@ -918,6 +989,21 @@ impl<'a> CheckedBackendClassifiers<'a> {
 }
 
 impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
+    fn redeclared_dependency_module(&self, classifier: TypeName) -> Option<String> {
+        if !self
+            .module
+            .classifier(classifier)
+            .is_some_and(|fact| fact.source)
+        {
+            return None;
+        }
+        self.dependencies
+            .classifier(classifier)?
+            .klib_identity
+            .as_ref()
+            .map(|identity| identity.module.clone())
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -993,6 +1079,7 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
         Some(crate::types::ClassifierDeclarationFacts {
             kind: fact.kind.into(),
             is_abstract: fact.is_abstract || is_sealed,
+            is_sealed,
             own_type_parameter_count: fact.own_type_parameter_count,
             companion,
             qualified_name,
@@ -1031,6 +1118,16 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
             return None;
         }
         self.dependencies.serializable_class_elements(classifier)
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        if let Some(source) = self.module.source_declarations.get(&classifier) {
+            return source.enum_entries.clone();
+        }
+        if self.module.classifier(classifier).is_some() || self.module.is_body_local(classifier) {
+            return None;
+        }
+        self.dependencies.enum_entries(classifier)
     }
 
     fn has_serialization_serializer_accessor(
@@ -1372,13 +1469,14 @@ fn constructible_from_another_file(
 mod tests {
     use super::*;
     use crate::symbol_source::SymbolSource;
+    use crate::types::ClassifierFactSource;
 
     fn classifier_name_snapshot(source: &str) -> BackendModuleFacts {
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Ownership")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1400,6 +1498,81 @@ mod tests {
             assert_eq!(class.declaration_name, fact.declaration_name);
         }
         facts
+    }
+
+    #[test]
+    fn a_source_class_redeclares_the_dependency_module_that_declares_it() {
+        use crate::libraries::{KlibClassIdentity, LibraryType, ResolvedSymbols};
+        use crate::symbol_source::{SymbolNamespace, SymbolSource};
+        use std::sync::Arc;
+
+        struct Library(TypeName);
+        impl SymbolSource for Library {
+            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+                let mut record = ResolvedSymbols::default();
+                if name == self.0.nested_segment_ref() {
+                    let mut class = LibraryType::declaration_header();
+                    class.klib_identity = Some(KlibClassIdentity {
+                        module: "lib-common".to_string(),
+                        signature: crate::metadata::id_signature::KlibPublicIdSignature::classifier(
+                            self.0,
+                        ),
+                    });
+                    record.classifier_name = Some(self.0);
+                    record.classifier = Some(Arc::new(class));
+                }
+                std::rc::Rc::new(record)
+            }
+        }
+
+        let facts = classifier_name_snapshot("package redeclared\nclass Shared\nclass Own\n");
+        let name =
+            |name| crate::types::type_name_child(crate::types::type_name("redeclared"), name);
+        let library = Library(name("Shared"));
+        let classifiers = CheckedBackendClassifiers::new(&facts, &library);
+        assert_eq!(
+            classifiers.redeclared_dependency_module(name("Shared")),
+            Some("lib-common".to_string())
+        );
+        assert_eq!(classifiers.redeclared_dependency_module(name("Own")), None);
+        let alone = CheckedBackendClassifiers::new(&facts, &crate::libraries::EmptySymbolSource);
+        assert_eq!(alone.redeclared_dependency_module(name("Shared")), None);
+    }
+
+    #[test]
+    fn a_source_enum_publishes_each_entry_with_its_declared_annotations() {
+        let facts = classifier_name_snapshot(
+            "package ownership.entries\n\
+             annotation class Mark\n\
+             enum class Mode { @Mark First, Second }\n\
+             class Plain\n",
+        );
+        let classifiers =
+            CheckedBackendClassifiers::new(&facts, &crate::libraries::EmptySymbolSource);
+        let name = |name| {
+            crate::types::type_name_child(crate::types::type_name("ownership/entries"), name)
+        };
+        let entries = classifiers
+            .enum_entries(name("Mode"))
+            .expect("enum entries");
+        let described: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry
+                        .annotations
+                        .iter()
+                        .map(|annotation| annotation.annotation)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            described,
+            [("First", vec![name("Mark")]), ("Second", Vec::new())]
+        );
+        assert!(classifiers.enum_entries(name("Plain")).is_none());
     }
 
     #[test]
@@ -1588,10 +1761,10 @@ mod tests {
             }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Audit")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1619,10 +1792,10 @@ mod tests {
             class Outer { object Inner }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Nested")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
@@ -1649,10 +1822,10 @@ mod tests {
             class Outer { companion object Named }
         "#;
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features(
+        let analysis = crate::frontend::analyze_source_set_in(
             &[crate::frontend::SourceInput::kotlin(source).with_file_stem("Companion")],
             crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             &mut diagnostics,
         );
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);

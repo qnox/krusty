@@ -30,6 +30,8 @@ pub(crate) use classifier_scope::{
     ClassifierImportLevel, ScopedClassifier,
 };
 mod declaration_specificity;
+mod default_call_shape;
+use default_call_shape::{default_literal_ty, record_default_vararg_slot};
 mod extension_specialization;
 mod generic_inference;
 pub(crate) use generic_inference::{reified_runtime_type, ReifiedDeclarations};
@@ -42,11 +44,13 @@ mod indexed_convention_selection;
 mod lambda_call_shape;
 mod member_hierarchy;
 mod member_property_selection;
+pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
 mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
+mod receiver_function_shapes;
 pub use property_references::ResolvedPropertyRef;
 use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
@@ -110,9 +114,10 @@ pub(crate) use member_hierarchy::{
     checked_function_result_refines, declared_member_callables, declared_member_declarations,
     function_declaration_identity, function_input_shapes_match,
     function_override_input_slots_match, function_result_refines, imported_object_member_symbols,
-    inherited_nested_classifier_name, inherits_nested_classifiers_through,
-    lexical_enclosing_classifier_names, member_declarations_in_hierarchy, member_is_inheritable,
-    members_in_hierarchy, nested_classifier_supertypes, normalize_inherited_member_functions,
+    inherited_nested_classifier_name, inherited_override_inputs,
+    inherits_nested_classifiers_through, lexical_enclosing_classifier_names,
+    member_declarations_in_hierarchy, member_is_inheritable, members_in_hierarchy,
+    nested_classifier_supertypes, normalize_inherited_member_functions,
     override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
     specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
     InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
@@ -122,8 +127,9 @@ pub(crate) use member_specialization::{
     instantiate_signature_parameters, instantiate_signature_result, instantiate_slot,
     instantiate_vararg_element, specialize_inline_collection_transform,
     specialize_inline_iteration_traversal, specialize_signature_input_type,
-    specialize_signature_output_type, specialize_signature_receiver_type, InputProjection,
-    TypePosition, UnboundSpecialization,
+    specialize_signature_output_type, specialize_signature_receiver_type,
+    specialized_function_params, specialized_member_params, InputProjection, TypePosition,
+    UnboundSpecialization,
 };
 use member_specialization::{
     bind_member_return, bind_member_return_from_call_args_tracking,
@@ -199,79 +205,6 @@ impl crate::assignable::TypeOracle for SourceOracle<'_> {
 }
 
 pub(crate) use crate::types::{ty_subst, ty_subst_keep_unbound};
-
-/// Specialize the selected member's lambda-parameter slots from concrete argument evidence.
-///
-/// This is shared by Java SAM and Kotlin function-type expectations; naming it after either
-/// origin would encourage the checker to grow parallel specialization paths for semantically
-/// identical lambda arguments.
-pub(crate) fn specialized_member_params(
-    member: &LibraryMember,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    specialized_params(
-        &member.params,
-        member.generic_sig.as_ref(),
-        Some(&member.call_sig),
-        args,
-        type_args,
-    )
-}
-
-/// Specialize a function candidate while leaving unresolved lambda-owned variables unbound. A
-/// materialized lambda's concrete type is ordinary evidence, matching overload selection; graph
-/// evaluation invokes this only after selection, without publishing its temporary `Error` probe.
-pub(crate) fn specialized_function_params(
-    function: &FunctionInfo,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    let parameters = function.applied_params();
-    specialized_params(
-        parameters.as_ref(),
-        function.generic_sig.as_ref(),
-        Some(&function.call_sig),
-        args,
-        type_args,
-    )
-}
-
-fn specialized_params(
-    params: &[Ty],
-    generic_sig: Option<&GenericSig>,
-    call_sig: Option<&CallSig>,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    let Some(gsig) = generic_sig.filter(|sig| sig.params.len() == params.len()) else {
-        return params.to_vec();
-    };
-    // Explicit call type arguments bind the formals before argument inference. `CallArgKind`
-    // deliberately owns the syntactic lambda/literal provenance, so this generic specialization
-    // never has to keep parallel boolean slices aligned with the argument types.
-    let mut binds = seeded_gsig_binds(gsig, type_args);
-    for (index, (&param, arg)) in gsig.params.iter().zip(args).enumerate() {
-        if call_sig.is_some_and(|call_sig| !call_sig.parameter_contributes_to_inference(index)) {
-            continue;
-        }
-        if !arg.is_omitted_default()
-            && (!arg.is_lambda_literal() || arg.contributes_type_to_inference())
-        {
-            unify_inferred_ty(param, arg.type_for(param), &mut binds);
-        }
-    }
-    let mut specialized = params.to_vec();
-    for (index, parameter) in specialized.iter_mut().enumerate() {
-        if args
-            .get(index)
-            .is_some_and(|argument| argument.is_lambda_literal())
-        {
-            *parameter = ty_subst_keep_unbound(gsig.params[index], &binds);
-        }
-    }
-    specialized
-}
 
 fn specialized_constructor_params(
     src: &dyn SymbolSource,
@@ -742,44 +675,6 @@ fn callable_with_return(c: &LibraryCallable, ret: Ty, default_call: bool) -> Lib
     }
 }
 
-/// The Kotlin type a default literal has. `null` has none — see [`SymbolResolver::default_literal_fits`].
-fn default_literal_ty(value: &crate::libraries::DefaultValue) -> Option<Ty> {
-    use crate::libraries::DefaultValue;
-    Some(match value {
-        DefaultValue::Int(_) => Ty::Int,
-        DefaultValue::Long(_) => Ty::Long,
-        DefaultValue::Double(_) => Ty::Double,
-        DefaultValue::Float(_) => Ty::Float,
-        DefaultValue::Bool(_) => Ty::Boolean,
-        DefaultValue::Char(_) => Ty::Char,
-        DefaultValue::Str(_) => Ty::String,
-        _ => return None,
-    })
-}
-
-/// Record the vararg slot/element on a `$default` callable so the lowerer packs loose trailing
-/// elements into the slot's array — or emits an EMPTY array when the vararg itself is omitted
-/// (kotlinc's `$default` passes the array straight through, so the slot takes NO mask bit and a
-/// null placeholder would trip the callee's non-null vararg check). The arg-vs-param identity
-/// guard keeps a caller passing the array itself (`f("n", arr)`) from being packed.
-fn record_default_vararg_slot(
-    callable: &mut LibraryCallable,
-    vararg_index: Option<usize>,
-    params: &[Ty],
-    args: &[Ty],
-) {
-    let Some(index) = vararg_index else {
-        return;
-    };
-    let Some(elem) = params.get(index).and_then(|param| param.array_read_elem()) else {
-        return;
-    };
-    if args.get(index).copied() != params.get(index).copied() {
-        callable.vararg_elem = Some(elem);
-        callable.vararg_index = Some(index);
-    }
-}
-
 /// The arg-dependent binding layer over a [`SymbolSource`]: it selects overloads and binds generics for
 /// a specific call site. Holds the oracle by reference — cheap to construct per query.
 pub struct SymbolResolver<'a> {
@@ -1138,35 +1033,6 @@ impl<'a> SymbolResolver<'a> {
             CandidateSelection::Selected((selected, params, _)) => Some((selected, params)),
             CandidateSelection::None | CandidateSelection::Ambiguous => None,
         }
-    }
-
-    /// Parameter shapes of a receiver callable family after receiver and already-typed argument
-    /// inference, without selecting an overload. A postponed lambda may be needed to distinguish
-    /// otherwise applicable overloads; the caller may use only facts common to every returned
-    /// shape to type that lambda, then invoke ordinary overload selection again with its final type.
-    pub(crate) fn receiver_function_parameter_shapes(
-        &self,
-        receiver: Ty,
-        args: &[CallArgKind],
-        type_args: &[Ty],
-        callables: &Callables,
-    ) -> Vec<Vec<Ty>> {
-        callables
-            .functions()
-            .iter()
-            .filter_map(|candidate| {
-                let binding_receiver = candidate
-                    .semantic_receiver()
-                    .and_then(|declared| {
-                        self.receiver_mro(receiver)
-                            .binding_receiver(&self.src, declared)
-                    })
-                    .unwrap_or(receiver);
-                let parameters =
-                    logical_call_params(&self.src, candidate, binding_receiver, args, type_args);
-                (parameters.len() == args.len()).then_some(parameters)
-            })
-            .collect()
     }
 
     /// Apply a convention constraint expressed on a selected supertype back to a raw concrete
@@ -2045,7 +1911,7 @@ impl<'a> SymbolResolver<'a> {
     ) -> Option<Ty> {
         // The SAME shape the emit handle is built from — the argument normalization a `vararg` or a
         // defaulted call needs is part of what the call returns, not part of how it is emitted.
-        let semantic_params = overload.semantic_params();
+        let semantic_params = overload.value_params();
         let arg_tys = args
             .iter()
             .enumerate()
@@ -2087,7 +1953,7 @@ impl<'a> SymbolResolver<'a> {
             .enumerate()
             .map(|(index, slot)| {
                 slot.map(CallArgKind::Typed).unwrap_or_else(|| {
-                    CallArgKind::Typed(o.semantic_params().get(index).copied().unwrap_or(Ty::Error))
+                    CallArgKind::Typed(o.value_params().get(index).copied().unwrap_or(Ty::Error))
                 })
             })
             .collect::<Vec<_>>();
@@ -2804,6 +2670,7 @@ pub struct SelectedMemberProperty {
     /// Synthetic accessor properties of the same classifier that tie with `property` through a
     /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
     pub competing_accessors: Vec<PropertyInfo>,
+    pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
 }
 
 impl SelectedMemberProperty {

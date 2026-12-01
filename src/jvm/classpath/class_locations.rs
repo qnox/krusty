@@ -90,6 +90,26 @@ impl Classpath {
         }
     }
 
+    pub(super) fn class_entry_indices(&self, tree: &PackageTree, internal: &str) -> Vec<usize> {
+        let mut indices = tree.jars_for_class(internal);
+        indices.extend(tree.incomplete_entries.iter().copied());
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    }
+
+    pub(super) fn class_entry_indices_name(
+        &self,
+        tree: &PackageTree,
+        internal: TypeName,
+    ) -> Vec<usize> {
+        let mut indices = tree.jars_for_class_name(internal);
+        indices.extend(tree.incomplete_entries.iter().copied());
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    }
+
     fn stub_overlay_contains_classifier(&self, classifier: TypeName) -> bool {
         let physical = super::super::jvm_class_map::to_jvm_classfile_type_name(classifier);
         self.stub_overlay.borrow().contains_key(&physical)

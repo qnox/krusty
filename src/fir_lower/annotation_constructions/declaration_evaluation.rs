@@ -120,6 +120,7 @@ impl Plan {
                 array_type,
                 elements,
                 spreads,
+                ..
             } => {
                 let element_ty = ty.non_null().array_read_elem()?;
                 let mut values = Vec::with_capacity(elements.len());

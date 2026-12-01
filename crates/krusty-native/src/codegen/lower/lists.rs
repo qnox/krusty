@@ -45,6 +45,15 @@ pub(super) fn collection_add_all_symbol(
     }
 }
 
+/// The runtime's `addAll(index, elements)`, read as [`add_all_grows_first`] says.
+fn list_add_all_at_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
+    if add_all_grows_first(profile) {
+        "kt_mutable_list_add_all_at"
+    } else {
+        "kt_mutable_list_add_all_at_reading_first"
+    }
+}
+
 /// The runtime's `list += elements`, read as [`add_all_grows_first`] says.
 fn list_add_all_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
     if add_all_grows_first(profile) {
@@ -268,6 +277,11 @@ fn list_symbol(
             vec![any(), Ty::Int, any()],
             Ty::Unit,
         ),
+        ("addAll", [Ty::Int, elements], Ty::Boolean) if mutates && elements.is_reference() => (
+            list_add_all_at_symbol(profile),
+            vec![any(), Ty::Int, any()],
+            Ty::Boolean,
+        ),
         ("set", [Ty::Int, element], ret)
             if mutates && element.is_reference() && ret.is_reference() =>
         {
@@ -326,7 +340,7 @@ fn list_iterator_symbol(
     })
 }
 
-/// The runtime function for one list, collection or list-iterator member, selected by the
+/// The runtime function for one list, set, collection or list-iterator member, selected by the
 /// receiver's collection kind and the declaration's physical parameters.
 ///
 /// `ArrayList.contains` is declared on `AbstractMutableList`. The receiver is still the runtime's
@@ -344,6 +358,9 @@ pub(super) fn collection_runtime_member(
         let owner = signature.owner.semantic_classifier()?;
         let declaration = classifier_shapes::collection_declaration(file.classifiers, owner)?;
         return list_iterator_symbol(declaration, signature);
+    }
+    if let Some(member) = super::maps::set_runtime_member(file, ty, signature) {
+        return Some(member);
     }
     let list = is_list(file, ty);
     if !(list || is_collection(file, ty)) {
@@ -694,7 +711,8 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
     ) -> Option<String> {
         let ty = self.checked_type(receiver)?;
-        if !(is_list(self.file, ty) || is_collection(self.file, ty)) {
+        let set = super::maps::is_set(self.file, ty);
+        if !(is_list(self.file, ty) || is_collection(self.file, ty) || set) {
             return None;
         }
         let property = self.file.callables.property(target)?;
@@ -725,10 +743,18 @@ impl BodyLowering<'_, '_, '_> {
                 signature,
                 &getter.physical_params,
             )?
+        } else if set {
+            super::maps::set_runtime_member(self.file, ty, signature)?
         } else {
             collection_symbol(self.file.ir.reference, declaration, signature)?
         };
-        matches!(symbol, "kt_list_size" | "kt_collection_size").then(|| property.name.to_string())
+        // A set's runtime size is its map's (`kt_map_size`); `kt_collection_size` reads that for a
+        // set the runtime made, as it reads a list's.
+        matches!(
+            symbol,
+            "kt_list_size" | "kt_collection_size" | "kt_map_size"
+        )
+        .then(|| property.name.to_string())
     }
 
     /// A checked dependency-property read over one of the runtime-owned representations in this
@@ -754,7 +780,10 @@ impl BodyLowering<'_, '_, '_> {
                 "value" => ("kt_indexed_value_value", any()),
                 _ => return None,
             }
-        } else if is_list(self.file, ty) || is_collection(self.file, ty) {
+        } else if is_list(self.file, ty)
+            || is_collection(self.file, ty)
+            || super::maps::is_set(self.file, ty)
+        {
             // `kt_collection_size` reads a runtime collection's own storage and asks any other
             // object for the `size` getter its class publishes on the descriptor, whichever unit
             // laid that class out.

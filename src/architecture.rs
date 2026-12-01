@@ -846,10 +846,13 @@ mod tests {
         // selects through the container reader, which itself depends on no compiler module, and
         // recognizes the contract DSL through the common contract model. Its tests may also
         // analyze a source set against the provisioned stdlib KLIB.
+        // `language_version` is the compilation's API level. A property's `@SinceKotlin` gate is
+        // that fact, the same comparison the JVM provider uses, and it names no target.
         let provider = [
             "contracts",
             "fir",
             "klib",
+            "language_version",
             "libraries",
             "metadata",
             "symbol_source",
@@ -1084,25 +1087,29 @@ mod tests {
             // able to grow the stack to reach that bound, exactly as the checker does.
             // `kt_string` is Kotlin's `String` value model: folding a constant concatenation
             // renders values as Kotlin text, as kotlinc's constant evaluation lowering does.
-            assert_allowed_crate_modules_in_file(
-                &path,
-                &[
-                    "fir",
-                    // The IR-only expansion of an inline body at a use, which dependency-body
-                    // lowering shares; it reads and writes common IR only.
-                    "inline_expansion",
-                    "ir",
-                    "kt_string",
-                    // Which enclosing callable is a lambda, so a nested one takes that lambda's
-                    // numbering. The role is recorded at the source walk; lowering only reads it.
-                    "lifting_provenance",
-                    "names",
-                    "trace",
-                    "trace_compiler",
-                    "types",
-                    "wide_stack",
-                ],
-            );
+            let mut allowed = vec![
+                "fir",
+                // The IR-only expansion of an inline body at a use, which dependency-body
+                // lowering shares; it reads and writes common IR only.
+                "inline_expansion",
+                "ir",
+                "kt_string",
+                // Which enclosing callable is a lambda, so a nested one takes that lambda's
+                // numbering. The role is recorded at the source walk; lowering only reads it.
+                "lifting_provenance",
+                "names",
+                "trace",
+                "trace_compiler",
+                "types",
+                "wide_stack",
+            ];
+            // Class activation records each target's initialization triggers, which the reference
+            // release's quirks decide (kotlinc-native and kotlinc-wasm initialize classes in their
+            // own orders); it reads only those quirks.
+            if path.ends_with("class_activation.rs") {
+                allowed.push("kotlin_version");
+            }
+            assert_allowed_crate_modules_in_file(&path, &allowed);
         }
     }
 

@@ -29,6 +29,7 @@ mod target_intrinsics;
 #[cfg(test)]
 mod tests;
 
+use crate::language_version::LanguageVersion;
 use crate::metadata::semantic::KotlinPackage;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::TypeName;
@@ -39,7 +40,9 @@ pub(crate) use declaration_bodies::{
     member_signature, EmittedBody, KlibCalleeOrigin, LocatedClass, LocatedMember,
     LocatedStaticField,
 };
-pub use declaration_bodies::{KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError};
+pub use declaration_bodies::{
+    KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,
+};
 pub use declaration_signatures::KlibLibraryError;
 pub use serialized_references::{
     KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch, KlibReferenceOrigin,
@@ -61,6 +64,10 @@ pub struct KlibLibraries {
     body_snapshot: Option<crate::libraries::DependencyBodySnapshot>,
     identities: external_identities::ExternalIdentities,
     lookups: lookup::SymbolLookups,
+    /// `-api-version` for this compilation. It withholds `@SinceKotlin` properties newer than
+    /// this level. The signed inventory stays shared; each compilation's identities carry the level
+    /// its own lookups publish against.
+    api_version: LanguageVersion,
 }
 
 impl KlibLibraries {
@@ -108,9 +115,22 @@ impl KlibLibraries {
             inline_bodies: std::rc::Rc::clone(&self.inline_bodies),
             references: std::rc::Rc::clone(&self.references),
             body_snapshot: self.body_snapshot.clone(),
-            identities: external_identities::ExternalIdentities::default(),
+            identities: {
+                let mut identities = external_identities::ExternalIdentities::default();
+                identities.set_api_version(self.api_version);
+                identities
+            },
             lookups: lookup::SymbolLookups::default(),
+            api_version: self.api_version,
         }
+    }
+
+    /// Select which `@SinceKotlin` properties this compilation may call.
+    pub fn with_api_version(mut self, api_version: LanguageVersion) -> Self {
+        self.api_version = api_version;
+        self.identities.set_api_version(api_version);
+        self.lookups = lookup::SymbolLookups::default();
+        self
     }
 
     fn over(inventory: std::rc::Rc<inventory::PackageInventory>) -> Self {
@@ -143,6 +163,7 @@ impl KlibLibraries {
             body_snapshot,
             identities: external_identities::ExternalIdentities::default(),
             lookups: lookup::SymbolLookups::default(),
+            api_version: LanguageVersion::default(),
         };
         libraries.references = std::rc::Rc::new(KlibReferenceBindings::freeze(&libraries));
         libraries
@@ -225,6 +246,11 @@ impl SymbolSource for KlibLibraries {
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
         let mut realization = self.identities.realization(identity)?;
+        // The checker bound the declaration it sees; the program's link decides which library's
+        // declaration of that signature the call reaches.
+        realization.dependency_callable = realization
+            .dependency_callable
+            .map(|identity| self.bodies.linked(identity));
         if let Some((owner, class)) = realization
             .dependency_callable
             .as_ref()

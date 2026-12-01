@@ -333,6 +333,13 @@ impl SymbolSource for DependencyPlatform {
         self.platform.api_withheld_callable(owner, name)
     }
 
+    fn companion_protected_member_exposure(
+        &self,
+        member: crate::symbol_source::CompanionMember<'_>,
+    ) -> Option<bool> {
+        self.platform.companion_protected_member_exposure(member)
+    }
+
     /// The compiled platform assigns every dependency identity this federation hands out.
     fn external_callable(
         &self,
@@ -387,6 +394,12 @@ impl SymbolSource for DependencyPlatform {
         self.source()
             .serializable_class_elements(classifier)
             .or_else(|| self.platform.serializable_class_elements(classifier))
+    }
+
+    fn enum_entries(&self, classifier: TypeName) -> Option<Vec<crate::types::EnumEntryFacts>> {
+        self.source()
+            .enum_entries(classifier)
+            .or_else(|| self.platform.enum_entries(classifier))
     }
 
     fn annotation_conventions(&self) -> &crate::symbol_source::AnnotationConventions {
@@ -799,6 +812,7 @@ mod tests {
             setter
         });
         PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: "value".to_string(),
             kind: PropKind::Member,

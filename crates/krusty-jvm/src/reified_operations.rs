@@ -219,6 +219,40 @@ pub(super) fn splice_arguments(
     krusty::jvm::reified_arguments::ReifiedArguments { classes, type_of }
 }
 
+/// The reified parameters of this file's declarations, for deciding which bodies execute a
+/// reified operation before the markers themselves are realized.
+pub(super) struct ReifiedBodies(HashMap<String, ReifiedParameter>);
+
+impl ReifiedBodies {
+    pub(super) fn new(ir: &IrFile) -> Self {
+        Self(collect_reified_parameters(ir))
+    }
+
+    /// Whether the expression DAG under `root`, nested lambdas included, performs an operation
+    /// that needs a reified type parameter's run-time type. A lambda declared in an inline function whose body does is
+    /// a class: the inliner regenerates it per call site, which a method of the facade or an
+    /// `invokedynamic` target cannot be.
+    pub(super) fn executes_in(&self, ir: &IrFile, root: ExprId) -> bool {
+        let mut pending = vec![root];
+        let mut seen = HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if !expression_reified_parameters(ir, expression, &self.0).is_empty() {
+                return true;
+            }
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+            // A lambda nested in the body is a class that needs reification, which makes the
+            // lambda holding its construction one too.
+            if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+                pending.extend(ir.functions[*impl_fn as usize].body);
+            }
+        }
+        false
+    }
+}
+
 fn collect_reified_parameters(ir: &IrFile) -> HashMap<String, ReifiedParameter> {
     let signatures = ir
         .signatures
@@ -418,7 +452,6 @@ fn realize_expression_dag(
         if !visited.insert(expression) {
             continue;
         }
-        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
         used_parameters.extend(marker_identities[expression as usize].iter().cloned());
         if let IrExpr::NewArray { array_type, .. } | IrExpr::Vararg { array_type, .. } =
             ir.expr(expression)
@@ -428,6 +461,9 @@ fn realize_expression_dag(
             }
         }
         let replacement = match ir.expr(expression).clone() {
+            IrExpr::When { .. } => safe_cast_target(ir, expression).and_then(|(arg, target)| {
+                realize_type_operation(IrTypeOp::SafeCast, arg, target, parameters)
+            }),
             IrExpr::KClassLiteral {
                 classifier: Some(classifier),
                 value: None,
@@ -442,35 +478,93 @@ fn realize_expression_dag(
                 arg,
                 type_operand,
                 ..
-            } => parameter(type_operand, parameters).and_then(|parameter| {
-                let (cast, negated) = match op {
-                    IrTypeOp::InstanceOf => (false, false),
-                    IrTypeOp::NotInstanceOf => (false, true),
-                    IrTypeOp::Cast | IrTypeOp::CastNonNull => (true, false),
-                    IrTypeOp::SafeCast | IrTypeOp::ImplicitCoercion => return None,
-                };
-                // kotlinc's `ReificationArgument.asString`: a marked-nullable operand names `T?`,
-                // which the call site specializes to a test that also accepts `null`.
-                let name = if type_operand.is_nullable() {
-                    format!("{}?", parameter.source_name)
-                } else {
-                    parameter.source_name.clone()
-                };
-                Some(IrExpr::ReifiedTypeOp {
-                    cast,
-                    negated,
-                    arg,
-                    name,
-                    erased: parameter.erased,
-                })
-            }),
+            } if op != IrTypeOp::ImplicitCoercion => {
+                realize_type_operation(op, arg, type_operand, parameters)
+            }
             _ => None,
         };
         if let Some(replacement) = replacement {
             ir.exprs[expression as usize] = replacement;
         }
+        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     used_parameters
+}
+
+fn realize_type_operation(
+    op: IrTypeOp,
+    arg: ExprId,
+    target: Ty,
+    parameters: &HashMap<String, ReifiedParameter>,
+) -> Option<IrExpr> {
+    let parameter = parameter(target, parameters)?;
+    // kotlinc's `ReificationArgument.asString` includes the marked nullability of the target.
+    let mut name = parameter.source_name.clone();
+    if target.is_nullable() {
+        name.push('?');
+    }
+    Some(IrExpr::ReifiedTypeOp {
+        op,
+        arg,
+        name,
+        erased: parameter.erased,
+    })
+}
+
+/// Take the original operand and target from the guard of a checked safe-cast group.
+fn safe_cast_target(ir: &IrFile, expression: ExprId) -> Option<(ExprId, Ty)> {
+    let nullable = *ir.whens.safe_casts.get(&expression)?;
+    let IrExpr::When { branches, .. } = ir.expr(expression) else {
+        return None;
+    };
+    let [(Some(guard), _), (None, _)] = branches.as_slice() else {
+        return None;
+    };
+    let IrExpr::TypeOp {
+        op: IrTypeOp::InstanceOf,
+        arg,
+        type_operand,
+        ..
+    } = ir.expr(*guard)
+    else {
+        return None;
+    };
+    let target = if nullable {
+        Ty::nullable(*type_operand)
+    } else {
+        *type_operand
+    };
+    Some((*arg, target))
+}
+
+/// A compiled inline call with a sole return through its reified safe cast has already tested
+/// the substituted result. Its trailing bound cast still gives it the declaration's reference slot.
+pub(super) fn returns_reified_safe_cast(ir: &IrFile, call: ExprId) -> bool {
+    let (Some(function), Some(declared)) = (
+        ir.compiled_inline_call(call),
+        ir.call_declared_ret.get(&call),
+    ) else {
+        return false;
+    };
+    let Some(mut expression) = ir.functions[function as usize].body else {
+        return false;
+    };
+    loop {
+        match ir.expr(expression) {
+            IrExpr::Block { stmts, value } => match (stmts.as_slice(), value) {
+                ([], Some(value)) | ([value], None) => expression = *value,
+                _ => return false,
+            },
+            IrExpr::Return(Some(value)) => expression = *value,
+            IrExpr::ReifiedTypeOp {
+                op: IrTypeOp::SafeCast,
+                ..
+            } => {
+                return ir.logical_type(expression) == Some(*declared);
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// Whether this exact semantic type occurrence carries a declaration-owned reified parameter that
@@ -546,6 +640,11 @@ fn expression_reified_parameters(
             type_operand: classifier,
             ..
         } => collect_type_reified_parameters(*classifier, parameters, &mut found),
+        IrExpr::When { .. } => {
+            if let Some((_, target)) = safe_cast_target(ir, expression) {
+                collect_type_reified_parameters(target, parameters, &mut found);
+            }
+        }
         IrExpr::Try { catches, .. } => {
             for catch in catches {
                 collect_type_reified_parameters(catch.ty, parameters, &mut found);
@@ -1112,8 +1211,7 @@ mod tests {
         assert!(matches!(
             ir.expr(body),
             IrExpr::ReifiedTypeOp {
-                cast: false,
-                negated: false,
+                op: IrTypeOp::InstanceOf,
                 arg,
                 name,
                 erased,
@@ -1156,7 +1254,7 @@ mod tests {
 
         assert!(matches!(
             ir.expr(source),
-            IrExpr::ReifiedTypeOp { cast: true, name, .. } if name == "T"
+            IrExpr::ReifiedTypeOp { op: IrTypeOp::Cast, name, .. } if name == "T"
         ));
         assert!(matches!(
             ir.expr(concrete_copy),
@@ -1407,7 +1505,7 @@ mod tests {
 
         assert!(matches!(
             ir.expr(type_operation),
-            IrExpr::ReifiedTypeOp { cast: true, name, .. } if name == "E"
+            IrExpr::ReifiedTypeOp { op: IrTypeOp::Cast, name, .. } if name == "E"
         ));
         assert!(matches!(
             ir.expr(class_literal),

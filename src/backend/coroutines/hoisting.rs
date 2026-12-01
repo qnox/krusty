@@ -75,7 +75,7 @@ fn hoist_when_cond_suspensions(
         ty,
     );
     out.push(declaration);
-    let IrExpr::When { branches } = ir.exprs[conditional as usize].clone() else {
+    let IrExpr::When { branches, .. } = ir.exprs[conditional as usize].clone() else {
         unreachable!("value-when binding must produce a statement conditional")
     };
     out.extend(hoist_when_statement_branches(
@@ -459,7 +459,8 @@ fn hoist_stmt(
         // A statement `when` with suspending conditions becomes a nested decision tree. Keeping the
         // remaining conditions inside the preceding `else` is essential: Kotlin stops testing after
         // the first match. A `while` keeps its suspension in its repeatedly evaluated header.
-        IrExpr::When { branches } => {
+        IrExpr::When { branches, origin } => {
+            let origin = *origin;
             let branches = branches.clone();
             let cond_suspends = branches
                 .iter()
@@ -496,7 +497,7 @@ fn hoist_stmt(
                         )
                     })
                     .collect();
-                ir.exprs[stmt as usize] = IrExpr::When { branches };
+                ir.exprs[stmt as usize] = IrExpr::When { branches, origin };
                 out.push(stmt);
                 return;
             }
@@ -845,7 +846,7 @@ fn hoist_expr(
                 // can still wrap its suspension in checked coercions and a value block (notably a
                 // nullable `Unit` safe call). Normalize each selected branch in its own block so its
                 // effects remain conditional while the direct suspension becomes visible to `Flat`.
-                if let IrExpr::When { branches } = ir.exprs[conditional as usize].clone() {
+                if let IrExpr::When { branches, .. } = ir.exprs[conditional as usize].clone() {
                     for (_, branch) in branches {
                         if matches!(ir.exprs[branch as usize], IrExpr::Block { .. }) {
                             hoist_suspensions(ir, branch, suspend_set, typing, value_types);
@@ -894,16 +895,14 @@ fn hoist_expr(
             e
         }
         IrExpr::ReifiedTypeOp {
-            cast,
-            negated,
+            op,
             arg,
             name,
             erased,
         } => {
             let arg = hoist_expr(ir, arg, suspend_set, typing, value_types, prelude);
             ir.exprs[e as usize] = IrExpr::ReifiedTypeOp {
-                cast,
-                negated,
+                op,
                 arg,
                 name,
                 erased,
@@ -1003,7 +1002,7 @@ fn hoist_expr(
         // A string template / `+=` concat: parts evaluate unconditionally left-to-right, so a
         // suspension inside one (`"a ${susp()} b"`, `result += susp()`) hoists to a preceding temp,
         // and every effectful part BEFORE it snapshots first to keep the source order.
-        IrExpr::StringConcat(parts) => {
+        IrExpr::StringConcat(parts, form) => {
             let operands: Vec<Option<ExprId>> = parts.iter().map(|&p| Some(p)).collect();
             let Some(no) =
                 hoist_operands_in_order(ir, &operands, suspend_set, typing, value_types, prelude)
@@ -1011,7 +1010,7 @@ fn hoist_expr(
                 return e;
             };
             let np: Vec<ExprId> = no.into_iter().map(|p| p.unwrap()).collect();
-            ir.exprs[e as usize] = IrExpr::StringConcat(np);
+            ir.exprs[e as usize] = IrExpr::StringConcat(np, form);
             e
         }
         IrExpr::TypeOp { arg, .. } => {
@@ -1173,6 +1172,7 @@ fn hoist_expr(
             array_type,
             spreads,
             elements,
+            spreads_read_when_filled,
         } => {
             let operands: Vec<Option<ExprId>> =
                 elements.iter().map(|&element| Some(element)).collect();
@@ -1189,6 +1189,7 @@ fn hoist_expr(
                 array_type,
                 spreads,
                 elements: new_elements,
+                spreads_read_when_filled,
             };
             e
         }
@@ -1570,7 +1571,10 @@ mod tests {
             declaration: crate::ir::EnumValueOfDeclaration::Member,
         });
         ir.set_logical_type(shared, Ty::obj("example/Level"));
-        let concat = ir.add_expr(IrExpr::StringConcat(vec![shared, shared]));
+        let concat = ir.add_expr(IrExpr::StringConcat(
+            vec![shared, shared],
+            crate::ir::IrConcatForm::Template,
+        ));
         let returned = ir.add_expr(IrExpr::Return(Some(concat)));
         let body = ir.add_expr(IrExpr::Block {
             stmts: vec![returned],
@@ -1696,7 +1700,10 @@ mod tests {
             level
         };
         let operands = vec![level(), level()];
-        let body = ir.add_expr(IrExpr::StringConcat(operands));
+        let body = ir.add_expr(IrExpr::StringConcat(
+            operands,
+            crate::ir::IrConcatForm::Template,
+        ));
         ir.set_logical_type(body, Ty::String);
         let lambda = ir.add_expr(IrExpr::Lambda {
             impl_fn,

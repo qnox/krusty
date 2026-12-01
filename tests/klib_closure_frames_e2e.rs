@@ -59,6 +59,9 @@ mod top_level_properties;
 #[path = "klib_closure_frames_e2e/reference_array_literals.rs"]
 mod reference_array_literals;
 
+#[path = "klib_closure_frames_e2e/string_templates.rs"]
+mod string_templates;
+
 const LIBRARY: &str = include_str!("fixtures/klib_closure_frames/Library.kt");
 
 const CONSUMER: &str = include_str!("fixtures/klib_closure_frames/Consumer.kt");
@@ -658,13 +661,16 @@ fn assert_official_dependency_sources_produced_with(
         .map(|(stem, text)| krusty::source::SourceInput::kotlin(text).with_file_stem(stem))
         .collect::<Vec<_>>();
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "consumer",
+        ),
         &mut diags,
     );
     let target = krusty_native::NativeTarget::host().expect("host Native target");
@@ -677,7 +683,7 @@ fn assert_official_dependency_sources_produced_with(
         .collect::<Vec<_>>();
     let artifacts = match purpose {
         DependencyConsumer::Native | DependencyConsumer::SourceClassifierCollision => {
-            krusty::compiler::emit_analyzed(analysis, &stems, &backend, "consumer", &mut diags)
+            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
         DependencyConsumer::ConstructorIdentity | DependencyConsumer::InitializationLayout => {
             krusty::compiler::emit_analyzed(
@@ -691,7 +697,6 @@ fn assert_official_dependency_sources_produced_with(
                         DependencyConsumer::InitializationLayout
                     ),
                 },
-                "consumer",
                 &mut diags,
             )
         }

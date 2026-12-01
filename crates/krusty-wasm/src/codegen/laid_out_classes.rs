@@ -106,7 +106,8 @@ pub(super) struct LaidOutClass {
     /// Every method of it and its superclasses that has a body, by identity: its function and that
     /// function's type, which a `super` call of a subclass calls directly.
     pub(super) methods: HashMap<CallableId, (u32, u32)>,
-    /// The getters of the companions constructing an instance initializes first, root first.
+    /// The function that initializes the class as constructing an instance does first; empty
+    /// when that initializes nothing.
     pub(super) activation: Vec<u32>,
     /// What the shared class tables read of it.
     pub(super) table: LaidOutSuperclass,
@@ -651,7 +652,12 @@ mod tests {
         };
         let mut state = WasmModule::default();
         assert!(!backend.emitted_constructor_initializer(&mut state, &request));
-        state.started = Some(Started::new(WasmTarget::Js));
+        state.started = Some(Started::new(
+            WasmTarget::Js,
+            crate::codegen::library_behavior::of(
+                krusty::kotlin_version::ReferenceProfile::default(),
+            ),
+        ));
         let started = state.started.as_mut().unwrap();
         let signatures = [
             started

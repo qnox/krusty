@@ -79,13 +79,13 @@ fn compile(sources: &[(&str, &str)], module: &str) -> (Vec<Artifact>, Vec<String
     let backend = CraneliftBackend::new(host().expect("checked by the caller"))
         .with_entry(entry)
         .verified();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), platform),
-        &features,
+        &krusty::features::Session::new(features.clone(), module),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, module, &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     (artifacts, diags.diags.into_iter().map(|d| d.msg).collect())
 }
 

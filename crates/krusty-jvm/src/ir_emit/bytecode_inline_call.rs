@@ -108,6 +108,10 @@ pub(super) fn ensure_no_unexpanded_default_masks(
 enum Supply {
     /// Evaluated and stored to its temporary before the body.
     Stored,
+    /// Stored like [`Supply::Stored`], but its temporary is entered before the argument is
+    /// evaluated: an extension receiver the body reads twice (`also`, `apply`, `takeIf`) keeps its
+    /// slot below the temporaries the receiver expression allocates.
+    StoredAhead,
     /// Evaluated where the body first loads its temporary.
     InPlace,
     /// Read from the caller local the argument lives in.
@@ -172,7 +176,15 @@ impl Emitter<'_> {
             && !inline.must_inline()
             && !self.default_call_operands.contains(call_expression);
         if let Some(recv) = dispatch_receiver {
-            let recv_desc = type_descriptor(self.value_ty(recv));
+            // kotlinc generates an inlined member's dispatch receiver as its declaring class: a
+            // receiver of a subclass is cast to it where it is stored (`this_$iv`).
+            let receiver = self.value_ty(recv);
+            let receiver = if receiver.obj_internal().is_some() {
+                Ty::obj(owner)
+            } else {
+                receiver
+            };
+            let recv_desc = type_descriptor(receiver);
             let splice_desc = format!("({}{}", recv_desc, &descriptor[1..]);
             let mut all = Vec::with_capacity(args.len() + 1);
             all.push(recv);
@@ -262,7 +274,15 @@ impl Emitter<'_> {
             &body.code,
             &body.source_cp,
             &body.bootstrap_methods,
-            &mut |o, n, d| self.bodies.member_is_private(o, n, d),
+            &mut |o, n, d| {
+                // A package-scoped member (`this$0` of an inner class, a package-private helper)
+                // is legal only from its owner's own package: relocated into a caller elsewhere
+                // it is an `IllegalAccessError`, which kotlinc's inliner never produces for a
+                // body it accepts.
+                self.bodies.member_is_private(o, n, d)
+                    || (self.bodies.member_is_package_scoped(o, n, d)
+                        && internal_package(o) != internal_package(&self.facade))
+            },
             &mut |o, n, d| self.bodies.member_is_publicly_reachable(o, n, d),
             &mut |class| self.bodies.class_is_publicly_reachable(class),
         ) {
@@ -833,6 +853,7 @@ impl Emitter<'_> {
         self.emit_inlined_call(&inlined_call, callee, &parameters, inlined, base, code)
             .map_err(|error| {
                 krusty::trace_compiler!("splice", "the inliner rejected a planned call: {error:?}");
+                self.run.inline_failure.record_detail(format!("{error:?}"));
                 "the inliner rejected a call its route planning gave it"
             })
     }
@@ -875,7 +896,10 @@ impl Emitter<'_> {
                 (Some(&lambda), _) => Binding::Lambda(lambda),
                 (None, Supply::CallerLocal) => self.caller_local_binding(argument, ty),
                 (None, Supply::Unread) => Binding::Unread,
-                (None, Supply::Stored | Supply::InPlace | Supply::Omitted) => Binding::Temporary,
+                (
+                    None,
+                    Supply::Stored | Supply::StoredAhead | Supply::InPlace | Supply::Omitted,
+                ) => Binding::Temporary,
             };
             let suspend_value = !matches!(binding, Binding::Lambda(_) | Binding::DefaultLambda(_))
                 && index
@@ -1016,6 +1040,10 @@ impl Emitter<'_> {
                 continue;
             }
             let operand_frame = self.frame.mark();
+            if supplies[index] == Supply::StoredAhead {
+                self.frame
+                    .reserve_through(slot + slot_words(physical[index]));
+            }
             self.mark_synthesized_operand_run(
                 Some((call_expression, &origins)),
                 index,
@@ -1030,6 +1058,9 @@ impl Emitter<'_> {
                 index,
                 code,
             );
+            if index < leading_non_argument_operands {
+                self.cast_dispatch_receiver(args[index], physical[index], code);
+            }
             self.frame.rewind_to(operand_frame);
             let entered = self
                 .frame
@@ -1062,19 +1093,18 @@ impl Emitter<'_> {
         // A call inside code copied from a same-module inline function is mapped under the
         // outermost expansion's call, as kotlinc's inliner remaps the nested call site when the
         // enclosing body is inlined; the mark above is only that copy's own mapped line.
-        let call_line = self
+        let outermost_call_line = self
             .ir
             .inline_copy_provenance(call_expression)
             .and_then(|frames| frames.iter().rev().find_map(|frame| frame.call_line))
-            .and_then(|line| u16::try_from(line).ok())
-            .or(caller_line)
-            .unwrap_or(1);
+            .and_then(|line| u16::try_from(line).ok());
+        let call_line = outermost_call_line.or(caller_line).unwrap_or(1);
         let claimable = self.claimable_lines();
         let bodies = self.bodies;
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
-            scopes.call_site_line = caller_line.map_or(-1, i32::from);
+            scopes.call_site_line = outermost_call_line.or(caller_line).map_or(-1, i32::from);
             scopes
         });
         let mut lines = CallLines {
@@ -1292,6 +1322,8 @@ impl Emitter<'_> {
             }
             let evaluated = if in_place {
                 Supply::InPlace
+            } else if self.receiver_read_twice(call, physical, callee, index) {
+                Supply::StoredAhead
             } else {
                 Supply::Stored
             };
@@ -1383,6 +1415,34 @@ impl Emitter<'_> {
             supplies.push(Supply::CallerLocal);
         }
         Some(supplies)
+    }
+
+    /// Whether argument `index` is the extension receiver of an `@InlineOnly` body that reads it
+    /// more than once, over an expression that asserts a Java value not null: kotlinc's inliner
+    /// keeps the checked value's temporary below what the expression allocates.
+    fn receiver_read_twice(
+        &self,
+        call: &ClasspathInlineCall<'_, '_>,
+        physical: &[Ty],
+        callee: &MethodNode,
+        index: usize,
+    ) -> bool {
+        let ClasspathInlineCall {
+            call_expression,
+            target,
+            leading_non_argument_operands,
+            ..
+        } = *call;
+        let extension_receiver = self
+            .ir
+            .static_extension_receivers
+            .get(&call_expression)
+            .is_some_and(|&position| position as usize + leading_non_argument_operands == index);
+        let parameter_slot = physical.iter().take(index).map(|ty| slot_words(*ty)).sum();
+        target.inline_only
+            && extension_receiver
+            && krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, call.args[index])
+            && inliner::loads_local_repeatedly(callee, parameter_slot)
     }
 
     /// The caller local an argument reads, through coercions that keep the reference as it is.
@@ -1493,13 +1553,32 @@ impl Emitter<'_> {
         let (slot, local) = self.slots[value];
         let category = Category::of_descriptor(&type_descriptor(local));
         let checkcast = (category == Category::Reference
-            && !krusty::jvm::names::same_type_descriptor(local, parameter))
+            && !krusty::jvm::names::same_type_descriptor(local, parameter)
+            && !super::operand_representation::is_array_widening_to_object_elements(
+                &type_descriptor(local),
+                &type_descriptor(parameter),
+            ))
         .then(|| checkcast_internal(parameter))
         .flatten();
         Binding::CallerLocal {
             slot,
             category,
             checkcast,
+        }
+    }
+
+    /// Cast a dispatch receiver of a subclass to the inlined member's declaring class, which the
+    /// splice descriptor names for it.
+    fn cast_dispatch_receiver(&mut self, receiver: u32, declaring: Ty, code: &mut CodeBuilder) {
+        let (Some(source), Some(target)) = (
+            self.value_ty(receiver).obj_internal(),
+            declaring.obj_internal(),
+        ) else {
+            return;
+        };
+        if source != target {
+            let class = self.cw.class_ref(&target.render());
+            code.checkcast(class);
         }
     }
 
@@ -1514,9 +1593,17 @@ impl Emitter<'_> {
         index: usize,
         code: &mut CodeBuilder,
     ) {
-        let expression = args[index];
-        self.emit_value(expression, code);
-        let source = self.value_ty(expression);
+        // A smart cast on an argument is kotlinc's implicit cast: the argument is materialized at
+        // the parameter's own slot, which writes the only `checkcast` and none for an `Object` one.
+        // The leading receivers keep theirs, as for an ordinary call.
+        let expression = if index < leading_non_argument_operands {
+            args[index]
+        } else {
+            self.slot_operand(args[index])
+        };
+        // A generic call's result stays in its declaration's erased slot until the parameter's
+        // own slot narrows it, as for an ordinary call's operand.
+        let source = self.emit_consumed_operand(expression, code);
         match index.checked_sub(leading_non_argument_operands) {
             Some(argument_index) => self.adapt_physical_call_operand_for(
                 call_expression,
@@ -1541,6 +1628,10 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let shapes = stack_shapes(inlined).expect("an inlined body's stack was already followed");
+        let enclosing_frames = self
+            .ir
+            .inline_copy_provenance(placement.call_expression)
+            .map_or(0, <[_]>::len);
         let baseline = code.stack_height();
         let labels: Vec<Label> = (0..inlined.label_count())
             .map(|_| code.new_label())
@@ -1692,7 +1783,16 @@ impl Emitter<'_> {
             ) else {
                 continue;
             };
-            code.add_local_entry(start, Some(length), local.slot, &local.name, &local.desc);
+            // A call inside another expansion's copy is inlined once more for each enclosing
+            // expansion; kotlinc suffixes its values with one more `$iv` per level.
+            // Numbered scopes carry their declaration-site names already, so only the suffix
+            // scheme gains the extra levels, and its exemption is the one `prepare` makes.
+            let name = if self.inline_scopes.is_some() || local.name.starts_with("$i$f$") {
+                local.name.clone()
+            } else {
+                format!("{}{}", local.name, "$iv".repeat(enclosing_frames))
+            };
+            code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
         }
     }
 
@@ -1972,6 +2072,11 @@ fn methodref_owner<'a>(body: &'a MethodCode, name: &str, descriptor: &str) -> Op
         let (n, d) = name_and_desc(&body.source_cp, *nt_idx)?;
         (n == name && d == descriptor).then(|| class_name(&body.source_cp, *class_idx))?
     })
+}
+
+/// The package of an internal class name (`a/b/C` is `a/b`; a class in the root package is ``).
+fn internal_package(internal: &str) -> &str {
+    internal.rsplit_once('/').map_or("", |(package, _)| package)
 }
 
 #[cfg(test)]

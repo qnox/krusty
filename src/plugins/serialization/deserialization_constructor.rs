@@ -1,7 +1,7 @@
 //! Construction of the synthetic constructor used by serialization deserialization.
 
 use super::serial_elements::{SerialElements, SerialParent, WireElement};
-use super::{class_ty, value_class_underlying};
+use super::{class_ty, declare_runtime_call, value_class_underlying};
 use crate::ir::{
     Callee, ClassId, CtorDelegateTarget, DeclarationAnnotations, IrConst, IrExpr, IrFile,
     IrSecondaryConstructorRole, IrSecondaryCtor, IrStatic,
@@ -66,6 +66,8 @@ pub(super) fn add_cached_descriptor(
             dispatch_receiver: Some(receiver),
             args: vec![name, optional],
         }));
+        let added = statements[statements.len() - 1];
+        declare_runtime_call(ir, added, &[Ty::String, Ty::Boolean]);
     }
     let value = ir.add_expr(IrExpr::GetValue(descriptor_value));
     let value = ir.add_expr(IrExpr::type_op(
@@ -98,6 +100,7 @@ pub(super) fn add_cached_descriptor(
         },
         source_order: u32::MAX,
         property_delegate: false,
+        deferred: false,
     });
     index
 }
@@ -168,12 +171,22 @@ fn missing_field_check(
             dispatch_receiver: None,
             args: vec![seen_arg, required_arg, descriptor],
         });
+        declare_runtime_call(
+            ir,
+            report,
+            &[
+                Ty::Int,
+                Ty::Int,
+                class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
+            ],
+        );
         let reported = ir.add_expr(IrExpr::Block {
             stmts: vec![report],
             value: None,
         });
         ir.add_expr(IrExpr::When {
             branches: vec![(Some(missing), reported)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         })
     } else {
         multi_mask_check(ir, serializer_id, cached_descriptor, required_masks)
@@ -225,6 +238,7 @@ fn multi_mask_check(
         array_type: array_ty,
         spreads: vec![false; seen_elements.len()],
         elements: seen_elements,
+        spreads_read_when_filled: Default::default(),
     });
 
     let required_elements = required_masks
@@ -235,6 +249,7 @@ fn multi_mask_check(
         array_type: array_ty,
         spreads: vec![false; required_elements.len()],
         elements: required_elements,
+        spreads_read_when_filled: Default::default(),
     });
     let descriptor = descriptor_access(ir, serializer_id, cached_descriptor);
     let report = ir.add_expr(IrExpr::Call {
@@ -247,12 +262,22 @@ fn multi_mask_check(
         dispatch_receiver: None,
         args: vec![seen_array, required_array, descriptor],
     });
+    declare_runtime_call(
+        ir,
+        report,
+        &[
+            array_ty,
+            array_ty,
+            class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
+        ],
+    );
     let reported = ir.add_expr(IrExpr::Block {
         stmts: vec![report],
         value: None,
     });
     ir.add_expr(IrExpr::When {
         branches: vec![(Some(missing), reported)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     })
 }
 
@@ -338,6 +363,7 @@ pub(super) fn declare_deserialization_constructor(
             // Public on an inheritable class, whose subclass's constructor in another module calls
             // it, as its `write$Self` is.
             metadata_visibility: Some(visibility),
+            return_value_status: Default::default(),
             generated_debug: crate::ir::IrGeneratedDeclarationDebug::declaration_line(
                 owner_start_line,
             ),

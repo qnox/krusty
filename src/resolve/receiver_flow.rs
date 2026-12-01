@@ -7,7 +7,7 @@
 //! a binding, receiver or property from its spelling, so a proof about one receiver's property is
 //! never consumed by a read of a same-named property of a nearer receiver.
 
-use super::scope::{PathProperty, PathRoot};
+use super::scope::{PathProperty, PathRoot, PropertyPathStability};
 use super::*;
 use crate::types::TyKind;
 
@@ -54,6 +54,60 @@ impl Checker<'_> {
             }
         }
         self.set(receiver, projected)
+    }
+
+    /// The view a member call `receiver.name(…)` selects its candidates through: the receiver's
+    /// intersection view, then a flow intersection's projected constituent or, failing that, the
+    /// type-parameter bound that declares the member.
+    pub(super) fn member_call_receiver_view(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        rt: Ty,
+        name: &str,
+    ) -> Ty {
+        let rt = self
+            .receiver_intersection_view(scope, receiver)
+            .unwrap_or(rt);
+        match self.flow_intersection_member_receiver(scope, receiver, name) {
+            Some(projected) => self.project_receiver_view(receiver, projected),
+            None => self
+                .bound_receiver_view(scope, receiver, rt, name)
+                .unwrap_or(rt),
+        }
+    }
+
+    /// The view a property access `receiver.name` selects through: a flow intersection's
+    /// constituent that supplies the getter (or, for a `write`, the setter), else the
+    /// type-parameter bound that declares the property.
+    pub(super) fn property_receiver_view(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        rt: Ty,
+        name: &str,
+        write: bool,
+    ) -> Option<Ty> {
+        match self.flow_intersection_property_receiver(scope, receiver, name, write) {
+            Some(projected) => Some(self.project_receiver_view(receiver, projected)),
+            None => self.bound_receiver_view(scope, receiver, rt, name),
+        }
+    }
+
+    /// Select a member of a type-parameter receiver through the bound that declares it (`value.name`
+    /// for `T : Marker, T : Base`). A value of a type parameter already has every bound's members,
+    /// so kotlinc converts nothing: the value keeps its type and the bound is recorded only as the
+    /// class the member is dispatched through.
+    fn bound_receiver_view(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        rt: Ty,
+        name: &str,
+    ) -> Option<Ty> {
+        let bound = self.type_parameter_member_receiver(scope, rt, name)?;
+        self.selected_bound_receivers.insert(receiver, bound);
+        Some(bound)
     }
 }
 
@@ -116,7 +170,11 @@ impl Checker<'_> {
                 owner: *owner,
                 name: name.clone(),
                 ty: *declaration_ty,
-                stable: self.stable_property_reads.contains(&read),
+                stability: self
+                    .member_property_read_stability
+                    .get(&read)
+                    .copied()
+                    .unwrap_or_default(),
             }),
             _ => None,
         }
@@ -136,9 +194,11 @@ impl Checker<'_> {
             owner: property.owner,
             name: property.name.clone(),
             ty: property.ty,
-            stable: property.context_count == 0
-                && source_file == Some(self.file_index)
-                && property.read_stability == crate::libraries::PropertyReadStability::Stable,
+            stability: if property.context_count == 0 && source_file == Some(self.file_index) {
+                PropertyPathStability::for_read(property.read_stability, false, false)
+            } else {
+                PropertyPathStability::Unstable
+            },
         }
     }
 
@@ -244,6 +304,7 @@ impl Checker<'_> {
             if let Some((name, _)) = self.visible_flow_value(scope, *identity) {
                 crate::trace_compiler!("smartcast", "root narrowing shadows lexical value {name}");
                 self.declare_narrowing_shadow(scope, &name, ty);
+                scope.clear_local_flow_fact(&name);
             }
             return;
         }
@@ -382,16 +443,48 @@ impl Checker<'_> {
     /// ordinary path-narrowing lookup, the path's identities bound the walk. The vector is
     /// body-flow state only: callers project one constituent for a concrete semantic operation, so
     /// no synthetic intersection identity can escape into FIR.
+    ///
+    ///
+    /// A later proof more specific than every constituent (a completed `x as T` statement) leaves
+    /// no intersection: kotlinc's intersection keeps only its most specific types, so once
+    /// `list` is proved `MutableList<String>`, the earlier `List<String>` and `MutableList<*>`
+    /// proofs are its supertypes.
     pub(super) fn lookup_intersection_narrowing(
         &self,
         scope: &CheckerScope<'_>,
         path: &NarrowPath,
     ) -> Vec<Ty> {
-        scope
+        let types = scope
             .ancestors()
             .map(|rung| rung.intersection_narrowing(path))
             .find(|types| !types.is_empty())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if types.len() < 2 {
+            return types;
+        }
+        match self.current_path_proof(scope, path) {
+            Some(proof)
+                if !matches!(proof.non_null().kind(), TyKind::Intersection(_))
+                    && types
+                        .iter()
+                        .all(|&constituent| self.receiver_is_assignable(proof, constituent)) =>
+            {
+                vec![proof]
+            }
+            _ => types,
+        }
+    }
+
+    /// The newest proof for `path`: a local's narrowing shadow or flow fact, else the nearest
+    /// property-path narrowing.
+    fn current_path_proof(&self, scope: &CheckerScope<'_>, path: &NarrowPath) -> Option<Ty> {
+        match (&path.root, path.segments.is_empty()) {
+            (PathRoot::Value(identity), true) => {
+                let (name, local) = self.visible_flow_value(scope, *identity)?;
+                Some(self.local_narrowing(scope, &name).unwrap_or(local.ty))
+            }
+            _ => self.lookup_path_narrowing(scope, path),
+        }
     }
 
     /// The intersection a stable-path argument is proved to have, when it has several

@@ -1432,7 +1432,7 @@ impl Parser<'_> {
         let unsupported = self
             .text()
             .starts_with('$')
-            .then(|| self.unsupported_multi_dollar.clone())
+            .then(|| self.syntax.unsupported_multi_dollar.clone())
             .flatten();
         // A raw (triple-quoted) template's chunks are verbatim — no escape processing.
         let raw = self.kind() == TokenKind::RawTemplateStart;
@@ -1659,7 +1659,7 @@ impl Parser<'_> {
                         self.t[self.i.saturating_sub(1)].span,
                         "guard statements are only allowed in 'when' with subject.",
                     );
-                } else if !self.when_guards {
+                } else if !self.syntax.when_guards {
                     self.diags.error(
                         self.t[self.i.saturating_sub(1)].span,
                         "when guards are disabled by the language feature set",
@@ -1975,7 +1975,9 @@ impl Parser<'_> {
         // A bare expression branch stays a bare expression (its value is the branch value);
         // a real statement (`return`, assignment, `s += i`, …) becomes a Unit-valued block.
         if let Stmt::Expr(e) = self.file.stmt(s) {
-            return *e;
+            let value = *e;
+            self.move_statement_annotations_to_value(s, value);
+            return value;
         }
         let end = self.t[self.i.saturating_sub(1)].span;
         self.file.add_expr(

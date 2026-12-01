@@ -6,6 +6,7 @@ use krusty::ir::IrCatch;
 use krusty::types::TypeName;
 
 use super::*;
+use krusty::libraries::RuntimeExceptionKind;
 
 /// Whether `classifier` is one of the exception classes the runtime lays out itself.
 pub(in crate::codegen) fn runtime_lays_out(classifier: TypeName) -> bool {
@@ -126,6 +127,45 @@ fn finally_input(
 }
 
 impl Body<'_> {
+    /// Emit the recorded exception for a zero divisor at the top of the stack.
+    pub(super) fn emit_zero_divisor_check(
+        &mut self,
+        operand: ValType,
+        check: krusty::ir::ZeroDivisorCheck,
+    ) -> Result<(), Unsupported> {
+        let identity = check.exception().classifier();
+        if self.classifiers.classifier(identity).is_none() {
+            return Err("the checked divisor exception has no authenticated ArithmeticException representation".into());
+        }
+        let is_zero = match operand {
+            ValType::I64 => EQZ64,
+            ValType::I32 => EQZ32,
+            _ => return Err("a checked divisor with a non-integer carrier".into()),
+        };
+        let structure = self
+            .runtime
+            .exception_class(self.module, self.classifiers, identity)?;
+        let divisor = self.local(operand);
+        self.code.local_tee(divisor);
+        self.code.op(is_zero);
+        self.code.if_(BlockType::Empty);
+        let message = check.message().map(|text| {
+            self.string_constant(text);
+            let local = self.local(STRING);
+            self.code.local_set(local);
+            local
+        });
+        self.runtime.exceptions.construct_class(
+            &mut self.code,
+            structure,
+            message,
+            self.runtime.string,
+        )?;
+        self.code.throw(self.runtime.exceptions.tag).end();
+        self.code.local_get(divisor);
+        Ok(())
+    }
+
     /// A reference assertion keeps its precise heap carrier and evaluates its input once. Its
     /// failed edge throws the authenticated Kotlin NPE through the ordinary exception tag.
     pub(super) fn assert_nonnull_reference(
@@ -162,11 +202,34 @@ impl Body<'_> {
         &mut self,
         reference: ValType,
     ) -> Result<(), Unsupported> {
-        let structure = self.runtime.exception_class(
-            self.module,
-            self.classifiers,
-            krusty::libraries::RuntimeExceptionKind::NullPointer.classifier(),
-        )?;
+        self.require_nonnull_as(reference, RuntimeExceptionKind::NullPointer)
+    }
+
+    /// Reject the `null` reference on the stack as `null` decides, keeping the value.
+    pub(super) fn reject_null(
+        &mut self,
+        reference: ValType,
+        null: NullOperand,
+    ) -> Result<(), Unsupported> {
+        match null {
+            NullOperand::Passes => Ok(()),
+            NullOperand::NullPointer => {
+                self.require_nonnull_as(reference, RuntimeExceptionKind::NullPointer)
+            }
+            NullOperand::ClassCast => {
+                self.require_nonnull_as(reference, RuntimeExceptionKind::ClassCast)
+            }
+        }
+    }
+
+    fn require_nonnull_as(
+        &mut self,
+        reference: ValType,
+        kind: RuntimeExceptionKind,
+    ) -> Result<(), Unsupported> {
+        let structure =
+            self.runtime
+                .exception_class(self.module, self.classifiers, kind.classifier())?;
         let value = self.local(reference);
         self.code
             .local_set(value)
@@ -373,36 +436,6 @@ impl Body<'_> {
                     describe(Ty::obj_name(identity))
                 )
             })
-    }
-
-    /// A progression's `step` that is not positive: `IllegalArgumentException("Step must be
-    /// positive, was: $step.")`, as the standard library's `step` raises it.
-    pub(super) fn illegal_progression_step(&mut self, step: u32) -> Result<(), Unsupported> {
-        let exception = self.runtime.exception_class(
-            self.module,
-            self.classifiers,
-            krusty::libraries::RuntimeExceptionKind::IllegalArgument.classifier(),
-        )?;
-        let prefix = "Step must be positive, was: "
-            .encode_utf16()
-            .collect::<Vec<_>>();
-        self.runtime
-            .string_constant(self.module, &mut self.code, &prefix);
-        self.string_of(step)?;
-        self.code.call(self.runtime.string_concat);
-        self.runtime
-            .string_constant(self.module, &mut self.code, &[u16::from(b'.')]);
-        self.code.call(self.runtime.string_concat);
-        let message = self.local(STRING);
-        self.code.local_set(message);
-        self.runtime.exceptions.construct_class(
-            &mut self.code,
-            exception,
-            Some(message),
-            self.runtime.string,
-        )?;
-        self.code.throw(self.runtime.exceptions.tag);
-        Ok(())
     }
 
     pub(super) fn throw_value(&mut self, operand: u32) -> Result<(), Unsupported> {
@@ -657,5 +690,30 @@ impl Body<'_> {
             self.code.unreachable();
         }
         Ok(())
+    }
+}
+
+/// What a cast does with a `null` operand: its operator decides whether it rejects one, and what
+/// common lowering recorded whether that is a `ClassCastException`, as kotlinc-wasm throws, or the
+/// JVM's `NullPointerException` ([`krusty::ir::IrTypeCheck::null_is_class_cast`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NullOperand {
+    Passes,
+    NullPointer,
+    ClassCast,
+}
+
+impl NullOperand {
+    /// What the type operation `op`, with the check recorded for Kotlin/Wasm, does with `null`. A
+    /// non-null `as` rejects it; a coercion rejects it only where kotlinc-wasm casts a generic
+    /// declaration's result to the call's non-null substitution.
+    pub(super) fn of(op: IrTypeOp, check: krusty::ir::IrTypeCheck) -> Self {
+        match op {
+            IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion if check.null_is_class_cast => {
+                Self::ClassCast
+            }
+            IrTypeOp::CastNonNull => Self::NullPointer,
+            _ => Self::Passes,
+        }
     }
 }

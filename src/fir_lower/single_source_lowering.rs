@@ -2,6 +2,7 @@
 //! into the `IrFile` a lowering test inspects. Built for this crate's tests and, under the
 //! `test-support` feature, for the backend crates' tests.
 
+use crate::features::Session;
 use crate::fir::{DeclarationId, FirBody};
 use crate::ir::IrFile;
 
@@ -16,17 +17,7 @@ pub fn lower_single_source_with_jvm_stdlib(source: &str, stem: &str) -> IrFile {
 
 /// [`lower_single_source_with_jvm_stdlib`] into `ir`, which carries the backend's lowering choices.
 pub(crate) fn lower_with_jvm_stdlib_into(source: &str, stem: &str, ir: IrFile) -> IrFile {
-    let mut classpath = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
-    if let Some(jdk) = crate::toolchain::jdk_modules() {
-        classpath.push(jdk);
-    }
-    let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
-            crate::jvm::classpath::Classpath::new(classpath),
-        ))
-        .expect("JVM provider initialization"),
-    );
-    lower_single_source_into(source, stem, platform, ir)
+    lower_single_source_into(source, stem, jvm_stdlib_platform(), ir)
 }
 
 pub fn lower_single_source_with_platform(
@@ -37,17 +28,86 @@ pub fn lower_single_source_with_platform(
     lower_single_source_into(source, stem, platform, IrFile::default())
 }
 
+/// [`lower_single_source_with_platform`], then the counted-loop and range-membership realization
+/// the backend handoff runs, under `policy`, with the facts of the declarations the file selects.
+pub fn lower_and_realize_counted_loops(
+    source: &str,
+    stem: &str,
+    platform: Box<dyn crate::libraries::SemanticPlatform>,
+    policy: crate::backend::counted_loops::CountedLoopPolicy,
+) -> IrFile {
+    lower_single_source_then(
+        source,
+        stem,
+        platform,
+        IrFile::default(),
+        |ir, symbols, index| {
+            ir.range_runtime = symbols.range_runtime();
+            let module = crate::backend::BackendModuleFacts::from_resolved_index(index)
+                .expect("backend facts of the lowered module");
+            let classifiers = crate::backend::CheckedBackendClassifiers::new(
+                &module,
+                symbols.semantic_platform(),
+            );
+            let callables =
+                crate::backend::CheckedBackendCallables::freeze_with_class_declarations(
+                    ir,
+                    symbols.semantic_platform(),
+                    &classifiers,
+                )
+                .expect("dependency facts of the lowered file");
+            crate::backend::counted_loops::realize(ir, &callables, &classifiers, policy);
+        },
+    )
+}
+
+/// [`lower_and_realize_counted_loops`] over the JVM stdlib.
+pub fn lower_and_realize_counted_loops_with_jvm_stdlib(
+    source: &str,
+    stem: &str,
+    policy: crate::backend::counted_loops::CountedLoopPolicy,
+) -> IrFile {
+    lower_and_realize_counted_loops(source, stem, jvm_stdlib_platform(), policy)
+}
+
+fn jvm_stdlib_platform() -> Box<dyn crate::libraries::SemanticPlatform> {
+    let mut classpath = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
+    if let Some(jdk) = crate::toolchain::jdk_modules() {
+        classpath.push(jdk);
+    }
+    Box::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::classpath::Classpath::new(classpath),
+        ))
+        .expect("JVM provider initialization"),
+    )
+}
+
 fn lower_single_source_into(
     source: &str,
     stem: &str,
     platform: Box<dyn crate::libraries::SemanticPlatform>,
+    ir: IrFile,
+) -> IrFile {
+    lower_single_source_then(source, stem, platform, ir, |_, _, _| {})
+}
+
+fn lower_single_source_then(
+    source: &str,
+    stem: &str,
+    platform: Box<dyn crate::libraries::SemanticPlatform>,
     mut ir: IrFile,
+    finish: impl FnOnce(
+        &mut IrFile,
+        &crate::frontend::FrontendSymbols,
+        &crate::fir::ResolvedModuleIndex,
+    ),
 ) -> IrFile {
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &[crate::source::SourceInput::kotlin(source).with_file_stem(stem)],
         crate::frontend::PlatformProvider::jvm(platform),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -122,6 +182,7 @@ fn lower_single_source_into(
         );
     }
     assert_eq!(inline_bodies.len(), retained_inline_count);
+    finish(&mut ir, &analysis.symbols, &index);
     ir
 }
 
@@ -140,10 +201,10 @@ pub fn lower_source_from_set(sources: &[(&str, &str)], active_source: usize) -> 
         .map(|(source, stem)| crate::source::SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
     let mut diagnostics = crate::diag::DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_with_features(
+    let mut analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &crate::features::LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

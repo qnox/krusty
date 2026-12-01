@@ -29,6 +29,47 @@ struct TypeOperation<'a> {
     internal: &'a str,
 }
 impl Emitter<'_> {
+    /// An unbounded parameter's safe cast only tests the nullness of its erased Object operand.
+    /// kotlinc retains the original stack value at the join, replacing a null with its constant.
+    pub(super) fn emit_erased_any_safe_cast(
+        &mut self,
+        expression: ExprId,
+        branches: &[(Option<ExprId>, ExprId)],
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if !self.ir.whens.safe_casts.contains_key(&expression) {
+            return false;
+        }
+        let [(Some(guard), _), (None, _)] = branches else {
+            return false;
+        };
+        let IrExpr::TypeOp {
+            op: IrTypeOp::InstanceOf,
+            arg,
+            erased: Some(erased),
+            ..
+        } = self.ir.expr(*guard)
+        else {
+            return false;
+        };
+        let object = krusty::types::wk::java_object();
+        if erased.non_null().obj_internal() != Some(krusty::types::wk::any())
+            || self.value_ty(*arg).non_null().obj_internal() != Some(object)
+            || self.when_value_ty(expression).non_null().obj_internal() != Some(object)
+        {
+            return false;
+        }
+        self.mark_line_before_operands(expression, code);
+        self.emit_value(*arg, code);
+        let present = code.new_label();
+        code.dup();
+        code.ifnonnull(present);
+        code.pop();
+        code.aconst_null();
+        self.bind(present, code);
+        true
+    }
+
     pub(super) fn emit_type_operation(
         &mut self,
         expression: ExprId,
@@ -105,6 +146,18 @@ impl Emitter<'_> {
             jvm_ty,
             internal,
         } = operation;
+        if op == IrTypeOp::ImplicitCoercion && self.erased_results.contains(&expression) {
+            if matches!(
+                self.erased_reference_result(expression),
+                Some(super::operand_representation::ErasedResult::Coerced { .. })
+            ) {
+                self.emit_consumed_operand(expression, code);
+                return;
+            }
+            if self.emit_erased_suspension_result(arg, Ty::obj("java/lang/Object"), code) {
+                return;
+            }
+        }
         if op == IrTypeOp::ImplicitCoercion && self.emit_erased_suspension_result(arg, jvm_ty, code)
         {
             return;
@@ -511,6 +564,34 @@ impl Emitter<'_> {
         self.emit_type_op_operand(arg, code)
     }
 
+    /// A checked declaration-result conversion under an empty lambda result block. The `Object`
+    /// consumer can read the call's own JVM slot through the block, which opens no frame and
+    /// declares no locals even when it is the lambda's lexical scope.
+    fn erased_reference_in_empty_value_blocks(&self, mut expression: ExprId) -> Option<ExprId> {
+        while let IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } = self.ir.expr(expression)
+        {
+            if !stmts.is_empty()
+                || self.ir.is_inline_copy(expression)
+                || self.ir.is_inline_result_boundary(expression)
+                || self.ir.external_inline_expansions.contains(&expression)
+                || self.transformed_result(expression).is_some()
+                || crate::line_numbers::marks_line_at_start(self.ir, expression)
+            {
+                return None;
+            }
+            expression = *value;
+        }
+        crate::call_result_boundaries::erased_reference_operand(self.ir, expression)?;
+        matches!(
+            self.erased_reference_result(expression),
+            Some(super::operand_representation::ErasedResult::Coerced { .. })
+        )
+        .then_some(expression)
+    }
+
     /// A reference target's operand, as [`Self::emit_implicit_coercion_operand`] emits it.
     fn emit_implicit_coercion_reference_operand(
         &mut self,
@@ -518,6 +599,12 @@ impl Emitter<'_> {
         type_operand: Ty,
         code: &mut CodeBuilder,
     ) -> (Ty, Ty) {
+        let arg = if ir_ty_to_jvm(&type_operand).non_null() == Ty::obj("java/lang/Object") {
+            self.erased_reference_in_empty_value_blocks(arg)
+                .unwrap_or(arg)
+        } else {
+            arg
+        };
         if self.erased_reference_result(arg).is_some() {
             // A reference target materializes an erased result at its own type, so the result's
             // narrowing to the substituted type is not written first.
@@ -607,13 +694,22 @@ impl Emitter<'_> {
             emit_num_conv(physical_arg, target, code);
         } else {
             let cast_at = code.bytes.len();
-            implicit_reference_coercion::emit(
+            let restored_line = matches!(self.ir.expr(arg), IrExpr::Block { .. })
+                .then(|| self.ir.source_line(arg))
+                .flatten()
+                .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
+                .map(|line| self.mapped_expression_line(arg, line));
+            let restored = implicit_reference_coercion::emit(
                 self.ir.expr(arg),
                 physical_arg,
                 target,
+                restored_line,
                 self.cw,
                 code,
             );
+            if restored {
+                self.inline_coercions.note_call_line_restored();
+            }
             let regenerated =
                 super::local_variable_representation::initializer_constructs_regenerated_anonymous(
                     self.ir, arg,
@@ -683,6 +779,45 @@ impl Emitter<'_> {
             operand = arg;
         }
         operand
+    }
+
+    /// The scalar beneath a coercion that only boxes it for a reference type (`42` as the `Number`
+    /// a generic call substituted). A call argument materializes it at the callee's own slot, as
+    /// kotlinc's `StackValue.coerce` does: a `checkcast` for a `Number` slot, none for an erased
+    /// `Object` one. A carried value class and a declaration-result coercion keep their own
+    /// adaptation.
+    pub(super) fn boxed_scalar_argument(&self, expression: ExprId) -> Option<ExprId> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = &self.ir.exprs[expression as usize]
+        else {
+            return None;
+        };
+        let (arg, type_operand) = (*arg, *type_operand);
+        let logical = self
+            .ir
+            .logical_type(arg)
+            .unwrap_or_else(|| self.value_ty(arg));
+        (!ir_ty_to_jvm(&stored_value_ty(type_operand)).is_jvm_scalar()
+            && self.value_ty(arg).is_jvm_scalar()
+            && !self.is_carried_value(type_operand)
+            && !self.is_carried_value(logical)
+            && !self.ir.declaration_result_coercions.contains(&expression)
+            && self.erased_scalar_result(expression).is_none()
+            // A result already coerced from its erased declaration, and a block that runs
+            // statements before its value, keep the coercion where they box.
+            && !matches!(
+                self.ir.expr(arg),
+                IrExpr::Block { .. }
+                    | IrExpr::TypeOp {
+                        op: IrTypeOp::ImplicitCoercion,
+                        ..
+                    }
+            ))
+        .then_some(arg)
     }
 
     /// The operand of `expression` when it is a compiler-inserted reference narrowing of a
@@ -765,9 +900,9 @@ impl Emitter<'_> {
         {
             return self.emit_type_op_operand(operand, code);
         }
-        self.erased_invocations.insert(operand);
+        self.erased_results.insert(operand);
         self.emit_value(operand, code);
-        self.erased_invocations.remove(&operand);
+        self.erased_results.remove(&operand);
         (
             Ty::obj("java/lang/Object"),
             self.ir.logical_type(operand).unwrap_or(ret),
@@ -786,6 +921,8 @@ impl Emitter<'_> {
             self.erased_reference_result(operand),
             Some(
                 super::operand_representation::ErasedResult::Suspension
+                    | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                    | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
             )
         ) {

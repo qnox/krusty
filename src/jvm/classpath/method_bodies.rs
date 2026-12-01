@@ -19,18 +19,20 @@ fn declared_regeneration_role(
 /// Whether `class` declares the classfile shape of a shared SAM-conversion wrapper.
 ///
 /// Callable/property-reference carriers also have an unnamed `InnerClasses` self row and
-/// `ACC_SYNTHETIC`, so those two flags alone do not establish the role. A wrapper is the synthetic
-/// `Object` subclass that captures exactly one function value through its one-argument constructor
-/// and implements a declaration that is semantically eligible for SAM conversion.
+/// `ACC_SYNTHETIC`, so those two flags alone do not establish the role. A wrapper is the
+/// `Object` subclass that captures exactly one function value in a private final synthetic field
+/// through its one-argument constructor and implements a declaration that is semantically
+/// eligible for SAM conversion. The class itself is not required to be synthetic: libraries
+/// compiled by older Kotlin releases publish the wrapper of a public inline function as a plain
+/// public class with no `InnerClasses` or `EnclosingMethod`.
 fn is_sam_wrapper_declaration(classpath: &Classpath, class: &ClassInfo) -> bool {
     use crate::jvm::classreader::{ACC_FINAL, ACC_PRIVATE, ACC_STATIC, ACC_SYNTHETIC};
     const ACC_ANNOTATION: u16 = 0x2000;
     const CAPTURE_ACCESS: u16 = ACC_PRIVATE | ACC_FINAL | ACC_SYNTHETIC;
 
-    if class.access & ACC_SYNTHETIC == 0
-        || !class
-            .super_class
-            .is_some_and(|superclass| superclass.matches("java/lang/Object"))
+    if !class
+        .super_class
+        .is_some_and(|superclass| superclass.matches("java/lang/Object"))
     {
         return false;
     }
@@ -102,6 +104,49 @@ impl crate::jvm::inline::MethodBodies for Classpath {
             })
             .unwrap_or(false)
     }
+    fn companion_static_proxy(
+        &self,
+        owner: TypeName,
+        name: &str,
+        descriptor: &str,
+    ) -> Option<TypeName> {
+        const JVM_STATIC: &str = "kotlin/jvm/JvmStatic";
+        let companion = self.find_name(owner)?;
+        let method = companion.method(name, descriptor)?;
+        if !method.is_protected() || method.is_static() {
+            return None;
+        }
+        let annotated = |method: &crate::jvm::classreader::MethodSig| {
+            method
+                .annotations
+                .iter()
+                .any(|annotation| annotation.matches(JVM_STATIC))
+        };
+        // `@JvmStatic` on a property is stored on its metadata-recorded annotation method; on an
+        // accessor or a function, on that method itself.
+        let declares = annotated(method)
+            || self
+                .class_members(&companion)
+                .class_properties
+                .iter()
+                .filter(|property| {
+                    [property.getter.as_ref(), property.setter.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|accessor| accessor.name == name && accessor.desc == descriptor)
+                })
+                .filter_map(|property| property.annotation_method.as_ref())
+                .filter_map(|signature| companion.method(&signature.name, &signature.desc))
+                .any(annotated);
+        if !declares {
+            return None;
+        }
+        let outer = owner.nested_owner()?;
+        let outer_class = self.find_name(outer)?;
+        let companion_name = crate::jvm::metadata::class_companion_name(&outer_class)?;
+        (crate::types::existing_type_name_nested_child(outer, &companion_name) == Some(owner))
+            .then_some(outer)
+    }
     fn method_is_static(&self, owner: &str, name: &str, descriptor: &str) -> bool {
         self.find(owner).is_some_and(|ci| {
             ci.methods
@@ -118,6 +163,15 @@ impl crate::jvm::inline::MethodBodies for Classpath {
                     .fields
                     .iter()
                     .any(|f| f.name == name && f.descriptor == descriptor && f.is_private())
+        })
+    }
+    fn member_is_package_scoped(&self, owner: &str, name: &str, descriptor: &str) -> bool {
+        self.find(owner).is_some_and(|ci| {
+            ci.methods.iter().any(|m| {
+                m.name == name && m.descriptor == descriptor && !m.is_public() && !m.is_private()
+            }) || ci.fields.iter().any(|f| {
+                f.name == name && f.descriptor == descriptor && !f.is_public() && !f.is_private()
+            })
         })
     }
     fn member_is_publicly_reachable(&self, owner: &str, name: &str, descriptor: &str) -> bool {

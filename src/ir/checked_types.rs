@@ -127,7 +127,7 @@ impl IrFile {
             IrExpr::PrimitiveBinOp { op, .. } if op.yields_boolean() => Ty::Boolean,
             IrExpr::Equality { .. } => Ty::Boolean,
             IrExpr::PrimitiveNeg { ty, .. } | IrExpr::AbsentArgument { ty } => *ty,
-            IrExpr::StringConcat(_) => Ty::String,
+            IrExpr::StringConcat(..) => Ty::String,
             IrExpr::UnitInstance => Ty::Unit,
             // A construction, a singleton and an enum constant name their class; an array
             // construction and a callable reference name their whole type.
@@ -162,11 +162,30 @@ impl IrFile {
     /// An arithmetic, bitwise or shift `PrimitiveBinOp` whose value has type `result`: the declared
     /// result of the operator its producer selected.
     pub fn add_arithmetic(&mut self, op: IrBinOp, lhs: ExprId, rhs: ExprId, result: Ty) -> ExprId {
+        let zero_divisor = op
+            .primitive_arithmetic()
+            .and_then(|operation| super::ZeroDivisorCheck::for_primitive(operation, result));
+        self.add_checked_arithmetic(op, lhs, rhs, result, zero_divisor)
+    }
+
+    pub(crate) fn add_checked_arithmetic(
+        &mut self,
+        op: IrBinOp,
+        lhs: ExprId,
+        rhs: ExprId,
+        result: Ty,
+        zero_divisor: Option<super::ZeroDivisorCheck>,
+    ) -> ExprId {
         debug_assert!(
             !op.yields_boolean(),
             "{op:?} answers a Boolean; it has no selected result type to record"
         );
-        let id = self.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs));
+        let id = self.add_expr(IrExpr::primitive_bin_op_with_check(
+            op,
+            lhs,
+            rhs,
+            zero_divisor,
+        ));
         self.set_logical_type(id, result);
         id
     }

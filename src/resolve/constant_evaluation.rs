@@ -18,6 +18,7 @@ use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall
 
 mod callable_reference_name;
 
+pub(super) use callable_reference_name::reference_name_reads;
 use callable_reference_name::{selected_reference_name, ReferenceReceiver};
 
 /// Extract a literal's value after checking has fixed its semantic type.
@@ -187,11 +188,13 @@ impl<'a> Evaluator<'a> {
         };
         self.depth.set(depth - 1);
         let constant = constant?;
-        Some(if self.context.file.normalize_nan_in_const_context {
-            canonical_nan(constant)
-        } else {
-            constant
-        })
+        Some(
+            if self.context.file.language.normalize_nan_in_const_context {
+                canonical_nan(constant)
+            } else {
+                constant
+            },
+        )
     }
 
     fn evaluate_node(&self, expression: ExprId, requested: Option<Ty>) -> Option<LibraryConst> {
@@ -247,7 +250,7 @@ impl<'a> Evaluator<'a> {
                     })
                 }
                 SemanticCallRole::KotlinCallableReferenceName
-                    if self.context.file.intrinsic_const_evaluation =>
+                    if self.context.file.language.intrinsic_const_evaluation =>
                 {
                     let name = self.reference_name(*receiver)?;
                     Some(LibraryConst {
@@ -382,7 +385,7 @@ impl<'a> Evaluator<'a> {
         };
         match selected_intrinsic {
             None => true,
-            Some(Some(CompilerIntrinsic::PrimitiveBinary(operation))) => operation == expected,
+            Some(Some(CompilerIntrinsic::PrimitiveBinary(operation, _))) => operation == expected,
             Some(Some(_)) | Some(None) => false,
         }
         .then_some(())?;
@@ -417,6 +420,7 @@ pub(super) fn intrinsic_const_enum_entry<'a>(
 ) -> Option<&'a ResolvedEnumEntry> {
     context
         .file
+        .language
         .intrinsic_const_evaluation
         .then(|| context.resolved_enum_entries.get(&receiver))
         .flatten()

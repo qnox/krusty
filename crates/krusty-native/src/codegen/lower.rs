@@ -18,6 +18,7 @@ mod boxed;
 mod c_abi;
 mod calls;
 mod carrier;
+mod class_statics;
 mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
@@ -25,6 +26,7 @@ mod declared_capabilities;
 mod dispatch;
 mod entry;
 mod enums;
+mod equality;
 mod exceptions;
 mod expression_types;
 mod frame_objects;
@@ -47,6 +49,7 @@ pub(super) use lists::realizes_dependency_getter;
 mod local_delegates;
 mod maps;
 mod module_abi;
+mod nominal_descriptors;
 mod object_entries;
 mod objects;
 mod ranges;
@@ -74,7 +77,7 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use krusty::ir::{
     Callee, ClassId, FunId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIntrinsic,
-    IrLocalPropertyLayout, IrStatic, IrTypeOp, MainEntryParameters,
+    IrLocalPropertyLayout, IrTypeOp, MainEntryParameters,
 };
 use krusty::types::{Ty, TypeName};
 
@@ -372,12 +375,16 @@ pub fn lower_file(
         type_of_objects: HashMap::default(),
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
+        nominal_descriptors: HashMap::default(),
         strings: HashMap::default(),
         string_objects: HashMap::default(),
         classes: Vec::new(),
         accessors: HashMap::default(),
         dependency_bridges: 0,
         statics: Vec::new(),
+        file_init: None,
+        class_statics: class_statics::FileClassStatics::plan(ir)?,
+        file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
         lambdas: HashMap::default(),
         local_delegate_helpers: HashMap::default(),
         reference_identities: HashMap::default(),
@@ -411,6 +418,12 @@ pub fn lower_file(
     lowering.declare_functions()?;
     lowering.declare_classes()?;
     lowering.declare_statics()?;
+    let file_init_linkage = match unit_kind {
+        krusty::backend::CheckedIrUnitKind::Source => Linkage::Hidden,
+        krusty::backend::CheckedIrUnitKind::DependencySupport => Linkage::Local,
+    };
+    lowering.declare_file_init(source, file_init_linkage)?;
+    lowering.declare_class_initializers()?;
     lowering.declare_lambdas()?;
     lowering.declare_local_delegate_helpers()?;
     // Constructors are bodies too, so property-reference artifacts must exist before classes are
@@ -420,11 +433,8 @@ pub fn lower_file(
     lowering.define_local_delegate_helpers()?;
     lowering.define_classes()?;
     let statics_init = lowering.define_statics_init()?;
-    let file_init_linkage = match unit_kind {
-        krusty::backend::CheckedIrUnitKind::Source => Linkage::Hidden,
-        krusty::backend::CheckedIrUnitKind::DependencySupport => Linkage::Local,
-    };
-    let file_init = lowering.define_file_init(source, statics_init, file_init_linkage)?;
+    lowering.define_class_initializers()?;
+    let file_init = lowering.define_file_init(source, statics_init)?;
     let selected = match unit_kind {
         krusty::backend::CheckedIrUnitKind::Source => entry.and_then(|entry| entry.selected(ir)),
         krusty::backend::CheckedIrUnitKind::DependencySupport => None,
@@ -447,6 +457,7 @@ pub fn lower_file(
     lowering.define_property_entry_points(file_init)?;
     lowering.define_value_box_entry_points()?;
     lowering.define_extension_entries(file_init)?;
+    lowering.define_class_activation_entries()?;
     let defines_entry = selected.is_some();
     let abi = match unit_kind {
         krusty::backend::CheckedIrUnitKind::Source => {
@@ -603,6 +614,8 @@ struct FileLowering<'a> {
     static_classes: HashMap<DataId, DataId>,
     /// The program-wide static objects this file emits, each the COMDAT group of its own section.
     comdat_objects: Vec<DataId>,
+    /// The nominal descriptors of dependency classes this file asked about, by symbol.
+    nominal_descriptors: HashMap<String, DataId>,
     /// String literal data, deduplicated by content.
     strings: HashMap<Vec<u8>, DataId>,
     /// The interned string OBJECT for each distinct literal text — one slot per text, filled on
@@ -618,6 +631,13 @@ struct FileLowering<'a> {
     dependency_bridges: usize,
     /// The global slot of each top-level property, parallel to `ir.statics`.
     statics: Vec<DataId>,
+    /// `kt_fileinit_<source>`, declared before any body so a body that touches one of the file's
+    /// top-level properties can run the file's initialization first.
+    file_init: Option<FuncId>,
+    /// Which statics wait for their class, and each class's emitted initializer.
+    class_statics: class_statics::FileClassStatics,
+    /// Which accesses initialize this file, and whether the program's start does.
+    file_initialization: krusty::backend::file_initialization::FileInitializationPlan,
     /// The emitted pieces of each lambda, by the expression that creates it.
     lambdas: HashMap<u32, functions::LambdaItems>,
     /// Native-local accessor helper per checked local-delegate plan and accessor side.
@@ -1047,6 +1067,7 @@ impl<'a> FileLowering<'a> {
                 for (slot, (value, ty)) in params.iter().zip(&slots).enumerate() {
                     lowering.bind_parameter(slot as u32, *value, *ty)?;
                 }
+                lowering.enter_block_function(index as krusty::ir::FunId)?;
                 lowering.frame_objects = lowering.frame_constructions(body);
                 lowering.statement(body)
             },
@@ -1405,6 +1426,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     self.statement(value)?;
                 }
             }
+            IrExpr::Return(Some(value)) if matches!(self.file.ir.expr(value), IrExpr::NoResult) => {
+                // The body ends on a `Nothing` read, so no result exists; the return completes
+                // with the zero of the function's own result carrier.
+                let completion = match self.result {
+                    Carrier::Void => None,
+                    _ => Some(self.zero_of(self.result_type)),
+                };
+                self.run_finallys_for_return()?;
+                if !self.terminated {
+                    match completion {
+                        Some(zero) => self.builder.ins().return_(&[zero]),
+                        None => self.builder.ins().return_(&[]),
+                    };
+                }
+                self.terminate();
+            }
             IrExpr::Return(value) => {
                 match (value, self.result) {
                     (Some(value), Carrier::Void) => {
@@ -1552,7 +1589,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // debug-local table yet, so it consumes the marker exactly as the JavaScript backend
             // does instead of rejecting an otherwise ordinary inline expansion.
             IrExpr::InlineFrameMarker => {}
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 self.when(&branches, None)?;
             }
             IrExpr::While {
@@ -1967,7 +2004,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     None => Ok(None),
                 }
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 let result = self.checked_type(id);
                 self.when(&branches, result)
             }
@@ -1980,7 +2017,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 op,
                 arg,
                 type_operand,
-                ..
+                erased,
+                klib,
             } => {
                 if matches!(
                     op,
@@ -1990,8 +2028,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         | IrTypeOp::CastNonNull
                 ) && self.is_unresolved_reified_operation(id, type_operand)
                 {
-                    // The operand precedes kotlinc's reified-operation marker and therefore keeps
-                    // any side effect or exception it produces before the marker's own failure.
+                    // The operand precedes kotlinc's reified-operation marker, keeping its effects.
                     let _ = self.expression(arg)?;
                     if self.terminated {
                         return Ok(None);
@@ -2002,14 +2039,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         op,
                         arg,
                         type_operand,
+                        erased,
                         self.file.ir.declaration_result_coercions.contains(&id),
+                        klib.native.function_interface,
                     )
                 }
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => self.binary(id, op, lhs, rhs),
+            operation @ IrExpr::PrimitiveBinOp { .. } => self.primitive_binary(id, operation),
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs),
             IrExpr::PrimitiveNeg { operand, ty } => self.negate(operand, ty),
-            IrExpr::StringConcat(parts) => self.concat(&parts),
+            IrExpr::StringConcat(parts, ..) => self.concat(&parts),
             IrExpr::BottomValue {
                 producer,
                 completion,
@@ -2078,7 +2117,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 array_type,
                 spreads,
                 elements,
-            } => self.vararg(array_type, &spreads, &elements),
+                spreads_read_when_filled,
+            } => self.vararg(
+                array_type,
+                &spreads,
+                &elements,
+                spreads_read_when_filled.native,
+            ),
             IrExpr::Lambda { .. } | IrExpr::CallableReference(_) => self.lambda(id),
             IrExpr::InvokeFunction {
                 func,
@@ -2411,11 +2456,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             {
                 self.range_construction(*operation, *start, *start_type, *end, *end_type, *result)
             }
-            IrExpr::Checked(ref checked_op)
-                if let IrCheckedOperation::IllegalProgressionStep { step } = &**checked_op =>
-            {
-                self.illegal_progression_step(*step)
-            }
             IrExpr::LateinitCheck { operand, name } => self.lateinit_check(operand, &name),
             IrExpr::Throw { operand } => self.throw(operand),
             IrExpr::Try {
@@ -2670,194 +2710,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(Some(joined))
     }
 
-    /// One field's contribution to a data class's `hashCode`, which is the field's own `hashCode`,
-    /// except that an ARRAY field contributes its contents' hash, as kotlinc's does.
-    ///
-    /// Kotlin's answer for each primitive is fixed, and these are those answers rather than
-    /// anything this generator is free to choose: a program can print a hash, and two programs
-    /// that agree on everything else must agree on it. `Boolean` is 1231 or 1237 — arbitrary, and
-    /// arbitrary in the same way everywhere. `Long` folds its halves together so the high word is
-    /// not lost in the truncation to `Int`, and `Double` does the same to its bits. A `Float` is
-    /// its bits. The smaller integers are themselves, widened.
-    fn field_hash(&mut self, value: u32, ty: Ty) -> Result<Option<Value>, Unsupported> {
-        if self.carrier(ty) == Carrier::Ref {
-            // Including a nullable primitive, which is a box and hashes through its own type.
-            let value = self.reference(value)?;
-            if self.terminated {
-                return Ok(None);
-            }
-            return self.generated_property_hash(value, ty).map(Some);
-        }
-        let Some(operand) = self.coerce(value, ty)? else {
-            return Err("a `Unit` data-class field".into());
-        };
-        if self.terminated {
-            return Ok(None);
-        }
-        self.value_hash(operand, ty).map(Some)
-    }
-
-    /// The hash a generated `hashCode` takes of a property value already in hand. An array
-    /// property hashes by its CONTENTS (`Arrays.hashCode`, which is `contentHashCode()`), not by
-    /// the array's own identity `hashCode`; every other property hashes as [`Self::value_hash`]
-    /// says. Equality of the same property stays the array's identity.
-    pub(super) fn generated_property_hash(
-        &mut self,
-        operand: Value,
-        ty: Ty,
-    ) -> Result<Value, Unsupported> {
-        if !ty.non_null().is_array() {
-            return self.value_hash(operand, ty);
-        }
-        Ok(self
-            .runtime_call("kt_array_content_hash_code", &[any()], Ty::Int, &[operand])?
-            .expect("`kt_array_content_hash_code` returns an Int"))
-    }
-
-    /// The hash of a value already in hand, by the same rules.
-    pub(super) fn value_hash(&mut self, operand: Value, ty: Ty) -> Result<Value, Unsupported> {
-        // A value class hashes as the value it holds, by the rule for THAT value's type.
-        let ty = self.file.values.project(ty);
-        if self.carrier(ty) == Carrier::Ref {
-            return Ok(self
-                .runtime_call("kt_hash_code", &[any()], Ty::Int, &[operand])?
-                .expect("`kt_hash_code` returns an Int"));
-        }
-        let hash = match ty.non_null() {
-            Ty::Boolean => {
-                let yes = self.builder.ins().iconst(types::I32, 1231);
-                let no = self.builder.ins().iconst(types::I32, 1237);
-                let zero = self.builder.ins().iconst(types::I8, 0);
-                let set = self.builder.ins().icmp(IntCC::NotEqual, operand, zero);
-                self.builder.ins().select(set, yes, no)
-            }
-            // An unsigned integer hashes as the SIGNED value it wraps, because that is what
-            // Kotlin declares: `UByte` and `UShort` answer `data.toInt()` on their `Byte`/`Short`,
-            // which sign-extends, `UInt` answers its `Int` unchanged, and `ULong` folds its `Long`
-            // exactly as `Long` does. Nothing here may choose differently — a program can print a
-            // hash, and two programs that agree on everything else must agree on it.
-            Ty::Byte | Ty::Short | Ty::UByte | Ty::UShort => {
-                self.builder.ins().sextend(types::I32, operand)
-            }
-            Ty::Char => self.builder.ins().uextend(types::I32, operand),
-            Ty::Int | Ty::UInt => operand,
-            Ty::Long | Ty::ULong => self.fold_to_int(operand),
-            // A floating-point value hashes by `toBits()`, which is what makes `NaN`'s hash a
-            // number at all: `Float` gives its 32 directly, and `Double` folds its 64 exactly as
-            // `Long` does. Reading the bits is a reinterpretation, not a conversion, but
-            // `toBits()` answers every `NaN` with the one canonical pattern, so the hash does too.
-            Ty::Float => self.canonical_bits_of(operand, types::I32),
-            Ty::Double => {
-                let bits = self.canonical_bits_of(operand, types::I64);
-                self.fold_to_int(bits)
-            }
-            other => return Err(declined!("a data-class field of type `{other:?}`")),
-        };
-        Ok(hash)
-    }
-
-    /// A floating-point value's BITS as an integer of the same width.
-    ///
-    /// A reinterpretation, not a conversion: a conversion would round, and rounding `NaN` loses the
-    /// very distinction the rules that ask for these bits exist to preserve. Cranelift's `bitcast`
-    /// takes an endianness rather than the ordinary memory flags — the two widths are the same
-    /// register here, so `little` names a reinterpretation with no swap on every target krusty
-    /// emits for.
-    fn bits_of(&mut self, value: Value, clif: Type) -> Value {
-        // ONLY the endianness: `bitcast` rejects every other flag, and the alignment and
-        // non-trapping bits `trusted` carries are a memory access's business, which this is not.
-        let flags = cranelift_codegen::ir::MemFlagsData::new()
-            .with_endianness(cranelift_codegen::ir::Endianness::Little);
-        self.builder.ins().bitcast(clif, flags, value)
-    }
-
-    /// `toBits()`: the value's bits, except that every `NaN` answers the canonical quiet `NaN`
-    /// pattern (`0x7fc00000` for a `Float`, `0x7ff8000000000000` for a `Double`).
-    fn canonical_bits_of(&mut self, value: Value, clif: Type) -> Value {
-        let bits = self.bits_of(value, clif);
-        let canonical = if clif == types::I32 {
-            self.builder.ins().iconst(types::I32, 0x7fc0_0000)
-        } else {
-            self.builder.ins().iconst(types::I64, 0x7ff8_0000_0000_0000)
-        };
-        let is_nan = self.builder.ins().fcmp(FloatCC::Unordered, value, value);
-        self.builder.ins().select(is_nan, canonical, bits)
-    }
-
-    /// `(value xor (value ushr 32)).toInt()` — how Kotlin folds 64 bits into a hash.
-    fn fold_to_int(&mut self, value: Value) -> Value {
-        let shift = self.builder.ins().iconst(types::I64, 32);
-        let high = self.builder.ins().ushr(value, shift);
-        let folded = self.builder.ins().bxor(value, high);
-        self.builder.ins().ireduce(types::I32, folded)
-    }
-
-    /// Whether two data-class fields are equal, which is `equals`, not `==` on the machine.
-    ///
-    /// A reference field is the runtime's null-safe `equals`, which is Kotlin's. A floating-point
-    /// field compares by its BITS, which is the opposite of what the comparison instruction
-    /// answers in both directions: `NaN` equals `NaN`, and `0.0` does not equal `-0.0`.
-    fn field_equals(
-        &mut self,
-        left: u32,
-        right: u32,
-        ty: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        if self.carrier(ty) != Carrier::Ref {
-            let left = self.coerce(left, ty)?;
-            let right = self.coerce(right, ty)?;
-            if self.terminated {
-                return Ok(None);
-            }
-            let (Some(left), Some(right)) = (left, right) else {
-                return Err("a `Unit` data-class field".into());
-            };
-            return self.values_equal(left, right, ty).map(Some);
-        }
-        let left = self.reference(left)?;
-        let right = self.reference(right)?;
-        if self.terminated {
-            return Ok(None);
-        }
-        self.values_equal(left, right, ty).map(Some)
-    }
-
-    /// Whether two values already in hand are `equals`, by the same rules.
     /// Two strings, concatenated.
     pub(super) fn join(&mut self, left: Value, right: Value) -> Result<Value, Unsupported> {
         Ok(self
             .runtime_call("kt_string_plus", &[any(), any()], any(), &[left, right])?
             .expect("`kt_string_plus` returns a string"))
-    }
-
-    pub(super) fn values_equal(
-        &mut self,
-        left: Value,
-        right: Value,
-        ty: Ty,
-    ) -> Result<Value, Unsupported> {
-        // A value class compares by the value it holds, by the rule for THAT value's type.
-        let ty = self.file.values.project(ty);
-        if self.carrier(ty) != Carrier::Ref {
-            // `Double.equals` is not `==`: it reads the bits, so `NaN` equals itself and the two
-            // zeroes are distinct. Comparing the reinterpreted integers is exactly that rule, and
-            // it is the rule Kotlin's own `equals` states — `==` on the machine answers the other
-            // way round on both of those values.
-            if matches!(ty.non_null(), Ty::Float | Ty::Double) {
-                let clif = if ty.non_null() == Ty::Float {
-                    types::I32
-                } else {
-                    types::I64
-                };
-                let left = self.bits_of(left, clif);
-                let right = self.bits_of(right, clif);
-                return Ok(self.builder.ins().icmp(IntCC::Equal, left, right));
-            }
-            return Ok(self.builder.ins().icmp(IntCC::Equal, left, right));
-        }
-        Ok(self
-            .runtime_call("kt_equals", &[any(), any()], Ty::Boolean, &[left, right])?
-            .expect("`kt_equals` returns a Boolean"))
     }
 
     /// Arguments coerced to the parameter carriers they are passed as.

@@ -86,6 +86,15 @@ pub(super) fn validate_after_parsing(
             diags.report_error(span, report);
         }
     }
+    for span in file.destructuring.ungated_unnamed_locals.iter().copied() {
+        diags.error(
+            span,
+            "the feature \"unnamed local variables\" is experimental and should be enabled \
+             explicitly. This can be done by supplying the compiler argument \
+             '-XXLanguage:+UnnamedLocalVariables', but note that no stability guarantees are \
+             provided.",
+        );
+    }
     for span in file.destructuring.ungated_short_form_spans.iter().copied() {
         if let Some(report) =
             crate::diag::unsupported_feature(features, "EnableNameBasedDestructuringShortForm")
@@ -324,7 +333,7 @@ fn validate_expect_property(
 #[cfg(test)]
 mod tests {
     use crate::diag::{DiagSink, Severity};
-    use crate::features::LangFeatures;
+    use crate::features::Session;
     use crate::source::SourceInput;
 
     #[test]
@@ -335,14 +344,14 @@ mod tests {
         ] {
             let inputs = [SourceInput::kotlin(source)];
             let mut diagnostics = DiagSink::new();
-            let analysis = crate::frontend::analyze_source_set_prefix_with_features_trimmed(
+            let analysis = crate::frontend::analyze_source_set_prefix_in_trimmed(
                 &inputs,
                 1,
                 1,
                 crate::frontend::PlatformProvider::jvm(Box::new(
                     crate::libraries::EmptySymbolSource,
                 )),
-                &LangFeatures::new(),
+                &Session::default(),
                 &mut diagnostics,
             );
             assert!(analysis.streamed.is_some());

@@ -448,17 +448,6 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             *result = ty(*result, names);
             return;
         }
-        IrCheckedOperation::RangeContains {
-            counter,
-            unsigned_compare,
-            ..
-        } => {
-            *counter = ty(*counter, names);
-            if let Some(compare) = unsigned_compare {
-                runtime_function(compare, names);
-            }
-            return;
-        }
         IrCheckedOperation::RangeLoop {
             counter,
             source,
@@ -472,12 +461,10 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             }
             return;
         }
-        IrCheckedOperation::IllegalProgressionStep { .. }
-        | IrCheckedOperation::AtomicField { .. }
+        IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => return,
+        | IrCheckedOperation::AtomicArrayElement { .. } => return,
         IrCheckedOperation::PropertyReference {
             target,
             substitutions,
@@ -538,7 +525,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                     operand: classifier,
                 } => *classifier = ty(*classifier, names),
                 super::IrIntrinsic::Assert { .. }
-                | super::IrIntrinsic::ArrayGet
+                | super::IrIntrinsic::ArrayGet { .. }
                 | super::IrIntrinsic::ArraySet
                 | super::IrIntrinsic::ArraySize
                 | super::IrIntrinsic::StringGet
@@ -729,10 +716,6 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             classifier: Some(classifier),
             ..
         }
-        | IrExpr::TypeOp {
-            type_operand: classifier,
-            ..
-        }
         | IrExpr::Variable { ty: classifier, .. }
         | IrExpr::AbsentArgument { ty: classifier }
         | IrExpr::PrimitiveNeg { ty: classifier, .. }
@@ -753,6 +736,14 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             array_type: classifier,
             ..
         } => *classifier = ty(*classifier, names),
+        IrExpr::TypeOp {
+            type_operand,
+            erased,
+            ..
+        } => {
+            *type_operand = ty(*type_operand, names);
+            *erased = erased.map(|erasure| ty(erasure, names));
+        }
         IrExpr::Call { callee: target, .. } => callee(target, names),
         IrExpr::PluginPlaceholder { data, types, .. } => {
             data.iter_mut().for_each(|value| name(value, names));
@@ -823,7 +814,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }
         | IrExpr::SetField { .. }
@@ -832,6 +823,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::MethodCall { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }
@@ -1720,6 +1712,7 @@ impl super::IrFile {
         remap_keyed(&mut self.ctor_close_lines, names);
         remap_keyed(&mut self.ctor_open_lines, names);
         remap_keyed(&mut self.ctor_visibilities, names);
+        remap_keyed(&mut self.ctor_return_value_statuses, names);
         remap_keyed(&mut self.declared_class_statics, names);
         remap_keyed(&mut self.super_constructor_default_arguments, names);
         remap_keyed(&mut self.external_super_constructors, names);
@@ -2013,6 +2006,29 @@ mod tests {
     }
 
     #[test]
+    fn a_cast_erasure_follows_the_classifier_remap_with_its_operand() {
+        let mut ir = crate::ir::IrFile::default();
+        let before = crate::types::type_name("sample/Local");
+        let after = crate::types::type_name("sample/Renamed");
+        let value = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let cast = ir.add_expr(
+            IrExpr::type_op(
+                crate::ir::IrTypeOp::Cast,
+                value,
+                Ty::ty_param("T", Ty::obj_name(before)),
+            )
+            .with_erased(Some(Ty::obj_name(before))),
+        );
+
+        ir.remap_classifier_identities(&HashMap::from_iter([(before, after)]));
+
+        let IrExpr::TypeOp { erased, .. } = ir.expr(cast) else {
+            panic!("a cast stays a type operation");
+        };
+        assert_eq!(*erased, Some(Ty::obj_name(after)));
+    }
+
+    #[test]
     fn class_copy_retains_original_context_when_its_current_enclosure_changes() {
         let mut ir = crate::ir::IrFile::default();
         let source_owner = crate::types::type_name("sample/SourceOwner");
@@ -2164,6 +2180,12 @@ mod tests {
                 }),
                 step: 2,
                 last_element: runtime(),
+                failure: crate::ir::IrRuntimeConstruction {
+                    classifier: crate::libraries::RuntimeExceptionKind::IllegalArgument
+                        .classifier(),
+                    constructor: crate::fir::ExternalCallableId::from_raw(2),
+                    parameters: vec![Ty::String],
+                },
             },
             unsigned_compare: Some(runtime()),
             body: 3,

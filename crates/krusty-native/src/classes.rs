@@ -42,7 +42,8 @@ use krusty::types::{Ty, TypeName};
 use super::laid_out_classes::{LaidOutClass, LaidOutClasses};
 
 pub(super) use krusty::backend::class_tables::{
-    function_key, local_property_target, AnyMember, SlotKey,
+    function_key, local_property_target, member_property_access, AccessorRole, AnyMember,
+    MemberPropertyAccess, SlotKey,
 };
 
 /// The construct a lowering declined, phrased for a diagnostic.
@@ -214,7 +215,7 @@ pub(super) fn external_base(superclass: TypeName) -> Option<ExternalBase> {
             descriptor: "kt_type_number",
             fields_end: HEADER_SIZE,
             reference_offsets: &[],
-            any_slots: ["kt_any_equals", "kt_any_hash_code", "kt_any_to_string"],
+            any_slots: KOTLIN_ANY_SLOTS,
         });
     }
     // Each of these wears `KThrowable`'s layout and `Throwable`'s own `toString`; only the
@@ -1104,6 +1105,7 @@ mod tests {
             backing_field: Some(0),
             is_var: false,
             is_open: true,
+            dispatched: true,
             modifiers: Default::default(),
             delegate_field: None,
             has_constant_initializer: false,

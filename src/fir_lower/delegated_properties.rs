@@ -61,6 +61,11 @@ pub(super) fn materialize_top_level_delegate(
             property.declaration,
         ));
     }
+    // A `companion { var a by … }` member belongs to the class that declared the block, the
+    // same place a block property with its own initializer does. Leaving it on the file facade
+    // gives every such `a` one `getA` on the facade.
+    let block_owner = super::properties::companion_block_owner(index, property_id, &property, ir)?;
+    let static_owner = block_owner.map(|class| ir.classes[class as usize].fq_name_id());
     let initializer =
         property
             .delegate
@@ -83,13 +88,12 @@ pub(super) fn materialize_top_level_delegate(
     // Every operand is its own reference to the one declaration; the JVM backend decides where the
     // reflected value lives (kotlinc's per-class `$$delegatedProperties`).
     let flags = property.flags;
-    let unbound = extension_receiver.is_some();
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, unbound, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let owner = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
         let property_reference = reference(ir);
@@ -113,9 +117,12 @@ pub(super) fn materialize_top_level_delegate(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
         storage_initializer,
-        None,
+        static_owner,
         source_order,
     )?;
+    if block_owner.is_some() {
+        ir.companion_blocks.mark_storage(delegate_static);
+    }
     let owner_ty = extension_receiver.unwrap_or(Ty::Null);
     let getter_body = ir.exprs.len();
     let receiver = delegate_storage_read(
@@ -226,6 +233,26 @@ pub(super) fn materialize_top_level_delegate(
             delegate: Some(delegate_static),
         },
     );
+    if let Some(owner) = block_owner {
+        super::properties::place_companion_block_accessors(
+            ir,
+            owner,
+            std::iter::once(getter).chain(setter),
+        );
+        super::properties::record_companion_block_property(
+            index,
+            ir,
+            owner,
+            property_id,
+            &property,
+            super::properties::CompanionBlockRealization {
+                storage: Some(delegate_static),
+                getter: Some(getter),
+                setter,
+                source_order,
+            },
+        );
+    }
     stamp_generated_property_nodes(ir, first_generated, cause);
     Ok(())
 }
@@ -288,9 +315,9 @@ pub(super) fn materialize_member_delegate(
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, !script, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let thisref_argument = move |ir: &mut IrFile| {
         if script {
             (
@@ -441,6 +468,8 @@ pub(super) fn materialize_member_delegate(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
+    let dispatched = super::properties::member_property_modifiers(property.flags, false)
+        .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: property.name.clone(),
@@ -461,6 +490,7 @@ pub(super) fn materialize_member_delegate(
         backing_field: None,
         is_var: property.flags.has(DeclarationFlags::MUTABLE),
         is_open: property.flags.has(DeclarationFlags::OPEN),
+        dispatched,
         modifiers: super::properties::member_property_modifiers(property.flags, false),
         delegate_field: Some(delegate_field),
         has_constant_initializer: false,
@@ -566,9 +596,9 @@ pub(super) fn materialize_member_extension_delegate(
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, true, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
         let dispatch = ir.add_expr(IrExpr::GetValue(0));
         let property_reference = reference(ir);
@@ -743,6 +773,11 @@ pub(super) fn materialize_member_extension_delegate(
             getter,
             setter,
             visibility: property.visibility,
+            setter_visibility: super::properties::setter_visibility(
+                index,
+                property.declaration,
+                property.visibility,
+            ),
             type_params,
             return_value_status: Default::default(),
             accessor_annotations: ir
@@ -762,6 +797,8 @@ pub(super) fn materialize_member_extension_delegate(
             receiver: extension_receiver,
             ty: property.ty,
             context_parameters,
+            dispatched: super::properties::member_property_modifiers(property.flags, false)
+                .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
     stamp_generated_property_nodes(ir, first_generated, cause);
@@ -779,13 +816,32 @@ fn stamp_generated_delegate_owner(ir: &mut IrFile, first: usize, owner: TypeName
     }
 }
 
+/// The checked function type and exact `KPropertyN` a delegated property's metadata is.
+#[derive(Clone, Copy)]
+struct MetadataReference {
+    function_type: Ty,
+    ty: Ty,
+}
+
+impl MetadataReference {
+    fn of(plan: &crate::fir::FirPropertyDelegatePlan) -> Self {
+        Self {
+            function_type: plan.metadata_function_type.get(),
+            ty: plan.metadata_type.get(),
+        }
+    }
+}
+
 fn delegated_property_reference(
     ir: &mut IrFile,
     property: crate::fir::PropertyId,
-    unbound: bool,
     flags: DeclarationFlags,
-    ty: Ty,
+    metadata: MetadataReference,
 ) -> ExprId {
+    let unbound = matches!(
+        metadata.function_type.kind(),
+        crate::types::TyKind::Fun(signature) if !signature.params.is_empty()
+    );
     let expression = ir.add_expr(IrExpr::Checked(Box::new(
         IrCheckedOperation::PropertyReference {
             target: FirPropertyReferenceTarget::Module(property),
@@ -801,13 +857,13 @@ fn delegated_property_reference(
             mutable: flags.has(DeclarationFlags::MUTABLE),
             substitutions: Vec::new(),
             adaptation: None,
-            function_type: None,
+            function_type: Some(metadata.function_type),
         },
     )));
     // The node is the value passed to `getValue`/`setValue`/`provideDelegate`. A backend reads
-    // that value's checked type from the expression; the argument list beside the call is not a
-    // second copy of it.
-    ir.set_logical_type(expression, ty);
+    // that value's type from the expression; the argument list beside the call is not a second
+    // copy of it.
+    ir.set_logical_type(expression, metadata.ty);
     expression
 }
 
@@ -836,6 +892,7 @@ fn push_delegate_static(
         accessor_lines: crate::ir::IrAccessorLines::default(),
         source_order,
         property_delegate: true,
+        deferred: false,
     });
     Ok(index)
 }

@@ -208,6 +208,10 @@ fn lower(
         })
         .transpose()?
         .unwrap_or_default();
+    if function.constructor {
+        return lower_constructor(ir, declaration, arena, function, statements, calls)
+            .map(|function| (function, class_type_parameters));
+    }
     let header = prepared_inline_header(
         callable,
         declaration.formals,
@@ -272,6 +276,60 @@ fn lower(
         ir.suspend_funs.push(template);
     }
     Ok((template, class_type_parameters))
+}
+
+/// The template of a secondary constructor that delegates to another constructor of its class and
+/// then runs statements of its own. A call expands it as the construction the delegation makes,
+/// followed by those statements run on the new instance. A constructor that only delegates has no
+/// statements to run: it stays the construction its target realizes.
+fn lower_constructor(
+    ir: &mut IrFile,
+    declaration: Declaration<'_>,
+    arena: &crate::metadata::klib_ir::tree::KlibIrArena,
+    function: &crate::metadata::klib_ir::tree::KlibIrFunction,
+    statements: &[crate::metadata::klib_ir::tree::KlibIrStatement],
+    mut calls: TemplateCalls<'_>,
+) -> Result<FunId, KlibBodyDeclineReason> {
+    let callable = declaration.callable;
+    if statements.len() < 2 {
+        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a constructor that only delegates",
+        ));
+    }
+    let class = super::class_headers::authenticate(callable, calls.bodies)?;
+    let this = class
+        .class
+        .this_receiver
+        .as_ref()
+        .ok_or_else(|| {
+            KlibBodyDeclineReason::SignatureMismatch(
+                "a constructor's class has no instance receiver".to_owned(),
+            )
+        })?
+        .base
+        .symbol
+        .clone();
+    let header = super::function_lowering::constructor_template_header(&class)?;
+    let template = declare_function(ir, &header);
+    let info = ir
+        .fn_params
+        .get_mut(&template)
+        .expect("a declared function publishes its parameters");
+    info.inline_modifiers = vec![InlineParameterModifier::None; header.params().len()];
+    // A constructor's parameters are all values: its lambda arguments are passed, never spliced.
+    info.expansion_modes = vec![InlineExpansionMode::Materialize; header.params().len()];
+    let builtins = IrBuiltinOperators::new();
+    let lowered = LoweredFunction {
+        symbol: &function.base.symbol,
+        function: template,
+    };
+    let body = BodyLowering::new(arena, lowered, &header, &builtins, ir, &mut calls)
+        .constructor_template_body(&this, statements)?;
+    ir.functions[template as usize].body = Some(body);
+    publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls)?;
+    ir.inline_fns.insert(template);
+    ir.inline_only_fns.insert(template);
+    Ok(template)
 }
 
 /// Record the template's own type parameters, as checked FIR records a source declaration's.
@@ -1004,6 +1062,7 @@ impl CallLinker for TemplateCalls<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
+                operator: None,
             },
             receiver,
             params: params.to_vec(),
@@ -1093,6 +1152,7 @@ fn generic_call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: extension.then_some(context_count as u32),
+            operator: None,
         },
         receiver: None,
         params,
@@ -1187,6 +1247,7 @@ fn member_call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            operator: None,
         },
         receiver: Some(receiver),
         params,

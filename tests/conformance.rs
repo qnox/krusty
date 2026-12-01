@@ -40,6 +40,7 @@ mod box_selection_reference;
 mod box_vendored;
 #[path = "bytecode_corpus.rs"]
 mod bytecode_corpus;
+mod class_initialization_order;
 mod dependency_template_rejections;
 #[path = "diagnostic_markers.rs"]
 mod diagnostic_markers;

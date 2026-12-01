@@ -26,7 +26,7 @@ use crate::types::{Ty, TyKind, TypeName};
 mod class_initializers;
 mod closure_headers;
 pub(super) use class_initializers::{
-    initializer_header, local_initializer_header, local_member_header,
+    constructor_template_header, initializer_header, local_initializer_header, local_member_header,
 };
 mod declared_type_parameters;
 pub(super) use closure_headers::{closure_header, CaptureParameter};
@@ -74,6 +74,11 @@ pub(super) struct FunctionHeader {
 }
 
 impl FunctionHeader {
+    /// Whether `ty` is a formal this function declares `reified`.
+    pub(super) fn is_reified(&self, ty: Ty) -> bool {
+        self.type_parameters.is_reified(ty)
+    }
+
     /// The formals this header bound for `function`'s own type parameters, with their bounds.
     pub(super) fn own_formals(
         &self,
@@ -326,6 +331,9 @@ pub(super) fn prepared_inline_header(
                 "the type parameter `{}` has no identity of its own",
                 parameter.name
             )));
+        }
+        if parameter.is_reified() {
+            type_parameters.mark_reified(*formal);
         }
         // The copy names this parameter by its erasure: the class of its first class bound, or
         // else of its first bound, star-projected.

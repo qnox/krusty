@@ -605,7 +605,10 @@ placeholders rewrote never matches.
 
 `tests/diagnostics_ledger_mismatches/jvm/<version>.txt` lists the cases whose ledgers differ; any
 case joining or leaving it fails, and `scripts/check-outcome-lists.sh` guards it like the other
-lists. A case krusty gives no ledger on (a crash, a timeout, a topology its compile path cannot
+lists. A case whose command line krusty refuses (for example a conflicting `-Xjdk-release`) has no
+ledger either: the lane compares krusty's refusal messages with kotlinc's own run of that command
+line (the cached reference compile, exit status 1) and counts the case as matching only when they are
+identical. A case krusty gives no ledger on (a crash, a timeout, a topology its compile path cannot
 build) is a mismatch and must be listed; a case the harness cannot observe at all (its source or a
 helper unreadable) fails the run whatever the list says and refuses blessing. The run prints the diagnostic totals and the names krusty misses or adds most.
 `just diagnostics-conformance` runs it after the false-accept lane, and blessing rewrites it with
@@ -976,9 +979,8 @@ verbatim; krusty's gate parses them with `krusty_cli::cli::parse`, the executabl
 line, and compiles with the language settings and JVM backend that command line selects. Backend
 applicability depends only on the corpus target and source universe. A targeted case whose selected
 configuration krusty cannot compile remains applicable and fails with the refusal; it never moves
-to the not-applicable inventory. `RETURN_VALUE_CHECKER_MODE` is a reference-oracle setup detail:
-its `-Xreturn-value-checker` argument reaches only the reference compile
-(`reference_only_kotlinc_arguments`) because the checker does not change runtime `box()` behavior.
+to the not-applicable inventory. `RETURN_VALUE_CHECKER_MODE` selects `-Xreturn-value-checker`,
+which both compilers receive.
 Historical API levels which kotlinc's public command line cannot express fail closed until the
 differential harness can install that typed configuration on both compilers.
 
@@ -1073,6 +1075,12 @@ and merge groups never publish.
 To inspect where bytes are lost, focus a case with `KRUSTY_BOX_ONLY=<substring>` (which turns the
 score on for that selection, failed boxes included) and add `KRUSTY_BYTE_DIFF=1` for the first
 difference per class set in `target/byte_diff_report.txt` (see "Byte-Identity Differential Mode").
+
+`codegen/boxModernJdk` cases run on the JDK their directory names (`testsWithJava11`, `17`, `21`),
+with `--enable-preview` for `// ENABLE_JVM_PREVIEW` cases, and compile their Java sources on that
+JDK too. They join the JVM lane only with `KRUSTY_BOX_MODERN_JDK=1` and the JDKs installed
+(`JAVA_HOME_<N>_X64` or `KRUSTY_JDK_<N>_HOME`); a missing JDK fails the case. The lane stays opt-in
+until every case passes. `testsWithValhalla` needs a Valhalla JDK and is not discovered.
 
 Read the badges, or the `conformance` job of the latest master CI run, when you need today's
 figures; use the target-specific recipes locally when you need this checkout's.

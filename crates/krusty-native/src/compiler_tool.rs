@@ -3,18 +3,28 @@
 //!
 //! The program is compiled against the Native stdlib and the `-library` KLIBs, whose bodies it
 //! compiles too, then linked by krusty's own linker with the shared libraries those KLIBs' link
-//! facts name. Nothing here searches for another compiler: the stdlib is the provisioned
-//! Kotlin/Native distribution's ([`krusty::toolchain::kotlin_stdlib_klib`]).
+//! facts name. A library (`-produce library`) is the same analysis written as a KLIB instead of
+//! code, recording the `-library` KLIBs it compiled against as its dependencies. Nothing here
+//! searches for another compiler: the stdlib is the provisioned Kotlin/Native distribution's
+//! ([`krusty::toolchain::kotlin_stdlib_klib`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::codegen::{CraneliftBackend, Entry};
 use crate::interop_libraries::NativeKlibInputs;
 use crate::NativeTarget;
+use krusty::backend::fragment_actualization::SeparateActualization;
 use krusty::compilation_target::CompilationTarget;
 use krusty::diag::DiagSink;
 use krusty::features::LangFeatures;
+use krusty::klib::backend::KlibBackend;
+use krusty::klib::write::{
+    write_entries_archive, write_entries_directory, KlibPlatform, KlibStamp,
+};
 use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
+use krusty::kotlin_version::Quirk;
+use krusty::language_version::LanguageVersion;
+use krusty::plugins::cli::PluginConfig;
 use krusty::source::{SourceFragment, SourceInput};
 
 /// One program compilation, as Kotlin/Native's `kotlinc-native` takes it.
@@ -32,6 +42,25 @@ pub struct NativeCompileOptions {
     pub module_name: Option<String>,
     /// The language features the language settings select.
     pub features: LangFeatures,
+    /// `-api-version`. It withholds `@SinceKotlin` declarations newer than this level.
+    pub api_version: LanguageVersion,
+    /// What the compilation writes: a program, or a library.
+    pub produce: NativeProduct,
+    /// The libraries the common fragments of a separately compiled multiplatform unit name with
+    /// `-Xfragment-dependency`: the ones a platform fragment's class may not redeclare, because
+    /// kotlinc-native cannot actualize it.
+    pub separate_fragment_libraries: Vec<PathBuf>,
+    /// `-Xplugin`, `-P`: the compiler plugins, which krusty runs as its own implementations.
+    pub plugins: PluginConfig,
+}
+
+/// What a Kotlin/Native compilation writes (`-produce`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeProduct {
+    /// A static executable, `<output>.kexe`.
+    Program,
+    /// A KLIB other compilations read: `<output>.klib`, or with `-nopack` the directory `<output>`.
+    Library { packed: bool },
 }
 
 /// One Kotlin source file of a compilation, with its place in a multiplatform source set.
@@ -65,23 +94,37 @@ impl NativeCompileOptions {
             target,
             module_name: None,
             features: LangFeatures::new(),
+            api_version: LanguageVersion::default(),
+            produce: NativeProduct::Program,
+            separate_fragment_libraries: Vec::new(),
+            plugins: PluginConfig::default(),
         }
     }
 
-    /// Where the program goes: the output named, else kotlinc-native's `program`, with `.kexe`.
+    /// Where the result goes: the output named, else kotlinc-native's `program` or `library`, with
+    /// the suffix its kind takes (`.kexe`, `.klib`; none for an unpacked library).
     pub fn output_path(&self) -> PathBuf {
+        let (default, suffix) = match self.produce {
+            NativeProduct::Program => ("program", Some("kexe")),
+            NativeProduct::Library { packed: true } => ("library", Some("klib")),
+            NativeProduct::Library { packed: false } => ("library", None),
+        };
         let output = self
             .output
             .clone()
-            .unwrap_or_else(|| PathBuf::from("program"));
+            .unwrap_or_else(|| PathBuf::from(default));
+        let Some(suffix) = suffix else {
+            return output;
+        };
         if output
             .extension()
-            .is_some_and(|extension| extension == "kexe")
+            .is_some_and(|extension| extension == suffix)
         {
             return output;
         }
         let mut name = output.into_os_string();
-        name.push(".kexe");
+        name.push(".");
+        name.push(suffix);
         PathBuf::from(name)
     }
 }
@@ -130,6 +173,7 @@ pub fn compile_native(
             .filter(|stem| !stem.is_empty())
             .ok_or_else(|| failed(format!("`{}` names no program", output.display())))?,
     };
+    let session = krusty::features::Session::new(options.features.clone(), &module_name);
     let stdlib =
         krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::Native).ok_or_else(|| {
             failed(
@@ -148,9 +192,54 @@ pub fn compile_native(
         stdlib,
         KlibStdlibSemantics::Native,
     ));
-    let (libraries, imports) = NativeKlibInputs::open(&inputs, options.target)
-        .map_err(|error| failed(error.to_string()))?
-        .into_parts();
+    let opened = NativeKlibInputs::open(
+        &inputs,
+        options.target,
+        crate::signature_link(session.reference()),
+    )
+    .map_err(|error| failed(error.to_string()))?;
+    let module_of = |library: &PathBuf| {
+        opened
+            .module_name(library)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                failed(format!(
+                    "library {} has no manifest unique_name",
+                    library.display()
+                ))
+            })
+    };
+    let dependencies = options
+        .libraries
+        .iter()
+        .map(module_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    // kotlinc-native cannot actualize a platform class over one of a common fragment's libraries
+    // when the unit is compiled one session per fragment (KT-89466); a compilation that fixes
+    // kotlinc's defects links it.
+    let separate_actualization = if options.separate_fragment_libraries.is_empty()
+        || !session
+            .reference()
+            .has(Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass)
+    {
+        None
+    } else {
+        Some(SeparateActualization::new(
+            options
+                .sources
+                .iter()
+                .enumerate()
+                .filter(|(_, source)| !source.common)
+                .map(|(index, _)| index as u32),
+            options
+                .separate_fragment_libraries
+                .iter()
+                .map(module_of)
+                .collect::<Result<Vec<_>, _>>()?,
+        ))
+    };
+    let (libraries, imports) = opened.into_parts();
+    let libraries = libraries.with_api_version(options.api_version);
 
     let mut texts = Vec::new();
     let mut stems = Vec::new();
@@ -186,17 +275,57 @@ pub fn compile_native(
         })
         .collect::<Vec<_>>();
 
+    let supported = krusty::kotlin_version::KotlinVersion::supported()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
+    let plugins = krusty::plugins::command_line::resolve(
+        &options.plugins,
+        &[],
+        session.module_name(),
+        &reproduced_releases,
+    );
+    if !plugins.errors.is_empty() {
+        return Err(failed(plugins.errors.join("\nerror: ")));
+    }
+    let notes = plugins
+        .notes
+        .iter()
+        .map(|note| format!("info: {note}\n"))
+        .collect::<String>();
+
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
-        krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries)),
-        &options.features,
-        &module_name,
+        krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries))
+            .with_native_plugins(plugins.native),
+        &session,
         &mut diags,
     );
-    let backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &module_name, &mut diags);
+    let artifacts = match options.produce {
+        NativeProduct::Program => {
+            let mut backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
+            if let Some(actualization) = separate_actualization {
+                backend = backend.with_separate_actualization(actualization);
+            }
+            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
+        }
+        NativeProduct::Library { .. } => {
+            let backend = KlibBackend::new(
+                KlibPlatform::Native,
+                KlibStamp::new(
+                    session.features().release(),
+                    session.features().language_version(),
+                ),
+            )
+            .with_native_target(options.target)
+            .map_err(|error| failed(error.to_string()))?
+            .with_dependencies(dependencies)
+            .requiring_executable_ir();
+            krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
+        }
+    };
     let rendered = paths
         .iter()
         .zip(&texts)
@@ -205,6 +334,14 @@ pub fn compile_native(
     let report = diags.render_all(&rendered, krusty::diag::DiagnosticNames::Hidden);
     if diags.has_errors() {
         return Err(NativeCompileError::Diagnostics(report));
+    }
+    if let NativeProduct::Library { packed } = options.produce {
+        write_library(&output, packed, &artifacts)
+            .map_err(|error| failed(format!("cannot write {}: {error}", output.display())))?;
+        return Ok(NativeCompiled {
+            output,
+            warnings: notes + &report,
+        });
     }
 
     let objects = artifacts
@@ -231,8 +368,37 @@ pub fn compile_native(
     }
     Ok(NativeCompiled {
         output,
-        warnings: report,
+        warnings: notes + &report,
     })
+}
+
+/// Write a library's entries to `output`: the `.klib` archive, or the unpacked directory. A
+/// library already at `output` is replaced whole, so no fragment or IR component of the previous
+/// one survives into the new one; anything else there is not ours to delete.
+fn write_library(
+    output: &Path,
+    packed: bool,
+    entries: &[(String, Vec<u8>)],
+) -> std::io::Result<()> {
+    if output.is_dir() {
+        if !output.join("default/manifest").is_file() {
+            return Err(std::io::Error::other(
+                "a directory that is not a library is already there",
+            ));
+        }
+        std::fs::remove_dir_all(output)?;
+    }
+    if let Some(parent) = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    if packed {
+        write_entries_archive(&[], entries, output)
+    } else {
+        write_entries_directory(&[], entries, output)
+    }
 }
 
 #[cfg(test)]

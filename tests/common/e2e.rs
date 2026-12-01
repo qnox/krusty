@@ -12,6 +12,7 @@ use super::common_core::{compiler_errors, error_blocks, render_errors};
 use super::reference_box_support::{kotlinc_box_files_result_with_classpath, kotlinc_box_result};
 use super::reference_compiler_support::{kotlinc_paths_result, write_fixture_sources};
 use super::target_diagnostics_support::front_end_diagnostics_located_for;
+use krusty::features::Session;
 
 /// [`common::compile_in_process`] with selected classpath entries treated as Kotlin friend modules
 /// (kotlinc `-Xfriend-paths`), as a test source set compiles against its main output.
@@ -205,9 +206,10 @@ pub fn write_native_runtime_headers(directory: &std::path::Path) -> std::io::Res
 pub fn native_analysis_with_plugins(
     sources: &[(&str, &str)],
     libraries: &[std::path::PathBuf],
+    module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    common::native_backend::analyze_natively(sources, libraries, true, diags)
+    common::native_backend::analyze_natively(sources, libraries, true, module_name, diags)
 }
 
 /// A positive front-end coverage test upgraded to true e2e: the source must be checker-clean, the
@@ -274,6 +276,44 @@ pub fn expect_identical_rejection(result: &CompilerDiagnosticResult, tag: &str) 
     assert_eq!(
         krusty, reference,
         "{tag}: diagnostics differ.\nkrusty:    {krusty:#?}\nkotlinc:   {reference:#?}"
+    );
+}
+
+/// Compare CLI diagnostics in their original emission order, including module diagnostics,
+/// source excerpts, and carets. Only the scratch path differs.
+pub fn assert_same_cli_diagnostic_stream(
+    krusty: &std::process::Output,
+    reference_code: i32,
+    reference_stderr: &str,
+    scratch: &std::path::Path,
+    arguments: &[&str],
+) {
+    let path = scratch.to_string_lossy();
+    // krusty writes a file under its working directory relative to it, as kotlinc does, while the
+    // reference compiler server runs elsewhere and writes the absolute path.
+    let relative = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| {
+            scratch
+                .strip_prefix(cwd)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+        .filter(|relative| !relative.is_empty());
+    let normalize = |stderr: &str| {
+        let stderr = stderr
+            .replace("\r\n", "\n")
+            .replace(path.as_ref(), "<work>");
+        match &relative {
+            Some(relative) => stderr.replace(relative.as_str(), "<work>"),
+            None => stderr,
+        }
+    };
+    let actual = normalize(&String::from_utf8_lossy(&krusty.stderr));
+    assert_eq!(
+        (krusty.status.code(), actual.as_str()),
+        (Some(reference_code), normalize(reference_stderr).as_str()),
+        "{arguments:?}"
     );
 }
 
@@ -475,18 +515,17 @@ fn krusty_cli_diagnostics_in_process(
             .with_file_stem(stem)
         })
         .collect::<Vec<_>>();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_module(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         PlatformProvider::jvm(libraries),
-        &settings.features,
-        "main",
+        &Session::new(settings.features.clone(), "main"),
         &mut diags,
     );
     let backend = krusty_jvm::JvmBackend::new(cp)
         .with_annotations_in_metadata(settings.features.has("AnnotationsInMetadata"))
         .with_pre_release_metadata(settings.features.is_pre_release())
         .with_metadata_version(Some(settings.language_version.metadata_version()));
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     let rendered_files = source_paths
         .iter()
         .zip(source_texts)
@@ -504,14 +543,10 @@ fn krusty_cli_diagnostics_in_process(
         diags
             .module_diagnostics
             .retain(|diagnostic| diagnostic.severity == Severity::Error);
-        let count = diags.error_count();
         return (
             1,
             String::new(),
-            format!(
-                "{}krusty: {count} error(s)\n",
-                diags.render_all(&rendered_files, krusty::diag::DiagnosticNames::Hidden)
-            ),
+            diags.render_all(&rendered_files, krusty::diag::DiagnosticNames::Hidden),
         );
     }
     let emitted = outputs
@@ -771,10 +806,10 @@ pub fn front_end_diagnostics_inputs(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
     );
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         inputs,
         common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         |_, _| {},
         &mut diagnostics,
     );
@@ -804,10 +839,10 @@ pub fn front_end_named_input_result(
     );
     let source = input.text;
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_with_features_and_prepare(
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &[input],
         common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::LangFeatures::from_environment(),
+        &Session::from(krusty::features::LangFeatures::from_environment()),
         |_, _| {},
         &mut diagnostics,
     );

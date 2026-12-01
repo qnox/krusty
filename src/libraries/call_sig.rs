@@ -1,7 +1,7 @@
 //! The call shape a provider normalizes for a source callable: how it is built, what it says about
 //! each parameter, and its transformations.
 
-use super::{CallSig, ParamFlags};
+use super::{map_call_args, CallArgMappingError, CallArgMappingFailure, CallSig, ParamFlags};
 use crate::types::{InlineParameterModifier, Ty};
 
 impl CallSig {
@@ -12,11 +12,6 @@ impl CallSig {
             only_input_type_formals: self.only_input_type_formals.clone(),
             reified_type_parameter_ordinals: self.reified_type_parameter_ordinals.clone(),
             param_names: self.param_names[start..].to_vec(),
-            declared_parameter_names: self
-                .declared_parameter_names
-                .get(start..)
-                .unwrap_or_default()
-                .to_vec(),
             parameter_identities: self
                 .parameter_identities
                 .get(start..)
@@ -65,11 +60,14 @@ impl CallSig {
                 .get(start..)
                 .unwrap_or_default()
                 .into(),
+            enhanced_params: self.enhanced_params.get(start..).unwrap_or_default().into(),
             result_enhancement: self.result_enhancement,
             required: self.required.saturating_sub(start),
             vararg: self.vararg,
             vararg_index: self.vararg_index.and_then(|index| index.checked_sub(start)),
+            result_is_own_type_parameter: self.result_is_own_type_parameter,
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }
 
@@ -91,7 +89,6 @@ impl CallSig {
             only_input_type_formals: self.only_input_type_formals.clone(),
             reified_type_parameter_ordinals: self.reified_type_parameter_ordinals.clone(),
             param_names: selected(&self.param_names, parameters),
-            declared_parameter_names: selected(&self.declared_parameter_names, parameters),
             parameter_identities: selected(&self.parameter_identities, parameters),
             exact_params: selected(&self.exact_params, parameters).into(),
             no_infer_params: selected(&self.no_infer_params, parameters).into(),
@@ -103,12 +100,15 @@ impl CallSig {
             lambda_context_counts: selected(&self.lambda_context_counts, parameters),
             inline_modifiers: selected(&self.inline_modifiers, parameters),
             platform_nullable_params: selected(&self.platform_nullable_params, parameters).into(),
+            enhanced_params: selected(&self.enhanced_params, parameters).into(),
             result_enhancement: self.result_enhancement,
             required: crate::libraries::required_arity(parameters.len(), &param_defaults),
             param_defaults: param_defaults.into(),
             vararg: vararg_index.is_some(),
             vararg_index,
+            result_is_own_type_parameter: self.result_is_own_type_parameter,
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }
 }
@@ -336,4 +336,39 @@ fn vec_for_arity<T>(items: Vec<T>, param_count: usize) -> Vec<T> {
     } else {
         Vec::new()
     }
+}
+
+/// Assign a call's arguments to the parameters of a declaration's call shape. A callee whose
+/// parameter names are not stable takes no argument by name: each named argument is rejected, as
+/// kotlinc's NAMED_ARGUMENTS_NOT_ALLOWED, and nothing further is mapped, so no unfilled parameter
+/// is named beside it.
+pub fn map_call_sig_args<T: Copy>(
+    args: &[T],
+    names: Option<&[Option<String>]>,
+    parameter_count: usize,
+    sig: &CallSig,
+    trailing_lambda: bool,
+) -> Result<Vec<Option<T>>, CallArgMappingFailure> {
+    if sig.non_stable_parameter_names {
+        let errors: Vec<_> = names
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, name)| name.is_some())
+            .map(|(argument, _)| CallArgMappingError::NamedArgumentNotAllowed { argument })
+            .collect();
+        if !errors.is_empty() {
+            return Err(CallArgMappingFailure { errors });
+        }
+    }
+    map_call_args(
+        args,
+        names,
+        &sig.param_names,
+        parameter_count,
+        sig.required,
+        &sig.param_defaults,
+        sig.vararg_index,
+        trailing_lambda,
+    )
 }

@@ -140,11 +140,20 @@ pub(in crate::ir_emit) fn write_class(
 pub(in crate::ir_emit) struct ModuleClassBodies<'a> {
     dependencies: &'a dyn MethodBodies,
     run: &'a EmitRun,
+    reference: krusty::kotlin_version::ReferenceProfile,
 }
 
 impl<'a> ModuleClassBodies<'a> {
-    pub(in crate::ir_emit) fn new(dependencies: &'a dyn MethodBodies, run: &'a EmitRun) -> Self {
-        Self { dependencies, run }
+    pub(in crate::ir_emit) fn new(
+        dependencies: &'a dyn MethodBodies,
+        run: &'a EmitRun,
+        reference: krusty::kotlin_version::ReferenceProfile,
+    ) -> Self {
+        Self {
+            dependencies,
+            run,
+            reference,
+        }
     }
 }
 
@@ -167,10 +176,28 @@ impl MethodBodies for ModuleClassBodies<'_> {
         // A compiled class is a lambda's or an object's, never a SAM wrapper: this file's
         // wrappers are written from plans, not from declared classes.
         let class = krusty::jvm::classreader::parse_class(&bytes).ok()?;
+        if self.is_spelled_as_sam_wrapper(internal) {
+            return None;
+        }
         class
             .inner_class_self()
             .is_some_and(|entry| entry.name.is_none())
             .then_some(RegeneratedClass::AnonymousObject)
+    }
+
+    /// kotlinc takes a class whose name contains `$sam$` for a SAM wrapper, so it neither
+    /// regenerates a lambda class so named nor copies it
+    /// ([`krusty::kotlin_version::Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated`]).
+    fn is_spelled_as_sam_wrapper(&self, internal: &str) -> bool {
+        self.reference.has(
+            krusty::kotlin_version::Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated,
+        ) && internal.contains("$sam$")
+            && self
+                .run
+                .compiled_inline_callees
+                .classes
+                .file(internal)
+                .is_some()
     }
 
     fn owner_is_interface_name(&self, owner: TypeName) -> bool {
@@ -179,6 +206,11 @@ impl MethodBodies for ModuleClassBodies<'_> {
 
     fn member_is_private(&self, owner: &str, name: &str, descriptor: &str) -> bool {
         self.dependencies.member_is_private(owner, name, descriptor)
+    }
+
+    fn member_is_package_scoped(&self, owner: &str, name: &str, descriptor: &str) -> bool {
+        self.dependencies
+            .member_is_package_scoped(owner, name, descriptor)
     }
 
     fn member_is_publicly_reachable(&self, owner: &str, name: &str, descriptor: &str) -> bool {
@@ -192,6 +224,16 @@ impl MethodBodies for ModuleClassBodies<'_> {
 
     fn method_is_static(&self, owner: &str, name: &str, descriptor: &str) -> bool {
         self.dependencies.method_is_static(owner, name, descriptor)
+    }
+
+    fn companion_static_proxy(
+        &self,
+        owner: TypeName,
+        name: &str,
+        descriptor: &str,
+    ) -> Option<TypeName> {
+        self.dependencies
+            .companion_static_proxy(owner, name, descriptor)
     }
 
     fn property_read_access(&self, owner: TypeName, property: &str) -> Option<PropertyAccess> {

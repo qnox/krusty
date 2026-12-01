@@ -181,6 +181,7 @@ impl Linker<'_, '_> {
             accessor_lines: crate::ir::IrAccessorLines::default(),
             source_order: u32::MAX,
             property_delegate: false,
+            deferred: false,
         });
         self.statics.insert(identity, index);
         Ok(Some(StaticField {
@@ -265,6 +266,7 @@ impl Linker<'_, '_> {
             accessor_lines: crate::ir::IrAccessorLines::default(),
             source_order: u32::MAX,
             property_delegate: false,
+            deferred: false,
         });
         let header = super::super::function_lowering::initialization_header("initializeFile");
         let initialization = super::super::function_lowering::declare_function(ir, &header);
@@ -314,6 +316,7 @@ impl Linker<'_, '_> {
         ir.set_logical_type(done, Ty::Nothing);
         let check = ir.add_expr(IrExpr::When {
             branches: vec![(Some(read), done)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
         });
         ir.set_logical_type(check, Ty::Unit);
         let set = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));

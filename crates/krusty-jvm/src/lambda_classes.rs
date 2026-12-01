@@ -62,7 +62,9 @@ pub(super) fn specialization_template(ir: &IrFile, function: FunId) -> Option<Fu
     ir.checked_callable_functions.get(&callee).copied()
 }
 
-use krusty::ir::{ClassId, ExprId, FunId, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole};
+use krusty::ir::{
+    ClassId, ExprId, FunId, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole, IrTypeOp,
+};
 use krusty::types::{Ty, TyKind, TypeName};
 
 /// Exact implementation identities retained across closure-class realization. Reification may
@@ -205,6 +207,118 @@ fn type_requires_reification(ir: &IrFile, owner: FunId, function_type: Ty) -> bo
     krusty::types::ty_mentions_param(function_type, &reified)
 }
 
+/// Whether the lambda value `node` is a class written with kotlinc's reification marker. Once the
+/// lambda is realized, its node's type is its class, which keeps the answer.
+fn node_requires_reification(ir: &IrFile, owner: FunId, node: ExprId) -> bool {
+    let Some(function_type) = ir.logical_type(node) else {
+        return false;
+    };
+    type_requires_reification(ir, owner, function_type)
+        || function_type
+            .nominal_classifier()
+            .and_then(|class| ir.class_id_by_name(class))
+            .and_then(|class| ir.classes[class as usize].lambda.as_ref())
+            .is_some_and(|lambda| lambda.requires_reification)
+}
+
+/// Whether the body of `fid` builds a lambda class that requires reification, at any depth. kotlinc
+/// marks the class that constructs such a lambda in the same way: it is the class a call site
+/// regenerates, and its declaration must not be constructed unspecialized.
+fn builds_reifying_lambda(
+    ir: &IrFile,
+    owner: FunId,
+    fid: FunId,
+    seen: &mut krusty::fx_hash::HashSet<FunId>,
+) -> bool {
+    let Some(body) = ir.functions[fid as usize].body else {
+        return false;
+    };
+    if !seen.insert(fid) {
+        return false;
+    }
+    let mut pending = vec![body];
+    let mut visited = krusty::fx_hash::HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !visited.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda {
+            impl_fn,
+            captures,
+            inline_body,
+            ..
+        } = &ir.exprs[expression as usize]
+        {
+            // A lambda an inline call splices is no class, so its type marks nothing; the lambdas
+            // its body builds still do.
+            if (node_requires_reification(ir, owner, expression)
+                && !inline_call_argument(ir, expression))
+                || builds_reifying_lambda(ir, owner, *impl_fn, seen)
+            {
+                return true;
+            }
+            // An inline call's spliced lambda keeps a copy of its body, which is where the
+            // lambdas it builds are found once the call has consumed the implementation.
+            pending.extend(captures.iter().copied().chain(*inline_body));
+        } else {
+            if constructs_reifying_class(ir, expression) {
+                return true;
+            }
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+    }
+    false
+}
+
+/// Whether `expression` constructs, or loads the instance of, a lambda class, a suspend lambda
+/// class included, that is already realized and requires reification.
+fn constructs_reifying_class(ir: &IrFile, expression: ExprId) -> bool {
+    let class = match &ir.exprs[expression as usize] {
+        IrExpr::New { internal, .. } => ir.class_id_by_name(*internal),
+        IrExpr::StaticInstance { ty, .. } => Some(*ty),
+        IrExpr::SingletonValue { classifier } => ir.class_id_by_name(*classifier),
+        IrExpr::ExternalStaticInstance { ty, .. } => ir.class_id_by_name(*ty),
+        _ => None,
+    };
+    // A suspend lambda class has no lambda payload: its mark is its membership in the reified
+    // declarations.
+    class.is_some_and(|class| {
+        ir.classes[class as usize]
+            .lambda
+            .as_ref()
+            .is_some_and(|lambda| lambda.requires_reification)
+            || ir.reified_anonymous_declarations.contains(&class)
+    })
+}
+
+/// Whether the class of the suspend lambda `fid`, written in an inline function, is constructed
+/// behind kotlinc's reification marker: its own function type, or a lambda its body builds, names
+/// one of the inline function's reified parameters.
+pub(super) fn suspend_site_requires_reification(ir: &IrFile, fid: FunId, site: &Site) -> bool {
+    // Only a file that declares a reified parameter has a class to mark.
+    if !ir.signatures.values().any(|signature| {
+        signature
+            .type_params
+            .iter()
+            .any(|parameter| parameter.reified)
+    }) {
+        return false;
+    }
+    let scopes = inline_scope::InlineScopes::new(ir);
+    let Some(scope) = scopes.inline_scope(ir, fid).filter(|scope| !scope.foreign) else {
+        krusty::trace_compiler!("suspend", "suspend lambda fid={fid}: no inline scope");
+        return false;
+    };
+    let own = type_requires_reification(ir, scope.owner, site.function_type);
+    let nested = builds_reifying_lambda(ir, scope.owner, fid, &mut Default::default());
+    krusty::trace_compiler!(
+        "suspend",
+        "suspend lambda fid={fid} owner={} own={own} nested={nested}",
+        scope.owner
+    );
+    own || nested
+}
+
 impl LambdaMethods {
     fn collect(ir: &IrFile) -> Self {
         let mut functions = ir
@@ -269,9 +383,16 @@ pub(super) struct Site {
 
 /// The one expression that builds `fid`'s lambda value, when the lambda can compile to a class of
 /// its own: a plain Kotlin function value the source's naming walk named, not one an inline call's
-/// splice consumes, nor a SAM conversion.
+/// splice consumes, nor a SAM conversion. A lambda written in this file's inline function is also
+/// built by each same-file caller that inlines the function; the declaration's node is the site and
+/// every copy builds the same class.
 pub(super) fn site(ir: &IrFile, fid: FunId) -> Option<Site> {
-    site_in_roots(ir, fid, true, None, None).filter(|site| {
+    let inline_declaration = (reachable_lambdas(ir, fid, true).len() > 1)
+        .then(|| inline_scope::InlineScopes::new(ir).inline_scope(ir, fid))
+        .flatten()
+        .filter(|scope| !scope.foreign)
+        .map(|scope| scope.node);
+    site_in_roots(ir, fid, true, inline_declaration, None).filter(|site| {
         matches!(
             ir.exprs[site.node as usize],
             IrExpr::Lambda { sam: None, .. }
@@ -616,6 +737,7 @@ pub(super) fn realize(
         .map(|(_, function)| function)
         .collect::<krusty::fx_hash::HashSet<_>>();
     let mut reachable = ReachableLambdaIndex::default();
+    let mut reified_bodies = None;
     for fid in lambdas {
         let runtime_reified = ir.runtime_reified_lambda_implementations.contains(&fid);
         let inline_anonymous = ir.inline_anonymous_lambdas.contains(&fid);
@@ -647,6 +769,18 @@ pub(super) fn realize(
                 _ => None,
             });
         if let Some(target) = sam {
+            // A SAM lambda an inline function declares is a class when its body executes a
+            // reified operation, as kotlinc writes `Owner$function$1`: the call site regenerates
+            // that class with its own type arguments.
+            let reified_class = inline_scoped
+                && delegate_source.is_none()
+                && inline_default.is_none()
+                && ir.lambda_origins.contains_key(&fid)
+                && ir.functions[fid as usize].body.is_some_and(|body| {
+                    reified_bodies
+                        .get_or_insert_with(|| crate::reified_operations::ReifiedBodies::new(ir))
+                        .executes_in(ir, body)
+                });
             let sam_reference = modes.sam_conversions == crate::ir_emit::LambdaMode::Class
                 && !target.function_adapter
                 && !target.wraps_function_value
@@ -655,14 +789,15 @@ pub(super) fn realize(
             // A SAM conversion is a class exactly where `LambdaMetafactory` cannot adapt the
             // lambda to the interface method. Lambdas an inline function or a delegate owns keep
             // their own realization.
-            if delegate_source.is_some()
-                || inline_default.is_some()
-                || inline_scoped
-                || runtime_reified
-                || inline_anonymous
-                || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
-                || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
-                    && !factory_adaptation::sam_conflict(ir, classifiers, &target))
+            if !reified_class
+                && (delegate_source.is_some()
+                    || inline_default.is_some()
+                    || inline_scoped
+                    || runtime_reified
+                    || inline_anonymous
+                    || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
+                    || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
             {
                 continue;
             }
@@ -679,7 +814,16 @@ pub(super) fn realize(
             } else {
                 None
             };
-            match class_shape(ir, fid, every_emitted_root, None, false, None) {
+            match class_shape(
+                ir,
+                fid,
+                every_emitted_root,
+                inline_scope
+                    .filter(|_| reified_class)
+                    .map(|scope| scope.node),
+                reified_class,
+                None,
+            ) {
                 Ok((site, body, captures)) => realize_class(
                     ir,
                     fid,
@@ -693,6 +837,7 @@ pub(super) fn realize(
                         lambda_origin,
                         sam_reference,
                         sam: Some(target),
+                        scope: inline_scope.filter(|_| reified_class),
                         ..ClassRole::default()
                     },
                 ),
@@ -965,6 +1110,19 @@ fn implementation_result(ir: &IrFile, fid: FunId, signature: &krusty::types::FnS
         .unwrap_or(signature.ret)
 }
 
+/// The result an inline template's lambda declares in terms of the template's type parameter, for a
+/// call-site copy of that lambda. kotlinc regenerates the copy from the template class, so the
+/// method keeps the template's erased result while the generic `Signature` names the substituted
+/// one.
+pub(crate) fn template_result(ir: &IrFile, fid: FunId) -> Option<Ty> {
+    let source = specialization_source(ir, fid);
+    if source == fid {
+        return None;
+    }
+    let declared = ir.functions[source as usize].ret;
+    declared.mentions_ty_param().then_some(declared)
+}
+
 /// Whether the class's `FunctionN` supertype is written raw, without the generic `Signature`.
 /// kotlinc's `IrTypeMapper.writeGenericType` skips the generics when
 /// `hasNothingInNonContravariantPosition(supertype)` holds (`KotlinTypeMapper.kt`): an argument
@@ -1102,15 +1260,17 @@ fn realize_class(
     // method's). A value class stays its carrier, which the bridge boxes. kotlinc types it by the
     // body's INFERRED result, which a `Nothing`/`Nothing?` body pins to `Void` even when the
     // selected function type's return is wider.
-    let result = match implementation_result(ir, fid, signature) {
-        inferred if matches!(inferred.non_null(), Ty::Nothing | Ty::Null) => {
+    let template_result = template_result(ir, fid);
+    let result = match (template_result, implementation_result(ir, fid, signature)) {
+        (Some(template), _) => template,
+        (None, inferred) if matches!(inferred.non_null(), Ty::Nothing | Ty::Null) => {
             if inferred.admits_null() {
                 Ty::nullable(Ty::Nothing)
             } else {
                 Ty::Nothing
             }
         }
-        _ => match signature.ret {
+        (None, _) => match signature.ret {
             ret if sam.as_deref().is_some_and(|target| {
                 std::iter::once(target.declared_result)
                     .chain(target.overridden_results.iter().copied())
@@ -1160,6 +1320,7 @@ fn realize_class(
                 value,
                 result,
             ));
+            ir.copy_position(expression, boxed);
             ir.exprs[expression as usize] = IrExpr::Return(Some(boxed));
         }
     }
@@ -1167,7 +1328,7 @@ fn realize_class(
         .as_deref()
         .map_or_else(|| "invoke".to_string(), |target| target.method.clone());
     become_invoke(ir, fid, class, captures.len(), result, method);
-    if site.function_type.mentions_ty_param() {
+    if site.function_type.mentions_ty_param() || template_result.is_some() {
         // The class captures the enclosing declaration's type parameters; its specialized
         // `invoke` does not redeclare them, but its method Signature still names those exact
         // identities.
@@ -1235,11 +1396,16 @@ fn replace_value(ir: &mut IrFile, site: &Site, fresh_instance: bool) {
 fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_instance: bool) {
     let internal = site.class;
     for node in std::iter::once(site.node).chain(site.template_copies.iter().copied()) {
-        let IrExpr::Lambda { captures, .. } = &ir.exprs[node as usize] else {
+        let IrExpr::Lambda { captures, sam, .. } = &ir.exprs[node as usize] else {
             unreachable!("a lambda class site builds a lambda value");
         };
         let captures = captures.clone();
-        ir.exprs[node as usize] = if captures.is_empty() && !fresh_instance {
+        let singleton = captures.is_empty() && !fresh_instance;
+        let sam_type = sam
+            .as_deref()
+            .filter(|target| !target.nullable)
+            .map(|target| Ty::obj_name(target.classifier));
+        let instance = if singleton {
             IrExpr::ExternalStaticInstance {
                 owner: internal,
                 ty: internal,
@@ -1257,8 +1423,22 @@ fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_i
                 default_prefix_count: 0,
             }
         };
-        // The value's type is the class's: a consumer that needs its `FunctionN` casts it.
-        ir.set_logical_type(node, Ty::obj_name(internal));
+        match sam_type {
+            // A SAM conversion's singleton is read as the interface: kotlinc casts the class's
+            // `INSTANCE` to it wherever the conversion stands, a call's receiver included.
+            Some(interface) => {
+                let value = ir.add_expr(instance);
+                ir.copy_position(node, value);
+                ir.set_logical_type(value, Ty::obj_name(internal));
+                ir.exprs[node as usize] = IrExpr::type_op(IrTypeOp::Cast, value, interface);
+                ir.set_logical_type(node, interface);
+            }
+            None => {
+                ir.exprs[node as usize] = instance;
+                // The value's type is the class's: a consumer that needs its `FunctionN` casts it.
+                ir.set_logical_type(node, Ty::obj_name(internal));
+            }
+        }
     }
 }
 
@@ -1359,8 +1539,10 @@ fn declare_class(
     let public_inline = inline_owner.is_some();
     let public_inline_abi = !ir.specialized_functions.contains_key(&fid)
         && inline_owner.is_some_and(|owner| !ir.method_visibility(owner).is_private());
-    let requires_reification =
-        inline_owner.is_some_and(|owner| type_requires_reification(ir, owner, site.function_type));
+    let requires_reification = inline_owner.is_some_and(|owner| {
+        type_requires_reification(ir, owner, site.function_type)
+            || builds_reifying_lambda(ir, owner, fid, &mut Default::default())
+    });
     let extension_receiver_label = ir
         .lambda_origins
         .get(&fid)
@@ -1550,6 +1732,7 @@ mod method_domain_tests {
                         container: sequence.container.clone(),
                         path: path.into_boxed_slice(),
                         lifted: true,
+                        in_parameter_default: false,
                     },
                 ),
             );

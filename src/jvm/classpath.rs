@@ -55,7 +55,6 @@ mod alias_declaration_names_tests;
 mod test_support;
 mod value_class_erasure;
 
-use crate::language_version::LanguageVersion;
 pub(crate) use crate::libraries::ExternalPropertyRealization;
 pub use crate::libraries::{ExternalCallableKind, ExternalCallableRealization};
 pub use call_metadata::MetadataCallFacts;
@@ -355,11 +354,11 @@ macro_rules! cache_stat {
 mod atomic_exchange;
 mod builtin_members;
 mod inline_plan_cache;
-mod versioned_records;
+pub(in crate::jvm) mod versioned_records;
 
 pub(super) use inline_plan_cache::InlinePlanCacheInput;
 use inline_plan_cache::{global_plan_cache, PlanCache, PlanMemo};
-use versioned_records::{ResolvedTypeCache, SymbolsMemo};
+use versioned_records::{ClassView, ResolvedTypeCache, SymbolsMemo};
 
 /// Hit/miss counter for one cache, aggregated across every `Classpath` and worker thread (per-instance
 /// caches are short-lived, so only a process-global tally shows whole-run efficiency).
@@ -1397,7 +1396,7 @@ pub struct Classpath {
     /// rebuilding each `LibraryType` (descriptor parses + `@Metadata` decodes) from cold every file.
     /// One LRU per compilation API version: a record withholds `@SinceKotlin` members newer than
     /// the API version it was built for, so one compile's view never serves another's.
-    resolved_types: RefCell<HashMap<LanguageVersion, ResolvedTypeCache>>,
+    resolved_types: RefCell<HashMap<ClassView, ResolvedTypeCache>>,
     /// Parsed `.kotlin_builtins` fragments by package name.
     builtins: RefCell<HashMap<TypeName, SelectedBuiltinsFile>>,
     /// Complete-catalog validation succeeded once. Failures stay unset and are retried.
@@ -1425,7 +1424,7 @@ pub struct Classpath {
     /// same-named classifier cannot collide; the nested LRU accepts `&str` leaves without allocating on
     /// cache hits. The API version is part of that first key for the same reason as
     /// [`Self::resolved_types`].
-    symbols_memo: RefCell<HashMap<(LanguageVersion, SymbolNamespace), SymbolsMemo>>,
+    symbols_memo: RefCell<HashMap<(ClassView, SymbolNamespace), SymbolsMemo>>,
     /// JVM realizations behind checked identities, shared by the symbol provider and backend.
     external_callables: RefCell<Vec<ExternalCallableRealization>>,
     external_callable_ids: RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
@@ -2818,22 +2817,6 @@ impl Classpath {
         })
     }
 
-    fn class_entry_indices(&self, tree: &PackageTree, internal: &str) -> Vec<usize> {
-        let mut indices = tree.jars_for_class(internal);
-        indices.extend(tree.incomplete_entries.iter().copied());
-        indices.sort_unstable();
-        indices.dedup();
-        indices
-    }
-
-    fn class_entry_indices_name(&self, tree: &PackageTree, internal: TypeName) -> Vec<usize> {
-        let mut indices = tree.jars_for_class_name(internal);
-        indices.extend(tree.incomplete_entries.iter().copied());
-        indices.sort_unstable();
-        indices.dedup();
-        indices
-    }
-
     pub fn find_name(&self, internal: TypeName) -> Option<std::sync::Arc<ClassInfo>> {
         // The front end names built-in types in Kotlin terms (`kotlin/Any`); a classpath artifact is
         // a real JVM class, so map to the JVM name (`java/lang/Object`) before looking it up. The parsed
@@ -4132,6 +4115,7 @@ mod fq_tests {
     };
     use super::value_class_erasure::meta_param_exact;
     use super::*;
+    use crate::language_version::LanguageVersion;
 
     mod classpath_snapshots;
 
@@ -5887,17 +5871,17 @@ mod fq_tests {
         assert!(libs.symbols(collections, MISSING_LEAF).is_empty());
         assert!(crate::types::existing_type_name(MISSING).is_none());
         let cached_miss = cp
-            .cached_symbols(LanguageVersion::default(), collections, MISSING_LEAF)
+            .cached_symbols(LanguageVersion::default().into(), collections, MISSING_LEAF)
             .expect("empty symbol lookup is memoized");
         assert!(cached_miss.is_empty());
         assert!(crate::types::existing_type_name(MISSING).is_none());
         // Memoized (LRU): the same fqn returns the same `Rc` from the classpath's top-level memo.
         libs.symbols(kotlin, "Pair");
         let a = cp
-            .cached_symbols(LanguageVersion::default(), kotlin, "Pair")
+            .cached_symbols(LanguageVersion::default().into(), kotlin, "Pair")
             .expect("memoized");
         let b = cp
-            .cached_symbols(LanguageVersion::default(), kotlin, "Pair")
+            .cached_symbols(LanguageVersion::default().into(), kotlin, "Pair")
             .expect("memoized");
         assert!(std::rc::Rc::ptr_eq(&a, &b));
     }
@@ -6098,7 +6082,7 @@ mod fq_tests {
         let cp = Classpath::new(vec![]);
         let kotlin = SymbolNamespace::Package(type_name("kotlin"));
         let package_p = SymbolNamespace::Package(type_name("p"));
-        let api = LanguageVersion::default();
+        let api: ClassView = LanguageVersion::default().into();
         let warm_symbols = cp.memoize_symbols(
             api,
             kotlin,

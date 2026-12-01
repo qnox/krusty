@@ -1,10 +1,12 @@
 //! Casts that have already run, for a later operand of the same expression.
 //!
 //! An eager operator evaluates its left operand completely before the right, so a non-null `as`
-//! there has run. `&&` and `||` do not: their right operands can be skipped.
+//! there has run. `&&` and `||` do not: their right operands can be skipped. A cast to a type
+//! parameter also records the erasure the runtime checks.
 
 use crate::ast::{Expr, ExprId, StmtId};
-use crate::types::Ty;
+use crate::symbol_source::SymbolSource;
+use crate::types::{Ty, TyKind};
 
 use super::scope::{NarrowPath, ScopeKind};
 use super::{Checker, CheckerScope};
@@ -22,6 +24,43 @@ impl Checker<'_> {
             );
         }
         bare
+    }
+
+    /// What a runtime cast to `target` checks when `target` is a type parameter: its erasure over
+    /// the bounds in scope. A reified parameter is specialized at its inline site, so it is
+    /// checked as written.
+    pub(super) fn runtime_cast_erasure(
+        &self,
+        scope: &CheckerScope<'_>,
+        target: Ty,
+        safe_cast: bool,
+    ) -> Option<Ty> {
+        crate::ir::cast_erasure(
+            target,
+            safe_cast,
+            |parameter| match parameter.kind() {
+                TyKind::TyParam(identity, _) | TyKind::Var(identity, _) => scope
+                    .map_tparam_identity(identity, |_, reified| reified)
+                    .unwrap_or(false),
+                _ => false,
+            },
+            |_, parameter| {
+                let (TyKind::TyParam(_, first) | TyKind::Var(_, first)) = parameter.kind() else {
+                    return None;
+                };
+                let mut bounds = vec![first];
+                bounds.extend(scope.tparam_extra_bounds(parameter));
+                Some(bounds)
+            },
+            |owner| {
+                Ok::<_, std::convert::Infallible>(
+                    self.fed_source()
+                        .classifier(owner)
+                        .is_some_and(|classifier| classifier.is_interface()),
+                )
+            },
+        )
+        .unwrap_or_else(|never| match never {})
     }
 
     /// A cast target that resolves to a generic classifier with no arguments (`g as? Auto`) takes

@@ -350,15 +350,29 @@ pub(super) fn collection_shape(
     })
 }
 
-/// The runtime marker a type check against one of Kotlin's read-only mapped collection interfaces
-/// tests: every runtime collection and every class implementing the interface wears it.
+/// The runtime marker a type check against one of Kotlin's mapped collection interfaces tests:
+/// every runtime collection and every class implementing the interface wears it. A mutable
+/// interface has a marker of its own, which the runtime's growable collections wear and its
+/// read-only ones do not, as Kotlin/Native's `listOf` answer is no `MutableList`.
+///
+/// Where the program asks for the JVM's behaviour
+/// ([`krusty::kotlin_version::Quirk::ReadOnlyCollectionIsNoMutableCollection`] off), a mutable
+/// interface is tested by its read-only interface's marker, which every runtime collection wears,
+/// as the JVM's lists are `java.util.List`s.
 pub(super) fn collection_check_descriptor(
     classifiers: &dyn BackendClassifierSource,
     internal: TypeName,
+    read_only_is_no_mutable: bool,
 ) -> Option<&'static str> {
     match classifiers.classifier(internal)?.role? {
-        ClassifierRole::MappedCollection(collection) if !collection.mutable => {
+        ClassifierRole::MappedCollection(collection) if read_only_is_no_mutable => {
             exact_collection_descriptor(collection)
+        }
+        ClassifierRole::MappedCollection(collection) => {
+            exact_collection_descriptor(MappedCollection {
+                mutable: false,
+                ..collection
+            })
         }
         _ => None,
     }
@@ -488,7 +502,11 @@ pub(super) fn class_runtime_interface_descriptors(
     let function_roles = std::iter::once(class)
         .chain(local_interfaces.iter().copied())
         .flat_map(|classifier| ir.classes[classifier as usize].supertypes.iter())
-        .filter_map(|supertype| ir.type_check_role(*supertype));
+        .flat_map(|supertype| {
+            ir.type_check_role(*supertype)
+                .into_iter()
+                .chain(ir.native_continuation_supertype_role(*supertype))
+        });
     for descriptor in function_supertype_descriptors(function_roles) {
         if !descriptors.contains(&descriptor) {
             descriptors.push(descriptor);
@@ -640,7 +658,13 @@ impl<'a> FileLowering<'a> {
     }
 
     pub(super) fn collection_check_descriptor(&self, internal: TypeName) -> Option<&'static str> {
-        collection_check_descriptor(self.classifiers, internal)
+        collection_check_descriptor(
+            self.classifiers,
+            internal,
+            self.ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::ReadOnlyCollectionIsNoMutableCollection),
+        )
     }
 
     pub(super) fn function_type_descriptor(&self, internal: TypeName) -> Option<&'static str> {

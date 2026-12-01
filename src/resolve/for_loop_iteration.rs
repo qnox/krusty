@@ -26,9 +26,8 @@ pub struct ProgressionPlan {
     pub first: LoopMemberProperty,
     pub last: LoopMemberProperty,
     pub step: LoopMemberProperty,
-    /// The comparison a counted loop over unsigned elements orders them with: the declaration
-    /// carrying the provider's `UnsignedCompare` role for the element's carrier. `None` for a
-    /// signed or `Char` element.
+    /// The comparison a counted loop over unsigned elements orders them with, the declaration
+    /// [`super::range_runtime::unsigned_compare`] selects. `None` for a signed or `Char` element.
     pub compare: Option<RuntimeFunction>,
 }
 
@@ -42,6 +41,9 @@ pub struct IterationPlans {
     /// (`getProgressionLastElementByReturnType`), over the element type, or `Int` for a `Char`
     /// progression.
     last_elements: HashMap<Ty, RuntimeFunction>,
+    /// The `IllegalArgumentException(String)` constructor a stepped counted loop throws with when
+    /// its step is not positive (`HeaderInfoBuilder`'s `checkStepIsPositive`), selected once.
+    step_failure: Option<RuntimeConstruction>,
     /// `kotlin.CharSequence`'s own `length` and `get`, selected once a loop indexes a
     /// `CharSequence`.
     char_sequence: Option<CharSequenceIndexing>,
@@ -99,6 +101,11 @@ impl IterationPlans {
         self.last_elements.get(&class)
     }
 
+    /// The constructor a stepped counted loop throws its non-positive-step failure with.
+    pub fn step_failure(&self) -> Option<&RuntimeConstruction> {
+        self.step_failure.as_ref()
+    }
+
     /// The selected `CharSequence.length` and `CharSequence.get`.
     pub fn char_sequence(&self) -> Option<&CharSequenceIndexing> {
         self.char_sequence.as_ref()
@@ -117,6 +124,10 @@ impl super::TypeInfo {
 
     pub fn progression_last_element(&self, class: Ty) -> Option<&RuntimeFunction> {
         self.iteration_plans.last_element(class)
+    }
+
+    pub fn progression_step_failure(&self) -> Option<&RuntimeConstruction> {
+        self.iteration_plans.step_failure()
     }
 
     pub fn char_sequence_indexing(&self) -> Option<&CharSequenceIndexing> {
@@ -157,6 +168,16 @@ pub struct RuntimeFunction {
     pub function: ExternalCallableId,
     pub parameters: Box<[Ty]>,
     pub result: Ty,
+}
+
+/// A stdlib constructor a counted loop calls on its own, selected from the provider's
+/// declarations. `classifier` is the class the selected constructor declaration belongs to (the
+/// typealias's expansion where the stdlib declares the name as one).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeConstruction {
+    pub classifier: crate::types::TypeName,
+    pub constructor: ExternalCallableId,
+    pub parameters: Box<[Ty]>,
 }
 
 /// A selected member property a counted loop reads on a receiver of the declaring class.
@@ -492,6 +513,9 @@ impl Checker<'_> {
             self.record_char_sequence_indexing(Ty::obj_name(wk::char_sequence()));
         }
         target.enhancement = ProtocolEnhancement { iterator, element };
+        if let Some(element) = self.intersection_iteration_element(scope, iterable) {
+            target.elem_ty = element;
+        }
         let elem = target.elem_ty;
         self.iterator_protocols.insert(iterable, target);
         Ok(Some(elem))
@@ -713,6 +737,9 @@ impl Checker<'_> {
     /// applied to, or the most precise class of a `val` it reads, whatever type the iterable
     /// expression itself was given (`break downTo 1u` is typed `Nothing`).
     pub(super) fn record_progression_plans(&mut self) {
+        if self.iteration_plans.step_failure.is_none() {
+            self.iteration_plans.step_failure = self.progression_step_failure();
+        }
         for class in wk::progression_classes() {
             self.record_progression_plan(Ty::obj_name(class));
         }
@@ -781,33 +808,37 @@ impl Checker<'_> {
         (function.result == element).then_some(function)
     }
 
-    /// The comparison a counted loop orders two `element` values with. kotlinc passes it the value
-    /// class's declared underlying carrier, and the provider publishes the declaration that plays
-    /// that role (`CompilerIntrinsic::UnsignedCompare`) after checking its full signature. Exactly
-    /// one declaration may carry it: a second one on the classpath leaves the plan unselected
-    /// rather than letting candidate order decide which one a compiler-generated loop calls.
+    /// The `kotlin.IllegalArgumentException(String)` constructor a stepped counted loop throws
+    /// with, selected by the ordinary constructor overload selector on the classifier the name
+    /// denotes in the stdlib (a typealias's expansion on the JVM).
+    fn progression_step_failure(&self) -> Option<RuntimeConstruction> {
+        let source = self.fed_source();
+        let (namespace, name) = crate::symbol_source::SymbolNamespace::classifier_key(
+            crate::libraries::RuntimeExceptionKind::IllegalArgument.classifier(),
+        );
+        let record = source.symbols(namespace, name);
+        let (classifier_name, classifier) = (record.classifier_name?, record.classifier.clone()?);
+        let selected = crate::symbol_resolver::select_constructor_declaration_from_type(
+            self.libraries,
+            &source,
+            &classifier,
+            &[crate::symbol_resolver::CallArgKind::Typed(Ty::String)],
+        )?;
+        Some(RuntimeConstruction {
+            classifier: classifier_name,
+            constructor: selected.external_identity?,
+            parameters: selected.params.into_boxed_slice(),
+        })
+    }
+
+    /// The comparison a counted loop orders two `element` values with: the selection range
+    /// membership uses too ([`super::range_runtime::unsigned_compare`]).
     pub(super) fn unsigned_loop_compare(&self, element: Ty) -> Option<RuntimeFunction> {
-        let carrier = self
-            .fed_source()
-            .classifier(element.kotlin_class_internal()?)?
-            .value_underlying?;
-        let role = crate::libraries::CompilerIntrinsic::UnsignedCompare { carrier };
-        let (package, name) =
-            crate::libraries::builtin_top_level_realization::runtime_function_declaration(role)?;
-        let scope = [package];
-        let mut candidates = self
-            .resolver_in_scope(&scope)
-            .top_level_candidates(name)
-            .into_iter()
-            .filter(|candidate| candidate.callable.compiler_intrinsic == Some(role));
-        let (Some(selected), None) = (candidates.next(), candidates.next()) else {
-            return None;
-        };
-        let callable = selected.callable;
+        let selected = super::range_runtime::unsigned_compare(&self.fed_source(), element)?;
         Some(RuntimeFunction {
-            function: callable.external_identity?,
-            parameters: callable.params.into_boxed_slice(),
-            result: callable.ret,
+            function: selected.function,
+            parameters: selected.parameters.into_boxed_slice(),
+            result: selected.result,
         })
     }
 

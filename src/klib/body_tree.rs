@@ -71,8 +71,31 @@ impl FunctionBody {
         id
     }
 
+    /// Gives the call `id` the origin of the source form it realizes; `None` when `id` is no call.
+    pub(super) fn set_call_origin(&mut self, id: BodyExprId, origin: &'static str) -> Option<()> {
+        match &mut self.exprs[id.0 as usize].kind {
+            BodyKind::Call { origin: slot, .. } => {
+                *slot = Some(origin);
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn expr(&self, id: BodyExprId) -> &BodyExpr {
         &self.exprs[id.0 as usize]
+    }
+
+    /// Whether each call of a function another file of the module declares links to the
+    /// signature that file publishes for it ([`module_signature`]).
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.exprs.iter().all(|expr| match &expr.kind {
+            BodyKind::Call {
+                target: CallTarget::Module { function, receiver },
+                ..
+            } => module_signature(module, *function, *receiver).is_some(),
+            _ => true,
+        })
     }
 
     fn ty(&self, id: BodyExprId) -> Ty {
@@ -92,11 +115,40 @@ pub(super) enum ValueRef {
     },
 }
 
+/// The signatures the files of a module publish for their non-generic functions, each with the
+/// class declaring a member, by checked identity: what a call from another file of the module
+/// links to.
+pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
+    crate::fir::CallableId,
+    (KlibPublicIdSignature, Option<crate::types::TypeName>),
+>;
+
+/// The signature the file declaring `function` publishes for it, called on a `receiver` of the
+/// given class or on none. A member call links only to a member its receiver's own class
+/// declares: an inherited one is called as the receiver class's fake override, which this writer
+/// does not name across files.
+pub(super) fn module_signature(
+    module: &ModuleFunctions,
+    function: crate::fir::CallableId,
+    receiver: Option<crate::types::TypeName>,
+) -> Option<&KlibPublicIdSignature> {
+    let (signature, declaring) = module.get(&function)?;
+    (*declaring == receiver).then_some(signature)
+}
+
 /// The callee a call names by exact signature.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallTarget {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),
+    /// A function another file of this module may declare, by its checked identity, and the
+    /// class a member call's receiver has. It is written as the signature the declaring file
+    /// publishes, known once every file is recorded; a body whose call does not link
+    /// ([`FunctionBody::links`]) is not written.
+    Module {
+        function: crate::fir::CallableId,
+        receiver: Option<crate::types::TypeName>,
+    },
 }
 
 /// Kotlin's `IrTypeOperator`, as it is numbered on the wire.
@@ -251,14 +303,23 @@ pub(super) enum BodyStatement {
 #[derive(Clone, Debug)]
 pub(super) struct BodyVariable {
     pub(super) local: u32,
-    /// The source name; `None` for a compiler temporary.
-    pub(super) name: Option<String>,
+    pub(super) name: VariableName,
     pub(super) ty: Ty,
     pub(super) mutable: bool,
     pub(super) initializer: Option<BodyExprId>,
     /// Kotlin's declaration origin: `DEFINED` for a source variable, `IR_TEMPORARY_VARIABLE` for a
     /// compiler temporary, `CATCH_PARAMETER` for a caught exception.
     pub(super) origin: &'static str,
+}
+
+/// How a local variable is named.
+#[derive(Clone, Debug)]
+pub(super) enum VariableName {
+    /// The source name.
+    Source(String),
+    /// A compiler temporary, numbered within its body; kotlinc suffixes the number with the role
+    /// the temporary plays, as in `tmp0_elvis_lhs`.
+    Temporary(Option<&'static str>),
 }
 
 /// The block body of a function, or `None` when a node is not translated yet.
@@ -423,9 +484,11 @@ impl Translation<'_, '_> {
                 _ => *ty,
             };
             let name = if *named {
-                Some(self.scope.ir.value_names.get(&statement)?.clone())
+                VariableName::Source(self.scope.ir.value_names.get(&statement)?.clone())
+            } else if self.scope.ir.elvis_temporaries.contains_key(&statement) {
+                VariableName::Temporary(Some("elvis_lhs"))
             } else {
-                None
+                VariableName::Temporary(None)
             };
             let mutable = self.frame.assigned.contains(index);
             let local = self.declare(*index, ty)?;
@@ -516,15 +579,18 @@ impl Translation<'_, '_> {
                         _ => Ty::Unit,
                     },
                 };
+                // kotlinc's elvis is a block of the temporary holding its left side and the
+                // `when` testing it.
+                let elvis = value.is_some_and(|value| ir.whens.elvises.contains_key(&value));
                 self.push(
                     ty,
                     BodyKind::Block {
                         statements,
-                        origin: None,
+                        origin: elvis.then_some("ELVIS"),
                     },
                 )
             }
-            IrExpr::When { branches } => self.when(expression, branches),
+            IrExpr::When { branches, origin } => self.when(expression, branches, *origin),
             IrExpr::TypeOp {
                 op,
                 arg,
@@ -555,12 +621,19 @@ impl Translation<'_, '_> {
                     },
                 )
             }
-            IrExpr::StringConcat(parts) => {
+            IrExpr::StringConcat(parts, form) => {
                 let parts = parts
                     .iter()
                     .map(|part| self.expr(*part))
                     .collect::<Option<Vec<_>>>()?;
-                self.push(Ty::String, BodyKind::StringConcat(parts))
+                match form {
+                    crate::ir::IrConcatForm::Source(source) => self.concatenation(source, &parts),
+                    // A shape common IR did not record is written as one template over the parts,
+                    // which reads the same.
+                    crate::ir::IrConcatForm::Template | crate::ir::IrConcatForm::Flattened => {
+                        self.push(Ty::String, BodyKind::StringConcat(parts))
+                    }
+                }
             }
             IrExpr::Call {
                 callee,
@@ -592,6 +665,16 @@ impl Translation<'_, '_> {
                 ..
             } if defaults.is_empty() => self.construction(expression, *internal, args),
             IrExpr::UnitInstance => Some(self.unit_value()),
+            // An `object` or companion read: Kotlin IR's `IrGetObjectValue` of the singleton's own
+            // class.
+            IrExpr::SingletonValue { classifier } => {
+                let logical = ir.logical_type(expression)?;
+                if !matches!(logical.kind(), TyKind::Obj(name, arguments) if name == *classifier && arguments.is_empty())
+                {
+                    return None;
+                }
+                self.push(logical, BodyKind::GetObject(*classifier))
+            }
             IrExpr::While {
                 cond,
                 body,
@@ -651,6 +734,7 @@ impl Translation<'_, '_> {
                 array_type,
                 spreads,
                 elements,
+                ..
             } => self.array_factory(*array_type, spreads, elements),
             IrExpr::Try {
                 body,
@@ -709,7 +793,7 @@ impl Translation<'_, '_> {
             let local = self.declare(catch.var, catch.ty)?;
             let parameter = BodyVariable {
                 local,
-                name: Some(catch.binding_name()?.to_owned()),
+                name: VariableName::Source(catch.binding_name()?.to_owned()),
                 ty: catch.ty,
                 mutable: false,
                 initializer: None,
@@ -759,9 +843,11 @@ impl Translation<'_, '_> {
         &mut self,
         expression: ExprId,
         branches: &[(Option<ExprId>, ExprId)],
+        origin: crate::ir::IrWhenOrigin,
     ) -> Option<BodyExprId> {
         let mut translated = Vec::with_capacity(branches.len());
         for (condition, result) in branches {
+            let condition_is_else = condition.is_none();
             let condition = match condition {
                 Some(condition) => self.expr(*condition)?,
                 None => self
@@ -771,7 +857,22 @@ impl Translation<'_, '_> {
             if self.ty(condition) != Ty::Boolean {
                 return None;
             }
-            let result = self.expr(*result)?;
+            // An elvis's left value is its non-null result as kotlinc reads it: the temporary,
+            // with no cast to the elvis's type.
+            let result = match self.scope.ir.expr(*result) {
+                IrExpr::TypeOp {
+                    op: IrTypeOp::Cast | IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if condition_is_else
+                    && self.scope.ir.whens.elvises.contains_key(&expression)
+                    && matches!(self.scope.ir.expr(*arg), IrExpr::GetValue(_)) =>
+                {
+                    *arg
+                }
+                _ => *result,
+            };
+            let result = self.expr(result)?;
             translated.push((condition, result));
         }
         let ty = match self.scope.ir.logical_type(expression) {
@@ -788,7 +889,11 @@ impl Translation<'_, '_> {
             ty,
             BodyKind::When {
                 branches: translated,
-                origin: None,
+                origin: match origin {
+                    crate::ir::IrWhenOrigin::If => Some("IF"),
+                    crate::ir::IrWhenOrigin::When => Some("WHEN"),
+                    crate::ir::IrWhenOrigin::Synthesized => None,
+                },
             },
         )
     }
@@ -923,6 +1028,16 @@ impl Translation<'_, '_> {
                     }
                 }
                 let left = self.expr(lhs)?;
+                // The `compareTo` convention call the operator selected carries its origin.
+                if let IrExpr::Call { callee, .. } = ir.expr(lhs) {
+                    if let Callee::External {
+                        operator: Some(crate::ir::IrCallOperator::Relational),
+                        ..
+                    } = &**callee
+                    {
+                        self.body.set_call_origin(left, relation_origin(op))?;
+                    }
+                }
                 let right = self.expr(rhs)?;
                 return self.relation(op, left, right);
             }
@@ -959,6 +1074,64 @@ impl Translation<'_, '_> {
         }
         let target = member_signature(self.ty(left), name, Some(self.ty(right)))?;
         self.push(ty, call(target, vec![left, right], origin))
+    }
+
+    /// The concatenation `steps` spell over `parts`: a template is kotlinc's
+    /// `STRING_CONCATENATION`, a `String` addition its `String.plus` call (the `String?`
+    /// extension for a nullable receiver), and an `Any?.toString()` operand its extension call.
+    fn concatenation(
+        &mut self,
+        steps: &[crate::ir::IrConcatStep],
+        parts: &[BodyExprId],
+    ) -> Option<BodyExprId> {
+        use crate::ir::IrConcatStep;
+        let mut values = Vec::new();
+        for step in steps {
+            let value = match step {
+                IrConcatStep::Part(index) => parts.get(*index as usize).copied()?,
+                IrConcatStep::Constant(constant) => {
+                    self.push(constant_type(constant)?, BodyKind::Const(constant.clone()))?
+                }
+                IrConcatStep::Template(count) => {
+                    let start = values.len().checked_sub(*count as usize)?;
+                    let entries = values.split_off(start);
+                    self.push(Ty::String, BodyKind::StringConcat(entries))?
+                }
+                IrConcatStep::Plus {
+                    operator,
+                    nullable_receiver,
+                } => {
+                    let appended = values.pop()?;
+                    let receiver = values.pop()?;
+                    let receiver_ty = self.ty(receiver);
+                    let target = if *nullable_receiver {
+                        if receiver_ty.non_null() != Ty::String {
+                            return None;
+                        }
+                        nullable_string_plus()?
+                    } else {
+                        if receiver_ty != Ty::String {
+                            return None;
+                        }
+                        string_plus()?
+                    };
+                    let origin = operator.then_some("PLUS");
+                    self.push(Ty::String, call(target, vec![receiver, appended], origin))?
+                }
+                IrConcatStep::NullableToString => {
+                    let receiver = values.pop()?;
+                    self.push(
+                        Ty::String,
+                        call(nullable_any_to_string()?, vec![receiver], None),
+                    )?
+                }
+            };
+            values.push(value);
+        }
+        match values.as_slice() {
+            [value] => Some(*value),
+            _ => None,
+        }
     }
 
     /// The builtin relation `op` over two operands of one type.
@@ -1015,13 +1188,47 @@ impl Translation<'_, '_> {
                 ret,
                 substitutions,
                 defaults,
-                extension_receiver_parameter: _,
+                ..
             } if substitutions.is_empty() && defaults.is_empty() => {
                 let fact = self.scope.callables.callable(*target)?;
                 if params.len() != args.len() || generic(fact) {
                     return None;
                 }
                 (call_target(fact)?, *ret)
+            }
+            // Another file's function is linked once the module's files are recorded; a vararg
+            // argument, which needs the callee's parameters, is not written yet.
+            Callee::Module {
+                target,
+                params,
+                ret,
+                ..
+            } if dispatch_receiver.is_none() && params.len() == args.len() => (
+                CallTarget::Module {
+                    function: *target,
+                    receiver: None,
+                },
+                *ret,
+            ),
+            // A member of a class of this module called on a receiver of exactly that class.
+            Callee::Virtual {
+                owner,
+                params: Some((params, ret)),
+                module_target: Some(target),
+                ..
+            } if params.len() == args.len()
+                && matches!(
+                    ir.logical_type(dispatch_receiver?).map(|ty| ty.kind()),
+                    Some(TyKind::Obj(class, arguments)) if class == *owner && arguments.is_empty()
+                ) =>
+            {
+                (
+                    CallTarget::Module {
+                        function: *target,
+                        receiver: Some(*owner),
+                    },
+                    *ret,
+                )
             }
             Callee::Intrinsic {
                 operation:
@@ -1039,7 +1246,9 @@ impl Translation<'_, '_> {
             }
             Callee::Intrinsic {
                 operation:
-                    operation @ (IrIntrinsic::ArrayGet | IrIntrinsic::ArraySet | IrIntrinsic::ArraySize),
+                    operation @ (IrIntrinsic::ArrayGet { .. }
+                    | IrIntrinsic::ArraySet
+                    | IrIntrinsic::ArraySize),
                 ret,
             } => {
                 let array = self.operand_type(dispatch_receiver?)?;
@@ -1074,6 +1283,7 @@ impl Translation<'_, '_> {
                     array_type,
                     spreads,
                     elements,
+                    ..
                 } if vararg == Some(index) => self.vararg(*array_type, spreads, elements)?,
                 _ => self.expr(*argument)?,
             };
@@ -1108,6 +1318,7 @@ impl Translation<'_, '_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
+            CallTarget::Module { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1117,6 +1328,7 @@ impl Translation<'_, '_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
+            CallTarget::Module { .. } => return None,
         })
     }
 
@@ -1477,6 +1689,75 @@ fn member_signature(receiver: Ty, name: &str, parameter: Option<Ty>) -> Option<C
     Some(CallTarget::Public(signature))
 }
 
+/// `kotlin.String.plus(Any?)`, the member a `String` addition calls.
+fn nullable_any() -> KotlinType {
+    KotlinType::Class {
+        internal: "kotlin/Any".to_owned(),
+        args: Vec::new(),
+        nullable: true,
+        shape: Default::default(),
+    }
+}
+
+/// The public `kotlin` declaration `name`: the member of `class`, or a top-level extension of
+/// `receiver`, over `params`.
+fn kotlin_callable(
+    class: Option<&str>,
+    name: &str,
+    receiver: Option<&KotlinType>,
+    params: Vec<&KotlinType>,
+) -> Option<CallTarget> {
+    let package = ["kotlin".to_owned()];
+    let classes = class
+        .map(|class| ClassScope {
+            name: crate::types::TypeName::from(class).segment_ref(),
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    let signature = callable_signature(
+        DeclarationContainer::<KotlinType> {
+            package: &package,
+            classes: &classes,
+            native_interop_library: false,
+        },
+        &CallableShape {
+            name,
+            contexts: Vec::new(),
+            receiver,
+            params,
+            vararg: None,
+            type_parameters: Vec::new(),
+            expect: false,
+            placement: Placement::Ordinary,
+        },
+    )
+    .ok()?;
+    Some(CallTarget::Public(signature))
+}
+
+/// `kotlin.String.plus(Any?)`.
+fn string_plus() -> Option<CallTarget> {
+    kotlin_callable(Some("kotlin/String"), "plus", None, vec![&nullable_any()])
+}
+
+/// `kotlin.plus`, the `String?` extension `plus(Any?)`.
+fn nullable_string_plus() -> Option<CallTarget> {
+    let receiver = KotlinType::Class {
+        internal: "kotlin/String".to_owned(),
+        args: Vec::new(),
+        nullable: true,
+        shape: Default::default(),
+    };
+    kotlin_callable(None, "plus", Some(&receiver), vec![&nullable_any()])
+}
+
+/// `kotlin.toString`, the `Any?` extension.
+fn nullable_any_to_string() -> Option<CallTarget> {
+    kotlin_callable(None, "toString", Some(&nullable_any()), Vec::new())
+}
+
 fn constant_type(constant: &IrConst) -> Option<Ty> {
     Some(match constant {
         IrConst::Null => Ty::nullable(Ty::Nothing),
@@ -1484,6 +1765,7 @@ fn constant_type(constant: &IrConst) -> Option<Ty> {
         IrConst::Int(_) => Ty::Int,
         IrConst::Long(_) => Ty::Long,
         IrConst::Double(_) => Ty::Double,
+        IrConst::Char(_) => Ty::Char,
         // A string with a lone surrogate has no UTF-8 spelling in the string table.
         IrConst::String(value) if value.as_str().is_some() => Ty::String,
         _ => return None,

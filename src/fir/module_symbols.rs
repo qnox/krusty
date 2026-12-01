@@ -25,6 +25,30 @@ mod declaration_name_tests;
 #[cfg(test)]
 mod unfinalized_classifier_tests;
 
+fn property_read_stability(
+    flags: DeclarationFlags,
+    open: bool,
+    contextual: bool,
+) -> crate::libraries::PropertyReadStability {
+    use crate::libraries::{PropertyGetterKind, PropertyReadStability};
+
+    let getter = if flags.has(DeclarationFlags::EXTERNAL) || flags.has(DeclarationFlags::EXPECT) {
+        PropertyGetterKind::Unavailable
+    } else if flags.has(DeclarationFlags::DELEGATED) {
+        PropertyGetterKind::Delegated
+    } else if flags.has(DeclarationFlags::CUSTOM_GETTER) {
+        PropertyGetterKind::Custom
+    } else {
+        PropertyGetterKind::Default
+    };
+    PropertyReadStability::from_declaration(
+        flags.has(DeclarationFlags::MUTABLE),
+        getter,
+        open,
+        contextual,
+    )
+}
+
 /// Pass-2 current-module provider. Its type deliberately cannot retain the Pass-1 symbol table.
 pub(crate) struct StreamedModuleSymbols<'a> {
     index: &'a ResolvedModuleIndex,
@@ -71,7 +95,17 @@ impl StreamedModuleProjectionCache {
 struct PropertyProjectionShape {
     receiver: Option<Ty>,
     context_count: usize,
-    mutable: bool,
+    owner_is_annotation: bool,
+}
+
+/// The name of a property's getter. An annotation class's property is read through a method named
+/// after the property; any other property through its `get` accessor.
+fn projected_getter_name(name: &str, owner_is_annotation: bool) -> String {
+    if owner_is_annotation {
+        name.to_owned()
+    } else {
+        crate::names::property_getter_name(name)
+    }
 }
 
 impl<'a> StreamedModuleSymbols<'a> {
@@ -532,12 +566,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .declaration_header(declaration)
                 .map_or(declaration_header.visibility, |header| header.visibility);
-            // A sealed class's constructors are protected unless declared private.
-            constructor.visibility = match declared {
-                crate::types::Visibility::Private => crate::types::Visibility::Private,
-                _ if flags.has(DeclarationFlags::SEALED) => crate::types::Visibility::Protected,
-                declared => declared,
-            };
+            constructor.visibility = declared.constructor_of(flags.has(DeclarationFlags::SEALED));
             constructor.annotations = self.index.declaration_annotations(declaration).to_vec();
             constructor.stable_declaration = Some(declaration);
             // The primary constructor is the classifier's first constructor sibling; secondary
@@ -708,6 +737,7 @@ impl<'a> StreamedModuleSymbols<'a> {
     ) -> LibraryCallable {
         let declared_params = Some(parameters.clone().into_boxed_slice());
         LibraryCallable {
+            return_value_status: None,
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
@@ -782,8 +812,14 @@ impl<'a> StreamedModuleSymbols<'a> {
         let PropertyProjectionShape {
             receiver,
             context_count,
-            mutable,
+            owner_is_annotation,
         } = shape;
+        let header = self
+            .index
+            .declaration_header(declaration)
+            .expect("a failed property projection requires its stable declaration header");
+        // Mutability is part of the declaration's stable header, available before its signature.
+        let mutable = header.flags.has(DeclarationFlags::MUTABLE);
         let mut parameters = vec![Ty::Error; context_count];
         if receiver.is_some() {
             let receiver_index = if matches!(kind, PropKind::MemberExtension) {
@@ -793,26 +829,33 @@ impl<'a> StreamedModuleSymbols<'a> {
             };
             parameters.insert(receiver_index, Ty::Error);
         }
-        let mut getter =
-            Self::semantic_callable(name, parameters.clone(), Ty::Error, receiver, context_count);
+        let mut getter = Self::semantic_callable(
+            &projected_getter_name(name, owner_is_annotation),
+            parameters.clone(),
+            Ty::Error,
+            receiver,
+            context_count,
+        );
         getter.owner = owner;
         let setter = mutable.then(|| {
             parameters.push(Ty::Error);
-            let mut setter =
-                Self::semantic_callable(name, parameters, Ty::Unit, receiver, context_count);
+            let mut setter = Self::semantic_callable(
+                &crate::names::property_setter_name(name),
+                parameters,
+                Ty::Unit,
+                receiver,
+                context_count,
+            );
             setter.owner = owner;
             setter
         });
-        let header = self
-            .index
-            .declaration_header(declaration)
-            .expect("a failed property projection requires its stable declaration header");
         let setter_visibility = self
             .index
             .owned_declaration(declaration, DeclarationKind::Accessor, 1)
             .and_then(|setter| self.index.declaration_header(setter))
             .map_or(header.visibility, |setter| setter.visibility);
         PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_owned(),
             kind,
@@ -1330,7 +1373,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                             receiver,
                             context_count: property
                                 .map_or(0, |property| property.context_parameter_count as usize),
-                            mutable: property.is_some_and(|property| property.mutable),
+                            owner_is_annotation,
                         },
                     ),
                 );
@@ -1355,13 +1398,8 @@ impl<'a> StreamedModuleSymbols<'a> {
             if let Some(receiver) = receiver {
                 getter_parameters.insert(context_count, receiver);
             }
-            let getter_name = if owner_is_annotation {
-                name.to_owned()
-            } else {
-                crate::names::property_getter_name(name)
-            };
             let mut getter = Self::semantic_callable(
-                &getter_name,
+                &projected_getter_name(name, owner_is_annotation),
                 getter_parameters.clone(),
                 public_ty,
                 receiver,
@@ -1424,6 +1462,10 @@ impl<'a> StreamedModuleSymbols<'a> {
                     && !header.flags.has(DeclarationFlags::ABSTRACT)
                     && !header.flags.has(DeclarationFlags::OVERRIDE));
             properties.push(PropertyInfo {
+                stores_backing_field: crate::fir::property_stores_field(
+                    DeclarationFlags::default().with(DeclarationFlags::INTERFACE, is_interface),
+                    header.flags,
+                ),
                 return_value_status: None,
                 name: name.to_owned(),
                 kind: if receiver.is_some() {
@@ -1467,12 +1509,8 @@ impl<'a> StreamedModuleSymbols<'a> {
                 setter_declaration: None,
                 source_member: None,
                 producer: crate::libraries::PropertyProducer::KotlinAccessor,
-                read_stability: crate::libraries::PropertyReadStability::from_declaration(
-                    header.flags.has(DeclarationFlags::MUTABLE),
-                    header.flags.has(DeclarationFlags::CUSTOM_GETTER)
-                        || header.flags.has(DeclarationFlags::DELEGATED)
-                        || header.flags.has(DeclarationFlags::EXTERNAL)
-                        || header.flags.has(DeclarationFlags::EXPECT),
+                read_stability: property_read_stability(
+                    header.flags,
                     !is_final,
                     context_count != 0,
                 ),
@@ -1765,7 +1803,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                         receiver,
                         context_count: property
                             .map_or(0, |property| property.context_parameter_count as usize),
-                        mutable: property.is_some_and(|property| property.mutable),
+                        owner_is_annotation: false,
                     },
                 );
                 failed.associated_classifier = associated_classifier;
@@ -1838,6 +1876,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .and_then(|setter| self.index.declaration_header(setter))
                 .map_or(header.visibility, |setter| setter.visibility);
             properties.push(PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_owned(),
                 kind,
@@ -1881,12 +1920,8 @@ impl<'a> StreamedModuleSymbols<'a> {
                 setter_declaration: None,
                 source_member: None,
                 producer: crate::libraries::PropertyProducer::KotlinAccessor,
-                read_stability: crate::libraries::PropertyReadStability::from_declaration(
-                    header.flags.has(DeclarationFlags::MUTABLE),
-                    header.flags.has(DeclarationFlags::CUSTOM_GETTER)
-                        || header.flags.has(DeclarationFlags::DELEGATED)
-                        || header.flags.has(DeclarationFlags::EXTERNAL)
-                        || header.flags.has(DeclarationFlags::EXPECT),
+                read_stability: property_read_stability(
+                    header.flags,
                     header.flags.has(DeclarationFlags::OPEN),
                     context_count != 0,
                 ),

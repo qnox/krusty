@@ -39,6 +39,171 @@ pub(super) fn flattened_concatenation(
     Some(parts)
 }
 
+/// One step of how a concatenation was written, in postfix order, over its checked operands.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum SourceStep {
+    /// An operand that is no concatenation: one flattened part, or a constant folded into one.
+    Operand(FirExprId),
+    /// Neighbouring string literals of a template, which kotlinc's frontend writes as one.
+    Literals(Vec<FirExprId>),
+    /// A `+` of string literals only, which kotlinc's frontend folds into one constant template.
+    FoldedLiterals(FirExprId),
+    Template(u32),
+    Plus {
+        operator: bool,
+        nullable_receiver: bool,
+    },
+    /// The `Any?.toString()` call whose receiver the flattened parts append in its place.
+    NullableToString,
+}
+
+/// How `expression`, a concatenation [`flattened_concatenation`] flattens, was written, as
+/// postfix steps over its operands. Like the flattening, the walk keeps its own stack, so a chain
+/// is recorded however long it is.
+pub(super) fn concatenation_source(
+    body: &FirBody,
+    expression: FirExprId,
+) -> Option<Vec<SourceStep>> {
+    enum Work {
+        Visit(FirExprId),
+        Emit(SourceStep),
+    }
+    let mut steps = Vec::new();
+    let mut work = vec![Work::Visit(expression)];
+    while let Some(item) = work.pop() {
+        let expression = match item {
+            Work::Emit(step) => {
+                steps.push(step);
+                continue;
+            }
+            Work::Visit(expression) => expression,
+        };
+        // The whole concatenation is never one: constant folding has already settled it.
+        if literal_addition(body, expression) {
+            steps.push(SourceStep::FoldedLiterals(expression));
+            continue;
+        }
+        let Some(operands) = concatenation_operands(body, expression) else {
+            match to_string_operand(
+                body,
+                ConcatenationPart {
+                    value: expression,
+                    conversion: None,
+                },
+            ) {
+                Some(receiver) => {
+                    work.push(Work::Emit(SourceStep::NullableToString));
+                    work.extend(
+                        receiver
+                            .into_iter()
+                            .rev()
+                            .map(|part| Work::Visit(part.value)),
+                    );
+                }
+                None => steps.push(SourceStep::Operand(expression)),
+            }
+            continue;
+        };
+        let node = body.expr(expression)?;
+        match &node.kind {
+            FirExprKind::StringTemplate(_) => {
+                let mut entries: Vec<Work> = Vec::new();
+                let mut literals = Vec::new();
+                for operand in operands {
+                    if is_string_literal(body, operand.value) {
+                        literals.push(operand.value);
+                        continue;
+                    }
+                    if !literals.is_empty() {
+                        entries.push(Work::Emit(SourceStep::Literals(std::mem::take(
+                            &mut literals,
+                        ))));
+                    }
+                    entries.push(Work::Visit(operand.value));
+                }
+                if !literals.is_empty() {
+                    entries.push(Work::Emit(SourceStep::Literals(literals)));
+                }
+                let count = u32::try_from(entries.len()).ok()?;
+                work.push(Work::Emit(SourceStep::Template(count)));
+                work.extend(entries.into_iter().rev());
+            }
+            kind => {
+                let (operator, nullable_receiver) = match kind {
+                    FirExprKind::Binary { .. } => (true, false),
+                    FirExprKind::Call(call) => match call.target {
+                        // The checker selected the `String?` extension for a nullable receiver.
+                        FirCallTarget::Intrinsic {
+                            operation: FirIntrinsic::StringPlus { operator },
+                            receiver,
+                            ..
+                        } => (
+                            operator,
+                            receiver.is_some_and(|receiver| receiver.get().is_nullable()),
+                        ),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let [receiver, appended] = <[_; 2]>::try_from(operands).ok()?;
+                work.push(Work::Emit(SourceStep::Plus {
+                    operator,
+                    nullable_receiver,
+                }));
+                work.push(Work::Visit(appended.value));
+                work.push(Work::Visit(receiver.value));
+            }
+        }
+    }
+    Some(steps)
+}
+
+/// A string literal as the source wrote it.
+fn is_string_literal(body: &FirBody, expression: FirExprId) -> bool {
+    matches!(
+        body.expr(expression).map(|node| &node.kind),
+        Some(FirExprKind::Constant(crate::fir::FirConstant::String(_)))
+    )
+}
+
+/// A `+` whose operands are string literals or such additions themselves: kotlinc's frontend
+/// folds it into one constant before building IR.
+fn literal_addition(body: &FirBody, expression: FirExprId) -> bool {
+    let mut pending = vec![expression];
+    let mut additions = 0usize;
+    while let Some(expression) = pending.pop() {
+        if is_string_literal(body, expression) {
+            continue;
+        }
+        let Some(node) = body.expr(expression) else {
+            return false;
+        };
+        let plus = match &node.kind {
+            FirExprKind::Binary {
+                operation: FirBinaryOperation::Add,
+                ..
+            } => true,
+            FirExprKind::Call(call) => matches!(
+                call.target,
+                FirCallTarget::Intrinsic {
+                    operation: FirIntrinsic::StringPlus { operator: true },
+                    ..
+                }
+            ),
+            _ => false,
+        };
+        let Some(operands) = plus
+            .then(|| concatenation_operands(body, expression))
+            .flatten()
+        else {
+            return false;
+        };
+        additions += 1;
+        pending.extend(operands.into_iter().map(|operand| operand.value));
+    }
+    additions > 0
+}
+
 /// The direct operands of a concatenation expression.
 fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<ConcatenationPart>> {
     let node = body.expr(expression)?;
@@ -56,6 +221,7 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
             operation: FirBinaryOperation::Add,
             lhs,
             rhs,
+            ..
         } if node.ty.get().canonical_semantic() == Ty::String => Some(vec![
             ConcatenationPart {
                 value: *lhs,
@@ -70,7 +236,7 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
             if matches!(
                 call.target,
                 FirCallTarget::Intrinsic {
-                    operation: FirIntrinsic::StringPlus,
+                    operation: FirIntrinsic::StringPlus { .. },
                     ..
                 }
             ) =>
@@ -130,4 +296,84 @@ fn to_string_operand(body: &FirBody, part: ConcatenationPart) -> Option<Vec<Conc
         value: receiver.value,
         conversion: appended(receiver.conversion),
     }])
+}
+
+impl super::BodyLowering<'_> {
+    /// The source form of the concatenation `expression` lowers to `runs`: its steps over the
+    /// runs' parts, each constant operand as written, or `Flattened` when an operand the steps
+    /// name is not the part the runs hold in its place.
+    pub(super) fn concatenation_form(
+        &mut self,
+        expression: FirExprId,
+        runs: &[super::constant_evaluation::TemplateRun],
+        origin: crate::fir::OriginId,
+    ) -> Result<crate::ir::IrConcatForm, super::FirLoweringFailure> {
+        use crate::ir::{IrConcatForm, IrConcatStep};
+        let Some(source) = concatenation_source(self.body, expression) else {
+            return Ok(IrConcatForm::Flattened);
+        };
+        let mut parts = runs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, run)| match run {
+                super::constant_evaluation::TemplateRun::Part(part) => Some((index, part.value)),
+                super::constant_evaluation::TemplateRun::Constant { .. } => None,
+            })
+            .peekable();
+        let mut steps = Vec::with_capacity(source.len());
+        for step in source {
+            let constant = |value: Option<crate::fir::FirConstant>, ty: Ty| {
+                value
+                    .map(|value| super::expression::lower_constant(&value, ty, origin))
+                    .transpose()
+            };
+            let step = match step {
+                SourceStep::Operand(operand) => match parts.peek() {
+                    Some(&(index, value)) if value == operand => {
+                        parts.next();
+                        IrConcatStep::Part(u32::try_from(index).unwrap_or(u32::MAX))
+                    }
+                    _ => {
+                        let value = self.constants.value(self.body, operand);
+                        let Some((value, ty)) = value.map(|value| (value.value, value.ty)) else {
+                            return Ok(IrConcatForm::Flattened);
+                        };
+                        match constant(Some(value), ty)? {
+                            Some(value) => IrConcatStep::Constant(value),
+                            None => return Ok(IrConcatForm::Flattened),
+                        }
+                    }
+                },
+                SourceStep::Literals(literals) => {
+                    let value = self.constants.joined_text(self.body, &literals);
+                    match constant(value, Ty::String)? {
+                        Some(value) => IrConcatStep::Constant(value),
+                        None => return Ok(IrConcatForm::Flattened),
+                    }
+                }
+                SourceStep::FoldedLiterals(addition) => {
+                    let value = self.constants.joined_text(self.body, &[addition]);
+                    match constant(value, Ty::String)? {
+                        Some(value) => steps.push(IrConcatStep::Constant(value)),
+                        None => return Ok(IrConcatForm::Flattened),
+                    }
+                    IrConcatStep::Template(1)
+                }
+                SourceStep::Template(count) => IrConcatStep::Template(count),
+                SourceStep::Plus {
+                    operator,
+                    nullable_receiver,
+                } => IrConcatStep::Plus {
+                    operator,
+                    nullable_receiver,
+                },
+                SourceStep::NullableToString => IrConcatStep::NullableToString,
+            };
+            steps.push(step);
+        }
+        if parts.next().is_some() {
+            return Ok(IrConcatForm::Flattened);
+        }
+        Ok(IrConcatForm::Source(steps))
+    }
 }

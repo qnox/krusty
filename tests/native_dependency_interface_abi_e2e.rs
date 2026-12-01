@@ -102,6 +102,7 @@ fn a_declared_generic_slot_converts_int_long_and_value_class_arguments_and_resul
             ),
         ],
         target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
     )
     .expect("read real Native producer and stdlib KLIBs")
     .into_parts();
@@ -114,20 +115,22 @@ fn a_declared_generic_slot_converts_int_long_and_value_class_arguments_and_resul
         .map(|(stem, _)| stem.to_string())
         .collect::<Vec<_>>();
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_streaming_with_features(
+    let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries),
         ),
-        &krusty::features::LangFeatures::from_environment(),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "consumer",
+        ),
         &mut diags,
     );
     let backend = krusty_native::CraneliftBackend::new(target)
         .with_entry(krusty_native::Entry::Box)
         .verified();
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, "consumer", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags
             .diags

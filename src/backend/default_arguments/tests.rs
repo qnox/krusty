@@ -87,7 +87,7 @@ fn render(ir: &IrFile, expression: ExprId) -> String {
         IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => {
             format!("({} {op:?} {})", render(ir, *lhs), render(ir, *rhs))
         }
-        IrExpr::When { branches } => branches
+        IrExpr::When { branches, .. } => branches
             .iter()
             .map(|(condition, body)| match condition {
                 Some(condition) => {
@@ -1313,6 +1313,7 @@ fn an_entry_keeps_the_checked_facts_frozen_for_its_defaults() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -1335,7 +1336,7 @@ fn an_entry_keeps_the_checked_facts_frozen_for_its_defaults() {
     };
     assert_eq!(stmts.len(), 2);
     assert_eq!(render(&ir, stmts[1]), format!("fun{function}($0)"));
-    let IrExpr::When { branches } = ir.expr(stmts[0]) else {
+    let IrExpr::When { branches, .. } = ir.expr(stmts[0]) else {
         panic!("a fill is guarded by its mask bit");
     };
     assert_eq!(branches.len(), 1);

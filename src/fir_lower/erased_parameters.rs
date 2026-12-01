@@ -28,7 +28,8 @@ impl BodyLowering<'_> {
                 | FirConversionKind::FunctionValue { to, .. },
             ) => to.get(),
             Some(FirConversionKind::CoerceToUnit) => Ty::Unit,
-            Some(FirConversionKind::Sam(_)) | None => self
+            // A bound view converts nothing: the value keeps its type-parameter type.
+            Some(FirConversionKind::Sam(_) | FirConversionKind::BoundView { .. }) | None => self
                 .body
                 .expr(value)
                 .ok_or(FirLoweringFailure::MissingExpression(value))?

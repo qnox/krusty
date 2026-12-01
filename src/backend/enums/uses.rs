@@ -81,6 +81,16 @@ pub(super) fn constructor_defaults(ir: &IrFile) -> Vec<ExprId> {
         .collect()
 }
 
+/// The enum an intrinsic's type argument names. A reified parameter that a declaration's own
+/// template still holds names none: the backend raises the template's direct-call failure for it.
+fn named_enum(classifier: Ty) -> Option<TypeName> {
+    let classifier = classifier.non_null();
+    if classifier.is_ty_param() {
+        return None;
+    }
+    classifier.obj_internal()
+}
+
 /// The enum whose `entries` an expression reads: `E.entries`, or the `enumEntries<E>()` intrinsic
 /// with its type argument known.
 fn entries_of(expression: &IrExpr) -> Option<TypeName> {
@@ -90,7 +100,7 @@ fn entries_of(expression: &IrExpr) -> Option<TypeName> {
             Callee::Intrinsic {
                 operation: IrIntrinsic::EnumEntries { classifier },
                 ..
-            } => classifier.non_null().obj_internal(),
+            } => named_enum(*classifier),
             _ => None,
         },
         _ => None,
@@ -106,7 +116,7 @@ fn values_of(expression: &IrExpr) -> Option<TypeName> {
             Callee::Intrinsic {
                 operation: IrIntrinsic::EnumValues { classifier },
                 ..
-            } => classifier.non_null().obj_internal(),
+            } => named_enum(*classifier),
             _ => None,
         },
         _ => None,

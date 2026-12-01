@@ -1,6 +1,6 @@
 use crate::ast::{Decl, Expr};
 use crate::diag::DiagSink;
-use crate::features::LangFeatures;
+use crate::features::Session;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 use crate::types::{Ty, TyKind};
@@ -19,10 +19,10 @@ impl CheckedBodySink for RecordingSink {
 
 fn checked_analysis(source: &str) -> crate::frontend::SourceSetAnalysis {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("Body")],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -316,13 +316,13 @@ fn checked_inline_fir_publishes_normalized_parameter_modes() {
 #[test]
 fn cross_file_source_call_reaches_fir_as_a_stable_callable_identity() {
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[
             SourceInput::kotlin("fun <T> identity(value: T) = value\n").with_file_stem("Identity"),
             SourceInput::kotlin("fun caller() = identity(\"OK\")\n").with_file_stem("Caller"),
         ],
         crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1655,13 +1655,13 @@ fn uniform_open_end_double_membership_calls_contains() {
     ))
     .expect("stdlib provider");
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[
             SourceInput::kotlin("fun test(value: Double): Boolean = value in 1.0..<3.0\n")
                 .with_file_stem("Body"),
         ],
         crate::frontend::PlatformProvider::jvm(Box::new(libraries)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1682,7 +1682,6 @@ fn uniform_open_end_double_membership_calls_contains() {
         .resolved_operator_call(in_range, "rangeUntil")
         .is_some());
     assert!(info.resolved_operator_call(in_range, "contains").is_some());
-    assert!(!info.resolved_in_range_comparisons.contains_key(&in_range));
 
     let function = file
         .decls
@@ -1753,7 +1752,6 @@ fn uniform_open_end_double_range_until_can_be_shadowed() {
         .is_some());
     assert!(info.resolved_operator_call(in_range, "rangeTo").is_none());
     assert!(info.resolved_operator_call(in_range, "contains").is_some());
-    assert!(!info.resolved_in_range_comparisons.contains_key(&in_range));
 
     let function = file
         .decls
@@ -1841,7 +1839,7 @@ fn membership_uses_the_operator_named_by_range_syntax() {
 }
 
 #[test]
-fn exact_selected_floating_range_role_carries_its_checked_comparison_type() {
+fn exact_selected_floating_range_membership_is_its_contains_call() {
     let (Some(stdlib), Some(jdk)) = (
         crate::toolchain::stdlib_jar(),
         crate::toolchain::jdk_modules(),
@@ -1853,13 +1851,13 @@ fn exact_selected_floating_range_role_carries_its_checked_comparison_type() {
     ))
     .expect("stdlib provider");
     let mut diagnostics = DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[
             SourceInput::kotlin("fun test(value: Double): Boolean = value in 1.0..3.0\n")
                 .with_file_stem("Body"),
         ],
         crate::frontend::PlatformProvider::jvm(Box::new(libraries)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -1904,7 +1902,7 @@ fn exact_selected_floating_range_role_carries_its_checked_comparison_type() {
     };
     assert!(matches!(
         &body.expr(root).unwrap().kind,
-        FirExprKind::InRange { comparison, .. } if comparison.get() == Ty::Double
+        FirExprKind::ContainmentCall { negated: false, .. }
     ));
 }
 
@@ -2040,7 +2038,7 @@ fn statically_proven_suspend_function_tests_and_casts_build_checked_fir() {
                 assert!(matches!(
                     body.expr(*callee).map(|expression| &expression.kind),
                     Some(FirExprKind::TypeOperation {
-                        operation: FirTypeOperation::Cast,
+                        operation: FirTypeOperation::Cast(_),
                         target,
                         ..
                     }) if matches!(target.get().kind(), crate::types::TyKind::Fun(signature) if signature.suspend)
@@ -2078,10 +2076,10 @@ suspend fun inspect(): Boolean {
         )),
     ))
     .expect("JVM provider initialization");
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("SuspendClassifierTests")],
         crate::frontend::PlatformProvider::jvm(Box::new(platform)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -2136,10 +2134,10 @@ fun invokeRaw(
         crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for("")),
     ))
     .expect("JVM provider initialization");
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("RawSuspendFunctionCast")],
         crate::frontend::PlatformProvider::jvm(Box::new(platform)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
 
@@ -2180,10 +2178,10 @@ fun box(): String {
         )),
     ))
     .expect("JVM provider initialization");
-    let analysis = crate::frontend::analyze_source_set_with_features(
+    let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("SuspendCastNarrowing")],
         crate::frontend::PlatformProvider::jvm(Box::new(platform)),
-        &LangFeatures::new(),
+        &Session::default(),
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

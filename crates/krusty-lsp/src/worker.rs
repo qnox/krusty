@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::compiler_analysis::{
     self, CompletionSymbols, DefinitionSymbols, HighlightSymbols, LibraryRef, SignatureHelpSymbols,
 };
+use crate::jvm_analysis::JavaStubMemo;
 use crate::worker_resident::{WorkerResidentPolicy, DEFAULT_WORKER_RSS_BYTES};
 use crate::{
     finalize_navigation, read_framed, write_framed, AnalysisBudgets, CompletionIndex,
@@ -34,9 +35,6 @@ use crate::{
 };
 
 mod deadline;
-mod java_stub_memo;
-
-use java_stub_memo::JavaStubMemo;
 
 pub const DEFAULT_ANALYSES_PER_WORKER: usize = 64;
 const MAX_WORKER_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -1309,7 +1307,12 @@ pub fn run_analysis_worker<R: BufRead, W: Write>(
             .collect::<Vec<_>>();
         let language = WireLanguage::settings(request.language.as_ref())?;
         let classpath = prepared.for_request(request.classpath.as_deref());
-        let stub_overlay_set = java_stubs.install(&classpath, &request.java_sources);
+        let stub_overlay_set = java_stubs.install(
+            &classpath,
+            &request.java_sources,
+            &inputs,
+            &language.features,
+        );
         let platform = JvmLibraries::new(classpath.clone());
         let source_set = compiler_analysis::analyze_source_inputs_prefix_with_features(
             &inputs,
@@ -1509,7 +1512,12 @@ fn render_dump_request(
         .unwrap_or(sources.len())
         .max(result_count)
         .min(sources.len());
-    let stub_overlay_set = java_stubs.install(&classpath, &request.analysis.java_sources);
+    let stub_overlay_set = java_stubs.install(
+        &classpath,
+        &request.analysis.java_sources,
+        &inputs,
+        &language.features,
+    );
     let platform = JvmLibraries::new(classpath.clone());
     let analysis = compiler_analysis::analyze_source_inputs_prefix_with_features(
         &inputs,
@@ -1622,7 +1630,7 @@ mod tests {
     #[test]
     fn language_wire_preserves_the_selected_reference_release() {
         let selected = LanguageSettings::for_release(
-            KotlinVersion::V2_4_21,
+            KotlinVersion::newest(),
             LanguageVersion::V2_3,
             Some(LanguageVersion::V2_2),
             &[],
@@ -1630,9 +1638,9 @@ mod tests {
         .unwrap();
 
         let wire = WireLanguage::of(&selected);
-        assert_eq!(wire.reference_version, "2.4.21");
+        assert_eq!(wire.reference_version, KotlinVersion::newest().to_string());
         let carried = WireLanguage::settings(Some(&wire)).unwrap();
-        assert_eq!(carried.features.release(), KotlinVersion::V2_4_21);
+        assert_eq!(carried.features.release(), KotlinVersion::newest());
         assert_eq!(carried.language_version, LanguageVersion::V2_3);
         assert_eq!(carried.api_version, LanguageVersion::V2_2);
     }

@@ -79,7 +79,7 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::GeneratedPropertyHash { ty }
         | IrIntrinsic::GeneratedPropertyArrayToString { ty } => reject("intrinsic property", *ty),
         IrIntrinsic::Assert { .. }
-        | IrIntrinsic::ArrayGet
+        | IrIntrinsic::ArrayGet { .. }
         | IrIntrinsic::ArraySet
         | IrIntrinsic::ArraySize
         | IrIntrinsic::StringGet
@@ -275,14 +275,11 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
             reject("range end", *end_type)?;
             reject("range result", *result)
         }
-        IrCheckedOperation::RangeContains { counter, .. }
-        | IrCheckedOperation::RangeLoop { counter, .. } => reject("range counter", *counter),
-        IrCheckedOperation::IllegalProgressionStep { .. }
-        | IrCheckedOperation::AtomicField { .. }
+        IrCheckedOperation::RangeLoop { counter, .. } => reject("range counter", *counter),
+        IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => Ok(()),
+        | IrCheckedOperation::AtomicArrayElement { .. } => Ok(()),
         IrCheckedOperation::PropertyReference { substitutions, .. } => {
             for substitution in substitutions {
                 validate_substitution(substitution)?;
@@ -395,7 +392,7 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::Continue { .. }
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::Equality { .. }
-        | IrExpr::StringConcat(_)
+        | IrExpr::StringConcat(..)
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::GetField { .. }
         | IrExpr::LateinitInitialized { .. }
@@ -418,6 +415,7 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::ReifiedTypeOp { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }
@@ -1146,6 +1144,7 @@ mod tests {
             declared_spellings: crate::spelling::DeclaredSpellings::default(),
             named_params: Vec::new(),
             metadata_visibility: None,
+            return_value_status: Default::default(),
             generated_debug: crate::ir::IrGeneratedDeclarationDebug::None,
             vararg_index: None,
             defaults: Vec::new(),

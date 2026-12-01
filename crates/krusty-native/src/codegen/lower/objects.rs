@@ -62,6 +62,9 @@ pub(super) mod ktype {
     /// the note on `KType`. Absent when it binds none.
     pub const REFERENCE_CONTEXT_OFFSETS: u32 = 176;
     pub const REFERENCE_CONTEXT_COUNT: u32 = 184;
+    /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
+    /// `KType`.
+    pub const NOMINAL: u32 = 188;
     pub const SIZE: usize = 192;
 }
 
@@ -758,7 +761,7 @@ impl<'a> FileLowering<'a> {
 
     pub(super) fn any_vtable(&mut self) -> Result<Vec<FuncId>, Unsupported> {
         let mut entries = Vec::with_capacity(3);
-        for symbol in ["kt_any_equals", "kt_any_hash_code", "kt_any_to_string"] {
+        for symbol in model::KOTLIN_ANY_SLOTS {
             let (params, ret) = any_member(symbol).expect("a kotlin.Any member");
             entries.push(self.import(symbol, &params, ret)?);
         }
@@ -871,9 +874,15 @@ impl<'a> FileLowering<'a> {
                 self.import_data(&symbol)?
             }
             (None, None) => {
-                match model::external_base(self.ir.classes[class as usize].superclass) {
+                let parent = self.ir.classes[class as usize].superclass;
+                match model::external_base(parent) {
                     Some(base) => self.import_data(base.descriptor)?,
-                    None => self.import_data("kt_type_any")?,
+                    // A library superclass the runtime does not name (`kotlin.Enum` below an enum)
+                    // is still on this class's chain, by its declared identity.
+                    None => match self.nominal_descriptor(Ty::obj_name(parent))? {
+                        Some(descriptor) => descriptor,
+                        None => self.import_data("kt_type_any")?,
+                    },
                 }
             }
         };
@@ -1274,6 +1283,7 @@ impl<'a> FileLowering<'a> {
                 ordinal: ordinal as u32 + 1,
             };
             body.record_semantic_slots(&semantic_slots);
+            body.enter_constructor(class)?;
             for (slot, (value, ty)) in params.iter().zip(&slots).enumerate() {
                 body.bind_parameter(slot as u32, *value, *ty)?;
             }
@@ -1786,10 +1796,11 @@ impl<'a> FileLowering<'a> {
             None => None,
         };
 
-        // Construction already initialized this class and its superclasses, superclass first,
-        // before the arguments. Asking again is idempotent, and a constructor reached from its
-        // own companion still finds the instance the getter published. A class-static call, the
-        // JVM's other initialization trigger, is declined by name.
+        // Construction initialized what its recorded activation runs before the arguments;
+        // entering the constructor runs what it runs there, then this companion. Asking again is
+        // idempotent, and a constructor reached from its own companion still finds the
+        // instance the getter published. A class-static call, the JVM's other initialization
+        // trigger, is declined by name.
         // An ENUM's companion is not created here: Kotlin builds every constant first and the
         // companion after, and the enum's own initializer keeps that order. Triggering it from the
         // constructor would run the companion's `init` in the middle of the first constant.
@@ -1804,6 +1815,7 @@ impl<'a> FileLowering<'a> {
         self.emit_function(id, signature, Ty::Unit, &name, &mut |body, params| {
             body.scope = krusty::ir::IrEnclosure::Constructor { class, ordinal: 0 };
             body.record_semantic_slots(&semantic_slots);
+            body.enter_constructor(class)?;
             for (slot, (value, ty)) in params.iter().zip(&slots).enumerate() {
                 body.bind_parameter(slot as u32, *value, *ty)?;
             }
@@ -2378,10 +2390,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let descriptor = self.file.classes[class as usize].descriptor;
         let size = self.file.model.layout(class).instance_size;
 
-        // Class initialization precedes the arguments, and it does not allocate this instance.
-        // Arguments still run before the allocation: an argument that allocates cannot then
-        // leave a half-built object for the collector to find with a stale field.
-        self.activate_class(class)?;
+        // What the construction initializes before the arguments, which does not allocate this
+        // instance. Arguments still run before the allocation: an argument that allocates cannot
+        // then leave a half-built object for the collector to find with a stale field.
+        self.activate_class(class, |triggers| &triggers.before_arguments)?;
         if self.terminated {
             return Ok(None);
         }
@@ -2408,56 +2420,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let func_ref = self.func_ref(constructor);
         self.emit_call(func_ref, &arguments)?;
         self.constructed(object, class)
-    }
-
-    /// Initialize `class` the way `new` does, before any constructor argument runs.
-    ///
-    /// A superclass's companion runs before the subclass's. The singleton getter is the
-    /// typed initializer and publishes the instance before the companion constructor, so a
-    /// companion that constructs its holder does not re-enter. An enum's companion stays
-    /// with the enum initializer.
-    pub(super) fn activate_class(&mut self, class: ClassId) -> Result<(), Unsupported> {
-        let mut chain = vec![class];
-        loop {
-            let parent = self
-                .file
-                .model
-                .layout(*chain.last().expect("non-empty"))
-                .superclass;
-            let Some(parent) = parent else {
-                break;
-            };
-            chain.push(parent);
-        }
-        self.activate_laid_out_superclass(*chain.last().expect("non-empty"))?;
-        if self.terminated {
-            return Ok(());
-        }
-        for &owner in chain.iter().rev() {
-            let getter = {
-                let ir = self.file.ir;
-                let classes = &self.file.classes;
-                let declaration = &ir.classes[owner as usize];
-                if model::is_enum(declaration) {
-                    None
-                } else {
-                    declaration
-                        .companion_class
-                        .and_then(|companion| ir.class_id_by_name(companion))
-                        .and_then(|companion| classes[companion as usize].singleton)
-                        .map(|(_, getter)| getter)
-                }
-            };
-            let Some(getter) = getter else {
-                continue;
-            };
-            let func_ref = self.func_ref(getter);
-            self.emit_call(func_ref, &[])?;
-            if self.terminated {
-                return Ok(());
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn method_call(
@@ -2746,6 +2708,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .map(|(value, _)| value))
     }
 
+    /// How an access to property `index` of `class` is carried out, through this file's model.
+    pub(super) fn member_access(
+        &self,
+        class: ClassId,
+        index: usize,
+        role: model::AccessorRole,
+    ) -> Option<model::MemberPropertyAccess<model::Dispatch>> {
+        model::member_property_access(self.file.ir, class, index, role, |key| {
+            self.file.dispatch_of(class, key)
+        })
+    }
+
     /// [`Self::property_read_of`], with the type the produced value is carried at: the property's
     /// own type through a dispatch slot, the getter's result, or the backing field's type.
     pub(super) fn property_read_typed(
@@ -2755,17 +2729,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         object: Value,
     ) -> Result<Option<(Value, Ty)>, Unsupported> {
         let property = self.file.ir.classes[class as usize].properties[index].clone();
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Getter(target))
-            });
-        if let Some(slot) = through_slot {
+        let access = self.member_access(class, index, model::AccessorRole::Getter);
+        if let Some(model::MemberPropertyAccess::Dispatch(slot)) = access {
             return Ok(self
                 .dispatch_through(object, slot, &[], property.ty, &[])?
                 .map(|value| (value, property.ty)));
         }
-        if let Some(getter) = property.getter {
+        if let Some(model::MemberPropertyAccess::Accessor(getter)) = access {
             // A value class's getter is its own member and takes the VALUE as `this`; what is in
             // hand here is the object, so the value is read out of it first.
             let classifier = self.file.ir.classes[class as usize].fq_name;
@@ -2784,7 +2754,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .first()
                 .map(|value| (*value, produced)));
         }
-        let Some(field) = property.backing_field else {
+        let Some(model::MemberPropertyAccess::Field(field)) = access else {
             return Err(declined!(
                 "a property with neither storage nor a getter (`{}`)",
                 property.name
@@ -2834,17 +2804,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: usize,
     ) -> Result<Ty, Unsupported> {
         let property = &self.file.ir.classes[class as usize].properties[index];
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Setter(target))
-            });
-        match (through_slot, property.setter, property.backing_field) {
-            (Some(_), _, _) | (None, Some(_), _) => Ok(property.ty),
-            (None, None, Some(field)) => {
+        match self.member_access(class, index, model::AccessorRole::Setter) {
+            Some(
+                model::MemberPropertyAccess::Dispatch(_) | model::MemberPropertyAccess::Accessor(_),
+            ) => Ok(property.ty),
+            Some(model::MemberPropertyAccess::Field(field)) => {
                 Ok(self.file.ir.classes[class as usize].fields[field as usize].ty)
             }
-            (None, None, None) => Err(declined!(
+            None => Err(declined!(
                 "a property with neither storage nor a setter (`{}`)",
                 property.name
             )),
@@ -2860,22 +2827,33 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         value: Value,
     ) -> Result<(), Unsupported> {
         let property = self.file.ir.classes[class as usize].properties[index].clone();
-        let through_slot =
-            model::local_property_target(self.file.ir, class, index).and_then(|target| {
-                self.file
-                    .dispatch_of(class, &model::SlotKey::Setter(target))
-            });
-        if let Some(slot) = through_slot {
-            self.dispatch_through(object, slot, &[property.ty], Ty::Unit, &[value])?;
-            return Ok(());
-        }
-        if let Some(setter) = property.setter {
-            let id = self.file.functions[setter as usize].expect("a setter has a body");
-            let func_ref = self.func_ref(id);
-            self.emit_call(func_ref, &[object, value])?;
-            return Ok(());
-        }
-        let field = property.backing_field.expect("checked above");
+        let field = match self.member_access(class, index, model::AccessorRole::Setter) {
+            Some(model::MemberPropertyAccess::Dispatch(slot)) => {
+                self.dispatch_through(object, slot, &[property.ty], Ty::Unit, &[value])?;
+                return Ok(());
+            }
+            Some(model::MemberPropertyAccess::Accessor(setter)) => {
+                // As for the getter: a value class's setter takes the VALUE as `this`, and what is
+                // in hand here is the object.
+                let classifier = self.file.ir.classes[class as usize].fq_name;
+                let this = if self.file.values.is_value_class(classifier) {
+                    self.unbox_value(object, classifier)?
+                } else {
+                    object
+                };
+                let id = self.file.functions[setter as usize].expect("a setter has a body");
+                let func_ref = self.func_ref(id);
+                self.emit_call(func_ref, &[this, value])?;
+                return Ok(());
+            }
+            Some(model::MemberPropertyAccess::Field(field)) => field,
+            None => {
+                return Err(declined!(
+                    "a property with neither storage nor a setter (`{}`)",
+                    property.name
+                ))
+            }
+        };
         let offset = self.file.model.layout(class).fields[field as usize].offset as i32;
         self.builder.ins().store(trusted(), value, object, offset);
         Ok(())

@@ -326,6 +326,14 @@ impl DependencyExportSignatures {
         self.callables.get(&callable)
     }
 
+    /// Whether `callable` is declared by a class rather than by its file: a member, which an
+    /// instance carries its receiver to. Calling one never initializes the file the class is
+    /// written in.
+    pub fn is_class_member(&self, callable: FunId) -> bool {
+        self.member_declarations.contains_key(&callable)
+            || self.member_receivers.contains_key(&callable)
+    }
+
     /// Whether `callable` is the private implementation behind an exact property-accessor export.
     pub fn is_property_accessor_entry(&self, callable: FunId) -> bool {
         self.property_accessor_entries.contains_key(&callable)
@@ -735,6 +743,7 @@ mod tests {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
+                operator: None,
             }),
             dispatch_receiver: Some(read),
             args: Vec::new(),

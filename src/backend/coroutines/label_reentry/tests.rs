@@ -104,7 +104,7 @@ fn is_label(ir: &IrFile, expression: ExprId, value: i32) -> bool {
 
 /// The operands of `lhs && rhs` as a `when` that evaluates `rhs` only when `lhs` holds.
 fn and_then(ir: &IrFile, expression: ExprId) -> Option<(ExprId, ExprId)> {
-    let IrExpr::When { branches } = &ir.exprs[expression as usize] else {
+    let IrExpr::When { branches, .. } = &ir.exprs[expression as usize] else {
         return None;
     };
     match branches[..] {
@@ -122,7 +122,7 @@ fn and_then(ir: &IrFile, expression: ExprId) -> Option<(ExprId, ExprId)> {
 
 /// The operands of `lhs || rhs` as a `when` that evaluates `rhs` only when `lhs` does not hold.
 fn or_else(ir: &IrFile, expression: ExprId) -> Option<(ExprId, ExprId)> {
-    let IrExpr::When { branches } = &ir.exprs[expression as usize] else {
+    let IrExpr::When { branches, .. } = &ir.exprs[expression as usize] else {
         return None;
     };
     match branches[..] {
@@ -141,7 +141,7 @@ fn or_else(ir: &IrFile, expression: ExprId) -> Option<(ExprId, ExprId)> {
 /// The one guard and body of a single-branch `when`.
 fn guarded(ir: &IrFile, expression: ExprId) -> (ExprId, ExprId) {
     match &ir.exprs[expression as usize] {
-        IrExpr::When { branches } => match branches.as_slice() {
+        IrExpr::When { branches, .. } => match branches.as_slice() {
             [(Some(guard), body)] => (*guard, *body),
             other => panic!("one guarded branch, not {other:?}"),
         },
@@ -176,7 +176,7 @@ fn each_suspension_takes_the_next_label_and_plain_runs_go_forward_only() {
         let expected = 10 + index as u32;
         assert!(matches!(ir.exprs[declared as usize],
             IrExpr::Variable { index, init: None, named: false, .. } if index == expected));
-        let IrExpr::When { branches } = &ir.exprs[step as usize] else {
+        let IrExpr::When { branches, .. } = &ir.exprs[step as usize] else {
             panic!("suspension {label}: a two-way step");
         };
         let [(Some(forward), run), (Some(at), resume)] = branches[..] else {
@@ -333,6 +333,7 @@ fn a_branch_holding_the_label_is_taken_without_its_condition() {
     let plain = ir.add_expr(IrExpr::Const(IrConst::Int(2)));
     let branch = ir.add_expr(IrExpr::When {
         branches: vec![(Some(condition), then), (None, plain)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
     });
 
     let (body, labels) = split(&mut ir, vec![branch]);
@@ -341,7 +342,7 @@ fn a_branch_holding_the_label_is_taken_without_its_condition() {
     let [rewritten] = stmts(&ir, body)[..] else {
         panic!("one statement");
     };
-    let IrExpr::When { branches } = &ir.exprs[rewritten as usize] else {
+    let IrExpr::When { branches, .. } = &ir.exprs[rewritten as usize] else {
         panic!("a when");
     };
     let [(Some(first), _), (Some(second), otherwise)] = branches[..] else {

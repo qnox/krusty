@@ -1199,7 +1199,7 @@ impl OverridingFunction {
         inputs: &[Ty],
         applied: &FunctionInfo,
     ) -> bool {
-        let applied_inputs = applied.semantic_params();
+        let applied_inputs = crate::symbol_resolver::inherited_override_inputs(applied);
         let applied_formals = applied
             .generic_sig
             .as_ref()
@@ -2182,6 +2182,8 @@ pub(crate) fn publish_override_plans(index: &mut ResolvedModuleIndex, table: &mu
         index.publish_function_slot_families(classifier, families);
     }
     let inherited = publish_inherited_statuses(index, &plans);
+    inherited_status::publish_top_level_statuses(index);
+    inherited_status::publish_constructor_statuses(index);
     publish_inherited_visibilities_to_symbols(table, &inherited);
     for (classifier, properties, functions) in plans {
         index.publish_property_overrides(classifier, properties);

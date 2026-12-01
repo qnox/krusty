@@ -615,6 +615,7 @@ mod tests {
                 defaults,
                 extension_receiver_parameter,
                 default_provider,
+                ..
             } = access.callee().unwrap()
             else {
                 panic!("an exact external getter")
@@ -1068,12 +1069,15 @@ impl CheckedBackendCallables {
     pub(crate) fn freeze_with_class_declarations(
         ir: &crate::ir::IrFile,
         provider: &dyn SymbolSource,
-        classes: &super::class_tables::module_classes::ModuleClasses,
+        classifiers: &super::CheckedBackendClassifiers<'_>,
     ) -> Result<Self, DependencyFactError> {
         use super::class_tables::module_classes::ModuleMember;
         use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
         let mut facts = Self::freeze(ir, provider)?;
-        let identities = classes
+        facts.freeze_membership_dependencies(ir, provider, classifiers)?;
+        let identities = classifiers
+            .module()
+            .classes()
             .iter()
             .flat_map(|(_, class)| class.members.iter())
             .filter_map(|member| match member {
@@ -1234,6 +1238,24 @@ impl CheckedBackendCallables {
             }
         }
         Ok(facts)
+    }
+
+    /// Freeze the unsigned orderings the file's range memberships compare with once counted-loop
+    /// realization replaces their `contains` calls, by the recognition that realization runs.
+    pub(crate) fn freeze_membership_dependencies(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+        classifiers: &dyn super::BackendClassifierSource,
+    ) -> Result<(), DependencyFactError> {
+        let dependencies = super::counted_loops::membership_dependencies(ir, self, classifiers);
+        self.freeze_callables(dependencies.orderings, |identity| {
+            provider.external_callable(identity)
+        })?;
+        for size in dependencies.sizes {
+            self.freeze_property(size, provider)?;
+        }
+        Ok(())
     }
 
     /// Freeze the dependency property `property` with its accessors.
@@ -1482,6 +1504,20 @@ impl CheckedBackendCallables {
             }
         };
         Ok(fact)
+    }
+
+    pub(crate) fn apply_zero_divisor_message(&mut self, message: Option<&'static str>) {
+        use BackendCompilerIntrinsic::PrimitiveBinary;
+        for fact in self.callables.values_mut() {
+            if let Some(PrimitiveBinary(_, Some(check))) = &mut fact.compiler_intrinsic {
+                *check = check.with_message(message);
+            }
+            if let MemberRealization::Intrinsic(PrimitiveBinary(_, Some(check))) =
+                &mut fact.member_realization
+            {
+                *check = check.with_message(message);
+            }
+        }
     }
 
     /// The fact for a dependency callable identity this file's IR holds. `None` means the identity

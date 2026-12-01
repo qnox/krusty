@@ -66,7 +66,7 @@ pub use call_realization::{
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::required_arity;
+pub use call_sig::{map_call_sig_args, required_arity};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::KlibClassIdentity;
 pub(crate) use classifier_application::{
@@ -127,6 +127,7 @@ pub(crate) use class_name_property::{realize_class_is_instance, realize_class_na
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
     IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
+    ZeroDivisorCheck,
 };
 pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
@@ -547,9 +548,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
         None
     }
 
-    /// Whether classifier-qualified callable lookup may continue through this classifier's semantic
-    /// supertype chain. Foreign-language providers use this for declarations whose source language
-    /// permits inherited static members; ordinary Kotlin classifiers keep the default closed scope.
+    /// Whether this classifier's classifier callables are inherited by its subtypes, so that
+    /// classifier-qualified and lexical lookup continue through its semantic supertype chain.
+    /// Foreign-language providers use this for declarations whose source language permits
+    /// inherited static members (a Java class, not a Java interface); ordinary Kotlin classifiers
+    /// keep the default closed scope.
     fn inherits_classifier_callables(&self, _internal: TypeName) -> bool {
         false
     }
@@ -1008,6 +1011,9 @@ pub struct LibraryCallable {
     /// The deprecation in effect for this dependency declaration, with the SYMBOL rendering a use's
     /// diagnostic names. A source declaration leaves it unset: its checked annotations state it.
     pub deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
+    /// The return value status this dependency declaration records; `None` for a Java or
+    /// current-module declaration, whose status the checker resolves from annotations.
+    pub return_value_status: Option<crate::types::ReturnValueStatus>,
     /// The callee's DECLARED (un-erased, pre-substitution) parameter types in physical source order:
     /// leading contexts, then an extension receiver when present, then value parameters. An ordinary
     /// member's dispatch receiver is not included. This is the parameter analogue of
@@ -1113,11 +1119,6 @@ pub struct CallSig {
     pub reified_type_parameter_ordinals: Vec<u32>,
     /// Parameter names, parallel to the logical params — maps named arguments (`f(x = 1)`) to positions.
     pub param_names: Vec<String>,
-    /// The names a Java declaration wrote for its parameters, parallel to the logical parameters;
-    /// empty when the declaring class states none. Java declarations accept no named arguments, so
-    /// these are NOT [`Self::param_names`]: they exist so a diagnostic can render the declaration
-    /// as its author spelled it, and nothing maps an argument through them.
-    pub declared_parameter_names: Vec<String>,
     /// Provider-published semantic identities parallel to the logical parameter list. Context
     /// roles are typed at the declaration boundary; consumers never rediscover them from `_`, an
     /// empty metadata name, or another spelling convention.
@@ -1155,6 +1156,9 @@ pub struct CallSig {
     pub inline_modifiers: Vec<InlineParameterModifier>,
     /// Per logical Java parameter, whether nullable arguments are accepted.
     pub platform_nullable_params: ParamFlags,
+    /// Per logical Java parameter, whether it was flexible and an overridden declaration fixed it
+    /// not-null, so it is read as rigid and keeps the enhancement mark a forwarder checks.
+    pub enhanced_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.
@@ -1162,14 +1166,17 @@ pub struct CallSig {
     /// True if a logical param is `vararg` (callers pack values into its array).
     pub vararg: bool,
     pub vararg_index: Option<usize>,
+    /// A callable-reference specialization's note that the result is the callable's own type parameter.
+    pub result_is_own_type_parameter: bool,
     /// A callable-reference specialization's reading of the vararg, never published by a provider:
-    /// kotlinc mapped the reference's last input onto the vararg as its whole array, and then bound
-    /// the vararg's element type to that input
-    /// ([`Quirk::VarargReferenceTakesTypeVariableInputAsElement`], KT-90169). The adapter still
+    /// kotlinc mapped the last input onto the vararg as its whole array, then bound the element type
+    /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
     /// collects the input as one element, but the reference reports no vararg conversion.
-    ///
-    /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
     pub vararg_element_mapped_whole: bool,
+    /// The declaration's parameter names are not stable, so a call cannot pass an argument by
+    /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers
+    /// publish it at their boundary; consumers never ask where a callable came from.
+    pub non_stable_parameter_names: bool,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -1324,7 +1331,14 @@ pub fn map_call_args<T: Copy>(
         }
     }
 
+    // kotlinc names every unfilled required parameter beside an unknown argument name. Other
+    // structural rejections leave the call's parameters unmatched, so they report nothing more.
+    let unknown_names_only = !errors.is_empty()
+        && errors
+            .iter()
+            .all(|error| matches!(error, CallArgMappingError::NoParameterNamed { .. }));
     if errors.is_empty()
+        || unknown_names_only
         || (recovery_argument.is_some()
             && errors
                 .iter()
@@ -1893,10 +1907,15 @@ impl Default for PropertyAccessorAvailability {
 /// with the receiver's finality instead of reopening provider-specific declarations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PropertyReadStability {
-    /// A custom/delegated getter, mutable property, context-dependent read, or dependency property
-    /// whose stability is not represented by normalized metadata.
+    /// A context-dependent read or a dependency property with no usable stability facts.
     #[default]
     Unstable,
+    /// A setter permits another write between reads.
+    Mutable,
+    /// A custom getter can return a different value on each read.
+    CustomGetter,
+    /// The read calls a delegate instead of a default backing-field getter.
+    Delegated,
     /// A final default-getter `val`.
     Stable,
     /// An open default-getter `val`, stable only through a statically final receiver classifier.
@@ -1907,19 +1926,32 @@ pub enum PropertyReadStability {
     ValueClassComponentOfOtherModule,
 }
 
+/// Declaration-owned getter facts, before a read supplies its receiver.
+#[derive(Clone, Copy)]
+pub(crate) enum PropertyGetterKind {
+    Default,
+    Custom,
+    Delegated,
+    Unavailable,
+}
+
 impl PropertyReadStability {
     pub(crate) fn from_declaration(
         mutable: bool,
-        unstable_getter: bool,
+        getter: PropertyGetterKind,
         open: bool,
         has_context_parameters: bool,
     ) -> Self {
-        if mutable || unstable_getter || has_context_parameters {
-            Self::Unstable
-        } else if open {
-            Self::StableOnFinalReceiver
-        } else {
-            Self::Stable
+        if mutable {
+            return Self::Mutable;
+        }
+        match getter {
+            PropertyGetterKind::Custom => Self::CustomGetter,
+            PropertyGetterKind::Delegated => Self::Delegated,
+            PropertyGetterKind::Unavailable => Self::Unstable,
+            PropertyGetterKind::Default if has_context_parameters => Self::Unstable,
+            PropertyGetterKind::Default if open => Self::StableOnFinalReceiver,
+            PropertyGetterKind::Default => Self::Stable,
         }
     }
 
@@ -2042,6 +2074,9 @@ pub struct PropertyInfo {
     pub producer: PropertyProducer,
     /// Semantic repeat-read stability, normalized by the declaration provider.
     pub read_stability: PropertyReadStability,
+    /// Whether the declaration stores a backing field of its own. A Java field a Kotlin property
+    /// shadows clashes with it only then (KT-56386). Providers normalize this from the declaration.
+    pub stores_backing_field: bool,
     /// See [`LibraryMember::return_value_status`]; `None` for a Java or current-module property.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
 }

@@ -12,12 +12,12 @@ mod source_scan;
 
 use krusty::ast::{ClassDecl, Decl, File, FunBody, FunDecl, PropDecl, Stmt, TypeRef};
 use krusty::diag::{DiagSink, Diagnostic, DiagnosticKind, Severity};
-use krusty::features::LangFeatures;
+use krusty::features::{LangFeatures, Session};
 use krusty::frontend;
 #[cfg(test)]
 use krusty::libraries::SemanticPlatform;
 use krusty::source::SourceInput;
-use krusty::types::{Ty, TyKind};
+use krusty::types::{Ty, TyKind, TypeName, Visibility};
 use std::collections::HashMap;
 
 pub(crate) use completion::{CompletionDetails, CompletionKind, CompletionSymbols};
@@ -39,6 +39,38 @@ pub use semantic::{HighlightOccurrence, HighlightSymbols, HoverOccurrence};
 pub(crate) use signature_help::{SignatureCandidate, SignatureHelpCall, SignatureHelpSymbols};
 
 const BOOLEAN_EXPRESSION_SIMPLIFICATION: &str = "Boolean expression can be simplified";
+
+/// Classifiers the header inventory publishes for a set of Kotlin sources.
+///
+/// This is the one read of a Kotlin header. A parse error publishes none of that file's
+/// classifiers. A top-level `Widget::class` is not a declaration of `Widget`.
+pub(crate) fn published_classifiers(
+    inputs: &[SourceInput<'_>],
+    features: &LangFeatures,
+) -> Vec<(TypeName, Visibility)> {
+    let mut diagnostics = DiagSink::new();
+    let module =
+        krusty::fir::stream_file_stub_inventory(inputs, features, &mut diagnostics, |_, _, _| {});
+    module.source_classifiers()
+}
+
+/// Classifiers the module's Kotlin sources declare, for a Java stub resolved beside them.
+///
+/// The names come from `published_classifiers`. A parse error drops the whole file: a language
+/// feature can decide whether a file that declares one of these classifiers parses at all.
+pub(crate) fn kotlin_classifiers_for_java_stubs(
+    kotlin_sources: &[&str],
+    features: &LangFeatures,
+) -> krusty::fx_hash::HashMap<krusty::types::TypeName, krusty::types::Visibility> {
+    let inputs = kotlin_sources
+        .iter()
+        .copied()
+        .map(SourceInput::kotlin)
+        .collect::<Vec<_>>();
+    published_classifiers(&inputs, features)
+        .into_iter()
+        .collect()
+}
 const UNUSED_EXTENSION_RECEIVER: &str = "Receiver parameter is never used";
 
 pub struct FileAnalysis {
@@ -164,12 +196,12 @@ where
     let platform = platform.into().with_native_plugins(
         krusty::plugins::registry::PluginRegistry::with_builtins().every_native_extension(),
     );
-    let analysis = frontend::analyze_source_set_prefix_with_features_trimmed(
+    let analysis = frontend::analyze_source_set_prefix_in_trimmed(
         inputs,
         checked_count,
         inferred_count,
         platform,
-        project_features,
+        &Session::from(project_features.clone()),
         &mut diags,
     );
     let mut diagnostics: Vec<Vec<Diagnostic>> = vec![Vec::new(); inputs.len()];
@@ -1565,12 +1597,12 @@ mod tests {
         ];
         let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(classpath);
         let mut diags = krusty::diag::DiagSink::new();
-        krusty::frontend::analyze_source_set_prefix_with_features(
+        krusty::frontend::analyze_source_set_prefix_in(
             &inputs,
             1,
             1,
             krusty::frontend::PlatformProvider::jvm(platform),
-            &krusty::features::LangFeatures::new(),
+            &Session::default(),
             &mut diags,
         );
 

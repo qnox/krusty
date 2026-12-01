@@ -152,7 +152,7 @@ impl Split<'_> {
                 }
                 Ok(total)
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 let mut total = 0;
                 for &(condition, body) in branches {
                     if condition.is_some_and(|condition| self.suspends(ir, condition)) {
@@ -217,7 +217,7 @@ impl Split<'_> {
                 let stmts = self.list(ir, &stmts)?;
                 Ok(ir.add_expr(IrExpr::Block { stmts, value: None }))
             }
-            IrExpr::When { branches } => {
+            IrExpr::When { branches, .. } => {
                 let mut rewritten = Vec::with_capacity(branches.len());
                 for (condition, body) in branches {
                     let first = self.next_label;
@@ -422,7 +422,10 @@ fn or_else(ir: &mut IrFile, lhs: ExprId, rhs: ExprId) -> ExprId {
 }
 
 fn when(ir: &mut IrFile, branches: Vec<(Option<ExprId>, ExprId)>) -> ExprId {
-    ir.add_expr(IrExpr::When { branches })
+    ir.add_expr(IrExpr::When {
+        branches,
+        origin: crate::ir::IrWhenOrigin::Synthesized,
+    })
 }
 
 #[cfg(test)]

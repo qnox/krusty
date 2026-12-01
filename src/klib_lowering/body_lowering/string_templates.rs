@@ -19,6 +19,29 @@ impl BodyLowering<'_> {
         let mut lowered = Vec::with_capacity(parts.len());
         let mut text: Option<String> = None;
         let mut values = 0;
+        self.template_parts(parts, &mut text, &mut lowered, &mut values)?;
+        self.flush_text(&mut text, &mut lowered);
+        if values == 0 {
+            // Checked FIR lowering folds a template of literal text to its constant value.
+            return unsupported("a string template of literal text alone");
+        }
+        Ok(self.ir.add_expr(IrExpr::StringConcat(
+            lowered,
+            crate::ir::IrConcatForm::Template,
+        )))
+    }
+
+    /// Lower `parts` into `lowered`, joining runs of literal text in `text` and counting the
+    /// values. A nested template, which a KLIB keeps for a template concatenated with another
+    /// string (`"a$b. " + "c"`), is flattened into the outer one, as checked FIR lowering
+    /// flattens it.
+    fn template_parts(
+        &mut self,
+        parts: &[KlibIrExprId],
+        text: &mut Option<String>,
+        lowered: &mut Vec<ExprId>,
+        values: &mut usize,
+    ) -> Lowered<()> {
         for part in parts {
             match &self.arena.expr(*part).kind {
                 KlibIrExprKind::Const(KlibIrConstant::String(literal)) => {
@@ -28,23 +51,17 @@ impl BodyLowering<'_> {
                     // Checked FIR lowering folds a constant into the literal text around it.
                     return unsupported("a string template with a constant of another type");
                 }
-                KlibIrExprKind::StringConcat(_) => {
-                    // Checked FIR lowering flattens a nested template into the outer one.
-                    return unsupported("a nested string template");
+                KlibIrExprKind::StringConcat(nested) => {
+                    self.template_parts(nested, text, lowered, values)?;
                 }
                 _ => {
-                    self.flush_text(&mut text, &mut lowered);
+                    self.flush_text(text, lowered);
                     lowered.push(self.expression(*part)?);
-                    values += 1;
+                    *values += 1;
                 }
             }
         }
-        self.flush_text(&mut text, &mut lowered);
-        if values == 0 {
-            // Checked FIR lowering folds a template of literal text to its constant value.
-            return unsupported("a string template of literal text alone");
-        }
-        Ok(self.ir.add_expr(IrExpr::StringConcat(lowered)))
+        Ok(())
     }
 
     /// The literal text read since the last value, as one constant part; empty text is no part.

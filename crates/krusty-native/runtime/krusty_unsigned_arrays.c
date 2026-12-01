@@ -36,8 +36,12 @@ KRef kt_array_storage(KRef array) {
 
 KRef kt_unsigned_array_wrap(const KType *type, KRef storage) {
     const KType *carrier = kt_unsigned_array_carrier(type);
-    if (carrier == NULL || storage == NULL || storage->header.type != carrier) {
+    if (carrier == NULL || (storage != NULL && storage->header.type != carrier)) {
         KT_FAIL("krusty: an unsigned array view requires its exact signed carrier\n");
+    }
+    /* An unchecked null signed carrier remains null through representation-only conversion. */
+    if (storage == NULL) {
+        return NULL;
     }
     /* A collection while allocating the view must still see the owning array. The volatile
        slot keeps the reference on the conservatively scanned stack until the view holds it. */

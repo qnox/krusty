@@ -28,6 +28,7 @@ macro_rules! releases {
 
 releases! {
     V2_4_21 => "2.4.21",
+    V2_5_0_RC2 => "2.5.0-RC2",
 }
 
 /// The vendored policy text a supported release reads, for comparison with a fresh dump.
@@ -200,6 +201,8 @@ mod tests {
 
     /// Recorded from kotlinc 2.4.21: 2.4 is the latest stable level, 2.0 and 2.1 are deprecated
     /// in favour of 2.2, 1.9 is no longer supported, and 2.6 is the newest experimental level.
+    /// Recorded from 2.5.0-RC2: 2.5 is stable, 2.0 and 2.1 are unsupported, 2.2 is deprecated,
+    /// and 2.7 is the newest experimental level.
     #[test]
     fn the_policy_is_the_releases_own() {
         let policy = LanguageVersionPolicy::for_release(KotlinVersion::V2_4_21).unwrap();
@@ -216,6 +219,18 @@ mod tests {
             );
         }
         assert_eq!(policy.supported().last(), Some(&LanguageVersion::V2_6));
+
+        let rc = LanguageVersionPolicy::for_release(KotlinVersion::V2_5_0_RC2).unwrap();
+        assert_eq!(rc.latest_stable(), LanguageVersion::V2_5);
+        assert_eq!(rc.first_non_deprecated(false), LanguageVersion::V2_3);
+        assert_eq!(rc.first_non_deprecated(true), LanguageVersion::V2_3);
+        assert!(rc.is_stable(LanguageVersion::V2_5));
+        assert!(rc.language(LanguageVersion::V2_0).unwrap().unsupported);
+        assert!(rc.language(LanguageVersion::V2_2).unwrap().deprecated);
+        let experimental = LanguageVersion::new(2, 7);
+        assert!(!rc.is_stable(LanguageVersion::V2_6));
+        assert!(!rc.is_stable(experimental));
+        assert_eq!(rc.supported().last(), Some(&experimental));
     }
 
     #[test]

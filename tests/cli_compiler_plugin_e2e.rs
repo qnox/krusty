@@ -923,8 +923,7 @@ fn a_library_composable_default_is_unavailable_without_the_compose_plugin() {
         format!(
             "{}:3:15: error: default-argument realization is unavailable for 'Sized'.\n\
              fun plain() {{ Sized() }}\n\
-             {}{}\n\
-             krusty: 1 error(s)\n",
+             {}{}\n",
             probe.shown(),
             " ".repeat(14),
             "^".repeat(5)
@@ -1025,10 +1024,11 @@ fn compose_report_destinations_fail_the_compile() {
 #[test]
 fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
     assert_atomicfu_rejects(
-        "atomicfu-boolean",
-        "class Flag { private val set = atomic(false) }\n",
-        "3:22: error: krusty's atomicfu compiler plugin does not support an AtomicBoolean yet",
-        23,
+        "atomicfu-boolean-extension",
+        "inline fun AtomicBoolean.whenSet(action: () -> Unit) { action() }\n",
+        "3:54: error: krusty's atomicfu compiler plugin does not support an extension function \
+         of an AtomicBoolean yet",
+        12,
     );
     assert_atomicfu_rejects(
         "atomicfu-top-level",
@@ -1105,7 +1105,7 @@ fn assert_atomicfu_rejects(name: &str, declarations: &str, error: &str, width: u
     assert_eq!(
         compiled.stderr,
         format!(
-            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\nkrusty: 1 error(s)\n",
+            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\n",
             probe.shown(),
             refusal_excerpt(&source, error, width)
         )
@@ -1148,7 +1148,7 @@ fn assert_compose_library_call_rejects(
     assert_eq!(
         compiled.stderr,
         format!(
-            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\nkrusty: 1 error(s)\n",
+            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\n",
             probe.shown(),
             refusal_excerpt(&source, error, width)
         )
@@ -1181,18 +1181,12 @@ fn a_library_composable_lambda_parameter_aligns_with_its_method() {
         compiled.stderr,
         format!(
             "info: {partial}\n\
-             {file}:4:13: error: krusty's Compose compiler plugin does not support a lambda in a \
-             composable function yet; compile this module with kotlinc\n\
-             @Composable fun Greeting() {{\n\
-             {}{}\n\
-             {file}:5:1: error: krusty's Compose compiler plugin does not support a composable call \
-             outside the statements of a composable body yet; compile this module with kotlinc\n\
+             {file}:5:20: error: krusty's Compose compiler plugin does not support an empty \
+             composable lambda yet; compile this module with kotlinc\n\
              ReusableContent(1) {{ }}\n\
-             {}\n\
-             krusty: 2 error(s)\n",
-            " ".repeat(12),
-            "^".repeat(14),
-            "^".repeat(22)
+             {}{}\n",
+            " ".repeat(19),
+            "^".repeat(3)
         )
     );
     assert_eq!(compiled.code, Some(3));
@@ -1230,7 +1224,7 @@ fn forwarding_a_composable_lambda_parameter_to_a_producer_library_is_declined() 
         format!(
             "info: {partial}\n{}:5:1: error: krusty's Compose compiler plugin does not support a \
              composable lambda parameter passed to a library composable yet; compile this module \
-             with kotlinc\nFrame(content)\n{}\nkrusty: 1 error(s)\n",
+             with kotlinc\nFrame(content)\n{}\n",
             probe.shown(),
             "^".repeat(14)
         )
@@ -1368,6 +1362,60 @@ fn an_inline_library_composable_places_its_lambda_in_the_caller() {
     }
 }
 
+/// With `sourceInformation`, the markers around the lambdas an inline library composable places in
+/// its caller are keyed, located and lined as kotlinc's: by where the lambda's statements lie in it,
+/// at the first statement's line, and a lambda that passes a parameter on adds no location of its own
+/// to the caller's.
+#[test]
+fn placed_lambdas_carry_kotlincs_source_information_markers() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let switches = vec![
+        format!("-Xplugin={}", compose.display()),
+        "-P".to_string(),
+        "plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true".to_string(),
+    ];
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let producer = Probe::new(
+        "compose-placed-markers-library",
+        "package lib\nimport androidx.compose.runtime.Composable\n\
+         class Scope\n\
+         @Composable fun Leaf(x: Int, s: String = \"\") {}\n\
+         @Composable inline fun Plain(content: @Composable () -> Unit) {\ncontent()\n}\n\
+         @Composable inline fun Receiver(content: @Composable Scope.() -> Unit) {\nScope().content()\n}\n\
+         @Composable inline fun Twice(content: @Composable () -> Unit) {\ncontent()\ncontent()\n}\n",
+    );
+    producer.kotlinc_classes(&classpath, &switches);
+    classpath.push(producer.dir.join("kotlinc"));
+    let probe = Probe::new(
+        "compose-placed-markers-caller",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         import lib.Leaf\nimport lib.Plain\nimport lib.Receiver\nimport lib.Twice\n\
+         @Composable fun Screen(name: String) {\n\
+         Plain {\nLeaf(1, name)\nLeaf(7)\n}\n\
+         Receiver { Leaf(2) }\n\
+         Plain { Leaf(4, name) }\n\
+         Twice { Leaf(5) }\n}\n",
+    );
+    let reference = probe.kotlinc_classes(&classpath, &switches);
+    let compiled = probe.krusty(&classpath, &switches);
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    assert_eq!(compiled.stderr, format!("info: {partial}\n"));
+    assert_eq!(compiled.code, Some(0));
+    assert_eq!(compiled.classes, reference);
+    for class in &reference {
+        assert_eq!(
+            std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+            std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+            "{class} differs from kotlinc's"
+        );
+    }
+}
+
 /// Compiles `library` with kotlinc and its Compose plugin, then `declarations` against it with
 /// krusty, which must decline them with `error`, its excerpt marked `width` columns wide, and emit
 /// no class.
@@ -1418,13 +1466,7 @@ fn assert_inline_library_call_rejects_all(
             )
         })
         .collect();
-    assert_eq!(
-        compiled.stderr,
-        format!(
-            "info: {partial}\n{reported}krusty: {} error(s)\n",
-            errors.len()
-        )
-    );
+    assert_eq!(compiled.stderr, format!("info: {partial}\n{reported}"));
     assert_eq!(compiled.code, Some(3));
     assert_eq!(compiled.classes, Vec::<String>::new());
 }
@@ -1449,6 +1491,145 @@ fn an_inline_library_composable_declines_a_lambda_with_parameters() {
          library composable function with a composable lambda that takes parameters yet",
         20,
     );
+}
+
+/// An inline library composable that declares defaults tests the mask of the ones a call omits in
+/// its own body, with no `$default` bridge. kotlinc resolves those tests when it inlines the body:
+/// an omitted parameter is stored by its default code, a supplied one is not, and the mask is no
+/// local. Pinned with and without `sourceInformation`.
+#[test]
+fn an_inline_library_composable_resolves_the_defaults_a_call_omits() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    for (name, options) in [
+        ("plain", Vec::new()),
+        (
+            "source-information",
+            vec![
+                "-P".to_string(),
+                "plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true"
+                    .to_string(),
+            ],
+        ),
+    ] {
+        let mut switches = vec![format!("-Xplugin={}", compose.display())];
+        switches.extend(options);
+        let producer = Probe::new(
+            &format!("compose-inline-defaults-{name}-lib"),
+            "package lib\nimport androidx.compose.runtime.Composable\n\
+             @Composable fun Leaf(x: Int, s: String = \"\") {}\n\
+             @Composable inline fun Many(a: Int = 1, b: String = \"b\", c: Long = 5L, d: Any? = null, \
+             content: @Composable () -> Unit) {\nLeaf(a, b)\ncontent()\n}\n\
+             @Composable inline fun Mid(a: Int = 1, content: @Composable () -> Unit, b: Int = 2) {\n\
+             Leaf(a + b)\ncontent()\n}\n\
+             @Composable inline fun String.Ext(n: Int = 3, s: String = \"s\") {\nLeaf(n, s + this)\n}\n",
+        );
+        let mut library_classpath = classpath.clone();
+        producer.kotlinc_classes(&library_classpath, &switches);
+        library_classpath.push(producer.dir.join("kotlinc"));
+        let probe = Probe::new(
+            &format!("compose-inline-defaults-{name}-caller"),
+            "package probe\nimport androidx.compose.runtime.Composable\n\
+             import lib.Leaf\nimport lib.Many\nimport lib.Mid\nimport lib.Ext\n\
+             @Composable fun Screen(name: String) {\n\
+             Many { Leaf(1) }\n\
+             Many(7) { Leaf(2) }\n\
+             Many(b = \"x\") { Leaf(3) }\n\
+             Many(7, \"y\", 9L, name) { Leaf(4) }\n\
+             Mid(content = { Leaf(5) })\n\
+             Mid(4, { Leaf(6) })\n\
+             Mid(b = 5, content = { Leaf(6) })\n\
+             name.Ext()\n\
+             name.Ext(4)\n\
+             name.Ext(s = \"t\")\n\
+             name.Ext(5, \"u\")\n}\n",
+        );
+        let reference = probe.kotlinc_classes(&library_classpath, &switches);
+        let compiled = probe.krusty(&library_classpath, &switches);
+        assert_eq!(compiled.stderr, format!("info: {partial}\n"), "{name}");
+        assert_eq!(compiled.code, Some(0), "{name}");
+        assert_eq!(compiled.classes, reference, "{name}");
+        for class in &reference {
+            assert_eq!(
+                std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+                std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+                "{name}: {class} differs from kotlinc's"
+            );
+        }
+    }
+}
+
+/// kotlinc inlines the default of an omitted lambda parameter the callee inlines as a lambda of its
+/// own; krusty does not yet, so the call is declined rather than made as an ordinary call.
+#[test]
+fn an_inline_library_composable_declines_an_omitted_lambda_default() {
+    assert_inline_library_call_rejects(
+        "compose-inline-library-omitted-lambda",
+        "@Composable fun Leaf(x: Int) {}\n\
+         @Composable inline fun Dflt(n: Int = 3, content: @Composable () -> Unit = { Leaf(9) }) {\n\
+         Leaf(n)\ncontent()\n}\n",
+        "import lib.Dflt\n@Composable fun Screen() {\nDflt()\n}\n",
+        "5:1: error: krusty's Compose compiler plugin does not support a call to an inline \
+         library composable function that omits the default of a lambda parameter it inlines yet",
+        6,
+    );
+}
+
+/// A call of an inline library composable with a result is expanded in place only for the
+/// runtime's `remember` of a calculation; another one is refused, and the module left to kotlinc.
+#[test]
+fn an_inline_library_composable_with_a_result_is_refused_unless_it_is_remember() {
+    assert_inline_library_call_rejects(
+        "compose-inline-result",
+        "@Composable inline fun Pick(): Int = 1\n",
+        "import lib.Pick\n@Composable fun Screen() {\nval picked = Pick()\nprintln(picked)\n}\n",
+        "5:14: error: krusty's Compose compiler plugin does not support a call to a library \
+         composable function with a result yet",
+        6,
+    );
+}
+
+/// Without the plugin's `sourceInformation` option, an expanded `remember` is kotlinc's
+/// `$composer.cache(false, calculation)` alone: no source-information marker is emitted around it.
+#[test]
+fn an_expanded_remember_emits_no_markers_without_source_information() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let switches = vec![
+        format!("-Xplugin={}", compose.display()),
+        "-jvm-target".to_string(),
+        "11".to_string(),
+    ];
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let probe = Probe::new(
+        "compose-remember-without-source-information",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         import androidx.compose.runtime.remember\n\
+         @Composable fun Screen() {\nval items = remember { listOf(1, 2) }\nprintln(items.size)\n}\n",
+    );
+    let reference = probe.kotlinc_classes(&classpath, &switches);
+    let compiled = probe.krusty(&classpath, &switches);
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    assert_eq!(compiled.stderr, format!("info: {partial}\n"));
+    assert_eq!(compiled.code, Some(0));
+    assert_eq!(compiled.classes, reference);
+    for class in &reference {
+        assert_eq!(
+            std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+            std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+            "{class} differs from kotlinc's"
+        );
+    }
 }
 
 /// An inline library composable whose content lambda has a receiver (`RowScope.() -> Unit`, the
@@ -1578,7 +1759,7 @@ fn assert_compose_rejects(
     assert_eq!(
         compiled.stderr,
         format!(
-            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\nkrusty: 1 error(s)\n",
+            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\n",
             probe.shown(),
             refusal_excerpt(&source, error, width)
         )

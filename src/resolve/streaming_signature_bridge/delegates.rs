@@ -598,6 +598,8 @@ impl ProductionSignatureSemantics<'_> {
             is_var: site.mutable,
             written_property_type: None,
             failed_property_display: None,
+            written_extension_receiver: None,
+            failed_extension_display: None,
         }
     }
 
@@ -726,10 +728,10 @@ mod tests {
     ) -> Vec<String> {
         let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("Held")];
         let mut diagnostics = crate::diag::DiagSink::new();
-        let analysis = crate::frontend::analyze_source_set_with_features_and_prepare(
+        let analysis = crate::frontend::analyze_source_set_in_and_prepare(
             &inputs,
             crate::frontend::PlatformProvider::jvm(platform),
-            &crate::features::LangFeatures::new(),
+            &crate::features::Session::default(),
             |_, _| {},
             &mut diagnostics,
         );

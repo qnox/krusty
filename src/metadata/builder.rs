@@ -65,6 +65,9 @@ pub struct FnMeta {
     pub infix: bool,
     /// `tailrec fun` — sets `Function.flags` `IS_TAILREC` (bit 11).
     pub tailrec: bool,
+    /// Whether a caller must use the result (`Function.flags` bits 16-17), as kotlinc records the
+    /// status its checker resolved for the declaration.
+    pub return_value_status: crate::types::ReturnValueStatus,
     /// Companion-associated (`companion fun C.name`) — sets `Function.flags` bit 18.
     pub companion: bool,
     /// Declared type parameters in order `(name, reified)` — emitted as the `Function.type_parameter`
@@ -129,6 +132,7 @@ impl FnMeta {
             operator: false,
             infix: false,
             tailrec: false,
+            return_value_status: crate::types::ReturnValueStatus::Unspecified,
             companion: false,
             type_params: Vec::new(),
             semantic_type_params: Vec::new(),
@@ -567,6 +571,8 @@ fn function_pb(
         | (u64::from(f.inline) << 10)
         | (u64::from(f.infix) << 9)
         | (u64::from(f.operator) << 8)
+        | (f.return_value_status.metadata_value()
+            << crate::metadata::function_flags::RETURN_VALUE_STATUS_SHIFT)
         | if f.companion {
             crate::metadata::function_flags::IS_STATIC
         } else {
@@ -614,24 +620,37 @@ fn function_pb(
     }
     // Function.receiver_type = 5 (extension functions only) — between return_type and value_parameter,
     // matching kotlinc's ascending field order. Its presence marks the function an extension.
-    if let Some(recv) = f.receiver {
-        let rt = type_pb_declared(st, recv, &f.spellings.receiver, &tps);
-        st.put_type(&mut p, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
-    }
+    // kotlinc interns the context parameters' strings before the receiver's, so the receiver is
+    // encoded after them while its bytes still precede theirs: the three parts are assembled in
+    // field order once the parameters are done.
+    let mut receiver_pb = Pb::new();
+    let mut context_pb = Pb::new();
+    let mut receiver_done = false;
+    let encode_receiver = |st: &mut StringTable<'_>, out: &mut Pb| {
+        if let Some(recv) = f.receiver {
+            let rt = type_pb_declared(st, recv, &f.spellings.receiver, &tps);
+            st.put_type(out, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
+        }
+    };
     assert_eq!(
         f.context_parameter_kinds.len(),
         f.context_count,
         "metadata function context roles must match the leading parameter prefix"
     );
     let mut context_receiver_ids = Vec::new();
+    let mut value_parameters_pb = Pb::new();
     for (i, (pname, pty)) in f.params.iter().enumerate() {
+        if i == f.context_count && !receiver_done {
+            encode_receiver(st, &mut receiver_pb);
+            receiver_done = true;
+        }
         let context_kind = f.context_parameter_kinds.get(i);
         if context_kind.is_some() {
             // Kotlin keeps the type-only compatibility list for named context parameters too.
             let ty = type_pb_declared(st, *pty, f.spellings.param(i), &tps);
             match st.type_id(&ty) {
                 Some(id) => context_receiver_ids.push(u64::from(id)),
-                None => p.repeated_message(10, &ty), // Function.context_receiver_type = 10
+                None => context_pb.repeated_message(10, &ty), // Function.context_receiver_type = 10
             }
         }
         if context_kind == Some(&crate::types::ContextParameterKind::LegacyReceiver) {
@@ -695,11 +714,17 @@ fn function_pb(
         if i < f.context_count {
             // Leading context parameters → Function.context_parameter = 13 (filled implicitly
             // by callers), NOT the positional value_parameter list.
-            p.repeated_message(13, &vp);
+            context_pb.repeated_message(13, &vp);
         } else {
-            p.repeated_message(6, &vp); // Function.value_parameter = 6
+            value_parameters_pb.repeated_message(6, &vp); // Function.value_parameter = 6
         }
     }
+    if !receiver_done {
+        encode_receiver(st, &mut receiver_pb);
+    }
+    p.append(&receiver_pb);
+    p.append(&context_pb);
+    p.append(&value_parameters_pb);
     // Function.context_receiver_type_id = 11, packed.
     p.field_packed_varints(11, &context_receiver_ids);
     // Function.flags = 9 — in kotlinc's ASCENDING field order (after name/types/params), emitted
