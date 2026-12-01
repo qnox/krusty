@@ -234,7 +234,7 @@ pub(super) fn record(
         },
         rejections,
     );
-    property_reads::call_composable_getters(ir, source, composable);
+    property_reads::call_composable_getters(ir, source, composable, rejections);
     super::class_stability::declare(ir, source, runtime, rejections);
     if ir.file_annotations.applications().any(|annotation| {
         GROUP_ANNOTATIONS[4..]

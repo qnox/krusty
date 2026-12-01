@@ -972,17 +972,28 @@ pub trait CheckedSourceFacts {
         &self,
         property: crate::ir::ExternalPropertyId,
     ) -> Option<DependencyDeclaration<'_>>;
-    /// The getter of the dependency property a read selected by `property`, the declaration a
-    /// read calls and whose annotations say what role it has.
+    /// The getter a dependency property read calls, as the call of it the backend makes: the
+    /// declaration whose annotations say what role the read has, and the callee that names it with
+    /// the checked receiver slot and substitutions. `None` when `operation` is no such read.
     fn dependency_property_getter(
         &self,
-        property: crate::ir::ExternalPropertyId,
-    ) -> Option<crate::ir::ExternalCallableId>;
+        operation: &crate::ir::IrCheckedOperation,
+    ) -> Option<DependencyGetter>;
     /// The declaration shape of the dependency function a call selected by `callable`.
     fn dependency_shape(
         &self,
         callable: crate::ir::ExternalCallableId,
     ) -> Option<DependencyCallableShape>;
+}
+
+/// The getter a dependency property read calls.
+pub struct DependencyGetter {
+    /// The getter's declaration.
+    pub getter: crate::ir::ExternalCallableId,
+    /// The callee that calls it, or why the read is no ordinary call of it.
+    pub callee: Result<crate::ir::Callee, &'static str>,
+    /// The receiver the read evaluates, which the call takes in the slot the callee names.
+    pub receiver: Option<crate::ir::ExprId>,
 }
 
 /// A dependency declaration a checked call or property access selected: the package or classifier

@@ -852,19 +852,10 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
     );
 }
 
-/// A compiled composable getter, like a composable function with a result that is not inline,
-/// takes the composer and `$changed` after its own parameters and needs no source-information
-/// markers, so a read of one and a call of the other pass them: the class set is the one kotlinc
-/// emits for the same file.
-#[test]
-fn the_compose_pass_compiles_a_read_of_a_composable_property() {
+/// Compile `source` with the Compose pass and with kotlinc's plugin, and require the same classes.
+fn assert_compose_classes_match_kotlinc(name: &str, source: &str) {
     let compose = reference_plugin_jar("compose-compiler-plugin.jar");
-    let probe = Probe::new(
-        "compose-top-level-property-read",
-        "package probe\nimport androidx.compose.runtime.Composable\n\
-         import androidx.compose.runtime.currentRecomposeScope\n\
-         @Composable fun Key() {\nval scope = currentRecomposeScope\nprintln(scope)\nandroidx.compose.runtime.rememberCompositionContext()\n}\n",
-    );
+    let probe = Probe::new(name, source);
     let switches = vec![format!("-Xplugin={}", compose.display())];
     let mut classpath =
         krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
@@ -878,6 +869,51 @@ fn the_compose_pass_compiles_a_read_of_a_composable_property() {
     assert_eq!(compiled.code, Some(0));
     let reference = probe.kotlinc_classes(&classpath, &switches);
     assert_eq!(compiled.classes, reference);
+}
+
+/// A compiled composable getter, like a composable function with a result that is not inline,
+/// takes the composer and `$changed` after its own parameters and needs no source-information
+/// markers, so a read of one and a call of the other pass them: the class set is the one kotlinc
+/// emits for the same file.
+#[test]
+fn the_compose_pass_compiles_a_read_of_a_composable_property() {
+    assert_compose_classes_match_kotlinc(
+        "compose-top-level-property-read",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         import androidx.compose.runtime.currentRecomposeScope\n\
+         @Composable fun Key() {\nval scope = currentRecomposeScope\nprintln(scope)\nandroidx.compose.runtime.rememberCompositionContext()\n}\n",
+    );
+}
+
+/// A read of a composable member property calls its getter with the receiver, which the pass does
+/// not pass a library composable yet, so it hands the module to kotlinc with its own refusal.
+#[test]
+fn the_compose_pass_refuses_a_read_of_a_composable_member_property() {
+    assert_compose_rejects(
+        "compose-member-property-read",
+        "val LocalName = androidx.compose.runtime.compositionLocalOf { \"a\" }\n\
+         @Composable fun Greeting() {\nval name = LocalName.current\nprintln(name)\n}\n",
+        &[],
+        "5:12: error: krusty's Compose compiler plugin does not support a call to a library \
+         composable function with a receiver yet",
+        17,
+    );
+}
+
+/// A read of a composable extension property calls its getter with the receiver as an argument,
+/// here the `WindowInsets` companion, which is no constant or parameter the callee compares yet.
+#[test]
+fn the_compose_pass_refuses_a_read_of_a_composable_extension_property() {
+    assert_compose_rejects(
+        "compose-extension-property-read",
+        "import androidx.compose.foundation.layout.WindowInsets\n\
+         import androidx.compose.foundation.layout.safeDrawing\n\
+         @Composable fun Insets() {\nval insets: WindowInsets = WindowInsets.safeDrawing\nprintln(insets)\n}\n",
+        &[],
+        "6:28: error: krusty's Compose compiler plugin does not support a composable call \
+         argument that is not a constant, a parameter, or computed from a parameter yet",
+        24,
+    );
 }
 
 /// A library composable's default argument is realized by its transformed entry, which only the

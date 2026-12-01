@@ -1,6 +1,8 @@
 // TARGET_BACKEND: JVM
 // WITH_STDLIB
 // WITH_COMPOSE
+// PLATFORM-SPECIFIC: the program is compared with kotlinc's class bytes, which only the JVM
+// backend writes.
 // A read of a library property whose getter is composable is a call of the getter, so it takes the
 // caller's composer and `$changed` as a call of a composable function does.
 // FILE: screen.kt
