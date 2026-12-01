@@ -27,7 +27,11 @@ impl Checker<'_> {
         // the type proved for its own identity.
         for receiver in receivers.iter_mut().filter(|receiver| !receiver.current) {
             let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
-            if let Some(narrowed) = self.lookup_path_narrowing(scope, &path) {
+            let declared = receiver.declared_ty;
+            if let Some(narrowed) = self
+                .lookup_path_narrowing(scope, &path)
+                .filter(|narrowed| *narrowed != declared && *narrowed != Ty::Error)
+            {
                 receiver.ty = self.receiver_view_with_proof(receiver.declared_ty, narrowed);
             }
         }
