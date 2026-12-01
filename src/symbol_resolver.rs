@@ -1911,7 +1911,7 @@ impl<'a> SymbolResolver<'a> {
     ) -> Option<Ty> {
         // The SAME shape the emit handle is built from — the argument normalization a `vararg` or a
         // defaulted call needs is part of what the call returns, not part of how it is emitted.
-        let semantic_params = overload.semantic_params();
+        let semantic_params = overload.value_params();
         let arg_tys = args
             .iter()
             .enumerate()
@@ -1953,7 +1953,7 @@ impl<'a> SymbolResolver<'a> {
             .enumerate()
             .map(|(index, slot)| {
                 slot.map(CallArgKind::Typed).unwrap_or_else(|| {
-                    CallArgKind::Typed(o.semantic_params().get(index).copied().unwrap_or(Ty::Error))
+                    CallArgKind::Typed(o.value_params().get(index).copied().unwrap_or(Ty::Error))
                 })
             })
             .collect::<Vec<_>>();
