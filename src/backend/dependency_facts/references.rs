@@ -319,7 +319,6 @@ impl ReferencedDependencies {
             | IrCheckedOperation::LateinitFieldRead { .. }
             | IrCheckedOperation::BackingFieldRead { .. }
             | IrCheckedOperation::BackingFieldWrite { .. }
-            | IrCheckedOperation::ComparableRangeContains { .. }
             | IrCheckedOperation::AtomicField { .. }
             | IrCheckedOperation::FieldDesignation { .. }
             | IrCheckedOperation::AtomicFieldThrough { .. }

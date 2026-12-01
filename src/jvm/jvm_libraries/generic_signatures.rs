@@ -682,7 +682,7 @@ mod class_formal_bound_tests {
         let complete = header.parameters;
         assert!(
             classpath
-                .cached_library_type_name(libraries.api_version, outer)
+                .cached_library_type_name(libraries.class_view(), outer)
                 .is_none(),
             "captured layout must not construct the enclosing classifier/member record"
         );
