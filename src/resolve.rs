@@ -3437,6 +3437,10 @@ struct ProviderMemberFamily {
 /// The shape a provider member family gives a call's functional arguments.
 struct ProviderLambdaShape {
     expectations: Vec<Option<FunctionalArgumentExpectation>>,
+    /// Per source argument, the selected candidate's parameter for a lambda literal, with the
+    /// bindings already known applied. A lambda whose parameter is a bare type variable has no
+    /// expectation above: it is analysed as a standalone literal.
+    selected_parameters: Vec<Option<Ty>>,
     /// Whether a candidate accepts the arguments. Otherwise this is the shape of the one candidate
     /// an inapplicable call is reported against, which counts only once every other source of the
     /// call has declined.
@@ -8581,6 +8585,7 @@ impl<'a> Checker<'a> {
                     module: module_lambda_shape,
                     extension: ext_lambda_shape,
                     provider: provider_member_lambda_pts,
+                    provider_parameters,
                 } = shaping;
                 // When call syntax reads a property and invokes its value, select that invoke
                 // declaration now. Its stable plan owns both contextual lambda typing and final
@@ -8725,6 +8730,23 @@ impl<'a> Checker<'a> {
                                         expectation,
                                         call_fn_name.as_deref(),
                                     );
+                                }
+                            }
+                            // A parameter that gives the lambda no function shape (a bare type
+                            // variable) is analysed as a standalone literal: its natural function
+                            // type binds the variable.
+                            if matches!(c.file.expr(a), Expr::Lambda { .. })
+                                && !c.is_call_argument(call)
+                            {
+                                let selected = argument_lambda_shape
+                                    .map(|shape| shape.argument_parameters.iter().copied().map(Some).collect::<Vec<_>>());
+                                if let Some(natural) = c.unshaped_member_argument(
+                                    scope,
+                                    selected.as_deref(),
+                                    (i, a),
+                                    call_fn_name.as_deref(),
+                                ) {
+                                    return natural;
                                 }
                             }
                             if let Some(ref pts) = ext_lambda_pts {
@@ -8876,7 +8898,14 @@ impl<'a> Checker<'a> {
                             }
                             c.unshaped_member_argument(
                                 scope,
-                                module_lambda_shape.as_ref(),
+                                module_lambda_shape
+                                    .as_ref()
+                                    .map(|shape| shape.expected_types.as_slice())
+                                    .or_else(|| {
+                                        (!c.is_call_argument(call))
+                                            .then_some(provider_parameters.as_deref())
+                                            .flatten()
+                                    }),
                                 (i, a),
                                 call_fn_name.as_deref(),
                             )
@@ -23329,6 +23358,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         active_lexical_policies: Vec::new(),
         lexical_policy_facts: HashMap::default(),
         command_line_opt_ins: std::cell::OnceCell::new(),
+        call_argument_expressions: std::cell::OnceCell::new(),
         resolved_type_bounds: HashMap::default(),
         resolved_declaration_types: HashMap::default(),
         active_declaration_spelling_facts: None,
@@ -25280,6 +25310,8 @@ struct Checker<'a> {
     lexical_policy_facts: HashMap<(u32, u32), std::rc::Rc<[LexicalPolicy]>>,
     /// The markers `-opt-in` names, resolved once from their fully qualified spellings.
     command_line_opt_ins: std::cell::OnceCell<Vec<TypeName>>,
+    /// The expressions written as an argument of a call, found once per file.
+    call_argument_expressions: std::cell::OnceCell<crate::fx_hash::HashSet<u32>>,
     resolved_type_bounds: HashMap<(u32, u32), (Ty, bool)>,
     resolved_declaration_types: HashMap<(u32, u32), Ty>,
     /// Bind-once facts for the one declaration type currently being checked, keyed by the active
@@ -26169,6 +26201,10 @@ struct CallLambdaShaping {
     extension: Option<crate::symbol_resolver::LambdaCallShape>,
     /// A semantic provider's, consulted only when nothing above answered.
     provider: Option<Vec<Option<FunctionalArgumentExpectation>>>,
+    /// The parameters the provider's applicable candidate selects for the call's lambda literals,
+    /// when no member or extension shaped the call. A lambda whose parameter is a bare type
+    /// variable has no expectation above and is analysed as a standalone literal.
+    provider_parameters: Option<Vec<Option<Ty>>>,
 }
 
 impl<'a> Checker<'a> {
@@ -38611,14 +38647,13 @@ impl<'a> Checker<'a> {
                 (args, &partial),
                 type_args,
             )
-            .filter(|shape| shape.accepted)
-            .map(|shape| shape.expectations);
+            .filter(|shape| shape.accepted);
         args.iter()
             .enumerate()
             .map(|(index, &arg)| {
                 let expectation = lambda_params
                     .as_ref()
-                    .and_then(|all| all.get(index))
+                    .and_then(|shape| shape.expectations.get(index))
                     .and_then(Option::as_ref);
                 let ty = match self.file.expr(arg) {
                     Expr::Lambda { .. } => match expectation {
@@ -38628,7 +38663,19 @@ impl<'a> Checker<'a> {
                             expectation,
                             Some(name),
                         ),
-                        None => Ty::Error,
+                        None => (!self.is_call_argument(call))
+                            .then(|| {
+                                self.unshaped_member_argument(
+                                    scope,
+                                    lambda_params
+                                        .as_ref()
+                                        .map(|shape| shape.selected_parameters.as_slice()),
+                                    (index, arg),
+                                    Some(name),
+                                )
+                            })
+                            .flatten()
+                            .unwrap_or(Ty::Error),
                     },
                     Expr::CallableRef { .. } if self.file.is_callable_syntax(arg) => expectation
                         .and_then(|expectation| expectation.callable_type)
@@ -38826,7 +38873,7 @@ impl<'a> Checker<'a> {
         // A member normally supplies the call's lambda shape. A member that needs lambda-to-SAM
         // conversion does not suppress a conversion-free extension, because the overload selector
         // applies that same preference before member precedence.
-        let provider_shape = method_sig
+        let provider_candidate = method_sig
             .is_none()
             .then(|| {
                 self.provider_member_lambda_expectations(
@@ -38841,8 +38888,13 @@ impl<'a> Checker<'a> {
                     explicit_type_args,
                 )
             })
-            .flatten()
-            .filter(|shape| shape.expectations.iter().any(Option::is_some));
+            .flatten();
+        let provider_parameters = provider_candidate
+            .as_ref()
+            .filter(|shape| shape.accepted)
+            .map(|shape| shape.selected_parameters.clone());
+        let provider_shape =
+            provider_candidate.filter(|shape| shape.expectations.iter().any(Option::is_some));
         let (provider, reported_against) = match provider_shape {
             Some(shape) if shape.accepted => (Some(shape.expectations), None),
             Some(shape) => (None, Some(shape.expectations)),
@@ -38923,10 +38975,14 @@ impl<'a> Checker<'a> {
                 .then_some(reported_against)
                 .flatten()
         });
+        let provider_parameters = (module.is_none() && extension.is_none() && !extension_claimed)
+            .then_some(provider_parameters)
+            .flatten();
         CallLambdaShaping {
             module,
             extension,
             provider,
+            provider_parameters,
         }
     }
 
@@ -38999,6 +39055,7 @@ impl<'a> Checker<'a> {
         // This is the qualified path's rule too and keeps two-lambda calls from combining
         // expectations belonging to callables that cannot both be selected.
         let provider_member_expectations = shaping.provider;
+        let shaping_provider_parameters = shaping.provider_parameters;
         args.iter()
             .enumerate()
             .map(|(i, &x)| {
@@ -39160,8 +39217,21 @@ impl<'a> Checker<'a> {
                                     Some(name),
                                 )
                             }
-                            None => partial[i]
-                                .unwrap_or_else(|| self.check_postponed_argument(scope, x)),
+                            None => match (!self.is_call_argument(call))
+                                .then(|| {
+                                    self.unshaped_member_argument(
+                                        scope,
+                                        shaping_provider_parameters.as_deref(),
+                                        (i, x),
+                                        Some(name),
+                                    )
+                                })
+                                .flatten()
+                            {
+                                Some(natural) => natural,
+                                None => partial[i]
+                                    .unwrap_or_else(|| self.check_postponed_argument(scope, x)),
+                            },
                         }
                     }
                 }

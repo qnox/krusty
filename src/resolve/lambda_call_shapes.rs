@@ -199,17 +199,40 @@ impl Checker<'_> {
         self.check_unshaped_argument(scope, expression, None)
     }
 
+    /// Whether `expression` is written as an argument of a call. Such a call's result may still be
+    /// completed by the enclosing call's parameter, so a lambda that waits for its own call's
+    /// variable is left to that completion instead of fixing the variable here.
+    pub(super) fn is_call_argument(&self, expression: ExprId) -> bool {
+        self.call_argument_expressions
+            .get_or_init(|| {
+                let mut arguments = crate::fx_hash::HashSet::default();
+                for expression in &self.file.expr_arena {
+                    match expression {
+                        Expr::Call { args, .. } => {
+                            arguments.extend(args.iter().map(|argument| argument.0));
+                        }
+                        Expr::SafeCall { args, .. } => {
+                            arguments.extend(args.iter().flatten().map(|argument| argument.0));
+                        }
+                        _ => {}
+                    }
+                }
+                arguments
+            })
+            .contains(&expression.0)
+    }
+
     /// A lambda whose selected member parameter gives it no function or SAM shape (a bare callee
     /// type variable) is analysed before inference, so its natural function type infers that
     /// variable: `Holder().id { 42 }` is `T = () -> Int`, as kotlinc infers it.
     pub(super) fn unshaped_member_argument(
         &mut self,
         scope: &CheckerScope<'_>,
-        member: Option<&MemberLambdaShape>,
+        selected_parameters: Option<&[Option<Ty>]>,
         (index, argument): (usize, ExprId),
         implicit_label: Option<&str>,
     ) -> Option<Ty> {
-        let expected = member?.expected_types.get(index).copied().flatten()?;
+        let expected = selected_parameters?.get(index).copied().flatten()?;
         self.lambda_awaits_unshaped_analysis(argument, expected)
             .then(|| self.check_unshaped_argument(scope, argument, implicit_label))
     }
@@ -434,6 +457,17 @@ impl Checker<'_> {
                 )
             })
             .collect();
+        let selected_parameters = argument_parameters
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(source_index, parameter_index)| {
+                matches!(self.file.expr(args[source_index]), Expr::Lambda { .. })
+                    .then(|| semantic.params.get(parameter_index).copied())
+                    .flatten()
+                    .map(|param| crate::symbol_resolver::ty_subst_keep_unbound(param, &binds))
+            })
+            .collect();
         crate::trace_compiler!(
             "provider_lambda",
             "call={call:?} name={name} expectations={expectations:?}",
@@ -445,6 +479,7 @@ impl Checker<'_> {
         self.member_expectations_fit_written_lambdas(args, &expectations)
             .then_some(ProviderLambdaShape {
                 expectations,
+                selected_parameters,
                 accepted,
             })
     }
