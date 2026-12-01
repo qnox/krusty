@@ -43,6 +43,8 @@ enum Appended {
     CharSequence,
     /// An `Any?`, appended as its `toString()`, or as `"null"`.
     Any,
+    /// A `Boolean` or a number, appended as the string a template renders it as.
+    Scalar,
 }
 
 /// One member of `StringBuilder` the runtime realizes.
@@ -65,6 +67,12 @@ fn appended(param: Ty) -> Option<Appended> {
     }
     if param == Ty::Char {
         return Some(Appended::Char);
+    }
+    if matches!(
+        param,
+        Ty::Boolean | Ty::Byte | Ty::Short | Ty::Int | Ty::Long | Ty::Float | Ty::Double
+    ) {
+        return Some(Appended::Scalar);
     }
     match param.kind() {
         TyKind::Nullable(inner) if is_char_sequence(inner) => Some(Appended::CharSequence),
@@ -195,6 +203,11 @@ impl Body<'_> {
             }
             (Member::Append(Appended::Any), [value]) => {
                 // `append(value: Any?)` appends `value.toString()`, or `"null"`.
+                self.value(*value, fact.params[0])?;
+                self.stacked_string_of(fact.params[0])?;
+                self.code.call(append_string);
+            }
+            (Member::Append(Appended::Scalar), [value]) => {
                 self.value(*value, fact.params[0])?;
                 self.stacked_string_of(fact.params[0])?;
                 self.code.call(append_string);
