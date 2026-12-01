@@ -191,25 +191,33 @@ pub(super) fn checked_ir_file<'a>(
 /// needs emitted ([`crate::backend::Backend::boxes_array_value_classes_by_overrides`]).
 pub(super) fn source_unsigned_array_classes(ir: &crate::ir::IrFile) -> Vec<crate::types::TypeName> {
     let mut classes: Vec<crate::types::TypeName> = Vec::new();
-    for expression in crate::ir::emitted_body_roots(ir)
-        .into_iter()
-        .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
-    {
-        let Some(array) = ir.checked_type(expression).map(crate::types::Ty::non_null) else {
-            continue;
-        };
+    let mut note = |array: crate::types::Ty| {
+        let array = array.non_null();
         let Some(element) = array
             .array_elem()
             .filter(|element| array.is_array() && element.is_unsigned())
         else {
-            continue;
+            return;
         };
         let Some(name) = crate::types::prim_array_name(element) else {
-            continue;
+            return;
         };
         let class = crate::types::type_name(name);
         if !classes.contains(&class) {
             classes.push(class);
+        }
+    };
+    // A signature names the class a value of it has, wherever the body only passes it on.
+    for function in &ir.functions {
+        function.params.iter().copied().for_each(&mut note);
+        note(function.ret);
+    }
+    for expression in crate::ir::emitted_body_roots(ir)
+        .into_iter()
+        .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
+    {
+        if let Some(array) = ir.checked_type(expression) {
+            note(array);
         }
     }
     classes
