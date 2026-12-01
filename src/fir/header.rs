@@ -2809,6 +2809,15 @@ impl StreamedHeaderModule {
         self.type_use_annotations.occurrences(source)
     }
 
+    /// The annotation spans of the type occurrence of `source` starting at `occurrence`.
+    pub(crate) fn type_use_annotations_at(
+        &self,
+        source: SourceFileId,
+        occurrence: u32,
+    ) -> &[crate::diag::Span] {
+        self.type_use_annotations.at(source, occurrence)
+    }
+
     /// Each named function-type parameter of `source`: its type's start offset and its name, which
     /// `@Metadata` records as a `@ParameterName` annotation on that type.
     pub(crate) fn function_type_parameter_names(

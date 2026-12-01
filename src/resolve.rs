@@ -1527,11 +1527,11 @@ pub struct TypeInfo {
     /// Selected `provideDelegate` conventions. Lowering stores the selected call's semantic result
     /// type and consumes this exact target to emit the initialization call.
     pub delegate_provide_targets: HashMap<ExprId, DelegateGetValueTarget>,
-    /// The `KProperty` classifier the ordinary symbol source answered with when a delegated
-    /// property's conventions were selected against it. Recorded once, here, so the checked plan
+    /// The `KProperty` classifier the conventions were selected against, and the exact
+    /// `KPropertyN` each delegated property's metadata is. Recorded once, here, so the checked plan
     /// and every value built from it carry the resolution actually used rather than each phase
     /// spelling the name again.
-    pub delegate_property_reference_type: Option<Ty>,
+    pub delegated_property_references: delegated_properties::DelegatedPropertyReferences,
     /// For a call to a function with CONTEXT PARAMETERS (`context(a: A) fun f()`) where the context
     /// arguments are supplied IMPLICITLY, the checker-selected source for each leading context
     /// parameter. Keyed by the call `ExprId`; lowering consumes this identity without repeating scope
@@ -2480,7 +2480,7 @@ impl TypeInfo {
     }
     /// The resolved `KProperty` classifier; `None` when this file checked no delegated property.
     pub fn delegate_property_reference_type(&self) -> Option<Ty> {
-        self.delegate_property_reference_type
+        self.delegated_property_references.classifier
     }
 }
 
@@ -3411,6 +3411,9 @@ struct LambdaShape<'a> {
     context_types: &'a [Ty],
     extension_receiver: Option<Ty>,
     value_types: &'a [Ty],
+    /// The function type the lambda is checked against, when the expectation still has one:
+    /// it owns the type-use annotations of the receiver.
+    expected_function: Option<&'static crate::types::FnSig>,
 }
 
 #[derive(Clone, Copy)]
@@ -8805,8 +8808,7 @@ impl<'a> Checker<'a> {
                                                 LambdaShape {
                                                     context_types: contexts,
                                                     extension_receiver: receiver,
-                                                    value_types: values,
-                                                },
+                                                    value_types: values, expected_function: None, },
                                                 call_fn_name.as_deref(),
                                                 LambdaCheckMode {
                                                     suspend: false,
@@ -10940,6 +10942,7 @@ impl<'a> Checker<'a> {
                                             context_types: &[],
                                             extension_receiver: Some(receiver),
                                             value_types: pt.get(1..).unwrap_or_default(),
+                                            expected_function: None,
                                         },
                                         call_fn_name.as_deref(),
                                         LambdaCheckMode {
@@ -11151,8 +11154,7 @@ impl<'a> Checker<'a> {
                                             LambdaShape {
                                                 context_types: contexts,
                                                 extension_receiver: recv_i,
-                                                value_types: values,
-                                            },
+                                                value_types: values, expected_function: None, },
                                             suspend,
                                             call_fn_name.as_deref(),
                                         )
@@ -23486,7 +23488,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         ),
         deprecation_use_sites: Default::default(),
         suspension_points: Default::default(),
-        delegate_property_reference_type: None,
+        delegated_property_references: Default::default(),
         super_ctor_params: HashMap::default(),
         context_args: HashMap::default(),
         fn_reassigned: crate::fx_hash::HashSet::default(),
@@ -24469,7 +24471,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegate_getvalue_targets,
         delegate_setvalue_targets,
         delegate_provide_targets,
-        delegate_property_reference_type,
+        delegated_property_references,
         context_args,
         super_ctor_params,
         discovered_anonymous_captures,
@@ -24793,7 +24795,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegate_getvalue_targets,
         delegate_setvalue_targets,
         delegate_provide_targets,
-        delegate_property_reference_type,
+        delegated_property_references,
         context_args,
         lambda_body_results,
     }
@@ -25676,8 +25678,8 @@ struct Checker<'a> {
         selected_external_members::SelectionTable<ExprId, DelegateGetValueTarget>,
     deprecation_use_sites: deprecation_usage::DeprecationUseSites,
     suspension_points: critical_section_suspension::SuspensionPoints,
-    /// See [`TypeInfo::delegate_property_reference_type`].
-    delegate_property_reference_type: Option<Ty>,
+    /// See [`TypeInfo::delegated_property_references`].
+    delegated_property_references: delegated_properties::DelegatedPropertyReferences,
     /// Implicit context arguments per call (see [`TypeInfo::context_args`]).
     context_args: HashMap<ExprId, Vec<ResolvedContextArgument>>,
     /// Names reassigned anywhere in the function body currently being checked (including inside its
@@ -31196,7 +31198,14 @@ impl<'a> Checker<'a> {
             // A function type is a structural type node, not a classifier named `<fun>`. Resolve
             // its components before entering classifier lookup so an unresolved parameter is
             // recorded at that parameter's own span rather than as a fictitious `<fun>` binding.
-            typeref_leaf(r, &mut |component| self.type_ref_ty(scope, component))
+            {
+                let annotations = self.function_type_annotations(scope, r);
+                typeref_leaf(
+                    r,
+                    &mut |component| self.type_ref_ty(scope, component),
+                    annotations,
+                )
+            }
         } else {
             // Classifier selection carries the exact alias binding from the winning tower rung.
             // Never rediscover alias-ness from the spelling after a classifier has been selected:
@@ -31279,7 +31288,10 @@ impl<'a> Checker<'a> {
         };
         let base = if let Some(t) = scoped {
             t
-        } else if let Some(t) = typeref_leaf(r, &mut |x| self.type_ref_ty(scope, x)) {
+        } else if let Some(t) = {
+            let annotations = self.function_type_annotations(scope, r);
+            typeref_leaf(r, &mut |x| self.type_ref_ty(scope, x), annotations)
+        } {
             t
         } else if let Some(primitive_alias) = match &self.module {
             CheckerModuleSymbols::Legacy(source) => source
@@ -31566,8 +31578,15 @@ impl<'a> Checker<'a> {
         } else if scope.tparam_contains(&r.name) {
             scope.tparam_bound(&r.name)
         } else if function_type_ref_shape(r).is_some() {
-            typeref_leaf(r, &mut |nested| self.type_ref_ty_silent(scope, nested))
-                .unwrap_or(Ty::Error)
+            {
+                let annotations = self.function_type_annotations(scope, r);
+                typeref_leaf(
+                    r,
+                    &mut |nested| self.type_ref_ty_silent(scope, nested),
+                    annotations,
+                )
+            }
+            .unwrap_or(Ty::Error)
         } else {
             let (selection, _, selected_alias, _) = self.select_classifier_binding(scope, &r.name);
             if let Some(alias) = selected_alias.filter(|_| !r.is_import()) {
@@ -31600,9 +31619,14 @@ impl<'a> Checker<'a> {
                         .collect::<Vec<_>>();
                     Ty::obj_args_name(internal, &arguments)
                 }
-            } else if let Some(t) =
-                typeref_leaf(r, &mut |nested| self.type_ref_ty_silent(scope, nested))
-            {
+            } else if let Some(t) = {
+                let annotations = self.function_type_annotations(scope, r);
+                typeref_leaf(
+                    r,
+                    &mut |nested| self.type_ref_ty_silent(scope, nested),
+                    annotations,
+                )
+            } {
                 t
             } else {
                 Ty::Error
@@ -36799,13 +36823,7 @@ impl<'a> Checker<'a> {
                     && (sam.ret == Ty::Unit
                         || self.receiver_is_assignable(
                             function,
-                            Ty::fun_with_shape(
-                                sam.params.clone(),
-                                sam.ret,
-                                sam.context_count,
-                                sam.has_receiver,
-                                sam.suspend,
-                            ),
+                            Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend),
                         )));
             if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
                 if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
@@ -36824,13 +36842,7 @@ impl<'a> Checker<'a> {
                         _ => None,
                     };
                 let accepts_shape = matches!(
-                    Ty::fun_with_shape(
-                        sam.params.clone(),
-                        sam.ret,
-                        sam.context_count,
-                        sam.has_receiver,
-                        sam.suspend,
-                    ).kind(),
+                    Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend).kind(),
                     TyKind::Fun(signature)
                         if self.contextual_lambda_accepts_function_shape(argument, signature)
                 );
@@ -38801,6 +38813,7 @@ impl<'a> Checker<'a> {
                     context_types: &expectation.context_types,
                     extension_receiver: expectation.receiver,
                     value_types: &expectation.value_params,
+                    expected_function: None,
                 },
                 label,
                 LambdaCheckMode {
@@ -38817,6 +38830,7 @@ impl<'a> Checker<'a> {
                     context_types: &[],
                     extension_receiver: None,
                     value_types: &expectation.value_params,
+                    expected_function: None,
                 },
                 label,
                 LambdaCheckMode {
@@ -39247,8 +39261,7 @@ impl<'a> Checker<'a> {
                                 LambdaShape {
                                     context_types: &pt[..context_count],
                                     extension_receiver: lambda_receiver,
-                                    value_types: pt.get(value_start..).unwrap_or_default(),
-                                },
+                                    value_types: pt.get(value_start..).unwrap_or_default(), expected_function: None, },
                                 false,
                                 Some(name),
                             )
@@ -46120,13 +46133,7 @@ impl<'a> Checker<'a> {
                 if let TyKind::Fun(signature) = callable.kind() {
                     self.set(
                         *initializer,
-                        Ty::fun_with_shape(
-                            signature.params.clone(),
-                            elem,
-                            signature.context_count,
-                            signature.has_receiver,
-                            signature.suspend,
-                        ),
+                        signature.with_components(signature.params.clone(), elem),
                     );
                 }
             }
@@ -46754,6 +46761,7 @@ impl<'a> Checker<'a> {
                 context_types: &[],
                 extension_receiver: Some(recv),
                 value_types,
+                expected_function: None,
             },
             false,
             label,
@@ -46886,6 +46894,7 @@ impl<'a> Checker<'a> {
                 context_types,
                 extension_receiver: receiver,
                 value_types,
+                expected_function: Some(signature),
             },
             label,
             LambdaCheckMode {
@@ -47012,7 +47021,20 @@ impl<'a> Checker<'a> {
             context_types,
             extension_receiver,
             value_types,
+            expected_function,
         } = shape;
+        // The expected function type owns the type-use annotations of the receiver this lambda
+        // binds as `this`; `@DslMarker` scope control reads them from the rung.
+        let receiver_annotations = expected_function
+            .zip(extension_receiver)
+            .map(|(signature, _)| {
+                let receiver_index = signature.context_count;
+                signature
+                    .parameter_annotations(receiver_index)
+                    .chain(signature.type_annotations())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         if let Expr::Lambda { params, body } = self.file.expr(e).clone() {
             // Publish the default closure decision too. Consumers such as anonymous-constructor
             // argument placement need to distinguish a checked deferred closure from an ordinary
@@ -47132,6 +47154,7 @@ impl<'a> Checker<'a> {
                 let lambda_scope = scope
                     .function_child(current_receiver, current_receiver_name, &outer_receivers)
                     .with_lambda_expression(lambda_expression)
+                    .with_receiver_type_annotations(receiver_annotations)
                     .with_receiver_lambda(receiver_label.map(str::to_string), mode.suspend)
                     .with_current_receiver_context(current_context);
                 let scope = &lambda_scope;
@@ -47270,6 +47293,7 @@ impl<'a> Checker<'a> {
                 context_types: &[],
                 extension_receiver: None,
                 value_types: param_types,
+                expected_function: None,
             },
             label,
             LambdaCheckMode {

@@ -114,6 +114,34 @@ impl ProductionSignatureSemantics<'_> {
             .ok_or_else(Self::failure)
     }
 
+    /// The type-use annotations written on a function type and its components, bound by Pass 1.
+    fn function_type_annotations(
+        &self,
+        scope: crate::fir::SignatureScope,
+        reference: &TypeRef,
+    ) -> Vec<crate::types::FnAnnotation> {
+        super::super::source_type_resolution::function_type_annotations(
+            reference,
+            &mut |occurrence| {
+                self.headers
+                    .type_use_annotations_at(scope.source, occurrence.span.lo)
+                    .iter()
+                    .filter_map(|&span| {
+                        let annotation = crate::ast::AnnotationRef {
+                            name: String::new(),
+                            at: span.lo,
+                            name_end: span.hi,
+                            span,
+                            property_site: None,
+                        };
+                        self.table
+                            .resolved_annotation(scope.source.raw(), &annotation)
+                    })
+                    .collect()
+            },
+        )
+    }
+
     pub(super) fn signature_type_ref_at_impl(
         &self,
         scope: crate::fir::SignatureScope,
@@ -157,20 +185,24 @@ impl ProductionSignatureSemantics<'_> {
                 );
             }
             let mut unresolved = false;
-            let function = super::super::typeref_leaf(reference, &mut |component| match self
-                .signature_type_ref_at_with_site(
+            let annotations = self.function_type_annotations(scope, reference);
+            let function = super::super::typeref_leaf(
+                reference,
+                &mut |component| match self.signature_type_ref_at_with_site(
                     scope,
                     lexical,
                     component,
                     include_scope_owner_body,
                     self.selected_type_child(selected_site, reference, component),
                 ) {
-                Some(ty) => ty,
-                None => {
-                    unresolved = true;
-                    Ty::Error
-                }
-            });
+                    Some(ty) => ty,
+                    None => {
+                        unresolved = true;
+                        Ty::Error
+                    }
+                },
+                annotations,
+            );
             let function = function.filter(|_| !unresolved)?;
             return Some(if reference.nullable() {
                 Ty::nullable(function)
@@ -445,20 +477,24 @@ impl ProductionSignatureSemantics<'_> {
         // component recursion differs, so a component this path cannot resolve refuses the whole
         // reference instead of silently publishing `Ty::Error`.
         let mut unresolved = false;
-        let leaf = super::super::typeref_leaf(reference, &mut |component| match self
-            .signature_type_ref_at_with_site(
+        let annotations = self.function_type_annotations(scope, reference);
+        let leaf = super::super::typeref_leaf(
+            reference,
+            &mut |component| match self.signature_type_ref_at_with_site(
                 scope,
                 lexical,
                 component,
                 include_scope_owner_body,
                 self.selected_type_child(selected_site, reference, component),
             ) {
-            Some(ty) => ty,
-            None => {
-                unresolved = true;
-                Ty::Error
-            }
-        });
+                Some(ty) => ty,
+                None => {
+                    unresolved = true;
+                    Ty::Error
+                }
+            },
+            annotations,
+        );
         let leaf = leaf.filter(|_| !unresolved)?;
         Some(if reference.nullable() {
             Ty::nullable(leaf)

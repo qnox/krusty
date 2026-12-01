@@ -159,7 +159,7 @@ use method_signatures::method_signature;
 use override_result_emission::{declared_method_desc, declared_method_signature};
 mod primary_constructor_parameters;
 mod property_access;
-use property_access::{accessor_receiver_ty, accessor_takes_receiver};
+use property_access::{accessor_receiver_ty, accessor_takes_receiver, AccessorInvoke};
 mod property_reference_class;
 mod property_reference_values;
 mod return_emission;
@@ -992,7 +992,7 @@ pub(crate) fn emit_all_with_checked_classifiers(
     run: &EmitRun,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let metadata = facts.metadata.facade;
-    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run);
+    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run, ir.reference);
     let env = facts.environment(ir, (facade_class, facade), &bodies, opts, run);
     emit_all_with_class_meta(ir, facade, &env, metadata, opts, &|_| None)
 }
@@ -1159,15 +1159,9 @@ fn emit_pass(
         facade,
         &contexts,
         opts.jvm_default != JvmDefaultMode::Disable,
+        env.property_realizations,
     );
-    env.run
-        .private_member_access_bridges
-        .borrow_mut()
-        .clone_from(&member_access_bridges.private);
-    env.run
-        .protected_member_access_bridges
-        .borrow_mut()
-        .clone_from(&member_access_bridges.protected);
+    member_access_bridges.publish(env.run);
     *env.run.static_accessor_plan.borrow_mut() = static_accessors::plan(
         ir,
         env,
@@ -5031,6 +5025,7 @@ impl<'a> Emitter<'a> {
             return self.emit_realized_property_read(&operation, access, code);
         }
         let access = PropertyAccess::Accessor {
+            is_private: false,
             owner: operation.owner,
             // A sibling source class has no classfile in `bodies`, so this is the only realization
             // that cannot read the exact JVM accessor spelling from a declaration. Exact selected
@@ -5097,6 +5092,7 @@ impl<'a> Emitter<'a> {
                     .property_write_access(operation.owner, operation.name)
             })
             .unwrap_or_else(|| PropertyAccess::Accessor {
+                is_private: false,
                 owner: operation.owner,
                 name: stamped
                     .map(|(name, _)| name.clone())
@@ -5234,6 +5230,7 @@ impl<'a> Emitter<'a> {
                 is_static,
                 is_interface,
                 static_receiver: _,
+                is_private,
             } => {
                 let owner = owner.render();
                 let words = krusty::jvm::names::parse_method_descriptor(&descriptor)
@@ -5258,13 +5255,8 @@ impl<'a> Emitter<'a> {
                 // The write through an ACCESSOR is a dispatch, so the assignment's own line returns
                 // here, after the value expression has marked its.
                 self.mark_dispatch_line(operation.expression, code);
-                if is_static {
-                    code.invokestatic(m, words, ret_words);
-                } else if is_interface {
-                    code.invokeinterface(m, words, ret_words);
-                } else {
-                    code.invokevirtual(m, words, ret_words);
-                }
+                AccessorInvoke::of(is_static, is_private, is_interface)
+                    .emit(code, m, words, ret_words);
                 if ret_words == 2 {
                     code.pop2();
                 } else if ret_words == 1 {

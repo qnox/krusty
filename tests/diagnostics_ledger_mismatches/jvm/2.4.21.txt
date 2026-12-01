@@ -3297,8 +3297,6 @@ compiler/testData/diagnostics/tests/j+k/orderOfSupertypesAndFakeOverrides_2.kt
 compiler/testData/diagnostics/tests/j+k/overrideForMemberExtensionProp.kt
 compiler/testData/diagnostics/tests/j+k/overrideRawType.kt
 compiler/testData/diagnostics/tests/j+k/packageVisibility.kt
-compiler/testData/diagnostics/tests/j+k/polymorphicSignature/spreadOperator.kt
-compiler/testData/diagnostics/tests/j+k/polymorphicSignature/spreadOperator_jdkRelease.kt
 compiler/testData/diagnostics/tests/j+k/primitiveOverrides/specializedMap.kt
 compiler/testData/diagnostics/tests/j+k/primitiveOverrides/triangleWithFlexibleTypeAndSubstitution.kt
 compiler/testData/diagnostics/tests/j+k/primitiveOverrides/triangleWithFlexibleTypeAndSubstitution4.kt
@@ -3381,7 +3379,6 @@ compiler/testData/diagnostics/tests/java8Overrides/implementingMethodOfAny.kt
 compiler/testData/diagnostics/tests/java8Overrides/kt45508.kt
 compiler/testData/diagnostics/tests/java8Overrides/overridingMethodOfAnyChain.kt
 compiler/testData/diagnostics/tests/java8Overrides/overridingMethodOfAnyDiamond.kt
-compiler/testData/diagnostics/tests/javaValueBasedWarningsDisabled.kt
 compiler/testData/diagnostics/tests/javac/Annotations.kt
 compiler/testData/diagnostics/tests/javac/Lambda.kt
 compiler/testData/diagnostics/tests/javac/LambdaNonGeneric.kt
@@ -3551,9 +3548,7 @@ compiler/testData/diagnostics/tests/jvm/modules/dependOnManyModules.kt
 compiler/testData/diagnostics/tests/jvm/modules/internalJdkPackageUsage.kt
 compiler/testData/diagnostics/tests/jvm/modules/jdkModulesFromNamed.kt
 compiler/testData/diagnostics/tests/jvm/modules/jdkModulesFromUnnamed.kt
-compiler/testData/diagnostics/tests/jvm/modules/jdkReleaseFlag/conflictWithJvmTarget.kt
 compiler/testData/diagnostics/tests/jvm/modules/jdkReleaseFlag/jdk11.kt
-compiler/testData/diagnostics/tests/jvm/modules/jdkReleaseFlag/jdk11Release12.kt
 compiler/testData/diagnostics/tests/jvm/modules/jdkReleaseFlag/jdk17.kt
 compiler/testData/diagnostics/tests/jvm/modules/nonTransitiveDoesNotAffectExplicitDependency.kt
 compiler/testData/diagnostics/tests/jvm/modules/simple.kt
@@ -3574,7 +3569,6 @@ compiler/testData/diagnostics/tests/jvm/typeOf/suspendType.kt
 compiler/testData/diagnostics/tests/jvm/valueClasses/cloneable.kt
 compiler/testData/diagnostics/tests/jvmNameInvalidCharacters.kt
 compiler/testData/diagnostics/tests/k2IrParentIssue.kt
-compiler/testData/diagnostics/tests/kt11167.kt
 compiler/testData/diagnostics/tests/kt13401.kt
 compiler/testData/diagnostics/tests/kt310.kt
 compiler/testData/diagnostics/tests/kt34440.kt
@@ -6451,7 +6445,6 @@ compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/co
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/constructorVsTopLevel.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/qualifierEnumEntryOrCompanionMemberCase.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/qualifierEnumEntryOrCompanionMemberCase2.kt
-compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/qualifierForStaticCase.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/qualifierOrStaticObjectCase.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/qualifierStaticObjectOrCompanionMemberCase.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/qualifierStaticObjectOrCompanionMemberCase2.kt

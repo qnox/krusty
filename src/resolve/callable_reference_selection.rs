@@ -818,13 +818,7 @@ pub(super) fn realize_expected_shape(
         }
     }
     let result = specialize_occurrence(expected.ret, target_ret);
-    Ty::fun_with_shape(
-        parameters,
-        result,
-        expected.context_count,
-        expected.has_receiver,
-        expected.suspend,
-    )
+    expected.with_components(parameters, result)
 }
 
 /// Whether one contextual callable-input slot may be supplied by a declaration input. Function

@@ -207,6 +207,118 @@ fn type_requires_reification(ir: &IrFile, owner: FunId, function_type: Ty) -> bo
     krusty::types::ty_mentions_param(function_type, &reified)
 }
 
+/// Whether the lambda value `node` is a class written with kotlinc's reification marker. Once the
+/// lambda is realized, its node's type is its class, which keeps the answer.
+fn node_requires_reification(ir: &IrFile, owner: FunId, node: ExprId) -> bool {
+    let Some(function_type) = ir.logical_type(node) else {
+        return false;
+    };
+    type_requires_reification(ir, owner, function_type)
+        || function_type
+            .nominal_classifier()
+            .and_then(|class| ir.class_id_by_name(class))
+            .and_then(|class| ir.classes[class as usize].lambda.as_ref())
+            .is_some_and(|lambda| lambda.requires_reification)
+}
+
+/// Whether the body of `fid` builds a lambda class that requires reification, at any depth. kotlinc
+/// marks the class that constructs such a lambda in the same way: it is the class a call site
+/// regenerates, and its declaration must not be constructed unspecialized.
+fn builds_reifying_lambda(
+    ir: &IrFile,
+    owner: FunId,
+    fid: FunId,
+    seen: &mut krusty::fx_hash::HashSet<FunId>,
+) -> bool {
+    let Some(body) = ir.functions[fid as usize].body else {
+        return false;
+    };
+    if !seen.insert(fid) {
+        return false;
+    }
+    let mut pending = vec![body];
+    let mut visited = krusty::fx_hash::HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !visited.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda {
+            impl_fn,
+            captures,
+            inline_body,
+            ..
+        } = &ir.exprs[expression as usize]
+        {
+            // A lambda an inline call splices is no class, so its type marks nothing; the lambdas
+            // its body builds still do.
+            if (node_requires_reification(ir, owner, expression)
+                && !inline_call_argument(ir, expression))
+                || builds_reifying_lambda(ir, owner, *impl_fn, seen)
+            {
+                return true;
+            }
+            // An inline call's spliced lambda keeps a copy of its body, which is where the
+            // lambdas it builds are found once the call has consumed the implementation.
+            pending.extend(captures.iter().copied().chain(*inline_body));
+        } else {
+            if constructs_reifying_class(ir, expression) {
+                return true;
+            }
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+    }
+    false
+}
+
+/// Whether `expression` constructs, or loads the instance of, a lambda class, a suspend lambda
+/// class included, that is already realized and requires reification.
+fn constructs_reifying_class(ir: &IrFile, expression: ExprId) -> bool {
+    let class = match &ir.exprs[expression as usize] {
+        IrExpr::New { internal, .. } => ir.class_id_by_name(*internal),
+        IrExpr::StaticInstance { ty, .. } => Some(*ty),
+        IrExpr::SingletonValue { classifier } => ir.class_id_by_name(*classifier),
+        IrExpr::ExternalStaticInstance { ty, .. } => ir.class_id_by_name(*ty),
+        _ => None,
+    };
+    // A suspend lambda class has no lambda payload: its mark is its membership in the reified
+    // declarations.
+    class.is_some_and(|class| {
+        ir.classes[class as usize]
+            .lambda
+            .as_ref()
+            .is_some_and(|lambda| lambda.requires_reification)
+            || ir.reified_anonymous_declarations.contains(&class)
+    })
+}
+
+/// Whether the class of the suspend lambda `fid`, written in an inline function, is constructed
+/// behind kotlinc's reification marker: its own function type, or a lambda its body builds, names
+/// one of the inline function's reified parameters.
+pub(super) fn suspend_site_requires_reification(ir: &IrFile, fid: FunId, site: &Site) -> bool {
+    // Only a file that declares a reified parameter has a class to mark.
+    if !ir.signatures.values().any(|signature| {
+        signature
+            .type_params
+            .iter()
+            .any(|parameter| parameter.reified)
+    }) {
+        return false;
+    }
+    let scopes = inline_scope::InlineScopes::new(ir);
+    let Some(scope) = scopes.inline_scope(ir, fid).filter(|scope| !scope.foreign) else {
+        krusty::trace_compiler!("suspend", "suspend lambda fid={fid}: no inline scope");
+        return false;
+    };
+    let own = type_requires_reification(ir, scope.owner, site.function_type);
+    let nested = builds_reifying_lambda(ir, scope.owner, fid, &mut Default::default());
+    krusty::trace_compiler!(
+        "suspend",
+        "suspend lambda fid={fid} owner={} own={own} nested={nested}",
+        scope.owner
+    );
+    own || nested
+}
+
 impl LambdaMethods {
     fn collect(ir: &IrFile) -> Self {
         let mut functions = ir
@@ -696,6 +808,7 @@ pub(super) fn realize(
                 context_count: target.context_count as usize,
                 has_receiver: target.has_receiver,
                 suspend: false,
+                annotations: Vec::new(),
             };
             let lambda_origin = if modes.sam_conversions == crate::ir_emit::LambdaMode::Class {
                 ir.lambda_origins.get(&fid).cloned()
@@ -1421,8 +1534,10 @@ fn declare_class(
     let public_inline = inline_owner.is_some();
     let public_inline_abi = !ir.specialized_functions.contains_key(&fid)
         && inline_owner.is_some_and(|owner| !ir.method_visibility(owner).is_private());
-    let requires_reification =
-        inline_owner.is_some_and(|owner| type_requires_reification(ir, owner, site.function_type));
+    let requires_reification = inline_owner.is_some_and(|owner| {
+        type_requires_reification(ir, owner, site.function_type)
+            || builds_reifying_lambda(ir, owner, fid, &mut Default::default())
+    });
     let extension_receiver_label = ir
         .lambda_origins
         .get(&fid)

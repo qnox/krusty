@@ -295,13 +295,7 @@ pub(super) fn score_with_declaration(
                 let fits = checker.receiver_is_assignable(actual.ret, expected.ret)
                     || expected.ret == Ty::Unit;
                 lambda_result_mismatch.set(lambda_result_mismatch.get() || !fits);
-                Ty::fun_with_shape(
-                    actual.params.clone(),
-                    expected.ret,
-                    actual.context_count,
-                    actual.has_receiver,
-                    actual.suspend,
-                )
+                actual.with_components(actual.params.clone(), expected.ret)
             }
             _ => semantic_actual,
         };

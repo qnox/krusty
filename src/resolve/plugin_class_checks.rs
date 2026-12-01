@@ -138,4 +138,25 @@ impl Checker<'_> {
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect()
     }
+
+    /// The type-use annotations a written function type carries, resolved in `scope`.
+    pub(super) fn function_type_annotations(
+        &self,
+        scope: &CheckerScope<'_>,
+        reference: &crate::ast::TypeRef,
+    ) -> Vec<crate::types::FnAnnotation> {
+        let r = super::source_type_resolution::function_type_annotations(
+            reference,
+            &mut |occurrence| {
+                self.file
+                    .type_annotations
+                    .get(&occurrence.span.lo)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
+                    .collect()
+            },
+        );
+        r
+    }
 }

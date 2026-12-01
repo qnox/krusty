@@ -1,7 +1,8 @@
 //! `@DslMarker` scope control for implicit receivers.
 //!
 //! A receiver's markers are the annotations on its classifier, or on any supertype, whose own
-//! classifier is annotated with `kotlin.DslMarker`. An implicit receiver is out of scope when a
+//! classifier is annotated with `kotlin.DslMarker`, and the type-use annotations of that kind its
+//! declaring function type writes on it (`(@Dsl A).() -> Unit`). An implicit receiver is out of scope when a
 //! receiver nearer in the tower shares one of its markers; a call or property read that binds it
 //! implicitly is rejected, while an explicit `this@label` or receiver expression is not.
 
@@ -45,11 +46,33 @@ impl Checker<'_> {
         markers
     }
 
+    /// Whether `annotation` is a `@DslMarker` annotation.
+    fn is_dsl_marker(&self, annotation: TypeName) -> bool {
+        let dsl_marker = crate::types::wk::dsl_marker();
+        self.fed_source()
+            .classifier(annotation)
+            .is_some_and(|class| {
+                class
+                    .annotations
+                    .iter()
+                    .any(|meta| meta.annotation == dsl_marker)
+            })
+    }
+
     /// Mark each receiver of a nearest-first tower that a nearer receiver shares a marker with.
-    pub(super) fn mark_dsl_shadowed_receivers(&self, receivers: &mut [ImplicitReceiver]) {
+    pub(super) fn mark_dsl_shadowed_receivers(
+        &self,
+        scope: &CheckerScope<'_>,
+        receivers: &mut [ImplicitReceiver],
+    ) {
         let mut nearer: Vec<TypeName> = Vec::new();
         for receiver in receivers.iter_mut() {
-            let markers = self.dsl_markers(receiver.declared_ty);
+            let mut markers = self.dsl_markers(receiver.declared_ty);
+            for &annotation in scope.implicit_receiver_type_annotations(receiver.identity) {
+                if self.is_dsl_marker(annotation) && !markers.contains(&annotation) {
+                    markers.push(annotation);
+                }
+            }
             receiver.dsl_shadowed = markers.iter().any(|marker| nearer.contains(marker));
             for marker in markers {
                 if !nearer.contains(&marker) {
