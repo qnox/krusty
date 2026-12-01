@@ -1919,6 +1919,33 @@ fn wasm_js_kotlin_js_declarations_resolve_without_an_import() {
     assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.target.name());
 }
 
+// PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on
+// Wasm and Native, while the JVM ignores it and initializes the file on first use, so the JVM
+// result is no oracle for this program. The same file runs on Native in
+// `kotlin_box_native_conformance`; the shared `fileInitialization*` regressions cover the lazy
+// side on every lane.
+#[test]
+fn an_eager_initialization_property_initializes_its_file_at_start() {
+    let stem = "wasmFileInitializationEagerProperty";
+    let src = include_str!("platform_regressions/fileInitializationEagerProperty.kt");
+    let (units, _) = krusty::conformance::split_files(src)
+        .expect("the eager initialization fixture must have valid file directives");
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        assert_eq!(
+            lane.compile_and_run(&std::env::temp_dir(), stem, &units, src),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name()
+        );
+    }
+}
+
 #[path = "wasm_unsigned_decimal.rs"]
 mod unsigned_decimal;
 

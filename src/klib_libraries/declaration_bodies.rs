@@ -997,6 +997,14 @@ impl KlibDeclarationBodies {
             .is_some()
     }
 
+    /// Whether `identity` is a function its library declares `final`.
+    pub(crate) fn is_final_function(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity).is_some_and(|(_, function)| {
+            crate::metadata::semantic::declaration_modality(function.base.flags)
+                == crate::metadata::semantic::KotlinModality::Final
+        })
+    }
+
     /// Whether `identity` is a top-level function its library declares `internal` in its IR.
     /// Only bodies of that library can call one, so a declaration of it that the library's
     /// metadata does not publish, one a compiler plugin generated into the IR, has no provider.

@@ -368,6 +368,9 @@ fn run_backend_passes_after_plugins(
             abstract_overrides: &abstract_overrides,
         },
     )?;
+    // A mutable mapped delegation's forwarders, and so their bridges, follow the mapped Java class.
+    let delegation_order = crate::mapped_delegation_order::select(ir, classpath);
+    delegation_order.reorder_bridges(ir);
     crate::collection_barriers::select(
         ir,
         &facts.override_results,
@@ -387,6 +390,7 @@ fn run_backend_passes_after_plugins(
         )?,
         abstract_overrides,
         to_array: crate::collection_to_array::select(ir, classpath, classifiers)?,
+        delegation_order,
     };
     // The value-class pass reads same-module SOURCE value classes (internal name → sole-field
     // underlying) for its erasure/mangle map from the frontend symbols directly, NOT through the
@@ -1234,15 +1238,20 @@ impl JvmBackend {
             &run,
         );
         let Some(classes) = classes else {
+            let site = run.inline_failure.site();
             if let Some(reason) = run.inline_bail() {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("krusty: JVM backend inline error: {reason}"),
+                let (offset, message) = crate::ir_emit::inline_failure::diagnostic(
+                    &ir,
+                    site,
+                    &format!("krusty: JVM backend inline error: {reason}"),
                 );
+                diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             if let Some(reason) = run.emit_error() {
-                diags.error(krusty::diag::Span::new(0, 0), reason);
+                let (offset, message) =
+                    crate::ir_emit::inline_failure::diagnostic(&ir, site, &reason);
+                diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             diags.error(

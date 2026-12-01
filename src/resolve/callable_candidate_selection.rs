@@ -416,14 +416,14 @@ impl Checker<'_> {
                     let adapts_to = |target: Ty| {
                         kind.adapts_integer_literal_to(self.integer_literal_semantic_type(target))
                     };
-                    let adapts_to_existing = !literal.bindings.is_empty()
-                        && literal.bindings.keys().all(|formal| {
-                            preliminary
-                                .bindings
-                                .get(formal)
-                                .is_some_and(|&target| adapts_to(target))
-                        });
-                    if adapts_to_existing {
+                    if crate::symbol_resolver::integer_literal_adapts_to_existing_bindings(
+                        &source,
+                        &signature,
+                        actual,
+                        candidate.call_sig.vararg_index,
+                        &preliminary.bindings,
+                        adapts_to,
+                    ) {
                         return None;
                     }
                     // The literal is an adaptable lower bound, not a fixed `Int`/`UInt`: when the

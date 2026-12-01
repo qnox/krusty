@@ -1055,6 +1055,8 @@ impl super::Emitter<'_> {
                     // resolving the bridge's header, as kotlinc's `IrInlineCodegen` does.
                     if inline.can_inline() {
                         let call_frame = self.frame.mark();
+                        let run = self.run;
+                        let enclosing_site = run.inline_failure.enter(e);
                         let spliced = self.try_splice_static_inline(
                             bytecode_inline_call::StaticSpliceRequest {
                                 call_expression: e,
@@ -1068,6 +1070,7 @@ impl super::Emitter<'_> {
                             },
                             code,
                         );
+                        run.inline_failure.leave(enclosing_site);
                         // The call's temporaries go with its frame, as kotlinc's `leaveTemps` does.
                         self.frame.drop_to(call_frame);
                         // A lowering that owned the call, even one that failed, is final: only a
@@ -1087,7 +1090,7 @@ impl super::Emitter<'_> {
                                 "emit",
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
-                            self.run.set_inline_bail("inline splice failed");
+                            self.run.inline_failure.record_at(e, "inline splice failed");
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its

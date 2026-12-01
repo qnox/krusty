@@ -23,6 +23,7 @@ use super::function_lowering::{
 };
 use super::ir_builtins::{BuiltinCallDisposition, IrBuiltinOperators};
 use super::lowering_checkpoint::LoweringCheckpoint;
+use super::receiver_members::is_receiver_member;
 use crate::fir::ExternalCallableId;
 use crate::ir::{Callee, FunId, IrFile};
 use crate::klib_libraries::{
@@ -2672,29 +2673,6 @@ impl<'s> Linker<'_, 's> {
         });
         Ok(declared)
     }
-}
-
-/// Whether `candidate` is a member with a body of a builtin type whose members a support unit emits
-/// as functions of their receiver value
-/// ([`emits_receiver_members`](crate::libraries::KlibBodyClassContract::emits_receiver_members))
-/// and whose layout the target does not own. A bodyless one is the target's to realize.
-pub(crate) fn is_receiver_member(
-    candidate: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &KlibCalleeFacts<'_>,
-) -> bool {
-    candidate.is_member()
-        && candidate
-            .class_contract()
-            .is_some_and(crate::libraries::KlibBodyClassContract::emits_receiver_members)
-        && bodies.function_has_body(candidate.identity()) == Some(true)
-        // The body of a member of a type the target lays out itself reads a layout the target's
-        // value does not have.
-        && !matches!(
-            candidate.declaration_owner(),
-            Some(crate::types::SemanticCallableOwner::Classifier(owner))
-                if callees.target_represents(owner)
-        )
 }
 
 /// Record `function` as a method of the materialized `class`, once. A member no class table

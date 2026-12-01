@@ -127,6 +127,15 @@ impl Module {
             ..Self::default()
         }
     }
+
+    /// The class output directory is not on disk, so dependents resolve this module from its
+    /// sources. A missing directory is not replaced with a jar.
+    pub fn class_output_is_absent(&self) -> bool {
+        !self
+            .outputs
+            .iter()
+            .any(|output| matches!(output, ModuleOutput::Classes(path) if path.is_dir()))
+    }
 }
 
 /// Which producer built the model.
