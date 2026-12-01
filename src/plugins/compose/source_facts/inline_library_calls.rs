@@ -371,7 +371,6 @@ impl BodyScope<'_> {
             params,
             ret,
             extension_receiver_parameter,
-            defaults,
             ..
         } = &**callee
         else {
@@ -387,27 +386,6 @@ impl BodyScope<'_> {
             || dispatch_receiver.is_some() != shape.extension
         {
             Some("a call to a library composable function with a receiver")
-        } else if shape.inline
-            && defaults.iter().any(|&ordinal| {
-                let physical = ordinal as usize + usize::from(shape.extension);
-                match (
-                    shape.inline_modifiers.get(ordinal as usize),
-                    shape
-                        .declared_parameters
-                        .as_ref()
-                        .and_then(|declared| declared.get(physical)),
-                ) {
-                    (Some(&modifier), Some(&declared)) => {
-                        crate::types::is_inline_parameter(modifier, declared)
-                    }
-                    _ => false,
-                }
-            })
-        {
-            Some(
-                "a call to an inline library composable function that omits the default of a \
-                 lambda parameter it inlines",
-            )
         } else if !(shape.inline && has_result(ir, call))
             && (0..params.len()).any(|index| {
                 matches!(params[index].kind(), TyKind::Fun(_))
@@ -437,6 +415,18 @@ impl BodyScope<'_> {
             Some(
                 "a call to an inline library composable function with a composable lambda that \
                  takes parameters",
+            )
+        } else if shape.inline
+            && supplied_arguments(callee, args).any(|(parameter, argument)| {
+                matches!(ir.exprs[argument as usize], IrExpr::Lambda { .. })
+                    && shape.default_parameters.get(parameter as usize) == Some(&true)
+            })
+        {
+            // The body stores the parameter's default into it, so kotlinc does not splice a lambda
+            // passed for it: it builds the lambda as an object, which this pass does not yet.
+            Some(
+                "a call to an inline library composable function that passes a lambda to a \
+                 parameter declaring a default",
             )
         } else if let Some(placement) = shape
             .inline
