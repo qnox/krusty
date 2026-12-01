@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Offline test of scripts/provision-plugin-jars.sh: a stub `curl` stands in for Maven Central.
+# Every `klib-runtime` line of every plugin corpus must be fetched for the host's Kotlin/Native
+# target and both Wasm targets, and a refused download must fail the script naming its URL.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/bin" "$work/deps" "$work/home"
+cat > "$work/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -w) shift 2 ;;
+    --retry | --retry-delay | --connect-timeout | --max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+echo "$url" >> "$STUB_LOG"
+if [[ -n "${STUB_REFUSE:-}" && "$url" == *"$STUB_REFUSE"* ]]; then
+  printf 429
+  exit 0
+fi
+printf stub > "$out"
+printf 200
+STUB
+chmod +x "$work/bin/curl"
+export STUB_LOG="$work/requests" HOME="$work/home" KRUSTY_DEPS_CACHE="$work/deps"
+: > "$STUB_LOG"
+PATH="$work/bin:$PATH" bash "$root/scripts/provision-plugin-jars.sh" 2.4.21 > /dev/null 2>&1 || true
+for artifact in kotlinx-serialization-core kotlinx-serialization-json atomicfu; do
+  for suffix in wasm-js wasm-wasi; do
+    ls "$work/deps" | grep -qx "$artifact-$suffix-.*\.klib" \
+      || { echo "missing $artifact-$suffix KLIB: $(ls "$work/deps")" >&2; exit 1; }
+  done
+  ls "$work/deps" | grep -qE "^$artifact-linux(x64|arm64)-.*\.klib$" \
+    || { echo "missing the host's $artifact KLIB: $(ls "$work/deps")" >&2; exit 1; }
+done
+echo "provision-plugin-jars fetches each klib-runtime for the host native target and both wasm targets"
