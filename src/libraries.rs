@@ -1166,16 +1166,12 @@ pub struct CallSig {
     /// True if a logical param is `vararg` (callers pack values into its array).
     pub vararg: bool,
     pub vararg_index: Option<usize>,
-    /// A callable-reference specialization's record that the declared result is the callable's own
-    /// type parameter, which an expected `Unit` result takes as its binding rather than coerces.
+    /// A callable-reference specialization's note that the result is the callable's own type parameter.
     pub result_is_own_type_parameter: bool,
     /// A callable-reference specialization's reading of the vararg, never published by a provider:
-    /// kotlinc mapped the reference's last input onto the vararg as its whole array, and then bound
-    /// the vararg's element type to that input
-    /// ([`Quirk::VarargReferenceTakesTypeVariableInputAsElement`], KT-90169). The adapter still
+    /// kotlinc mapped the last input onto the vararg as its whole array, then bound the element type
+    /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
     /// collects the input as one element, but the reference reports no vararg conversion.
-    ///
-    /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
     pub vararg_element_mapped_whole: bool,
     /// The declaration's parameter names are not stable, so a call cannot pass an argument by
     /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers

@@ -1601,8 +1601,9 @@ impl Emitter<'_> {
         } else {
             self.slot_operand(args[index])
         };
-        self.emit_value(expression, code);
-        let source = self.value_ty(expression);
+        // A generic call's result stays in its declaration's erased slot until the parameter's
+        // own slot narrows it, as for an ordinary call's operand.
+        let source = self.emit_consumed_operand(expression, code);
         match index.checked_sub(leading_non_argument_operands) {
             Some(argument_index) => self.adapt_physical_call_operand_for(
                 call_expression,
