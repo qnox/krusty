@@ -379,7 +379,38 @@ impl Body<'_> {
         initializing: Option<ClassId>,
     ) -> Result<(), Unsupported> {
         let steps = self.ir.classes[class as usize].activation.steps.clone();
+        // The owner's statics written after its companion object run when the companion has been
+        // constructed, not before it: the companion's getter runs them itself.
+        let steps: Vec<_> = steps
+            .iter()
+            .copied()
+            .filter(|step| match (step, initializing) {
+                (IrClassActivationStep::OwnStaticsAfterCompanion(owner), Some(initializing)) => {
+                    self.ir.class_id_by_name(*owner) != Some(initializing)
+                }
+                _ => true,
+            })
+            .collect();
         self.run_activation_steps(&steps, initializing)
+    }
+
+    /// Run the statics of `class` written after its companion object, when its recorded
+    /// activation has any: the companion's getter calls this once the companion is constructed.
+    pub(super) fn initialize_statics_after_companion_of(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let step = IrClassActivationStep::OwnStaticsAfterCompanion(
+            self.ir.classes[class as usize].fq_name,
+        );
+        if self.ir.classes[class as usize]
+            .activation
+            .steps
+            .contains(&step)
+        {
+            self.initialize_own_statics_after_companion(class)?;
+        }
+        Ok(())
     }
 
     fn run_activation_steps(

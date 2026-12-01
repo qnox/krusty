@@ -425,6 +425,41 @@ fn nested_class_block_members_belong_to_the_nested_class() {
     assert_eq!(run(SRC).expect("nested block"), "OK");
 }
 
+/// From 2.5 a class's static state initializes in program order on Native too: the statics written
+/// after the `companion object` run after it, through the recorded `OwnStaticsAfterCompanion`
+/// step. The program is the shared regression; the JVM kotlinc of the release answers `OK` first.
+#[test]
+fn class_statics_initialize_in_program_order_on_native_from_2_5() {
+    const RELEASE: krusty::kotlin_version::KotlinVersion =
+        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+    const SRC: &str = include_str!("box_regressions/companionBlockInitializationOrderFrom2_5.kt");
+    let build = ReleaseBuild::new(
+        "InitializationOrder",
+        SRC,
+        RELEASE,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    let (expected, _) = build.box_results();
+    assert_eq!(expected, "OK", "kotlinc {RELEASE}");
+    let Some(target) = krusty_native::NativeTarget::host().filter(|t| krusty_native::can_link(*t))
+    else {
+        return;
+    };
+    let image = common::native_backend::native_image_in(
+        &[("InitializationOrder", SRC)],
+        target,
+        Some(RELEASE),
+    )
+    .unwrap_or_else(|outcome| panic!("the native backend must lower it: {outcome:?}"));
+    let output = common::native_backend::run_native_image(&image, "InitializationOrder", &[], b"")
+        .unwrap_or_else(|outcome| panic!("the program must run: {outcome:?}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (_, answer) = stdout
+        .split_once(krusty_native::BOX_RESULT_FRAME)
+        .unwrap_or_else(|| panic!("the program framed no answer: {stdout:?}"));
+    assert_eq!(answer, expected, "Native under {RELEASE}");
+}
+
 /// A block member's source position is among its class's members, where it was written: the
 /// accessors and functions of a block between two methods sit between those methods.
 #[test]

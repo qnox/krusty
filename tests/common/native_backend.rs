@@ -208,13 +208,16 @@ pub fn native_analysis(
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    analyze_natively(sources, &[], false, module_name, diags)
+    analyze_natively(sources, &[], false, None, module_name, diags)
 }
 
+/// Analyze `sources` for the Native target under `release`, or under the environment's reference
+/// release when `None`. A release only modeled, not yet a supported reference, is chosen here.
 pub(crate) fn analyze_natively(
     sources: &[(&str, &str)],
     libraries: &[std::path::PathBuf],
     plugins: bool,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
@@ -248,7 +251,14 @@ pub(crate) fn analyze_natively(
         .iter()
         .map(|(stem, _)| (*stem).to_string())
         .collect();
-    let mut features = krusty::features::LangFeatures::from_environment();
+    let mut features = match release {
+        Some(release) => krusty::features::LangFeatures::for_release(
+            release,
+            krusty::language_version::LanguageVersion::default_for(release),
+            krusty::language_version::LanguageVersion::default_for(release),
+        ),
+        None => krusty::features::LangFeatures::from_environment(),
+    };
     let mut fixes = krusty::kotlin_version::QuirkFixes::NONE;
     for (stem, src) in sources {
         let source_fixes = krusty::kotlin_version::QuirkFixes::from_test_directives(src)
@@ -280,7 +290,16 @@ pub fn native_image(
     sources: &[(&str, &str)],
     target: krusty_native::NativeTarget,
 ) -> Result<Vec<u8>, NativeBox> {
-    let objects = native_objects(sources, target)?;
+    native_image_in(sources, target, None)
+}
+
+/// [`native_image`] under `release` instead of the environment's reference release.
+pub fn native_image_in(
+    sources: &[(&str, &str)],
+    target: krusty_native::NativeTarget,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
+) -> Result<Vec<u8>, NativeBox> {
+    let objects = native_objects_in(sources, target, release)?;
     let object_refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
     krusty_native::link_program(&object_refs, target)
         .map_err(|error| NativeBox::Failed(format!("link: {error}")))
@@ -292,12 +311,23 @@ pub fn native_objects(
     sources: &[(&str, &str)],
     target: krusty_native::NativeTarget,
 ) -> Result<Vec<Vec<u8>>, NativeBox> {
+    native_objects_in(sources, target, None)
+}
+
+/// [`native_objects`] under `release` instead of the environment's reference release.
+pub fn native_objects_in(
+    sources: &[(&str, &str)],
+    target: krusty_native::NativeTarget,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
+) -> Result<Vec<Vec<u8>>, NativeBox> {
     use krusty::diag::DiagSink;
     use krusty_native::{CraneliftBackend, Entry};
 
     let mut diags = DiagSink::new();
     let module_name = sources.first().map(|(stem, _)| *stem).unwrap_or("module");
-    let Some((analysis, stems)) = native_analysis(sources, module_name, &mut diags) else {
+    let Some((analysis, stems)) =
+        analyze_natively(sources, &[], false, release, module_name, &mut diags)
+    else {
         return Err(NativeBox::Unavailable);
     };
     if let Some(refusal) = diags.diags.first() {

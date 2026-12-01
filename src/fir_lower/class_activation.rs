@@ -218,21 +218,19 @@ fn writes_statics_after(
     classifier: TypeName,
     companion: DeclarationId,
 ) -> bool {
-    let Some(companion_order) = initialization_order(index, companion) else {
+    let Some(companion_order) = source_order(index, companion) else {
         return false;
     };
     index
         .companion_block_properties(classifier)
         .iter()
         .filter(|&&property| runs_with_class(index, property))
-        .filter_map(|&property| initialization_order(index, property))
+        .filter_map(|&property| source_order(index, property))
         .any(|order| order > companion_order)
 }
 
-fn initialization_order(index: &ResolvedModuleIndex, declaration: DeclarationId) -> Option<u32> {
-    index
-        .declaration_header(declaration)
-        .and_then(|header| header.initialization_order)
+fn source_order(index: &ResolvedModuleIndex, declaration: DeclarationId) -> Option<u32> {
+    index.source_order(declaration)
 }
 
 /// JLS 12.4.2's recursive enumeration: `interface`'s own superinterfaces first, then `interface`

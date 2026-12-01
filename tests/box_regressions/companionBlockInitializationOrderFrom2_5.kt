@@ -1,6 +1,3 @@
-// TARGET_BACKEND: JVM_IR
-// PLATFORM-SPECIFIC: when a class's static state is stored relative to its `companion object` is the
-// JVM class initializer's order; Wasm and Native activate a class's statics by their own scheme.
 // KOTLINC_VERSION: [2.5.0,)
 // LANGUAGE: +CompanionBlocks +CompanionExtensions
 // From 2.5 a class's static state initializes in program order around its `companion object`.
