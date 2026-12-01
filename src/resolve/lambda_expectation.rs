@@ -1,5 +1,6 @@
 use crate::ast::{Expr, ExprId, File};
 use crate::libraries::{CallSig, SemanticPlatform};
+use crate::symbol_resolver::LambdaCallShape;
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
@@ -54,6 +55,9 @@ pub(super) struct MemberLambdaShape {
     pub(super) receivers: Vec<Option<Ty>>,
     /// Per argument, whether the selected parameter inlines a lambda into the caller's frame.
     pub(super) inlined: Vec<bool>,
+    /// The same shape as the call's open generic formals see it, for a generic member whose
+    /// lambdas are analyzed before the call is solved.
+    pub(super) postponed: Option<crate::symbol_resolver::LambdaCallShape>,
 }
 
 /// The written arguments of a call whose lambda shapes a member supplies.
@@ -118,7 +122,7 @@ pub(super) fn module_member_lambda_shape(
             )
         })
         .collect::<Vec<_>>();
-    Some(MemberLambdaShape {
+    let mut shape = MemberLambdaShape {
         param_types: indices
             .iter()
             .zip(&packed)
@@ -203,7 +207,41 @@ pub(super) fn module_member_lambda_shape(
                     )
             })
             .collect(),
-    })
+        postponed: None,
+    };
+    shape.postponed = generic_member.map(|plan| {
+        let formals = plan
+            .method
+            .signature
+            .formals
+            .iter()
+            .filter(|formal| !plan.call_bindings.contains_key(formal.as_str()))
+            .cloned()
+            .collect();
+        LambdaCallShape {
+            generic_formals: formals,
+            fixed_input_bindings: plan.call_bindings.clone(),
+            argument_parameters: indices
+                .iter()
+                .map(|&parameter| plan.method.signature.params.get(parameter).copied())
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
+            param_types: Some(
+                shape
+                    .param_types
+                    .iter()
+                    .map(|parameters| parameters.clone().unwrap_or_default())
+                    .collect(),
+            ),
+            expected_types: Some(shape.expected_types.clone()),
+            fixed_expected_types: None,
+            receivers: Some(shape.receivers.clone()),
+            context_counts: None,
+            boxes_captures: Some(shape.inlined.iter().map(|inlined| Some(!inlined)).collect()),
+            inline: shape.inlined.iter().any(|inlined| *inlined),
+        }
+    });
+    Some(shape)
 }
 
 /// Whether the parameter selected for source argument `argument` inlines a lambda into the
