@@ -123,6 +123,20 @@ pub struct ResolvedDelegatedFunctionDeclaration {
     /// declaration, as above).
     pub operator: bool,
     pub infix: bool,
+    /// The Kotlin classifier that declares the overridden member, as a provider records it; a
+    /// member the delegated interface inherits names the supertype that declares it.
+    pub declaration_owner: Option<TypeName>,
+    /// How the overridden member is realized on its platform.
+    pub platform: PlatformMember,
+}
+
+/// The platform realization of a provider's declaration: its target name and its erased signature,
+/// the identity under which a platform's own class describes the same member.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlatformMember {
+    pub name: Box<str>,
+    pub parameters: Box<[crate::types::Ty]>,
+    pub result: crate::types::Ty,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -167,6 +181,11 @@ pub struct ResolvedDelegatedPropertyDeclaration {
     pub getter_has_body: bool,
     /// As [`Self::getter_has_body`], for the overridden setter of a `var`.
     pub setter_has_body: bool,
+    /// As [`ResolvedDelegatedFunctionDeclaration::declaration_owner`].
+    pub declaration_owner: Option<TypeName>,
+    /// As [`ResolvedDelegatedFunctionDeclaration::platform`], for each accessor.
+    pub getter_platform: PlatformMember,
+    pub setter_platform: Option<PlatformMember>,
 }
 
 /// The call one generated forwarder makes on the delegate value's own static type.

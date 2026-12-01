@@ -1220,6 +1220,20 @@ impl<'s> CallLinker for Linker<'_, 's> {
         })
     }
 
+    fn called_range_construction(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<crate::fir::FirRangeOperation>, KlibBodyDeclineReason> {
+        let bodies = self.sources.bodies;
+        match bodies.linked_origin(&self.active_module, signature) {
+            KlibCalleeOrigin::Exact(identity) => self
+                .sources
+                .callees
+                .called_range_construction(&identity, bodies),
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => Ok(None),
+        }
+    }
+
     fn intercepted_continuation(
         &self,
         signature: &KlibDeclarationSignature,
@@ -1256,15 +1270,6 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.sources.callees.continuation_intrinsic(&identity)
     }
 
-    fn range_literal_bounds(
-        &self,
-        signature: &KlibDeclarationSignature,
-    ) -> Result<Option<super::primitive_calls::CommonPrimitiveCall>, KlibBodyDeclineReason> {
-        self.primitive_at(signature, false, |facts, identity, bodies| {
-            facts.range_literal_bounds(identity, bodies)
-        })
-    }
-
     fn sam_declaration(
         &self,
         classifier: &KlibPublicIdSignature,
@@ -1283,51 +1288,6 @@ impl<'s> CallLinker for Linker<'_, 's> {
         member: &KlibDeclarationSignature,
     ) -> Result<bool, KlibBodyDeclineReason> {
         self.super_member_has_body(member)
-    }
-
-    fn range_membership_header(
-        &self,
-        callee: &KlibPublicIdSignature,
-    ) -> Result<Option<super::body_lowering::RangeMembershipHeader>, KlibBodyDeclineReason> {
-        let signature = KlibDeclarationSignature::Public(callee.clone());
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // Dependency preparation omitted this declaration's edge, so a membership this unit
-            // does not fold has no declaration to call: the body declines.
-            KlibCalleeOrigin::Missing => {
-                return Err(KlibBodyDeclineReason::UnsupportedCallee(Box::new(
-                    callee.clone(),
-                )))
-            }
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
-                    callee.clone(),
-                )))
-            }
-        };
-        let Some((arena, declaration)) = self.sources.bodies.function(&identity) else {
-            return Err(KlibBodyDeclineReason::UnsupportedCallee(Box::new(
-                callee.clone(),
-            )));
-        };
-        let header = raw_function_header(None, HeaderPurpose::External, arena, declaration)?;
-        let (params, ret, context_count, extension_receiver, receiver) = header.linked_signature();
-        // The stdlib declares mixed-element `contains` extensions (`LongRange.contains(Int)`), a
-        // valid declaration this fold does not model rather than inconsistent evidence.
-        if context_count != 0 || extension_receiver {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a membership through a `contains` that is not a member of the range",
-            ));
-        }
-        Ok(Some(super::body_lowering::RangeMembershipHeader {
-            receiver,
-            params: params.to_vec(),
-            ret,
-        }))
     }
 
     fn range_literal(
@@ -1946,7 +1906,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 },
                 receiver: intrinsic.receiver(),
                 params: intrinsic.params().to_vec(),
@@ -2011,7 +1971,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     defaults: Vec::new(),
                     extension_receiver_parameter: extension_receiver
                         .then_some(context_count as u32),
-                    relational_operator: false,
+                    operator: None,
                 },
                 receiver,
                 params: params.to_vec(),
@@ -2288,7 +2248,7 @@ impl<'s> Linker<'_, 's> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
-                relational_operator: false,
+                operator: None,
             },
             receiver,
             params: params.to_vec(),

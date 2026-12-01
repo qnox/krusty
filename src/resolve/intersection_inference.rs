@@ -1101,8 +1101,15 @@ impl Checker<'_> {
         let reified_runtimes = reified_parameters
             .iter()
             .filter_map(|(ordinal, _)| {
-                let intersection = intersections.get(ordinal)?;
-                Some((*ordinal, self.reified_intersection_runtime(intersection)))
+                if let Some(intersection) = intersections.get(ordinal) {
+                    return Some((*ordinal, self.reified_intersection_runtime(intersection)));
+                }
+                // An intersection nested in the argument (`List<A & B>`) approximates by the
+                // declared variance of the classifier holding it, which this oracle reads for
+                // every classifier, a dependency's included.
+                let argument = (*arguments.get(*ordinal)?)?;
+                let runtime = self.intersection_runtime_type(argument);
+                (runtime != argument).then_some((*ordinal, runtime))
             })
             .collect();
         let published_intersections =

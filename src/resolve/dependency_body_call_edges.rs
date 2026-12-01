@@ -135,17 +135,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                         external,
                         &super::builtin_implementation::for_external_member(source, external)?,
                     )?;
-                match builtin_implementations.entry(external) {
-                    std::collections::hash_map::Entry::Occupied(existing)
-                        if existing.get() != &implementations =>
-                    {
-                        return Err(external);
-                    }
-                    std::collections::hash_map::Entry::Occupied(_) => {}
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert(implementations);
-                    }
-                }
+                record_implementations(&mut builtin_implementations, external, implementations)?;
             }
             let Some(selected) = realization.klib_body_callable() else {
                 continue;
@@ -294,6 +284,19 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
         if expansions == 0 {
             break;
         }
+    }
+    // Range realization calls `Comparable.compareTo` on its own for a body's membership in a range
+    // the `Comparable` `rangeTo` builds (`IrRangeRuntime`); no body calls it.
+    if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
+        let implementations = super::RepresentedOverrides::new(source, represented).complete(
+            compare_to.function,
+            &super::builtin_implementation::for_external_member(source, compare_to.function)?,
+        )?;
+        record_implementations(
+            &mut builtin_implementations,
+            compare_to.function,
+            implementations,
+        )?;
     }
     let type_hierarchy =
         klib_type_facts::freeze(source, classifier_roots, std::iter::empty(), semantic_types);
@@ -470,6 +473,30 @@ pub(crate) fn klib_dependency_member_call_edge(
         semantic_role: function.callable.semantic_role,
         overridden: function.callable.overridden_declarations.clone(),
     })
+}
+
+/// Record a member's complete builtin implementations; two different answers for one member are
+/// an inconsistent graph.
+fn record_implementations(
+    facts: &mut crate::fx_hash::HashMap<
+        ExternalCallableId,
+        Box<[crate::fir::BuiltinImplementation]>,
+    >,
+    member: ExternalCallableId,
+    implementations: Box<[crate::fir::BuiltinImplementation]>,
+) -> Result<(), ExternalCallableId> {
+    match facts.entry(member) {
+        std::collections::hash_map::Entry::Occupied(existing)
+            if existing.get() != &implementations =>
+        {
+            Err(member)
+        }
+        std::collections::hash_map::Entry::Occupied(_) => Ok(()),
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(implementations);
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,134 @@ use std::process::Command;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+/// The command that executes a fixture once to settle it: no inherited environment, so a stub
+/// that reacts to `GITHUB_OUTPUT` or similar cannot write into the surrounding run, the fixture's
+/// own directory as its working directory, and its own process group so the whole group can be
+/// killed.
+#[cfg(unix)]
+fn probe_command(path: &Path) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut probe = Command::new(path);
+    probe
+        .env_clear()
+        .current_dir(path.parent().expect("a fixture has a directory"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    probe
+}
+
+/// Make `path`, a script this test just wrote, executable and safe to run.
+///
+/// A parallel test's `fork` can inherit the writable descriptor `fs::write` still has open and
+/// keep it until its own `exec`, so executing the new file in that window fails with `ETXTBSY`
+/// ("text file busy"). The probe below executes the file until that stops: once it has run, every
+/// process that inherited the descriptor has exec'd and no new one can inherit a closed one. The
+/// probe's whole process group is killed at once, so a fixture's own children do not outlive it.
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make fixture executable");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match probe_command(path).spawn() {
+            Ok(mut probe) => {
+                let group = i32::try_from(probe.id()).expect("a process id fits i32");
+                // SAFETY: `kill` with a negative pid signals the probe's own process group.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+                let _ = probe.wait();
+                return;
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(error) => panic!("execute fixture {}: {error}", path.display()),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_settling_probe_runs_in_a_clean_environment_in_the_fixtures_directory() {
+    let temp = std::env::temp_dir().join(format!(
+        "krusty-executable-fixture-probe-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&temp).expect("create the fixture directory");
+    let script = temp.join("fixture");
+    fs::write(&script, "#!/bin/sh\n{ env; pwd; } >seen.txt\n").expect("write the fixture");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod the fixture");
+    // Retry like the helper: another test's fork may still hold the descriptor.
+    let status = loop {
+        match probe_command(&script)
+            .stdout(std::process::Stdio::null())
+            .status()
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            other => break other.expect("run the probe"),
+        }
+    };
+    assert!(status.success());
+    let seen = fs::read_to_string(temp.join("seen.txt")).expect("the probe records what it saw");
+    let canonical = fs::canonicalize(&temp).expect("canonical fixture directory");
+    let lines = seen.lines().collect::<Vec<_>>();
+    assert!(
+        lines.iter().all(|line| line.starts_with('/')
+            || line.starts_with("PWD=")
+            || line.starts_with("SHLVL=")
+            || line.starts_with("_=")
+            || line.starts_with("OLDPWD=")),
+        "the probe inherited the environment: {seen}"
+    );
+    assert_eq!(
+        lines.last().map(PathBuf::from),
+        Some(canonical),
+        "the probe ran in the fixture's directory"
+    );
+    fs::remove_dir_all(temp).expect("remove the fixture directory");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fixture_is_executable_once_its_concurrent_writers_close() {
+    let temp = std::env::temp_dir().join(format!(
+        "krusty-executable-fixture-busy-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&temp).expect("create the fixture directory");
+    let script = temp.join("fixture");
+    fs::write(&script, "#!/bin/sh\nexit 0\n").expect("write the fixture");
+    // A descriptor opened for writing, as a forked child holds one before its exec.
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .open(&script)
+        .expect("hold the fixture open for writing");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(writer);
+    });
+    let started = std::time::Instant::now();
+    make_executable(&script);
+    let waited = started.elapsed();
+    release.join().expect("the writer is released");
+    assert!(
+        waited >= std::time::Duration::from_millis(250),
+        "the fixture was reported executable while a writer still held it"
+    );
+    let status = Command::new(&script)
+        .status()
+        .expect("run the settled fixture");
+    assert_eq!(status.code(), Some(0));
+    fs::remove_dir_all(temp).expect("remove the fixture directory");
+}
+
 fn without_phase_timing(stderr: &str) -> String {
     let mut kept = String::new();
     for line in stderr.lines() {
@@ -57,8 +185,7 @@ fn prebuilt_conformance_runner_enforces_its_configured_deadline() {
     let binary = temp.join("conformance-bin");
     fs::write(&binary, "#!/usr/bin/env bash\nsleep 10\n")
         .expect("write delayed conformance fixture");
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
-        .expect("make delayed conformance fixture executable");
+    make_executable(&binary);
 
     let started = std::time::Instant::now();
     let output = Command::new("bash")
@@ -100,8 +227,7 @@ fn prebuilt_conformance_runner_preserves_the_report_contract() {
         "#!/usr/bin/env bash\nprintf '%s|%s|%s|%s|%s\\n' \"$KRUSTY_LANGUAGE_VERSION\" \"$KRUSTY_KOTLINC\" \"$KRUSTY_KOTLIN_BOX_DIR\" \"$1\" \"$2\" >&2\nprintf '62.5 5 8\\n' >\"$KRUSTY_CONFORMANCE_REPORT\"\nprintf '25.0 1 4\\n' >\"$KRUSTY_JVM_BYTE_REPORT\"\n",
     )
     .expect("write reporting conformance fixture");
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
-        .expect("make reporting conformance fixture executable");
+    make_executable(&binary);
 
     let output = Command::new("bash")
         .arg(runner)
@@ -143,8 +269,7 @@ fn prebuilt_conformance_runner_preserves_reports_from_a_failing_process() {
         "#!/usr/bin/env bash\nprintf 'fixture failed after writing reports\\n' >&2\nprintf '50.0 1 2\\n' >\"$KRUSTY_CONFORMANCE_REPORT\"\nprintf '10.0 1 10\\n' >\"$KRUSTY_JVM_BYTE_REPORT\"\nexit 101\n",
     )
     .expect("write failing-process conformance fixture");
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
-        .expect("make failing-process conformance fixture executable");
+    make_executable(&binary);
 
     let output = Command::new("bash")
         .arg(runner)
@@ -288,12 +413,10 @@ fn regression_fixture(name: &str, body: &str) -> (PathBuf, PathBuf) {
     fs::create_dir_all(temp.join("bin")).expect("create regressions fixture directory");
     let binary = temp.join("conformance-bin");
     fs::write(&binary, body).expect("write regressions fixture");
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
-        .expect("make regressions fixture executable");
+    make_executable(&binary);
     let just_stub = temp.join("bin").join("just");
     fs::write(&just_stub, "#!/bin/sh\nexit 99\n").expect("write just stub");
-    fs::set_permissions(&just_stub, fs::Permissions::from_mode(0o755))
-        .expect("make just stub executable");
+    make_executable(&just_stub);
     (temp, binary)
 }
 
@@ -381,8 +504,7 @@ fn prebuilt_jvm_regressions_skip_the_runnable_target_modules() {
     );
     let sibling = temp.join("krusty");
     fs::write(&sibling, "#!/bin/sh\nexit 0\n").expect("write sibling cli");
-    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755))
-        .expect("make sibling cli executable");
+    make_executable(&sibling);
 
     let output = Command::new("bash")
         .arg(root.join("scripts").join("conformance-regressions.sh"))
@@ -485,8 +607,7 @@ fn prebuilt_conformance_regressions_recipe_runs_the_script() {
     );
     let sibling = temp.join("krusty");
     fs::write(&sibling, "#!/bin/sh\nexit 0\n").expect("write sibling cli");
-    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755))
-        .expect("make sibling cli executable");
+    make_executable(&sibling);
 
     let output = Command::new("just")
         .current_dir(&root)
@@ -545,7 +666,7 @@ fn target_regressions_run_only_their_focused_module_after_provisioning() {
     );
     let node = temp.join("bin").join("node");
     fs::write(&node, "#!/bin/sh\nexit 0\n").expect("write node stub");
-    fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).expect("make node executable");
+    make_executable(&node);
     let path = format!("{}:/usr/bin:/bin", temp.join("bin").display());
 
     let native = Command::new("bash")
@@ -1207,8 +1328,7 @@ fn phase_timing_coverage_run_prints_every_phase() {
         } else {
             unit_bin.clone()
         };
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-            .expect("make stub executable");
+        make_executable(&path);
     }
 
     let run_coverage = |cpu_source: &str| {

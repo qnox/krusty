@@ -440,26 +440,37 @@ fn place_lambda(
         unreachable!("a placed lambda's template is a block");
     };
     let mut statements = Vec::with_capacity(stmts.len() + 2);
+    let first_statement = stmts.first().copied();
     if let Some(information) = &lambda.source_information {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(lambda.key)));
         let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
-        statements.push(runtime::call(
+        let start = runtime::call(
             ir,
             &runtime.source_information_marker_start,
             None,
             vec![composer, key, text],
-        ));
+        );
+        // kotlinc lines the opening marker with the body's first statement.
+        if let Some(first) = first_statement {
+            ir.copy_position(first, start);
+        }
+        statements.push(start);
     }
     statements.extend(stmts);
     if lambda.source_information.is_some() {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
-        statements.push(runtime::call(
+        let end = runtime::call(
             ir,
             &runtime.source_information_marker_end,
             None,
             vec![composer],
-        ));
+        );
+        // So does the closing one, whatever statement the body ends with.
+        if let Some(first) = first_statement {
+            ir.copy_position(first, end);
+        }
+        statements.push(end);
     }
     ir.exprs[template as usize] = IrExpr::Block {
         stmts: statements,

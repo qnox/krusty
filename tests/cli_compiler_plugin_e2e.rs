@@ -1362,6 +1362,60 @@ fn an_inline_library_composable_places_its_lambda_in_the_caller() {
     }
 }
 
+/// With `sourceInformation`, the markers around the lambdas an inline library composable places in
+/// its caller are keyed, located and lined as kotlinc's: by where the lambda's statements lie in it,
+/// at the first statement's line, and a lambda that passes a parameter on adds no location of its own
+/// to the caller's.
+#[test]
+fn placed_lambdas_carry_kotlincs_source_information_markers() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let switches = vec![
+        format!("-Xplugin={}", compose.display()),
+        "-P".to_string(),
+        "plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true".to_string(),
+    ];
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let producer = Probe::new(
+        "compose-placed-markers-library",
+        "package lib\nimport androidx.compose.runtime.Composable\n\
+         class Scope\n\
+         @Composable fun Leaf(x: Int, s: String = \"\") {}\n\
+         @Composable inline fun Plain(content: @Composable () -> Unit) {\ncontent()\n}\n\
+         @Composable inline fun Receiver(content: @Composable Scope.() -> Unit) {\nScope().content()\n}\n\
+         @Composable inline fun Twice(content: @Composable () -> Unit) {\ncontent()\ncontent()\n}\n",
+    );
+    producer.kotlinc_classes(&classpath, &switches);
+    classpath.push(producer.dir.join("kotlinc"));
+    let probe = Probe::new(
+        "compose-placed-markers-caller",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         import lib.Leaf\nimport lib.Plain\nimport lib.Receiver\nimport lib.Twice\n\
+         @Composable fun Screen(name: String) {\n\
+         Plain {\nLeaf(1, name)\nLeaf(7)\n}\n\
+         Receiver { Leaf(2) }\n\
+         Plain { Leaf(4, name) }\n\
+         Twice { Leaf(5) }\n}\n",
+    );
+    let reference = probe.kotlinc_classes(&classpath, &switches);
+    let compiled = probe.krusty(&classpath, &switches);
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    assert_eq!(compiled.stderr, format!("info: {partial}\n"));
+    assert_eq!(compiled.code, Some(0));
+    assert_eq!(compiled.classes, reference);
+    for class in &reference {
+        assert_eq!(
+            std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+            std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+            "{class} differs from kotlinc's"
+        );
+    }
+}
+
 /// Compiles `library` with kotlinc and its Compose plugin, then `declarations` against it with
 /// krusty, which must decline them with `error`, its excerpt marked `width` columns wide, and emit
 /// no class.

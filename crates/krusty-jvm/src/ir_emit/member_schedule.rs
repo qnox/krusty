@@ -1,6 +1,7 @@
 //! Source-owned class-member scheduling for JVM emission.
 
 use super::secondary_constructor::defer_serialization_constructor;
+use super::EmitEnv;
 use krusty::ir::{IrClass, IrFile, IrProperty, IrSecondaryCtor};
 
 /// One entry of a file facade's method table.
@@ -128,6 +129,30 @@ pub(super) enum SourceOrderedMember<'a> {
     StaticDefaultAccessor(u32, super::static_fields::StaticAccessor),
     Function(u32),
     SecondaryConstructor(usize, &'a IrSecondaryCtor),
+}
+
+/// Reorder the forwarders of a mutable mapped delegation among the slots they occupy, by the
+/// plan's rank; every other member keeps its place.
+pub(super) fn delegated_members_in_java_order<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+    deferred_serialization_constructor: Option<u32>,
+    env: &EmitEnv,
+) -> Vec<SourceOrderedMember<'a>> {
+    let members = source_ordered_members(ir, class, deferred_serialization_constructor);
+    let plan = &env.collection_members.delegation_order;
+    let rank_of = |member: &SourceOrderedMember<'a>| match member {
+        SourceOrderedMember::Function(function) => plan.rank(*function),
+        SourceOrderedMember::Property(property) => property
+            .getter
+            .or(property.setter)
+            .and_then(|accessor| plan.rank(accessor)),
+        _ => None,
+    };
+    if plan.is_empty() {
+        return members;
+    }
+    plan.reorder(members, rank_of)
 }
 
 /// Interleave source declarations through one stable ordering key. Generated constructors are
