@@ -634,13 +634,19 @@ fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> 
 /// run of carets under its range: one caret per UTF-16 unit of a range that ends on that line, a
 /// single caret for an empty range or one that continues onto later lines. Columns count UTF-16
 /// units, as they do for the `line:column` prefix, and the indent is spaces even under a tab. A
-/// diagnostic on an empty line has no excerpt.
+/// leading U+FEFF is not part of that line. A diagnostic on an empty line has no excerpt.
 fn source_excerpt(src: &str, span: Span) -> String {
-    let lo = char_boundary_at_or_before(src, span.lo as usize);
+    let mut lo = char_boundary_at_or_before(src, span.lo as usize);
     let starts = line_breaks::line_starts(src);
-    let start = starts[starts.partition_point(|&start| start as usize <= lo) - 1] as usize;
+    let mut start = starts[starts.partition_point(|&start| start as usize <= lo) - 1] as usize;
     let end = src[lo..].find(['\n', '\r']).map_or(src.len(), |at| lo + at);
-    if start == end {
+    // kotlinc ignores a leading U+FEFF. The column already excludes it; the excerpt and the
+    // caret indent must too, or the underline sits one visible column too far right.
+    if start == 0 && src.starts_with('\u{feff}') {
+        start += '\u{feff}'.len_utf8();
+        lo = lo.max(start);
+    }
+    if start >= end {
         return String::new();
     }
     let units = |text: &str| text.chars().map(char::len_utf16).sum::<usize>();
@@ -699,6 +705,22 @@ pub fn line_col(src: &str, offset: u32) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_excerpt_omits_a_leading_byte_order_mark() {
+        let src = "\u{feff}val top: Any = this\n";
+        let at = '\u{feff}'.len_utf8() as u32 + "val top: Any = ".len() as u32;
+        assert_eq!(
+            rendered(src, at, at + 4),
+            "F.kt:1:16: error: boom\nval top: Any = this\n               ^^^^\n"
+        );
+        let later = "val\n\u{feff}";
+        let offset = u32::try_from(later.find('\u{feff}').expect("mark")).expect("offset");
+        assert_eq!(
+            rendered(later, offset, offset + 3),
+            "F.kt:2:1: error: boom\n\u{feff}\n^\n"
+        );
+    }
 
     #[test]
     fn line_col_ignores_a_leading_byte_order_mark() {
