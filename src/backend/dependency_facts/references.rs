@@ -47,6 +47,12 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
                     referenced.sam_declarations.insert(identity);
                 }
             }
+            // The converted object runs each default of a dependency's interface it inherits.
+            for frame in &target.default_methods {
+                if let Some(crate::ir::IrSamMethod::External(identity)) = frame.method {
+                    referenced.callables.insert(identity);
+                }
+            }
         }
     }
     referenced.callables.extend(
