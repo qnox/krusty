@@ -118,6 +118,11 @@ pub struct Options {
     /// kotlinc's `info:` lines about the libraries a common fragment is compiled against, in its
     /// words.
     pub fragment_library_notes: Vec<String>,
+    /// The libraries a native compilation's common fragments name with `-Xfragment-dependency` and
+    /// `-Xfragment-friend-dependency` when it compiles one session per fragment
+    /// (`-Xseparate-kmp-compilation` and `-Xmulti-platform`), as written; read only by
+    /// [`parse_native`], since a JVM compilation loads them as [`Self::classpath`].
+    pub separate_fragment_libraries: Vec<PathBuf>,
     /// Named CLI warnings and their configured severity. These are evaluated before compilation;
     /// an `error` level fails the invocation and `disabled` removes the diagnostic entirely.
     pub warning_policy: WarningPolicy,
@@ -241,6 +246,7 @@ impl Default for Options {
             language_feature_problems: Vec::new(),
             configuration_errors: Vec::new(),
             fragment_library_notes: Vec::new(),
+            separate_fragment_libraries: Vec::new(),
             warning_policy: WarningPolicy::default(),
             diagnostic_names: krusty::diag::DiagnosticNames::Hidden,
             warnings: Vec::new(),
@@ -312,6 +318,13 @@ pub fn jvm_target_to_major(v: &str) -> Result<u16, String> {
 /// applies the arguments it implements.
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Options {
     read(argv, Reading::Compilation)
+}
+
+/// [`parse`] for a Kotlin/Native compilation: the libraries a common fragment names are KLIBs the
+/// native compiler reads, not a JVM classpath, so they are kept in
+/// [`Options::separate_fragment_libraries`] instead of being loaded as one.
+pub fn parse_native(argv: impl IntoIterator<Item = String>) -> Options {
+    read(argv, Reading::NativeCompilation)
 }
 
 /// The language settings a kotlinc command line selects, and the errors that make them unusable.
@@ -403,6 +416,7 @@ fn occupancy(spec: &kotlinc_arguments::ArgumentSpec, argument: &str) -> Language
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
     Compilation,
+    NativeCompilation,
     LanguageOnly,
 }
 
@@ -438,7 +452,7 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
             Some(Disposition::Unsupported) | None => {
                 // A refused argument that changes language features is a language error too;
                 // any other is the compilation's concern alone.
-                if reading == Reading::Compilation || occurrence.spec.changes_language_features() {
+                if reading != Reading::LanguageOnly || occurrence.spec.changes_language_features() {
                     opts.refuse(unsupported(occurrence));
                 }
             }
@@ -480,22 +494,30 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     }
     opts.configuration_errors
         .extend(fragments.configuration_errors);
-    let libraries = fragment_libraries::load(
-        &fragments.libraries,
-        &fragments.common_sessions,
-        reference_version,
-    );
-    for library in libraries.classpath {
-        if !opts.classpath.contains(&library) {
-            opts.classpath.push(library.clone());
+    if reading == Reading::NativeCompilation {
+        opts.separate_fragment_libraries = fragments
+            .libraries
+            .iter()
+            .map(|library| PathBuf::from(&library.path))
+            .collect();
+    } else {
+        let libraries = fragment_libraries::load(
+            &fragments.libraries,
+            &fragments.common_sessions,
+            reference_version,
+        );
+        for library in libraries.classpath {
+            if !opts.classpath.contains(&library) {
+                opts.classpath.push(library.clone());
+            }
+            if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
+                opts.friend_paths.push(library);
+            }
         }
-        if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
-            opts.friend_paths.push(library);
+        opts.fragment_library_notes = libraries.notes;
+        for refusal in libraries.refusals {
+            opts.refuse(refusal);
         }
-    }
-    opts.fragment_library_notes = libraries.notes;
-    for refusal in libraries.refusals {
-        opts.refuse(refusal);
     }
     opts.plugins.finish();
     opts.errors.append(&mut opts.plugins.errors);
