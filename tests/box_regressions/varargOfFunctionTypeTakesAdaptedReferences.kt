@@ -1,7 +1,7 @@
 // Each argument packed into a `vararg` of function type has the element's function type, so a
 // callable reference adapts to it (a constructor's defaulted parameter is omitted) and a lambda
-// takes its parameter types from it, whether the vararg is declared by a member or a top-level
-// function, behind a typealias, and when a later parameter has a default.
+// takes its parameter types from it, whether the vararg is declared by a member, a top-level
+// function or a library dependency (`compareValuesBy`), behind a typealias, and when a later parameter has a default.
 class Services(val name: String)
 
 typealias Constructor<T> = (Services) -> T
@@ -43,5 +43,10 @@ fun box(): String {
 
     val folded = applyAll(::scale, { it + 1 }, ::scale)
     if (folded != 6) return "top-level: $folded"
+
+    val compared = compareValuesBy("a", "bb", { it.length }, String::length)
+    if (compared >= 0) return "dependency: $compared"
+    val tied = compareValuesBy("ab", "cd", { it.length }, String::length)
+    if (tied != 0) return "tied: $tied"
     return "OK"
 }
