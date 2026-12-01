@@ -1180,6 +1180,10 @@ struct Linker<'u, 's> {
 }
 
 impl<'s> CallLinker for Linker<'_, 's> {
+    fn inline_completion(&self) -> &dyn super::body_lowering::termination::InlineCompletion {
+        self
+    }
+
     fn is_suspend_callable(&self, target: ExternalCallableId) -> bool {
         self.external_is_suspend(target)
     }

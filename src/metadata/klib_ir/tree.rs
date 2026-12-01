@@ -194,6 +194,33 @@ impl KlibIrArena {
         calls.into_iter()
     }
 
+    /// The loops of `function`'s body that a `break` names, including one in a lambda the body
+    /// passes to an inline function.
+    pub(crate) fn broken_loops(&self, function: &KlibIrFunction) -> crate::fx_hash::HashSet<u32> {
+        let mut pending = Vec::new();
+        let mut broken = crate::fx_hash::HashSet::default();
+        let mut bodies = vec![function];
+        while let Some(body) = bodies.pop() {
+            if let Some(KlibIrBody::Block(statements)) = &body.body {
+                push_statement_expressions(self, statements, &mut pending);
+            }
+            while let Some(id) = pending.pop() {
+                let kind = &self.expr(id).kind;
+                match kind {
+                    KlibIrExprKind::Break { loop_id, .. } => {
+                        broken.insert(*loop_id);
+                    }
+                    KlibIrExprKind::FunctionExpression { function, .. } => {
+                        bodies.push(self.function(*function));
+                    }
+                    _ => {}
+                }
+                push_child_expressions(self, kind, &mut pending);
+            }
+        }
+        broken
+    }
+
     /// The number of `return`s naming `target` among `statements` and the expressions nested in
     /// them.
     pub(crate) fn returns_to(
