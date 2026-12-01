@@ -158,6 +158,9 @@ fn closed_range_element(ty: Ty) -> Option<Ty> {
     }
 }
 
+/// Call operands evaluated in order, each with the type it is physically held at.
+type EvaluatedOperands = Vec<(Value, Option<Ty>)>;
+
 /// A range the runtime makes, which an object typed by a closed-range interface may be: the
 /// descriptor its instances carry, the element it holds, and whether its bounds are floating.
 ///
@@ -672,7 +675,7 @@ impl BodyLowering<'_, '_, '_> {
     fn evaluated_operands(
         &mut self,
         args: &[u32],
-    ) -> Result<Option<Vec<(Value, Option<Ty>)>>, Unsupported> {
+    ) -> Result<Option<EvaluatedOperands>, Unsupported> {
         let mut operands = Vec::with_capacity(args.len());
         for argument in args {
             let Some(value) = self.expression(*argument)? else {
