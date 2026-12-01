@@ -232,6 +232,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// kotlinc's Parcelize plugin appends the `CREATOR` field to the parcelized class, after its
+    /// other declarations: it follows the class's own fields and initializes after the companion
+    /// object. From 2.5 it inserts `CREATOR` before every declaration, so it leads the field table
+    /// and initializes before the companion object.
+    ParcelizeCreatorIsLastDeclaration {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still
@@ -266,6 +276,17 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// With `-Xseparate-kmp-compilation`, kotlinc-native crashes actualizing a platform fragment's
+    /// class that redeclares a class of a library a common fragment names with
+    /// `-Xfragment-dependency`: `NoSuchElementException: Key Module <platform> is missing in the
+    /// map` (KT-89466). The fragments compiled together, as kotlinc's own Native box runner does,
+    /// build the program, and so does a library only another library of the fragment reaches.
+    SeparateKmpCompilationCannotActualizeAFragmentLibraryClass {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
     }
     /// A fragment's session silently ignores a `-Xfragment-dependency` it cannot load as a KLIB,
     /// such as a JVM class directory or a missing path. From 2.5 that path is the fragment's JVM
