@@ -3,9 +3,9 @@ use crate::fir::{
     StreamedHeaderModule,
 };
 use crate::fx_hash::HashMap;
-use crate::types::ContextParameterKind;
+use crate::types::ContextParameterKind as ContextKind;
 
-pub(super) fn publish_source_property_shapes(
+pub(super) fn publish(
     headers: &StreamedHeaderModule,
     index: &mut ResolvedModuleIndex,
     resolved_receivers: &HashMap<DeclarationId, ResolvedTy>,
@@ -29,31 +29,29 @@ pub(super) fn publish_source_property_shapes(
             unreachable!("a property stub must own a property header")
         };
         let property = crate::fir::PropertyId::from_raw(stub.id.raw());
-        let context_parameters = headers.syntax.parameters(context_parameters);
+        let parameters = headers.syntax.parameters(context_parameters);
+        let named = parameters
+            .iter()
+            .filter(|parameter| parameter.context_kind == ContextKind::Named)
+            .count();
         index.publish_property_shape(
             property,
             stub.id,
-            u32::try_from(context_parameters.len()).expect("too many property context parameters"),
-            u32::try_from(
-                context_parameters
-                    .iter()
-                    .filter(|parameter| parameter.context_kind == ContextParameterKind::Named)
-                    .count(),
-            )
-            .expect("too many named property context parameters"),
+            u32::try_from(parameters.len()).expect("too many property context parameters"),
+            u32::try_from(named).expect("too many named property context parameters"),
             resolved_receivers.get(&stub.id).copied(),
             mutable,
         );
         let names = &headers.lookup_names;
         index.publish_property_parameter_identities(
             property,
-            context_parameters.iter().map(|parameter| {
+            parameters.iter().map(|parameter| {
                 (
                     names.get(parameter.name).expect("parameter spelling"),
                     parameter.context_kind,
                 )
             }),
-            setter_parameter_name.and_then(|name| headers.lookup_names.get(name)),
+            setter_parameter_name.and_then(|name| names.get(name)),
         );
         if let Some(storage) = backing_field_types.get(&stub.id).copied() {
             index.publish_property_storage_type(property, storage);

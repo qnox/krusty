@@ -3829,6 +3829,9 @@ pub(crate) fn finalized_streamed_signature_index(
         }};
     }
     let mut source_property_shapes_published = false;
+    let publish_shapes = |index: &mut _| {
+        property_shapes::publish(headers, index, &resolved_receivers, &backing_field_types);
+    };
     macro_rules! stop_with_failure {
         ($declaration:expr) => {{
             let declaration = $declaration;
@@ -3844,12 +3847,7 @@ pub(crate) fn finalized_streamed_signature_index(
             failed.sort_by_key(|declaration| declaration.raw());
             failed.dedup();
             if !source_property_shapes_published {
-                property_shapes::publish_source_property_shapes(
-                    headers,
-                    &mut index,
-                    &resolved_receivers,
-                    &backing_field_types,
-                );
+                publish_shapes(&mut index);
             }
             return StreamedSignatureIndex {
                 index,
@@ -4922,12 +4920,7 @@ pub(crate) fn finalized_streamed_signature_index(
             },
         );
     }
-    property_shapes::publish_source_property_shapes(
-        headers,
-        &mut index,
-        &resolved_receivers,
-        &backing_field_types,
-    );
+    publish_shapes(&mut index);
     source_property_shapes_published = true;
     for stub in headers
         .stubs
