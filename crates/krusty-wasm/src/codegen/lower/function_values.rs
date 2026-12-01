@@ -517,12 +517,51 @@ impl Body<'_> {
             }
             implemented.push(member);
         }
-        if target
-            .default_methods
-            .iter()
-            .any(|frame| !matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
-        {
-            return Err("a functional interface inheriting a dependency's default".into());
+        // A default of a dependency's interface is implemented by the body its module published,
+        // as it is for a class that inherits it.
+        for frame in &target.default_methods {
+            let Some(krusty::ir::IrSamMethod::External(declaration)) = frame.method else {
+                continue;
+            };
+            let fact = self
+                .callables
+                .sam_declaration(declaration)
+                .ok_or("a SAM default without its checked declaration")?;
+            let Some(member) = crate::codegen::interface_members::dependency_member(
+                &mut self.runtime.objects.interfaces,
+                self.module,
+                fact,
+                super::library_members::MemberRole::Function,
+            )?
+            else {
+                continue;
+            };
+            if self
+                .runtime
+                .objects
+                .interfaces
+                .implements(record, member.member)
+            {
+                continue;
+            }
+            let body = self
+                .calls
+                .external(declaration)
+                .ok_or("a default a dependency's interface declares with no body")?;
+            self.runtime
+                .objects
+                .interfaces
+                .implement(record, member.member, body)?;
+        }
+        if target.default_methods.iter().any(|frame| {
+            !matches!(
+                frame.method,
+                Some(krusty::ir::IrSamMethod::Module(_) | krusty::ir::IrSamMethod::External(_))
+            )
+        }) {
+            return Err(
+                "a functional interface inheriting a default of no known declaration".into(),
+            );
         }
         let interfaces = &mut self.runtime.objects.interfaces;
         let hierarchy = self
