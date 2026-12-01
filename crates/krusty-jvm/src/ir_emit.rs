@@ -127,6 +127,7 @@ mod instance_field_names;
 use instance_field_names::instance_field_jvm_name;
 mod inherited_default_forwarders;
 mod inherited_member_target;
+mod interface_block_members;
 mod interface_compatibility;
 mod intrinsic_probes;
 mod lambda_class;
@@ -857,7 +858,6 @@ fn emit_jvm_interface_companion_surface(
     if c.companion_class.is_some() || !clinit_statics.is_empty() || array {
         cw.reserve_method_name("<clinit>");
         cw.seed_utf8("()V");
-        let companion_initializer = ir.companion_clinit_body(c.fq_name);
         let mut emitter = Emitter::new(
             ir,
             cw,
@@ -876,40 +876,15 @@ fn emit_jvm_interface_companion_surface(
         if array {
             emitter.cw.omit_method_lines("<clinit>", "()V");
         }
-        // The same program order a class uses: block properties written before the companion
-        // object are stored before `$$INSTANCE` is read, which is what runs the companion's
-        // own initializer. Interface companions keep that body on the companion object.
         let mut clinit_lines = Vec::new();
-        for step in static_fields::class_initializer_steps(ir, &clinit_statics) {
-            match step {
-                static_fields::ClassInitializerStep::ConstructCompanion => {
-                    emit_companion_init(emitter.cw, &mut clinit, &fq_name, c);
-                }
-                static_fields::ClassInitializerStep::CompanionBody => {
-                    if let Some(body) = companion_initializer {
-                        emitter.emit_companion_clinit_body(
-                            c,
-                            &fq_name,
-                            body,
-                            &mut clinit,
-                            &mut clinit_lines,
-                        );
-                    }
-                }
-                static_fields::ClassInitializerStep::Store(static_index, s) => {
-                    let Some(init) = static_fields::clinit_initializer(ir, s) else {
-                        continue;
-                    };
-                    emitter.emit_interface_clinit_store(
-                        c,
-                        static_index,
-                        init,
-                        &mut clinit,
-                        &mut clinit_lines,
-                    );
-                }
-            }
-        }
+        interface_block_members::emit_clinit_steps(
+            &mut emitter,
+            c,
+            &fq_name,
+            &clinit_statics,
+            &mut clinit,
+            &mut clinit_lines,
+        );
         clinit.ret_void();
         clinit.ensure_locals(emitter.frame.max());
         clinit.link();
@@ -2783,38 +2758,17 @@ fn emit_interface_class(
     let enable_compat = jvm_default == JvmDefaultMode::Enable;
     let mut jd_bridge_fids: Vec<u32> = Vec::new();
     let member_fids = member_schedule::interface_functions(ir, c);
-    // A companion-block property's compiler-default accessor is not a declared function. The
-    // class member schedule emits it; an interface publishes the same accessor, in that order,
-    // or the call sites that name `getX` link to a method the interface never declared.
-    let block_accessors: Vec<(u32, u32, static_fields::StaticAccessor)> =
-        source_ordered_members(ir, c, None)
-            .into_iter()
-            .filter_map(|member| match member {
-                SourceOrderedMember::StaticDefaultAccessor(index, accessor) => {
-                    Some((ir.statics[index as usize].source_order, index, accessor))
-                }
-                _ => None,
-            })
-            .collect();
-    let mut next_block_accessor = 0usize;
+    let mut block_accessors = interface_block_members::DefaultAccessors::new(ir, c);
     for &fid in &member_fids {
         let function_order = ir.fn_source_order.get(&fid).copied().unwrap_or(u32::MAX);
-        while let Some(&(source_order, index, accessor)) = block_accessors.get(next_block_accessor)
-        {
-            if source_order >= function_order {
-                break;
-            }
-            static_fields::emit_default_static_accessor(
-                ir,
-                &fq_name,
-                &mut cw,
-                env,
-                opts.param_assertions,
-                index,
-                accessor,
-            );
-            next_block_accessor += 1;
-        }
+        block_accessors.emit_before(
+            function_order,
+            ir,
+            &fq_name,
+            &mut cw,
+            env,
+            opts.param_assertions,
+        );
         if standalone_method_is_elided(ir, fid, env) {
             continue;
         }
@@ -2950,18 +2904,7 @@ fn emit_interface_class(
             }
         }
     }
-    while let Some(&(_, index, accessor)) = block_accessors.get(next_block_accessor) {
-        static_fields::emit_default_static_accessor(
-            ir,
-            &fq_name,
-            &mut cw,
-            env,
-            opts.param_assertions,
-            index,
-            accessor,
-        );
-        next_block_accessor += 1;
-    }
+    block_accessors.emit_rest(ir, &fq_name, &mut cw, env, opts.param_assertions);
     // A collection special bridge follows the declared member it adapts and precedes the
     // compatibility access bridge for that member (`size()` before `access$getSize$jd`).
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
