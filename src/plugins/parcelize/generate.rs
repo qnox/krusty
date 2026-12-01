@@ -282,11 +282,8 @@ fn create_from_parcel(
     if class.is_object {
         // `parcel.readInt(); return Object`.
         let marker = facts.runtime.read_marker(ir, &context);
-        let id = class.class;
-        let instance = ir.add_expr(IrExpr::StaticInstance {
-            owner: id,
-            ty: id,
-            field: "INSTANCE",
+        let instance = ir.add_expr(IrExpr::SingletonValue {
+            classifier: ir.classes[class.class as usize].fq_name_id(),
         });
         let returned = ir.add_expr(IrExpr::Return(Some(instance)));
         let body = ir.add_expr(IrExpr::Block {

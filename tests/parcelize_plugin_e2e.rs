@@ -352,10 +352,16 @@ data object Root : Target
 @Parcelize
 data object Settings : Target
 
+class Host {
+    @Parcelize
+    companion object : Parcelable
+}
+
 fun box(): String {
     val parcel = Parcel.obtain()
     Single.writeToParcel(parcel, 0)
     Root.writeToParcel(parcel, 0)
+    Host.Companion.writeToParcel(parcel, 0)
     parcel.setDataPosition(0)
     @Suppress("UNCHECKED_CAST")
     val single = Single::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Single>
@@ -363,6 +369,9 @@ fun box(): String {
     val root = Root::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Root>
     if (single.createFromParcel(parcel) !== Single) return "single"
     if (root.createFromParcel(parcel) !== Root) return "root"
+    @Suppress("UNCHECKED_CAST")
+    val companion = Host.Companion::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Host.Companion>
+    if (companion.createFromParcel(parcel) !== Host.Companion) return "companion"
     return "OK"
 }
 "#;
