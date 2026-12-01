@@ -1747,11 +1747,6 @@ impl<'s> CallLinker for Linker<'_, 's> {
         if let Some(linked) = self.top_level_accessor(ir, &identity)? {
             return Ok(LinkedAccessorCall::Function(linked));
         }
-        // A default accessor of an interface no unit materializes is called through its frozen
-        // declaration, as a call of a member function of it is.
-        if let Some(linked) = self.external_member_accessor(&identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
         // A complete retained export or positive target plan owns this edge. Other accessors
         // retain the explicit unsupported boundary instead of acquiring a header-only body path.
         if !self
@@ -2154,36 +2149,6 @@ impl<'s> Linker<'_, 's> {
         .expect("a selected bucket holds a callable");
         self.value_member(ir, identity, selected, arena, declaration)
             .map(Some)
-    }
-
-    /// The accessor `identity` of a member of a class no unit materializes, called through the
-    /// declaration and edge the closure froze for it. `None` when the closure froze neither.
-    fn external_member_accessor(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
-        if self.sources.externals.contains_key(identity)
-            || self.sources.callees.reference_target(identity).is_none()
-            || self.sources.callees.member_edge(identity).is_none()
-        {
-            return Ok(None);
-        }
-        let Some(KlibCalleeFact::Selected(callables)) = self.sources.callees.get(identity) else {
-            return Ok(None);
-        };
-        let Some((arena, declaration)) = self.sources.bodies.function(identity) else {
-            return Ok(None);
-        };
-        if callables[0].accessor().is_none() || declaration.dispatch_receiver.is_none() {
-            return Ok(None);
-        }
-        self.external_member(
-            identity,
-            Some(SelectedKlibCallables::Variants(callables)),
-            arena,
-            declaration,
-        )
-        .map(Some)
     }
 
     /// Whether this unit materializes the class declaring the member `candidate`: a value class,
