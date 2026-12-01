@@ -1393,11 +1393,20 @@ pub(super) fn unify_inferred_ty_impl(
                     ));
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.insert(merge_inferred_ty_from_symbols(
-                        source,
-                        *entry.get(),
-                        actual.projection_inner().unwrap_or(actual),
-                    ));
+                    let actual = actual.projection_inner().unwrap_or(actual);
+                    // An open variable of an enclosing call is no type yet: it adds nothing to a
+                    // type the formal already has, and a type adds everything to it. Joining
+                    // them would widen `T` of `Plugins<T> : CP<T, T>` to `Any` against
+                    // `CP<Int, O>` instead of leaving `O` to be solved from `T = Int`.
+                    let is_open_variable = |ty: Ty| matches!(ty.kind(), TyKind::Var(..));
+                    let merged = if is_open_variable(actual) {
+                        *entry.get()
+                    } else if is_open_variable(*entry.get()) {
+                        actual
+                    } else {
+                        merge_inferred_ty_from_symbols(source, *entry.get(), actual)
+                    };
+                    entry.insert(merged);
                 }
             }
         }
