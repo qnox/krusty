@@ -28,6 +28,7 @@ mod callable_reference_identity;
 mod char_array_text;
 mod class_literals;
 mod class_statics;
+pub(in crate::codegen) use class_statics::FileInitialization;
 mod dependency_exports;
 mod enums;
 mod exceptions;
@@ -116,6 +117,8 @@ pub(super) struct LoweredFile {
     /// The function running this file's top-level property initializers in declaration order,
     /// when it has any.
     pub(super) initializer: Option<u32>,
+    /// The function that initializes the file on its first touch, when it initializes lazily.
+    pub(super) file_initialization: Option<u32>,
     /// The file's calls through `kotlin.Any`'s slots that can reach other files' objects, and its
     /// own slots with no body.
     pub(super) reach: FileReach,
@@ -134,6 +137,8 @@ pub(super) struct FileInput<'a> {
     /// The source module the file belongs to, which numbers its interfaces' members.
     pub(super) module_name: &'a str,
     pub(super) plan: &'a ModuleSlotPlan,
+    /// When the file's top-level initializers run.
+    pub(super) initialization: FileInitialization,
 }
 
 /// The program a file is lowered into.
@@ -163,6 +168,7 @@ pub(super) fn lower_file(
         dependency_exports,
         module_name,
         plan,
+        initialization,
     } = file;
     let ModuleState {
         module,
@@ -173,8 +179,10 @@ pub(super) fn lower_file(
         tables: module_tables,
     } = state;
     let globals = property_registry.prepare_file(ir, module, carrier)?;
+    let file_initialization =
+        krusty::backend::file_initialization::FileInitializationPlan::for_wasm(ir);
     let class_initializers =
-        class_statics::ClassInitializers::declare(ir, module, property_registry)?;
+        class_statics::ClassInitializers::declare(ir, initialization, module, property_registry)?;
     let member_property_definitions = property_registry.prepare_member_properties(ir, module)?;
     let accessor_property_definitions =
         property_registry.prepare_accessor_properties(ir, module)?;
@@ -357,6 +365,9 @@ pub(super) fn lower_file(
         {
             body.activate_class(class, |triggers| &triggers.on_static_use)?;
         }
+        if file_initialization.function_initializes(id as FunId) {
+            body.initialize_own_file();
+        }
         body.initializers = ir.single_assignment_initializers(root);
         body.shared_cell_parameters(id as FunId)?;
         match body.function_body(root, function.ret) {
@@ -452,6 +463,7 @@ pub(super) fn lower_file(
     Ok(LoweredFile {
         functions: indices,
         initializer,
+        file_initialization: class_initializers.file_initialization(),
         reach,
     })
 }
@@ -2163,12 +2175,6 @@ impl<'a> Body<'a> {
             IrExpr::LocalPropertyReference(reference) => {
                 self.local_property_reference(&reference)?
             }
-            IrExpr::Checked(ref operation)
-                if let Some(reference) = operation.module_property_reference()
-                    && reference.delegated =>
-            {
-                self.delegated_property_reference(reference.property)?
-            }
             IrExpr::Call { callee, .. } => {
                 return Err(format!("a call to {}", callee_kind(&callee)));
             }
@@ -2183,6 +2189,8 @@ impl<'a> Body<'a> {
         Ok(())
     }
 
+    /// Call `function` with `args`. A call to a top-level function of another file initializes
+    /// that file once the operands are evaluated, as the call is what first touches the file.
     fn direct_call(
         &mut self,
         function: u32,
@@ -2457,11 +2465,17 @@ impl<'a> Body<'a> {
             Opcode::Plain(opcode) => {
                 self.code.op(opcode);
             }
-            Opcode::Call(Division::I32) => {
+            Opcode::Call(RuntimeCall::DivideI32) => {
                 self.code.call(self.runtime.i32_div);
             }
-            Opcode::Call(Division::I64) => {
+            Opcode::Call(RuntimeCall::DivideI64) => {
                 self.code.call(self.runtime.i64_div);
+            }
+            Opcode::Call(RuntimeCall::RemainderF32) => {
+                self.code.call(self.runtime.floating_remainder.f32);
+            }
+            Opcode::Call(RuntimeCall::RemainderF64) => {
+                self.code.call(self.runtime.floating_remainder.f64);
             }
         }
         // `Char`, `UByte` and `UShort` arithmetic stays inside the value's own width.
@@ -2580,14 +2594,16 @@ fn is_comparison(op: IrBinOp) -> bool {
     )
 }
 
-enum Division {
-    I32,
-    I64,
+enum RuntimeCall {
+    DivideI32,
+    DivideI64,
+    RemainderF32,
+    RemainderF64,
 }
 
 enum Opcode {
     Plain(u8),
-    Call(Division),
+    Call(RuntimeCall),
 }
 
 /// The instruction realizing `op` over operands carried as `operand`.
@@ -2597,7 +2613,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::I32, Add) => ADD32,
         (ValType::I32, Sub) => SUB32,
         (ValType::I32, Mul) => MUL32,
-        (ValType::I32, Div) => return Some(Opcode::Call(Division::I32)),
+        (ValType::I32, Div) => return Some(Opcode::Call(RuntimeCall::DivideI32)),
         (ValType::I32, Rem) => REM_S32,
         (ValType::I32, Lt) => LT_S32,
         (ValType::I32, Le) => LE_S32,
@@ -2615,7 +2631,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::I64, Add) => ADD64,
         (ValType::I64, Sub) => SUB64,
         (ValType::I64, Mul) => MUL64,
-        (ValType::I64, Div) => return Some(Opcode::Call(Division::I64)),
+        (ValType::I64, Div) => return Some(Opcode::Call(RuntimeCall::DivideI64)),
         (ValType::I64, Rem) => REM_S64,
         (ValType::I64, Lt) => LT_S64,
         (ValType::I64, Le) => LE_S64,
@@ -2634,6 +2650,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::F32, Sub) => 0x93,
         (ValType::F32, Mul) => 0x94,
         (ValType::F32, Div) => 0x95,
+        (ValType::F32, Rem) => return Some(Opcode::Call(RuntimeCall::RemainderF32)),
         (ValType::F32, Eq) => 0x5b,
         (ValType::F32, Ne) => 0x5c,
         (ValType::F32, Lt) => 0x5d,
@@ -2644,6 +2661,7 @@ fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
         (ValType::F64, Sub) => 0xa1,
         (ValType::F64, Mul) => 0xa2,
         (ValType::F64, Div) => 0xa3,
+        (ValType::F64, Rem) => return Some(Opcode::Call(RuntimeCall::RemainderF64)),
         (ValType::F64, Eq) => 0x61,
         (ValType::F64, Ne) => 0x62,
         (ValType::F64, Lt) => 0x63,
@@ -2692,8 +2710,6 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::BackingFieldRead { .. } => "BackingFieldRead",
         IrCheckedOperation::BackingFieldWrite { .. } => "BackingFieldWrite",
         IrCheckedOperation::RangeConstruction { .. } => "RangeConstruction",
-        IrCheckedOperation::RangeContains { .. } => "RangeContains",
-        IrCheckedOperation::ComparableRangeContains { .. } => "ComparableRangeContains",
         IrCheckedOperation::AtomicField { .. } => "AtomicField",
         IrCheckedOperation::FieldDesignation { .. } => "FieldDesignation",
         IrCheckedOperation::AtomicFieldThrough { .. } => "AtomicFieldThrough",
@@ -2714,230 +2730,4 @@ fn describe_node(node: &IrExpr) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn module_default_decline_renders_the_complete_checked_call() {
-        let target = krusty::fir::CallableId::from_raw(17);
-        let provider = krusty::fir::ResolvedFunctionOverrideTarget::Module(
-            krusty::fir::CallableId::from_raw(23),
-        );
-        let callee = Callee::ModuleWithDefaults {
-            target,
-            default_provider: provider,
-            name: "lookup".into(),
-            params: vec![Ty::String, Ty::Int],
-            ret: Ty::String,
-            defaults: vec![1].into_boxed_slice(),
-            dispatch_receiver_ty: Some(Ty::obj("sample/Owner")),
-            extension_receiver_parameter: None,
-        };
-        let expected = format!(
-            "the checked same-module call `lookup` (target {target:?}, default provider {provider:?}, dispatch receiver {:?}, extension receiver parameter None, parameters {:?}, result {:?}, omitted ordinals [1])",
-            Some(Ty::obj("sample/Owner")),
-            [Ty::String, Ty::Int],
-            Ty::String,
-        );
-        assert_eq!(callee_kind(&callee), expected);
-    }
-
-    /// Lower one file with no interface or dependency classifier declarations.
-    pub(super) fn lower_alone(
-        ir: &IrFile,
-        properties: &RealizedProperties,
-        started: &mut super::super::Started,
-    ) -> Result<LoweredFile, Unsupported> {
-        let module_facts = krusty::backend::BackendModuleFacts::from_classifiers([], [])
-            .expect("empty classifier facts");
-        let classifiers = krusty::backend::CheckedBackendClassifiers::new(
-            &module_facts,
-            &krusty::libraries::EmptySymbolSource,
-        );
-        lower_with_classifiers(ir, properties, started, &module_facts, &classifiers)
-    }
-
-    pub(super) fn lower_with_classifiers(
-        ir: &IrFile,
-        properties: &RealizedProperties,
-        started: &mut super::super::Started,
-        module_facts: &krusty::backend::BackendModuleFacts,
-        classifiers: &dyn krusty::backend::BackendClassifierSource,
-    ) -> Result<LoweredFile, Unsupported> {
-        lower_file(
-            FileInput {
-                module_facts,
-                array_range_checks: super::super::super::array_access::default_range_checks(
-                    ir.reference.release(),
-                ),
-                classifiers,
-                ir,
-                properties,
-                callables: &CheckedBackendCallables::default(),
-                dependency_exports: &DependencyExportSignatures::default(),
-                module_name: "main",
-                plan: &ModuleSlotPlan::empty(),
-            },
-            ModuleState {
-                module: &mut started.module,
-                runtime: &mut started.runtime,
-                callables: &mut started.callables,
-                properties: &mut started.properties,
-                classes: &mut started.classes,
-                tables: &mut started.tables,
-            },
-        )
-    }
-
-    fn lower_unit_operand(
-        target: crate::target::WasmTarget,
-        diverges: bool,
-    ) -> Result<(), Unsupported> {
-        let mut ir = IrFile::default();
-        let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
-        ir.set_logical_type(seven, Ty::Int);
-        let statement = if diverges {
-            ir.add_expr(IrExpr::Return(Some(seven)))
-        } else {
-            ir.add_expr(IrExpr::UnitInstance)
-        };
-        ir.set_logical_type(statement, if diverges { Ty::Nothing } else { Ty::Unit });
-        let operand = ir.add_expr(IrExpr::Block {
-            stmts: vec![statement],
-            value: None,
-        });
-        ir.set_logical_type(operand, Ty::Unit);
-        let returned = ir.add_expr(IrExpr::Return(Some(operand)));
-        let body = ir.add_expr(IrExpr::Block {
-            stmts: vec![returned],
-            value: None,
-        });
-        ir.add_fun(krusty::ir::IrFunction {
-            name: "nestedReturn".to_owned(),
-            params: Vec::new(),
-            ret: Ty::Int,
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        let mut started = super::super::Started::new(
-            target,
-            crate::codegen::library_behavior::of(
-                krusty::kotlin_version::ReferenceProfile::default(),
-            ),
-        );
-        let properties = krusty::backend::local_properties::realize(&mut ir).unwrap();
-        lower_alone(&ir, &properties, &mut started).map(|_| ())
-    }
-
-    #[test]
-    fn only_a_proven_nonreturning_unit_operand_can_satisfy_a_value_use() {
-        for target in crate::target::WasmTarget::ALL {
-            assert_eq!(lower_unit_operand(target, true), Ok(()));
-            assert_eq!(
-                lower_unit_operand(target, false),
-                Err("a `Unit` value where a value is expected".to_owned())
-            );
-        }
-    }
-
-    #[test]
-    fn an_untyped_call_uses_only_its_published_declared_result() {
-        let mut ir = IrFile::default();
-        let formal = Ty::ty_param("declaration-owned-T", Ty::nullable(Ty::obj("kotlin/Any")));
-        let function = ir.add_fun(krusty::ir::IrFunction {
-            name: "sample".to_owned(),
-            params: Vec::new(),
-            ret: formal,
-            param_checks: Vec::new(),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-        });
-        let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
-            dispatch_receiver: None,
-            args: Vec::new(),
-        });
-        let coercion = ir.add_expr(IrExpr::type_op(
-            krusty::ir::IrTypeOp::ImplicitCoercion,
-            call,
-            Ty::String,
-        ));
-        ir.call_declared_ret.insert(call, formal);
-        ir.set_logical_type(coercion, Ty::String);
-        assert_eq!(ir.checked_type(call), None);
-        assert_eq!(
-            expression_type(&ir, &HashMap::default(), call),
-            Ok(Some(formal))
-        );
-        assert_eq!(
-            expression_type(&ir, &HashMap::default(), coercion),
-            Ok(Some(Ty::String))
-        );
-
-        ir.call_declared_ret.remove(&call);
-        assert_eq!(
-            expression_type(&ir, &HashMap::default(), call),
-            Err("the expression `Call` without a checked type".to_owned())
-        );
-    }
-
-    #[test]
-    fn a_checked_call_keeps_its_checked_type_over_declared_provenance() {
-        let mut ir = IrFile::default();
-        let declared = Ty::nullable(Ty::obj("kotlin/Any"));
-        let function = ir.add_fun(krusty::ir::IrFunction {
-            name: "sample".to_owned(),
-            params: Vec::new(),
-            ret: declared,
-            param_checks: Vec::new(),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-        });
-        let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
-            dispatch_receiver: None,
-            args: Vec::new(),
-        });
-        ir.call_declared_ret.insert(call, declared);
-        ir.set_logical_type(call, Ty::String);
-        assert_eq!(
-            expression_type(&ir, &HashMap::default(), call),
-            Ok(Some(Ty::String))
-        );
-    }
-
-    #[test]
-    fn an_untyped_sequencing_block_retains_its_final_child_type() {
-        let mut ir = IrFile::default();
-        let value = ir.add_expr(IrExpr::GetValue(7));
-        let inner = ir.add_expr(IrExpr::Block {
-            stmts: Vec::new(),
-            value: Some(value),
-        });
-        let outer = ir.add_expr(IrExpr::Block {
-            stmts: Vec::new(),
-            value: Some(inner),
-        });
-        let declared = HashMap::from_iter([(7, Ty::Float)]);
-
-        assert_eq!(expression_type(&ir, &declared, outer), Ok(Some(Ty::Float)));
-    }
-
-    #[test]
-    fn a_block_checked_at_a_narrower_type_keeps_that_checked_type() {
-        let mut ir = IrFile::default();
-        let value = ir.add_expr(IrExpr::GetValue(7));
-        let block = ir.add_expr(IrExpr::Block {
-            stmts: Vec::new(),
-            value: Some(value),
-        });
-        ir.set_logical_type(block, Ty::Byte);
-        let declared = HashMap::from_iter([(7, Ty::Int)]);
-
-        assert_eq!(expression_type(&ir, &declared, block), Ok(Some(Ty::Byte)));
-    }
-}
+mod tests;

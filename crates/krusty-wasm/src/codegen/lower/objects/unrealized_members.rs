@@ -342,14 +342,15 @@ fn first_unprinted_value(ir: &IrFile, callables: &CheckedBackendCallables) -> Op
 }
 
 /// Whether `node` is a reference to a property whose value prints as kotlinc-wasm prints it,
-/// `property NAME (Kotlin reflection is not available)`: it names the property it reads.
+/// `property NAME (Kotlin reflection is not available)`: it names the property it reads, as a
+/// function value and as a `KProperty` alike.
 fn prints_as_property(ir: &IrFile, callables: &CheckedBackendCallables, node: &IrExpr) -> bool {
     let IrExpr::CallableReference(reference) = node else {
         return false;
     };
-    matches!(
-        &reference.target,
-        krusty::ir::IrCallableReferenceTarget::Property(property) if property.reflective
-    ) && krusty::backend::reference_names::callable_reference_name(ir, callables, reference)
+    let krusty::ir::IrCallableReferenceTarget::Property(property) = &reference.target else {
+        return false;
+    };
+    krusty::backend::reference_names::property_function_reference_name(ir, callables, property)
         .is_some()
 }

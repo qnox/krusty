@@ -605,7 +605,10 @@ placeholders rewrote never matches.
 
 `tests/diagnostics_ledger_mismatches/jvm/<version>.txt` lists the cases whose ledgers differ; any
 case joining or leaving it fails, and `scripts/check-outcome-lists.sh` guards it like the other
-lists. A case krusty gives no ledger on (a crash, a timeout, a topology its compile path cannot
+lists. A case whose command line krusty refuses (for example a conflicting `-Xjdk-release`) has no
+ledger either: the lane compares krusty's refusal messages with kotlinc's own run of that command
+line (the cached reference compile, exit status 1) and counts the case as matching only when they are
+identical. A case krusty gives no ledger on (a crash, a timeout, a topology its compile path cannot
 build) is a mismatch and must be listed; a case the harness cannot observe at all (its source or a
 helper unreadable) fails the run whatever the list says and refuses blessing. The run prints the diagnostic totals and the names krusty misses or adds most.
 `just diagnostics-conformance` runs it after the false-accept lane, and blessing rewrites it with

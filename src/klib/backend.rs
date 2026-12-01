@@ -355,6 +355,23 @@ impl KlibBackend {
             return DependencyExportSignatures::default();
         };
         let file_name = format!("{simple_stem}.kt");
+        // What another file of the module calls this file's functions by. A generic function is
+        // left out: a call of it passes type arguments common IR does not record yet.
+        for (callable, function) in &ir.checked_callable_functions {
+            let generic = ir
+                .signatures
+                .get(function)
+                .is_some_and(|generic| !generic.type_params.is_empty());
+            if let (Some((signature, _)), Some(declared), false) = (
+                package_exports.declarations.get(*function),
+                ir.functions.get(*function as usize),
+                generic,
+            ) {
+                state
+                    .module_functions
+                    .insert(*callable, (signature.clone(), declared.dispatch_receiver));
+            }
+        }
         let facts = super::inline_ir::BodyFacts {
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
@@ -375,35 +392,44 @@ impl KlibBackend {
             &package_exports.declarations,
             &facts,
         );
-        let top_level = inline_functions
+        let functions = inline_functions
             .iter()
             .filter(|function| function.dispatch_receiver.is_none())
-            .count();
-        // Ordinary IR is an all-or-nothing module channel. The narrow writer currently owns one
-        // exact file component, so publish it only for a single-source module whose every metadata
-        // declaration is one of the exact serialized declarations. Otherwise retain the
-        // independently valid prepared component without claiming that it is the module's
-        // complete body graph.
-        let complete = state.fragments.is_empty()
-            && ir.package_type_aliases.is_empty()
-            && ir.package_functions.len() == top_level;
-        state.main = match (state.main.take(), complete, prepared_classes, properties) {
-            (None, true, Some(classes), Some(properties)) => Some(super::inline_ir::MainFile {
-                package: segments
-                    .iter()
-                    .map(|segment| (*segment).to_owned())
-                    .collect(),
-                classes,
-                properties,
-            }),
+            .cloned()
+            .collect::<Vec<_>>();
+        // Ordinary IR is an all-or-nothing module channel: it is published only while every
+        // metadata declaration of every file of the module is one of the exact serialized
+        // declarations. Otherwise the module retains the independently valid prepared component
+        // without claiming that it is the module's complete body graph. A type alias is not among
+        // them: kotlinc records it in metadata only, and a body's types are already expanded.
+        let complete = ir.package_functions.len() == functions.len();
+        state.ordinary = match (
+            state.ordinary.take(),
+            complete,
+            prepared_classes,
+            properties,
+        ) {
+            (Some(mut files), true, Some(classes), Some(properties)) => {
+                files.push(super::inline_ir::MainFile {
+                    file_name,
+                    package: segments
+                        .iter()
+                        .map(|segment| (*segment).to_owned())
+                        .collect(),
+                    functions,
+                    classes,
+                    properties,
+                });
+                Some(files)
+            }
             _ => None,
         };
-        if self.requires_executable_ir && state.main.is_none() {
+        if self.requires_executable_ir && state.ordinary.is_none() {
             diags.error(
                 crate::diag::Span::new(0, 0),
                 format!(
                     "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
-                     one source file of top-level functions and classes"
+                     top-level functions, properties and classes"
                 ),
             );
             return DependencyExportSignatures::default();
@@ -413,7 +439,31 @@ impl KlibBackend {
         package_exports.executables
     }
 
-    fn finish(&self, state: KlibModule, module_name: &str) -> Vec<Artifact> {
+    /// Declines a library whose executable IR is required while a call between its files does
+    /// not link, which would leave the whole module's ordinary IR unwritten.
+    fn check_links(&self, state: &KlibModule, diags: &mut DiagSink) {
+        let module = &state.module_functions;
+        let links = state
+            .inline_functions
+            .iter()
+            .all(|function| function.links(module))
+            && state
+                .ordinary
+                .iter()
+                .flatten()
+                .all(|file| file.links(module));
+        if self.requires_executable_ir && !links {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                format!(
+                    "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
+                     a call between its files to a generic or inherited function"
+                ),
+            );
+        }
+    }
+
+    fn finish(&self, mut state: KlibModule, module_name: &str) -> Vec<Artifact> {
         let mut writer = KlibWriter::new(module_name, self.stamp, self.platform);
         if let Some(target) = self.native_target {
             writer.set_property("native_targets", target.konan_name());
@@ -421,7 +471,29 @@ impl KlibBackend {
         for (package, fragment) in state.fragments {
             writer.add_fragment(&package, fragment);
         }
-        let inline_ir = super::inline_ir::artifacts(&state.inline_functions, state.main.as_ref());
+        let module = std::rc::Rc::new(std::mem::take(&mut state.module_functions));
+        // A prepared copy that calls another file's function it cannot name is not written, as
+        // one this writer cannot translate is not.
+        let prepared = state.inline_functions.len();
+        state
+            .inline_functions
+            .retain(|function| function.links(&module));
+        let ordinary = (prepared == state.inline_functions.len())
+            .then_some(state.ordinary)
+            .flatten()
+            .filter(|files| files.iter().all(|file| file.links(&module)))
+            .map(|mut files| {
+                // kotlinc lists a module's files sorted by their paths, whatever order its sources
+                // were given in. Every file of a module this writer names by its file name alone,
+                // the order of one directory's paths.
+                files.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+                files
+            });
+        let inline_ir = super::inline_ir::artifacts(
+            &state.inline_functions,
+            ordinary.as_deref().unwrap_or_default(),
+            &module,
+        );
         // The serialized inline-function types use Kotlin built-ins, so a library that carries
         // them depends on the platform's built-ins module, the standard edge a full KLIB records.
         let builtins = (!inline_ir.is_empty()).then_some(match self.platform {
@@ -449,12 +521,25 @@ impl KlibBackend {
 
 /// What the backend accumulates across the files of one module: each file's fragment and the
 /// package it declares into, in compilation order.
-#[derive(Default)]
 pub struct KlibModule {
     fragments: Vec<(String, Vec<u8>)>,
     inline_functions: Vec<super::inline_ir::PreparedFunction>,
-    /// The module's one source file, while every declaration of it is written.
-    main: Option<super::inline_ir::MainFile>,
+    /// The module's source files in compilation order (the finished library lists them sorted by
+    /// name), while every declaration of each is written; `None` once one is not.
+    ordinary: Option<Vec<super::inline_ir::MainFile>>,
+    /// What the module's files publish for the calls between them.
+    module_functions: super::body_tree::ModuleFunctions,
+}
+
+impl Default for KlibModule {
+    fn default() -> Self {
+        Self {
+            fragments: Vec::new(),
+            inline_functions: Vec::new(),
+            ordinary: Some(Vec::new()),
+            module_functions: Default::default(),
+        }
+    }
 }
 
 impl Backend for KlibBackend {
@@ -480,6 +565,10 @@ impl Backend for KlibBackend {
         Vec::new()
     }
 
+    fn check_module(&self, state: &Self::State, diags: &mut DiagSink) {
+        self.check_links(state, diags);
+    }
+
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact> {
         self.finish(state, module_name)
     }
@@ -499,6 +588,10 @@ impl DependencyMetadata for KlibBackend {
         diags: &mut DiagSink,
     ) -> DependencyExportSignatures {
         self.record_file(file, state, diags)
+    }
+
+    fn check_module(&self, state: &Self::State, diags: &mut DiagSink) {
+        self.check_links(state, diags);
     }
 
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact> {

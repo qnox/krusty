@@ -50,6 +50,10 @@ struct Defect {
     source: &'static str,
     /// Java sources `Main.kt` compiles against (JVM only), compiled by javac first.
     java: &'static [(&'static str, &'static str)],
+    /// Compile a Native `// MODULE:` graph's final unit one session per fragment
+    /// (`-Xseparate-kmp-compilation`), where kotlinc-native's own box runner compiles its
+    /// fragments together.
+    separate_fragments: bool,
     /// What a release with the defect gives.
     with_defect: Outcome,
     /// What a release without it gives, and what the fix mode gives.
@@ -134,6 +138,10 @@ const LIST_ADD_ALL_OF_ITS_RANGE: &str = include_str!("kotlinc_defects/listAddAll
 /// delta recording its evaluation.
 const ATOMIC_ADD_AND_GET: &str = include_str!("kotlinc_defects/nativeAtomicAddAndGet.kt");
 
+/// `WasmLambdaRunInitializesItsFile`: a lambda of a class declared in a file with a top-level
+/// property runs, and the file's initializers run with it.
+const LAMBDA_RUN_IN_A_FILE: &str = include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt");
+
 /// `ArrayLiteralReadsSpreadsWhenFilled`: a later operand of an array literal writes to the array an
 /// earlier operand spreads.
 const SPREAD_CHANGED_BY_A_LATER_OPERAND: &str =
@@ -151,6 +159,15 @@ const ORDINARY_FUNCTION_AS_SUSPEND: &str = include_str!("kotlinc_defects/suspend
 
 /// `NullCastToNonNullTypeIsClassCast`: `null` cast to an interface type.
 const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastToNonNullType.kt");
+
+/// `NullCastToNonNullTypeParameterIsUnchecked`: `null` cast to a type parameter bounded by `Any`.
+const NULL_CAST_TO_NON_NULL_TYPE_PARAMETER: &str =
+    include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt");
+
+/// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
+/// `MutableList`.
+const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
+    include_str!("kotlinc_defects/readOnlyListIsMutableList.kt");
 
 /// `FunctionReferenceEqualityAsksItsReceiver`: a bound reference compared with itself, over a
 /// receiver that is equal to nothing.
@@ -229,6 +246,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("<null>".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
             wasm: None,
@@ -237,6 +255,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("Division by zero".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
             wasm: None,
@@ -245,6 +264,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[],
             source: VARARG_REFERENCE,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("1".to_string()),
             fixed: Outcome::Answer("2".to_string()),
             wasm: None,
@@ -253,6 +273,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[],
             source: NULL_FUNCTION_VALUE_CONVERSION,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("adapter:null".to_string()),
             fixed: Outcome::Answer("null".to_string()),
             wasm: None,
@@ -261,6 +282,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[],
             source: NULL_TYPE_PARAMETER_FUNCTION_VALUE_CONVERSION,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("NPE".to_string()),
             fixed: Outcome::Answer("null".to_string()),
             wasm: None,
@@ -269,6 +291,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[],
             source: CONTEXT_ARGUMENT_ORDER,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("crv".to_string()),
             fixed: Outcome::Answer("rcv".to_string()),
             wasm: None,
@@ -277,6 +300,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: LIST_ADD_ALL_OF_ITS_RANGE,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer(
                 "raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]".to_string(),
             ),
@@ -289,6 +313,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/nullReceiverMemberCall.kt"),
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Signal(libc::SIGSEGV),
             fixed: Outcome::Answer("NullPointerException".to_string()),
             // On Kotlin/Wasm the cast in `get` rejects the `null` before the call: only kotlinc's
@@ -303,6 +328,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: CLASS_INITIALIZATION_ORDER,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("aDB".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
             wasm: None,
@@ -311,6 +337,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: CLASS_INITIALIZATION_ORDER,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("aBD".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
             wasm: None,
@@ -319,22 +346,43 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[],
             source: RENAMED_BUILTIN_OVER_JAVA_MEMBER,
             java: &[("Both.java", BOTH_GET_AND_CHAR_AT)],
+            separate_fragments: false,
             with_defect: Outcome::Answer("ccc".to_string()),
             fixed: Outcome::Answer("ggc".to_string()),
+            wasm: None,
+        }),
+        Quirk::InlineLambdaClassNamedLikeSamWrapperIsNotRegenerated => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/inlineLambdaClassNamedLikeSamWrapper.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("unspecialized aString".to_string()),
+            fixed: Outcome::Answer("aString aString".to_string()),
             wasm: None,
         }),
         Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt => Some(Defect {
             fixed_on: &[],
             source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("second/second second/second".to_string()),
             fixed: Outcome::Answer("first/first second/second".to_string()),
+            wasm: None,
+        }),
+        Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass => Some(Defect {
+            fixed_on: &[],
+            source: PLATFORM_CLASS_OVER_LIBRARY_CLASS,
+            java: &[],
+            separate_fragments: true,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
         }),
         Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt => Some(Defect {
             fixed_on: &[],
             source: EQUAL_SIGNATURES_OF_TWO_LIBRARIES,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("first/first first/first".to_string()),
             fixed: Outcome::Answer("first/first second/second".to_string()),
             wasm: None,
@@ -343,14 +391,25 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[],
             source: ATOMIC_ADD_AND_GET,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
+            wasm: None,
+        }),
+        Quirk::WasmLambdaRunInitializesItsFile => Some(Defect {
+            fixed_on: &[],
+            source: LAMBDA_RUN_IN_A_FILE,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("S;built;initialized;lambda;called;".to_string()),
+            fixed: Outcome::Answer("S;built;lambda;called;".to_string()),
             wasm: None,
         }),
         Quirk::ArrayLiteralReadsSpreadsWhenFilled => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: SPREAD_CHANGED_BY_A_LATER_OPERAND,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("after, tail".to_string()),
             fixed: Outcome::Answer("before, tail".to_string()),
             wasm: None,
@@ -359,6 +418,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::WasmWasi],
             source: STRING_ORDER_MAGNITUDE,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("-1 1".to_string()),
             fixed: Outcome::Answer("-2 3".to_string()),
             wasm: None,
@@ -367,6 +427,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: BUILDER_REVERSED_RANGE,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("illegal argument".to_string()),
             fixed: Outcome::Answer("out of bounds".to_string()),
             wasm: None,
@@ -375,6 +436,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm],
             source: ORDINARY_FUNCTION_AS_SUSPEND,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("rejected".to_string()),
             fixed: Outcome::Answer("cast".to_string()),
             wasm: None,
@@ -383,8 +445,27 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
             source: NULL_CAST_TO_NON_NULL_TYPE,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("class cast, class cast, class cast".to_string()),
             fixed: Outcome::Answer("null pointer, read null, accepted".to_string()),
+            wasm: None,
+        }),
+        Quirk::NullCastToNonNullTypeParameterIsUnchecked => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: NULL_CAST_TO_NON_NULL_TYPE_PARAMETER,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("accepted".to_string()),
+            fixed: Outcome::Answer("null pointer".to_string()),
+            wasm: None,
+        }),
+        Quirk::ReadOnlyCollectionIsNoMutableCollection => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: READ_ONLY_LIST_IS_MUTABLE_LIST,
+            separate_fragments: false,
+            java: &[],
+            with_defect: Outcome::Answer("read-only".to_string()),
+            fixed: Outcome::Answer("mutable".to_string()),
             wasm: None,
         }),
         Quirk::FunctionReferenceEqualityAsksItsReceiver => Some(Defect {
@@ -395,17 +476,21 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             ],
             source: REFERENCE_SELF_EQUALITY,
             java: &[],
+            separate_fragments: false,
             with_defect: Outcome::Answer("unequal".to_string()),
             fixed: Outcome::Answer("equal".to_string()),
             wasm: None,
         }),
-        Quirk::NotNullOperatorDropsIntersectionApproximation
+        Quirk::ParcelizeCreatorIsLastDeclaration
+        | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::TailrecUnitObjectReturnFollowsCall
+        | Quirk::SuspendLambdaChecksResultInEveryState
         | Quirk::TailrecElvisLeftOperandIsTail
         | Quirk::FragmentSessionIgnoresNonKlibDependency
         | Quirk::FragmentSessionLacksJvmStandardLibrary
-        | Quirk::ReturnValueCheckerHasNoDefaultMode => None,
+        | Quirk::ReturnValueCheckerHasNoDefaultMode
+        | Quirk::ConstantGotoNotThreadedToComparison => None,
     }
 }
 
@@ -537,6 +622,7 @@ fn a_null_unsigned_array_carrier_follows_the_platform_oracle() {
         fixed_on: &[KotlincPlatform::Jvm],
         source: include_str!("kotlinc_defects/nullUnsignedArrayCarrier.kt"),
         java: &[],
+        separate_fragments: false,
         with_defect: Outcome::Answer("null carrier".to_string()),
         fixed: Outcome::Answer("NullPointerException".to_string()),
         wasm: None,
@@ -580,9 +666,12 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             })
         }
         KotlincPlatform::Native if source.contains("// MODULE:") => {
-            common::kotlin_native_multimodule_outcome(source).map(|outcome| match outcome {
-                common::NativeModulesOutcome::Answer(answer) => Outcome::Answer(answer),
-                common::NativeModulesOutcome::Rejected(_) => Outcome::Rejected,
+            let compilation = fragment_compilation(defect);
+            common::kotlin_native_multimodule_outcome_with(source, compilation).map(|outcome| {
+                match outcome {
+                    common::NativeModulesOutcome::Answer(answer) => Outcome::Answer(answer),
+                    common::NativeModulesOutcome::Rejected(_) => Outcome::Rejected,
+                }
             })
         }
         KotlincPlatform::Native => {
@@ -614,18 +703,32 @@ fn compilation_target(platform: KotlincPlatform) -> CompilationTarget {
 
 fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outcome> {
     let work = common::scratch_dir().expect("allocate the Kotlin/Wasm fixture");
-    let path = work.join("box.kt");
-    std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
-        .expect("write the Kotlin/Wasm fixture");
+    let paths = if source.contains("// FILE:") {
+        // A program of several files: each is its own source file, and the entry joins them.
+        let (units, _) = krusty::conformance::split_files(source).expect("split the fixture");
+        let mut paths = Vec::new();
+        for (name, text) in &units {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).expect("write the Kotlin/Wasm fixture");
+            paths.push(path);
+        }
+        let entry = work.join("entry.kt");
+        std::fs::write(&entry, "fun main() { print(box()) }\n")
+            .expect("write the Kotlin/Wasm entry");
+        paths.push(entry);
+        paths
+    } else {
+        let path = work.join("box.kt");
+        std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
+            .expect("write the Kotlin/Wasm fixture");
+        vec![path]
+    };
     let arguments = language_arguments(source);
     let run = if arguments.is_empty() {
-        crate::reference_wasm_program::run_wasm_reference_program(target, &work, &[path])
+        crate::reference_wasm_program::run_wasm_reference_program(target, &work, &paths)
     } else {
         crate::reference_wasm_program::run_wasm_reference_program_with(
-            target,
-            &work,
-            &[path],
-            &arguments,
+            target, &work, &paths, &arguments,
         )
     };
     let _ = std::fs::remove_dir_all(&work);
@@ -647,7 +750,9 @@ fn krusty_outcome(
 ) -> Option<Outcome> {
     match platform {
         KotlincPlatform::Jvm => Some(krusty_jvm_outcome(defect, arguments)),
-        KotlincPlatform::Native => krusty_native_outcome(defect.source, arguments),
+        KotlincPlatform::Native => {
+            krusty_native_outcome(defect.source, fragment_compilation(defect), arguments)
+        }
         KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi => None,
     }
 }
@@ -718,7 +823,8 @@ fn native_signed_long_remainder_messages_follow_the_platform_and_jvm_oracles() {
     let Some(native) = common::kotlin_native_box(source) else {
         return;
     };
-    let Some(product) = krusty_native_outcome(source, &[]) else {
+    let Some(product) = krusty_native_outcome(source, common::FragmentCompilation::Together, &[])
+    else {
         return;
     };
     assert_eq!(product, Outcome::Answer(native));
@@ -728,27 +834,54 @@ fn native_signed_long_remainder_messages_follow_the_platform_and_jvm_oracles() {
         Quirk::NativeIntegerDivisionByZeroHasNoMessage.name()
     );
     assert_eq!(
-        krusty_native_outcome(source, &[&named]),
+        krusty_native_outcome(source, common::FragmentCompilation::Together, &[&named]),
         Some(Outcome::Answer(jvm))
     );
 }
 
-fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
+/// How a program's fragments are compiled: together, unless the defect shows only one session per
+/// fragment.
+fn fragment_compilation(defect: &Defect) -> common::FragmentCompilation {
+    if defect.separate_fragments {
+        common::FragmentCompilation::Separate
+    } else {
+        common::FragmentCompilation::Together
+    }
+}
+
+fn krusty_native_outcome(
+    source: &str,
+    compilation: common::FragmentCompilation,
+    arguments: &[&str],
+) -> Option<Outcome> {
+    krusty_native_outcome_and_diagnostics(source, compilation, arguments)
+        .map(|(outcome, _)| outcome)
+}
+
+/// [`krusty_native_outcome`], with the compiler's complete stderr.
+fn krusty_native_outcome_and_diagnostics(
+    source: &str,
+    compilation: common::FragmentCompilation,
+    arguments: &[&str],
+) -> Option<(Outcome, String)> {
     let target = krusty_native::NativeTarget::host()?;
     if !krusty_native::can_link(target) {
         return None;
     }
     let work = common::scratch_dir().expect("allocate the Native fixture");
-    let program = krusty_native_program(&work, source);
-    let outcome = program.map(|(sources, libraries)| {
+    let program = krusty_native_program(&work, source, compilation);
+    let outcome = program.map(|program| {
         let result = std::process::Command::new(common::krusty_binary())
             .arg("kotlinc-native")
             .args(language_arguments(source))
             .args(common::kotlin_native_directive_arguments(source))
             .args(arguments)
-            .args(&sources)
+            .args(&program.arguments)
+            .args(&program.sources)
+            .args(&program.standard_library)
             .args(
-                libraries
+                program
+                    .libraries
                     .iter()
                     .flat_map(|library| [std::ffi::OsStr::new("-l"), library.as_os_str()]),
             )
@@ -756,14 +889,16 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
             .arg(work.join("program"))
             .output()
             .expect("run krusty kotlinc-native");
+        let diagnostics = String::from_utf8_lossy(&result.stderr)
+            .replace(work.to_string_lossy().as_ref(), "<work>");
         if !result.status.success() {
-            return Outcome::Rejected;
+            return (Outcome::Rejected, diagnostics);
         }
         let run = std::process::Command::new(work.join("program.kexe"))
             .output()
             .expect("run the krusty Native program");
         if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
-            return Outcome::Signal(signal);
+            return (Outcome::Signal(signal), diagnostics);
         }
         assert!(
             run.status.success(),
@@ -772,30 +907,55 @@ fn krusty_native_outcome(source: &str, arguments: &[&str]) -> Option<Outcome> {
             String::from_utf8_lossy(&run.stderr)
         );
         let stdout = String::from_utf8(run.stdout).expect("box() answers text");
-        Outcome::Answer(match stdout.split_once(krusty::backend::BOX_RESULT_FRAME) {
+        let answer = match stdout.split_once(krusty::backend::BOX_RESULT_FRAME) {
             Some((_, answer)) => answer.to_string(),
             None => stdout,
-        })
+        };
+        (Outcome::Answer(answer), diagnostics)
     });
     let _ = std::fs::remove_dir_all(&work);
     outcome
 }
 
-/// The sources krusty compiles `source` from and the KLIBs it links, under `work`. A `// MODULE:`
-/// graph's other modules are KLIBs kotlinc-native builds, as a program's libraries are: `None`
-/// when kotlin-native is not provisioned. Their order is the oracle's.
+/// What krusty compiles for a Native program: its sources and the KLIBs it links, with the fragment
+/// structure and standard library arguments its fragments are compiled under.
+struct KrustyNativeProgram {
+    sources: Vec<std::path::PathBuf>,
+    libraries: Vec<std::path::PathBuf>,
+    arguments: Vec<std::ffi::OsString>,
+    standard_library: Vec<std::ffi::OsString>,
+}
+
+/// The program krusty compiles `source` as, under `work`. A `// MODULE:` graph's other modules are
+/// KLIBs kotlinc-native builds, as a program's libraries are: `None` when kotlin-native is not
+/// provisioned. Their order is the oracle's.
 fn krusty_native_program(
     work: &Path,
     source: &str,
-) -> Option<(Vec<std::path::PathBuf>, Vec<std::path::PathBuf>)> {
+    compilation: common::FragmentCompilation,
+) -> Option<KrustyNativeProgram> {
     if source.contains("// MODULE:") {
         let program = common::kotlin_native_module_klibs(&work.join("modules"), source)?;
-        return Some((program.sources, program.libraries));
+        return Some(KrustyNativeProgram {
+            arguments: program
+                .module_name_arguments()
+                .into_iter()
+                .chain(program.fragment_arguments(compilation).iter().cloned())
+                .collect(),
+            standard_library: program.standard_library_arguments(compilation),
+            sources: program.sources,
+            libraries: program.libraries,
+        });
     }
     let path = work.join("box.kt");
     std::fs::write(&path, format!("{source}\nfun main() {{ print(box()) }}\n"))
         .expect("write the Native fixture");
-    Some((vec![path], Vec::new()))
+    Some(KrustyNativeProgram {
+        sources: vec![path],
+        libraries: Vec::new(),
+        arguments: Vec::new(),
+        standard_library: Vec::new(),
+    })
 }
 
 fn collect_classes(root: &Path, dir: &Path, classes: &mut Vec<(String, Vec<u8>)>) {
@@ -831,4 +991,58 @@ fn kotlinc_native_actualizes_a_platform_class_over_a_library_class_like_its_own_
             common::NativeModulesOutcome::Answer("OK".to_string())
         );
     }
+}
+
+/// With one session per fragment, kotlinc-native crashes actualizing the application's fragments
+/// (KT-89466) in every release the table says has the defect.
+#[test]
+fn kotlinc_native_cannot_actualize_a_platform_class_over_a_fragment_library_class() {
+    let Some(outcome) = common::kotlin_native_multimodule_outcome_with(
+        PLATFORM_CLASS_OVER_LIBRARY_CLASS,
+        common::FragmentCompilation::Separate,
+    ) else {
+        return;
+    };
+    let has_defect = ReferenceProfile::of_release(krusty::kotlin_version::environment_release())
+        .has(Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass);
+    assert_eq!(
+        outcome,
+        if has_defect {
+            common::NativeModulesOutcome::Rejected(
+                "exception: java.util.NoSuchElementException: Key Module <app-platform> is \
+                 missing in the map."
+                    .to_string(),
+            )
+        } else {
+            common::NativeModulesOutcome::Answer("OK".to_string())
+        }
+    );
+}
+
+/// krusty declines the class by default, naming what kotlinc-native fails on, and links it, as a
+/// release without the defect does, under `-Xfix-kotlinc-defects`.
+#[test]
+fn krusty_declines_a_platform_class_over_a_fragment_library_class_unless_the_defect_is_fixed() {
+    let compilation = common::FragmentCompilation::Separate;
+    let Some((default, diagnostics)) =
+        krusty_native_outcome_and_diagnostics(PLATFORM_CLASS_OVER_LIBRARY_CLASS, compilation, &[])
+    else {
+        return;
+    };
+    assert_eq!(default, Outcome::Rejected);
+    assert_eq!(
+        diagnostics,
+        "<work>/modules/module-0001/source-0001/app-platform.kt:18:1: error: the platform \
+         fragment's class `Single` redeclares one of the library `lib-platform`, which a common \
+         fragment depends on: kotlinc-native cannot actualize it with -Xseparate-kmp-compilation \
+         and fails with `Key Module <app-platform> is missing in the map` (KT-89466)\nobject Single {\n^\n"
+    );
+    assert_eq!(
+        krusty_native_outcome(
+            PLATFORM_CLASS_OVER_LIBRARY_CLASS,
+            compilation,
+            &[QuirkKind::Defect.fix_argument().expect("a defect flag")]
+        ),
+        Some(Outcome::Answer("OK".to_string()))
+    );
 }

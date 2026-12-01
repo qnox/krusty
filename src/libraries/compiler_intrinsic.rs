@@ -368,10 +368,6 @@ pub enum CompilerIntrinsic {
     /// kotlinc's `RangeContainsLowering` compares against the bounds of a range literal it is
     /// called on instead of calling it; a user extension of the same shape is called.
     ClosedRangeContains,
-    /// The `kotlin.ranges` `rangeTo` extension of a `Comparable` value (kotlinc's
-    /// `ComparableRangeToHandler`). Membership in the closed range it builds compares the value
-    /// with both bounds through `Comparable.compareTo` instead of building the range.
-    ComparableRangeTo,
     /// `kotlin.ranges` progression builders a counted `for` loop reads through instead of calling
     /// (kotlinc's `ForLoopsLowering` handlers). Outside a loop header they are ordinary calls.
     RangeDownTo,
@@ -420,12 +416,6 @@ pub enum CompilerIntrinsic {
     /// `@GCUnsafeCall` external without a body). It checks both ranges itself and copies as if
     /// through a temporary buffer, so the two ranges may overlap within one array.
     ArrayCopy {
-        array: crate::types::Ty,
-    },
-    /// Native's runtime fill of `fromIndex until toIndex` of an array of one kind, a specialized
-    /// primitive array or `Array<Any?>`, with one value (`kotlin.collections.arrayFill`, a
-    /// `@GCUnsafeCall` external without a body). It checks the range itself, before writing.
-    ArrayFill {
         array: crate::types::Ty,
     },
     /// A fully normalized `Result` helper reached from an expanded library inline body.

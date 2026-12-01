@@ -65,6 +65,9 @@ struct DependencyExportDefinition {
     /// Further symbols the same body is exported under: the instance link of an entry that is
     /// also a KLIB-published callable (a constructor's entry serves both).
     aliases: Vec<String>,
+    /// Whether calling the export initializes the declaring file: a top-level function or
+    /// accessor does, a class member, a constructor or an object or enum entry does not.
+    initializes_file: bool,
 }
 
 /// The symbol every program object must define for the runtime's `_start` to call.
@@ -76,6 +79,8 @@ pub struct CraneliftBackend {
     target: NativeTarget,
     entry: krusty::backend::ProgramEntry,
     verify: bool,
+    /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
+    separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
     #[cfg(feature = "test-support")]
     driver_exports: Option<driver_entries::DriverExports>,
 }
@@ -86,9 +91,20 @@ impl CraneliftBackend {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
+            separate_actualization: None,
             #[cfg(feature = "test-support")]
             driver_exports: None,
         }
+    }
+
+    /// Decline a platform fragment's class that redeclares one of a library a common fragment
+    /// names, as kotlinc-native's actualization of a separately compiled unit fails on it.
+    pub fn with_separate_actualization(
+        mut self,
+        actualization: krusty::backend::fragment_actualization::SeparateActualization,
+    ) -> Self {
+        self.separate_actualization = Some(actualization);
+        self
     }
 
     /// Run Cranelift's verifier over every lowered function. It costs about a sixth of code
@@ -297,6 +313,20 @@ impl Backend for CraneliftBackend {
                 state.dependency_support_stem(file.stems)
             }
         };
+        if let (Some(actualization), krusty::backend::CheckedIrUnitKind::Source) =
+            (&self.separate_actualization, file.kind)
+        {
+            if let Err(redeclared) =
+                actualization.check_file(file.source.raw(), &file.ir, &file.classifiers)
+            {
+                diags.error_kind(
+                    redeclared.span,
+                    krusty::diag::DiagnosticKind::Actualization,
+                    redeclared.message(file.module_name),
+                );
+                return Vec::new();
+            }
+        }
         krusty::backend::construction_entries::publish_constructors(
             &mut file.ir,
             (file.module_name, file.classifiers.module()),
@@ -499,6 +529,7 @@ impl Backend for CraneliftBackend {
                     default_entry,
                     dispatch_entry,
                     aliases: Vec::new(),
+                    initializes_file: !file.dependency_exports.is_class_member(callable),
                 },
             );
         }
@@ -535,7 +566,9 @@ impl Backend for CraneliftBackend {
             };
             match dependency_exports.entry(entry) {
                 std::collections::hash_map::Entry::Occupied(mut exported) => {
-                    exported.get_mut().aliases.push(symbol);
+                    let exported = exported.get_mut();
+                    exported.aliases.push(symbol);
+                    exported.initializes_file = false;
                 }
                 std::collections::hash_map::Entry::Vacant(vacant) => {
                     vacant.insert(DependencyExportDefinition {
@@ -545,6 +578,7 @@ impl Backend for CraneliftBackend {
                         default_entry: None,
                         dispatch_entry: None,
                         aliases: Vec::new(),
+                        initializes_file: false,
                     });
                 }
             }
