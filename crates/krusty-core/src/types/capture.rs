@@ -211,6 +211,17 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                     {
                         approximate(bounds.lower, Flow::Write, projected, variance)
                     }
+                    // The bare star a capture stands for reads as the bound its formal declares.
+                    TyKind::Captured(_, bounds)
+                        if matches!(bounds.projection.kind(), TyKind::StarProjection(_)) =>
+                    {
+                        Ty::star_projection(approximate(
+                            bounds.upper,
+                            Flow::Read,
+                            projected,
+                            variance,
+                        ))
+                    }
                     TyKind::Captured(_, bounds) => bounds.projection,
                     _ => approximate(argument, Flow::Read, projected, variance),
                 })
