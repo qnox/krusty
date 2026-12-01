@@ -29,6 +29,9 @@ pub struct RuntimeFunction {
 pub enum RuntimeDeclaration {
     /// A top-level function of this package.
     Package(TypeName),
+    /// A top-level extension function of this package. Its receiver is the first of the declared
+    /// parameters.
+    PackageExtension(TypeName),
     /// A member function this classifier declares.
     Member(TypeName),
     /// A static function this classifier declares (a Java `static` method).
@@ -137,7 +140,8 @@ impl RuntimeFunction {
     /// `owner.name(Parameter, …): Result`, for a diagnostic.
     pub fn described(&self) -> String {
         let owner = match self.declaration {
-            RuntimeDeclaration::Package(package) => package,
+            RuntimeDeclaration::Package(package)
+            | RuntimeDeclaration::PackageExtension(package) => package,
             RuntimeDeclaration::Member(owner) | RuntimeDeclaration::Static(owner) => owner,
         };
         let params = self

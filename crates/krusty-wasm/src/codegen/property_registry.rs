@@ -76,6 +76,9 @@ pub(super) struct PropertyRegistry {
     /// declares, by the class and the entry. Each is reserved by whichever file needs it first and
     /// defined by the file that declares the class.
     class_entries: HashMap<(TypeName, ClassEntry), u32>,
+    /// The function that runs one file's initialization, by file. Reserved by whichever file
+    /// needs it first and defined by the file itself.
+    file_entries: HashMap<krusty::fir::SourceFileId, u32>,
 }
 
 /// A function that initializes part of one class, which another file of the module calls.
@@ -106,6 +109,7 @@ impl PropertyRegistry {
                 self.members.clear();
                 self.accessors.clear();
                 self.class_entries.clear();
+                self.file_entries.clear();
             }
         }
     }
@@ -348,6 +352,15 @@ impl PropertyRegistry {
         };
         self.accessors.insert(property, entry.clone());
         Ok(entry)
+    }
+
+    /// The function that initializes `file`, reserving it with `declare` when no file has.
+    pub(super) fn file_entry(
+        &mut self,
+        file: krusty::fir::SourceFileId,
+        declare: impl FnOnce() -> u32,
+    ) -> u32 {
+        *self.file_entries.entry(file).or_insert_with(declare)
     }
 
     /// The `entry` function of `owner`, reserving it with `declare` when no file has.

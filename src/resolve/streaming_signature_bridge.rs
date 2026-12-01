@@ -1358,7 +1358,11 @@ impl ProductionSignatureSemantics<'_> {
         extra: &crate::fir::ResolvedSigCallArgument<'_>,
     ) -> bool {
         let element = |argument: &crate::fir::ResolvedSigCallArgument<'_>| {
-            if argument.lambda || argument.contextual_call {
+            // A nested call's provisional result still carries open variables the enclosing call
+            // solves; only one whose result is fully fixed is an ordinary element.
+            if argument.lambda
+                || (argument.contextual_call && argument.ty.get().mentions_ty_param())
+            {
                 return None;
             }
             let ty = argument.ty.get();

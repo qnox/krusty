@@ -26,12 +26,7 @@ pub(super) fn publish(
     failed: &[DeclarationId],
     stable_members: &StableMemberIndex,
 ) -> Result<(), DeclarationId> {
-    super::property_shapes::publish_source_property_shapes(
-        headers,
-        index,
-        types.receivers,
-        types.backing_fields,
-    );
+    super::property_shapes::publish(headers, index, types.receivers, types.backing_fields);
     let failed_declarations: crate::fx_hash::HashSet<_> = failed.iter().copied().collect();
     for stub in headers.stubs.iter().filter(|stub| {
         stub.kind == DeclarationKind::Function && failed_declarations.contains(&stub.id)
