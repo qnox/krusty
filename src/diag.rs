@@ -681,7 +681,11 @@ pub fn line_col(src: &str, offset: u32) -> (usize, usize) {
     let off = offset.min(src.len() as u32);
     let starts = line_breaks::line_starts(src);
     let line = starts.partition_point(|&start| start <= off);
-    let text = &src.as_bytes()[starts[line - 1] as usize..off as usize];
+    let mut text = &src.as_bytes()[starts[line - 1] as usize..off as usize];
+    // kotlinc ignores a leading U+FEFF and gives it no column. A mark later in the file is text.
+    if line == 1 && src.starts_with('\u{feff}') {
+        text = text.get('\u{feff}'.len_utf8()..).unwrap_or(&[]);
+    }
     // One column per UTF-16 unit: a continuation byte adds none, and a four-byte sequence (its
     // lead byte is `0xF0..`) is a surrogate pair.
     let col = text
@@ -695,6 +699,17 @@ pub fn line_col(src: &str, offset: u32) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_col_ignores_a_leading_byte_order_mark() {
+        let src = "\u{feff}val";
+        let bom = '\u{feff}'.len_utf8() as u32;
+        assert_eq!(line_col(src, bom), (1, 1));
+        assert_eq!(line_col(src, bom + 1), (1, 2));
+        let later = "val\n\u{feff}";
+        let offset = u32::try_from(later.find('\u{feff}').expect("mark")).expect("offset");
+        assert_eq!(line_col(later, offset), (2, 1));
+    }
 
     #[test]
     fn line_col_basic() {
