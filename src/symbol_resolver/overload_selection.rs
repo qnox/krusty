@@ -1612,10 +1612,14 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
 /// Whether two candidates with equal compared parameters are two overloads rather than one
 /// declaration reached twice: distinct source declarations, or a library pair of which only one is
 /// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
-/// decides.
+/// decides, or of which only one declares type parameters of its own (`assertThat(Boolean)` and
+/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides. A copy of
+/// one declaration has the same type parameters wherever it is reached.
 fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     distinct_source_declarations(left, right)
         || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
+        || left.semantic_signature().formals.is_empty()
+            != right.semantic_signature().formals.is_empty()
 }
 
 fn source_aware_most_specific_with_ties<'a, I>(
