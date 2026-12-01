@@ -443,16 +443,48 @@ impl Checker<'_> {
     /// ordinary path-narrowing lookup, the path's identities bound the walk. The vector is
     /// body-flow state only: callers project one constituent for a concrete semantic operation, so
     /// no synthetic intersection identity can escape into FIR.
+    ///
+    ///
+    /// A later proof more specific than every constituent (a completed `x as T` statement) leaves
+    /// no intersection: kotlinc's intersection keeps only its most specific types, so once
+    /// `list` is proved `MutableList<String>`, the earlier `List<String>` and `MutableList<*>`
+    /// proofs are its supertypes.
     pub(super) fn lookup_intersection_narrowing(
         &self,
         scope: &CheckerScope<'_>,
         path: &NarrowPath,
     ) -> Vec<Ty> {
-        scope
+        let types = scope
             .ancestors()
             .map(|rung| rung.intersection_narrowing(path))
             .find(|types| !types.is_empty())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if types.len() < 2 {
+            return types;
+        }
+        match self.current_path_proof(scope, path) {
+            Some(proof)
+                if !matches!(proof.non_null().kind(), TyKind::Intersection(_))
+                    && types
+                        .iter()
+                        .all(|&constituent| self.receiver_is_assignable(proof, constituent)) =>
+            {
+                vec![proof]
+            }
+            _ => types,
+        }
+    }
+
+    /// The newest proof for `path`: a local's narrowing shadow or flow fact, else the nearest
+    /// property-path narrowing.
+    fn current_path_proof(&self, scope: &CheckerScope<'_>, path: &NarrowPath) -> Option<Ty> {
+        match (&path.root, path.segments.is_empty()) {
+            (PathRoot::Value(identity), true) => {
+                let (name, local) = self.visible_flow_value(scope, *identity)?;
+                Some(self.local_narrowing(scope, &name).unwrap_or(local.ty))
+            }
+            _ => self.lookup_path_narrowing(scope, path),
+        }
     }
 
     /// The intersection a stable-path argument is proved to have, when it has several
