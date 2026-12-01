@@ -1405,12 +1405,16 @@ pub(super) fn logical_call_params(
     let inferred = infer_call_bindings_adapting_integer_literals(
         source,
         &signature,
+        // The arguments are the ones written at the call site: leading context parameters are
+        // supplied from scope, so they take no argument and the declaration indices that follow
+        // them stay the declaration's own.
         signature
             .params
             .iter()
-            .zip(arguments)
             .enumerate()
-            .filter_map(|(parameter, (&declared, argument))| {
+            .skip(overload.context_count)
+            .zip(arguments)
+            .filter_map(|((parameter, &declared), argument)| {
                 // A result-only nested call is not an input constraint; argument checking
                 // propagates the selected parameter into it. A nested call whose own inputs
                 // already fixed the result (`listOf(value)`, `xs.map { B(it) }`) is evidence:

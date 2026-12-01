@@ -10485,12 +10485,7 @@ impl<'a> Checker<'a> {
                 let toplevel_must_inline = !lexical_value_claims_call
                     && !self.module_declares(&fname)
                     && known_sig.is_none()
-                    && args
-                        .iter()
-                        .any(|&a| matches!(self.file.expr(a), Expr::Lambda { .. }))
-                    && top_level_functions
-                        .top_level()
-                        .any(|o| o.flags.inline.must_inline());
+                    && self.family_inlines_lambda_arguments(&top_level_functions, call, args);
                 let this_member_partial = if has_lambda_argument {
                     Some(
                         args.iter()
@@ -25317,7 +25312,7 @@ struct Checker<'a> {
     /// Per callable-reference argument, the inputs its selected parameter declares as call type
     /// variables, as `reference_type_variable_inputs` records them.
     reference_type_variable_inputs:
-        HashMap<ExprId, callable_reference_selection::TypeVariableInputs>,
+        HashMap<ExprId, reference_type_variable_inputs::ReferenceInputOrigins>,
     /// The callable-reference expression whose concrete postponed shape is being rechecked.
     /// Candidate selection uses this semantic ownership marker to leave a shape mismatch to the
     /// enclosing call without suppressing diagnostics produced inside the reference itself.
@@ -26745,7 +26740,11 @@ impl<'a> Checker<'a> {
             callable: Box::new(target),
             stable_declaration: function.stable_declaration,
         };
-        let adapted = !Self::adapted_ref_plan_is_identity(&argument_mapping);
+        let adapted = !callable_reference_selection::function_reference_is_unadapted(
+            &argument_mapping,
+            expected,
+            &function,
+        );
         self.expr_lowers.insert(
             expression,
             if adapted {
@@ -27473,14 +27472,6 @@ impl<'a> Checker<'a> {
         )
     }
 
-    fn adapted_ref_plan_is_identity(plan: &[AdaptedRefArgument]) -> bool {
-        Self::adapted_ref_plan_is_identity_from(plan, 0)
-    }
-
-    fn adapted_ref_plan_is_identity_from(plan: &[AdaptedRefArgument], value_offset: usize) -> bool {
-        callable_reference_selection::plan_is_identity_from(plan, value_offset)
-    }
-
     /// Preserve an argument-mapping failure only when every otherwise visible candidate rejects the
     /// source argument list in exactly the same way. A candidate whose arguments map successfully
     /// makes this a type/applicability failure instead, so callers must use the overload diagnostic.
@@ -27820,17 +27811,13 @@ impl<'a> Checker<'a> {
                 member.ret,
                 &argument_mapping,
             );
-        let identity_mapping = Self::adapted_ref_plan_is_identity_from(
+        let exact_shape = callable_reference_selection::reference_is_unadapted(
             &argument_mapping,
             usize::from(unbound_receiver.is_some()),
+            Some(expected),
+            member.ret,
+            member.suspend(),
         );
-        let TyKind::Fun(resolved_signature) = signature.kind() else {
-            unreachable!("adapted callable-reference signature is always a function")
-        };
-        let exact_shape = identity_mapping
-            && resolved_signature.params == natural_params
-            && resolved_signature.ret == member.ret
-            && resolved_signature.suspend == member.suspend();
         self.record_reference_diagnostic(
             expression,
             Self::library_member_candidate_display(&member.name, &member),
@@ -43584,7 +43571,7 @@ impl<'a> Checker<'a> {
         self.active_reference_rejects_functions = previous_rejects_functions;
         self.active_callable_reference = previous_callable_reference;
         let misfit = self.misfit_callable_references.remove(&e);
-        self.publish_callable_reference_constraints(e);
+        self.publish_callable_reference_constraints(e, nominal);
         if nominal.mentions_error() || nominal.mentions_pending() {
             self.selected_callable_reference_diagnostics.remove(&e);
         }
@@ -43883,12 +43870,12 @@ impl<'a> Checker<'a> {
                             expression,
                             type_arguments.into_iter().map(Some).collect(),
                         );
-                        let exact = Self::adapted_ref_plan_is_identity(&plan)
-                            && expected_function.is_some_and(|expected| {
-                                expected.params == member.params
-                                    && expected.ret == member.ret
-                                    && expected.suspend == member.suspend()
-                            });
+                        let exact = callable_reference_selection::reference_is_exact(
+                            &plan,
+                            expected_function,
+                            member.ret,
+                            member.suspend(),
+                        );
                         self.expr_lowers.insert(
                             expression,
                             if exact {
@@ -44002,27 +43989,12 @@ impl<'a> Checker<'a> {
                     candidate.statement,
                     candidate.signature.ret,
                 );
-                if let Some((plan, suspend_conversion)) = &candidate.adaptation {
-                    if Self::adapted_ref_plan_is_identity(plan) && !suspend_conversion {
-                        self.mark_local_function_ref(expression, candidate.statement, false);
-                    } else {
-                        self.expr_lowers.insert(
-                            expression,
-                            ExprLowering::AdaptedLocalFunctionRef {
-                                stmt_id: candidate.statement,
-                                bound_receiver: false,
-                                argument_mapping: plan.clone(),
-                                signature: Ty::from(TyKind::Fun(
-                                    expected_function.expect("adapted reference"),
-                                )),
-                                suspend_conversion: *suspend_conversion,
-                                bound_context_types: Vec::new(),
-                            },
-                        );
-                    }
-                } else {
-                    self.mark_local_function_ref(expression, candidate.statement, false);
-                }
+                self.record_local_function_reference(
+                    expression,
+                    &candidate,
+                    expected_function,
+                    false,
+                );
                 let ty = expected_function.map_or_else(
                     || {
                         if candidate.signature.is_suspend() {
@@ -44512,7 +44484,12 @@ impl<'a> Checker<'a> {
                             if let Some((member, plan, type_arguments)) =
                                 self.select_adapted_instance_ref(&candidates.overloads, expected)
                             {
-                                let identity = Self::adapted_ref_plan_is_identity(&plan);
+                                let identity = callable_reference_selection::reference_is_exact(
+                                    &plan,
+                                    Some(expected),
+                                    member.ret,
+                                    member.suspend(),
+                                );
                                 if !identity {
                                     self.replace_call_type_arguments(
                                         e,
@@ -44815,27 +44792,7 @@ impl<'a> Checker<'a> {
                         candidate.statement,
                         candidate.signature.ret,
                     );
-                    if let Some((plan, suspend_conversion)) = &candidate.adaptation {
-                        if Self::adapted_ref_plan_is_identity(plan) && !suspend_conversion {
-                            self.mark_local_function_ref(e, candidate.statement, true);
-                        } else {
-                            self.expr_lowers.insert(
-                                e,
-                                ExprLowering::AdaptedLocalFunctionRef {
-                                    stmt_id: candidate.statement,
-                                    bound_receiver: true,
-                                    argument_mapping: plan.clone(),
-                                    signature: Ty::from(TyKind::Fun(
-                                        expected_function.expect("adapted reference"),
-                                    )),
-                                    suspend_conversion: *suspend_conversion,
-                                    bound_context_types: Vec::new(),
-                                },
-                            );
-                        }
-                    } else {
-                        self.mark_local_function_ref(e, candidate.statement, true);
-                    }
+                    self.record_local_function_reference(e, &candidate, expected_function, true);
                     let ty = expected_function.map_or_else(
                         || {
                             if candidate.signature.is_suspend() {

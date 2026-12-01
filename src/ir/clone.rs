@@ -491,13 +491,6 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
                 *index = map(*index);
                 operands.iter_mut().for_each(|value| *value = map(*value));
             }
-            IrCheckedOperation::RangeContains {
-                value, start, end, ..
-            } => {
-                *value = map(*value);
-                *start = map(*start);
-                *end = map(*end);
-            }
             IrCheckedOperation::RangeLoop {
                 source,
                 body,

@@ -485,7 +485,6 @@ compiler/testData/diagnostics/tests/callableReference/generic/genericFunctionsWi
 compiler/testData/diagnostics/tests/callableReference/generic/incorrectNumberOfTypeArguments.kt
 compiler/testData/diagnostics/tests/callableReference/generic/innerConstructors.kt
 compiler/testData/diagnostics/tests/callableReference/generic/innerConstructorsThroughInheritedCompanion.kt
-compiler/testData/diagnostics/tests/callableReference/generic/kt35896.kt
 compiler/testData/diagnostics/tests/callableReference/generic/nestedCallWithOverload.kt
 compiler/testData/diagnostics/tests/callableReference/generic/resolutionGenericCallableWithNullableTypes.kt
 compiler/testData/diagnostics/tests/callableReference/generic/resolutionWithGenericCallable.kt

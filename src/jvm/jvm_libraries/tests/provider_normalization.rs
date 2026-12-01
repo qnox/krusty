@@ -775,8 +775,8 @@ fn comparable_compare_to_publishes_its_semantic_role() {
     };
     assert_eq!(overloads.len(), 1);
     assert_eq!(
-        overloads[0].callable.semantic_role,
-        Some(crate::types::SemanticCallRole::KotlinComparableCompareTo)
+        overloads[0].callable.semantic_role, None,
+        "Comparable's operation is known by its declaration, not by a role"
     );
 }
 

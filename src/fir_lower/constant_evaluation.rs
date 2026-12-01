@@ -319,20 +319,29 @@ impl ConstantEvaluation {
             }
             // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
             // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
-            // builtin (`String.compareTo`, `Boolean.equals`); its role names the operation.
+            // builtin (`String.compareTo`, `Boolean.equals`). A role names the operation of
+            // `Any`'s and `String`'s; an unsigned `compareTo` is known by overriding the exact
+            // `Comparable.compareTo` declaration.
             FirCallTarget::External {
-                semantic_role: Some(role),
+                semantic_role,
                 intrinsic_const: true,
+                overridden_declarations,
                 result,
                 ..
             } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
-                declared_operation(
-                    *role,
-                    receiver,
-                    &arguments,
-                    result.get().canonical_semantic().non_null(),
-                )
+                match semantic_role {
+                    Some(role) => declared_operation(
+                        *role,
+                        receiver,
+                        &arguments,
+                        result.get().canonical_semantic().non_null(),
+                    ),
+                    None if overridden_declarations.iter().any(is_comparable_compare_to) => {
+                        unsigned_compare(&receiver, &arguments)
+                    }
+                    None => None,
+                }
             }
             _ => None,
         }
@@ -810,14 +819,6 @@ fn declared_operation(
         (SemanticCallRole::KotlinAnyEquals, [other]) => {
             Some(boolean(value_equals(&receiver, other)))
         }
-        // An unsigned `compareTo` orders the two unsigned values, whatever their widths.
-        (SemanticCallRole::KotlinComparableCompareTo, [other]) if unsigned(&receiver).is_some() => {
-            let order = unsigned(&receiver)?.cmp(&unsigned(other)?);
-            Some(EvaluatedConstant {
-                value: FirConstant::Int(order as i64),
-                ty: Ty::Int,
-            })
-        }
         // `String.compareTo` is Java's: the first differing UTF-16 unit's difference, else the
         // length difference. A primitive's `compareTo` is the `PrimitiveCompare` intrinsic.
         (SemanticCallRole::KotlinStringCompareTo, [other]) => {
@@ -839,6 +840,31 @@ fn declared_operation(
         }
         _ => None,
     }
+}
+
+/// Whether an overridden declaration is `kotlin.Comparable.compareTo(other: T): Int`, by its
+/// owner, name and declared signature.
+fn is_comparable_compare_to(declaration: &crate::types::OverriddenDeclaration) -> bool {
+    declaration.owner == crate::types::wk::comparable()
+        && &*declaration.name == "compareTo"
+        && declaration.receiver.is_none()
+        && matches!(&*declaration.params, [parameter] if parameter.is_ty_param())
+        && declaration.ret == Ty::Int
+}
+
+/// An unsigned `compareTo` orders the two unsigned values, whatever their widths.
+fn unsigned_compare(
+    receiver: &EvaluatedConstant,
+    arguments: &[EvaluatedConstant],
+) -> Option<EvaluatedConstant> {
+    let [other] = arguments else {
+        return None;
+    };
+    let order = unsigned(receiver)?.cmp(&unsigned(other)?);
+    Some(EvaluatedConstant {
+        value: FirConstant::Int(order as i64),
+        ty: Ty::Int,
+    })
 }
 
 /// An unsigned constant's value, read at its checked type's width.

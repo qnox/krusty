@@ -56,6 +56,9 @@ pub struct DefaultMasks {
     /// The slots of the omitted parameters that are inline lambda parameters (kotlinc's
     /// `DefaultValueOfInlineParameter` offsets): their defaults are inlined, never stored.
     pub inline_lambdas: Vec<u16>,
+    /// Whether a method handle follows the mask words, as it does a `$default` bridge's. A body
+    /// that tests an omission mask it takes as an ordinary final parameter has none.
+    pub handler: bool,
 }
 
 /// The owner of the call that stands where a default arm stored its lambda constructed with
@@ -86,9 +89,11 @@ struct ExtractedArm {
 }
 
 impl DefaultMasks {
+    /// The last slot of the removed suffix: the method handle's when there is one, else the last
+    /// mask word's.
     fn handler(&self) -> Option<u16> {
         self.start
-            .checked_add(u16::try_from(self.masks.len()).ok()?)
+            .checked_add(u16::try_from(self.masks.len() - 1 + usize::from(self.handler)).ok()?)
     }
 
     fn mask_at(&self, slot: u16) -> Option<i32> {
@@ -448,12 +453,13 @@ fn validate_contract(node: &MethodNode, masks: &DefaultMasks) -> Result<(), Inli
             "a default bridge's mask suffix does not begin at a parameter boundary",
         ));
     };
-    let expected = masks.masks.len() + 1;
+    let expected = masks.masks.len() + usize::from(masks.handler);
+    let words_end = parameters.len() - usize::from(masks.handler);
     if parameters.len() - suffix != expected
-        || parameters[suffix..parameters.len() - 1]
+        || parameters[suffix..words_end]
             .iter()
             .any(|&(_, argument)| argument != "I")
-        || parameters.last() != Some(&(handler, "Ljava/lang/Object;"))
+        || (masks.handler && parameters.last() != Some(&(handler, "Ljava/lang/Object;")))
     {
         return Err(malformed(
             "a default bridge does not declare the exact mask-and-handler suffix",
@@ -560,7 +566,7 @@ fn header_conditions(
                 expected_parameter: Some(expected_parameter),
                 parameter: None,
             });
-        } else if *slot == handler {
+        } else if masks.handler && *slot == handler {
             if *op != ALOAD {
                 if is_store(*op) {
                     break;
@@ -1005,6 +1011,7 @@ mod tests {
             masks: vec![bits],
             parameters: vec![(0, 0), (1, 1)],
             inline_lambdas: Vec::new(),
+            handler: true,
         }
     }
 
@@ -1072,6 +1079,7 @@ mod tests {
             masks: vec![2],
             parameters: vec![(0, 0), (1, 1)],
             inline_lambdas: vec![1],
+            handler: true,
         };
         (node, masks)
     }
@@ -1240,6 +1248,93 @@ mod tests {
         assert_eq!(node.local_variables[0].start, after_a);
         assert_eq!(node.local_variables[1].start, start);
         assert!(node.nodes.contains(&Node::Label(after_b)));
+    }
+
+    /// `fun f(a: Int = 7)` of a body that tests its omission mask, an ordinary final parameter,
+    /// itself: `(I I)I`, no `$default` bridge and no method handle.
+    fn in_body_mask() -> (MethodNode, DefaultMasks) {
+        let mut node = MethodNode::new(0x1008, "f", "(II)I");
+        let start = node.new_label();
+        let after = node.new_label();
+        let end = node.new_label();
+        node.nodes = vec![
+            Node::Label(start),
+            Node::Insn(Insn::Var { op: ILOAD, slot: 1 }),
+            Node::Insn(Insn::Op(ICONST_1)),
+            Node::Insn(Insn::Op(IAND)),
+            Node::Insn(Insn::Jump {
+                op: IFEQ,
+                target: after,
+            }),
+            Node::Insn(Insn::Int {
+                op: BIPUSH,
+                operand: 7,
+            }),
+            Node::Insn(Insn::Var {
+                op: ISTORE,
+                slot: 0,
+            }),
+            Node::Label(after),
+            Node::Insn(Insn::Var { op: ILOAD, slot: 0 }),
+            Node::Insn(Insn::Op(IRETURN)),
+            Node::Label(end),
+        ];
+        node.local_variables = vec![LocalVariable {
+            name: "a".into(),
+            desc: "I".into(),
+            start,
+            end,
+            slot: 0,
+        }];
+        let masks = DefaultMasks {
+            start: 1,
+            masks: vec![1],
+            parameters: vec![(0, 0)],
+            inline_lambdas: Vec::new(),
+            handler: false,
+        };
+        (node, masks)
+    }
+
+    #[test]
+    fn a_body_that_tests_its_own_mask_expands_with_no_handler() {
+        let (mut node, masks) = in_body_mask();
+        expand(&mut node, &masks).expect("the mask test resolves");
+        assert_eq!(node.desc, "(I)I");
+        assert_eq!(
+            node.instructions().collect::<Vec<_>>(),
+            vec![
+                &Insn::Int {
+                    op: BIPUSH,
+                    operand: 7
+                },
+                &Insn::Var {
+                    op: ISTORE,
+                    slot: 0
+                },
+                &Insn::Var { op: ILOAD, slot: 0 },
+                &Insn::Op(IRETURN),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clear_bit_drops_the_default_of_a_body_that_tests_its_own_mask() {
+        let (mut node, mut masks) = in_body_mask();
+        masks.masks = vec![0];
+        expand(&mut node, &masks).expect("the mask test resolves");
+        assert_eq!(node.desc, "(I)I");
+        assert_eq!(
+            node.instructions().collect::<Vec<_>>(),
+            vec![&Insn::Var { op: ILOAD, slot: 0 }, &Insn::Op(IRETURN)]
+        );
+    }
+
+    #[test]
+    fn a_mask_that_is_not_the_final_parameter_of_a_body_with_no_handler_is_rejected() {
+        let (mut node, masks) = in_body_mask();
+        node.desc = "(IIJ)I".to_owned();
+        assert!(expand(&mut node, &masks).is_err());
     }
 
     #[test]

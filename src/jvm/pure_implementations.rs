@@ -4,9 +4,10 @@
 //! `MutableList`) or when it says so itself with `@kotlin.jvm.PurelyImplements`. kotlinc then gives
 //! the class the interface over its own type variables as a rigid supertype, so
 //! `ArrayList<String>.add(null)` is rejected although the Java edge's own `E!` would accept it. The
-//! map is identical at every language version kotlinc supports.
+//! map is the same at every language version. `ConcurrentMapPurelyImplemented` additionally makes
+//! the concurrent maps purely implement `ConcurrentMap`.
 
-use crate::types::{AnnotationValue, ResolvedAnnotation, Ty, TypeName};
+use crate::types::{AnnotationValue, ResolvedAnnotation, Ty, TypeName, TypeNameList};
 
 const PURE_IMPLEMENTATIONS: [(&str, &str); 10] = [
     ("java/util/ArrayList", "kotlin/collections/MutableList"),
@@ -25,6 +26,13 @@ const PURE_IMPLEMENTATIONS: [(&str, &str); 10] = [
         "java/util/concurrent/ConcurrentSkipListMap",
         "kotlin/collections/MutableMap",
     ),
+];
+
+/// The Java classes `ConcurrentMapPurelyImplemented` (KTLC-416) makes purely implement
+/// `java.util.concurrent.ConcurrentMap`, as the platform's map already pairs them with `MutableMap`.
+const CONCURRENT_MAP_IMPLEMENTATIONS: [&str; 2] = [
+    "java/util/concurrent/ConcurrentHashMap",
+    "java/util/concurrent/ConcurrentSkipListMap",
 ];
 
 /// The Kotlin interface the Java class `class` purely implements, from the platform's map or the
@@ -51,24 +59,9 @@ fn purely_implemented_interface(
     }
 }
 
-/// The rigid supertype a pure implementation gains: the purely implemented interface applied to
-/// the class's own type variables, each bounded by the nullable upper end of its Java bound. A
-/// mapped collection interface whose arity the class's variables do not match gains nothing.
-pub(super) fn purely_implemented_supertype(
-    class: TypeName,
-    annotations: &[ResolvedAnnotation],
-    formals: &[String],
-    bounds: &[Vec<Ty>],
-) -> Option<Ty> {
-    let interface = purely_implemented_interface(class, annotations)?;
-    let collection = super::jvm_class_map::mapped_collection(interface)?;
-    let arity = match collection.kind {
-        crate::types::CollectionKind::Map | crate::types::CollectionKind::MapEntry => 2,
-        _ => 1,
-    };
-    if formals.len() != arity {
-        return None;
-    }
+/// `interface` applied to the class's own type variables, each bounded by the nullable upper end of
+/// its Java bound, as a rigid supertype.
+fn rigid_application(interface: TypeName, formals: &[String], bounds: &[Vec<Ty>]) -> Ty {
     let arguments = formals
         .iter()
         .enumerate()
@@ -81,5 +74,59 @@ pub(super) fn purely_implemented_supertype(
             Ty::ty_param(formal, Ty::nullable(bound.platform_lower_bound()))
         })
         .collect::<Vec<_>>();
-    Some(Ty::obj_args_name(interface, &arguments))
+    Ty::obj_args_name(interface, &arguments)
+}
+
+/// The rigid supertypes a pure implementation gains: the purely implemented interface applied to
+/// the class's own type variables, and `ConcurrentMap` for a concurrent map when
+/// `concurrent_maps` (`ConcurrentMapPurelyImplemented`) is on. A mapped collection interface whose
+/// arity the class's variables do not match gains nothing.
+pub(super) fn purely_implemented_supertypes(
+    class: TypeName,
+    annotations: &[ResolvedAnnotation],
+    formals: &[String],
+    bounds: &[Vec<Ty>],
+    concurrent_maps: bool,
+) -> Vec<Ty> {
+    let mut supertypes = Vec::new();
+    if let Some(interface) = purely_implemented_interface(class, annotations) {
+        if let Some(collection) = super::jvm_class_map::mapped_collection(interface) {
+            let arity = match collection.kind {
+                crate::types::CollectionKind::Map | crate::types::CollectionKind::MapEntry => 2,
+                _ => 1,
+            };
+            if formals.len() == arity {
+                supertypes.push(rigid_application(interface, formals, bounds));
+            }
+        }
+    }
+    if concurrent_maps
+        && formals.len() == 2
+        && CONCURRENT_MAP_IMPLEMENTATIONS
+            .iter()
+            .any(|implementation| class.matches(implementation))
+    {
+        supertypes.push(rigid_application(
+            crate::types::type_name("java/util/concurrent/ConcurrentMap"),
+            formals,
+            bounds,
+        ));
+    }
+    supertypes
+}
+
+/// kotlinc gives a pure implementation the interfaces it purely implements as supertypes of its
+/// own, where no Java edge already names that interface.
+pub(super) fn add_missing_supertypes(supertypes: &mut TypeNameList, purely_implemented: &[Ty]) {
+    for interface in purely_implemented
+        .iter()
+        .copied()
+        .filter_map(Ty::obj_internal)
+    {
+        if !supertypes.iter_ids().any(|supertype| {
+            super::jvm_class_map::type_names_map_to_same_jvm_internal(supertype, interface)
+        }) {
+            supertypes.push_name(interface);
+        }
+    }
 }
