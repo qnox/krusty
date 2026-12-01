@@ -156,14 +156,16 @@ impl Checker<'_> {
                     for (&index, bound) in ready.iter().zip(bounds) {
                         let argument = arguments[index];
                         // A projection that says what the formal's declared variance already
-                        // says is no projection: `*` stays the star the receiver was written
-                        // with (its readable bound is the formal's), `out X` on an `out` formal
-                        // reads as `X`, and `in X` on an `in` formal as `X`. Nothing is unknown
-                        // that a capture would have to stand for.
+                        // says is no projection: `*` stays a star (an extension lookup still
+                        // sees the projection) that reads as the formal's bound, `out X` on an
+                        // `out` formal reads as `X`, and `in X` on an `in` formal as `X`. Nothing
+                        // is unknown that a capture would have to stand for.
                         let declared =
                             crate::assignable::TypeOracle::type_param_variance(self, owner, index);
                         captured[index] = match (argument.kind(), declared) {
-                            (TyKind::StarProjection(_), TypeVariance::Out) => argument,
+                            (TyKind::StarProjection(_), TypeVariance::Out) => {
+                                Ty::star_projection(bound)
+                            }
                             (TyKind::OutProjection(inner), TypeVariance::Out)
                             | (TyKind::InProjection(inner), TypeVariance::In) => inner,
                             _ => {
