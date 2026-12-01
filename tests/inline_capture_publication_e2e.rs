@@ -14,21 +14,6 @@ inline fun f(crossinline task: (indicator: Box) -> Unit) {
 
 #[test]
 fn an_unpublishable_inline_capture_reports_every_diagnostic() {
-    let mut diagnostics = krusty::diag::DiagSink::new();
-    let (_file, _symbols, _info) =
-        krusty::frontend::analyze_source_standalone(SOURCE, &mut diagnostics);
-    let rendered = diagnostics.render("InlineCapture.kt", SOURCE);
-    let (_code, reference_stderr) =
-        common::reference_compiler_run(&[("InlineCapture.kt", SOURCE)], &[]);
-    let krusty_errors = common::compiler_errors(&rendered);
-    let reference_errors = common::compiler_errors(&reference_stderr);
-    assert_eq!(
-        krusty_errors.len(),
-        reference_errors.len(),
-        "diagnostic count differs from kotlinc.\nkrusty:\n{rendered}\nkotlinc:\n{reference_stderr}"
-    );
-    assert_eq!(
-        krusty_errors, reference_errors,
-        "diagnostics differ from kotlinc.\nkrusty:\n{rendered}\nkotlinc:\n{reference_stderr}"
-    );
+    let result = common::compiler_diagnostics(&[("InlineCapture.kt", SOURCE)], &[]);
+    common::expect_identical_rejection(&result, "unpublishable inline capture");
 }

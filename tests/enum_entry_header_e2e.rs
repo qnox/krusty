@@ -28,16 +28,6 @@ fn an_unresolved_capture_does_not_drop_an_enum_entry_method_header() {
         !rendered.contains("panicked"),
         "krusty panicked:\n{rendered}"
     );
-    let (_code, reference_stderr) =
-        common::reference_compiler_run(&[("EnumEntryHeader.kt", SOURCE)], &[]);
-    let krusty_errors = common::compiler_errors(&rendered);
-    let reference_errors = common::compiler_errors(&reference_stderr);
-    assert!(
-        !reference_errors.is_empty(),
-        "kotlinc reported no error:\n{reference_stderr}"
-    );
-    assert_eq!(
-        krusty_errors, reference_errors,
-        "inspection diagnostics differ from kotlinc.\nkrusty:\n{rendered}\nkotlinc:\n{reference_stderr}"
-    );
+    let result = common::compiler_diagnostics(&[("EnumEntryHeader.kt", SOURCE)], &[]);
+    common::expect_identical_rejection(&result, "unresolved capture with an enum entry");
 }

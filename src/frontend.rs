@@ -1994,13 +1994,6 @@ where
         diags.error(Span::new(0, 0), error.message);
     }
     diags.collapse_duplicates_from(diagnostics_start);
-    // Checking can report a use before the signature that declared it. kotlinc lists a file by
-    // source position once every phase has reported.
-    if diagnostics_start == 0 {
-        diags.sort_source_order();
-    } else {
-        diags.sort_source_order_from(diagnostics_start);
-    }
     let analysis = SourceSetAnalysis {
         target,
         files: if retain_inspection_analysis {
