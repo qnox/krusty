@@ -131,7 +131,25 @@ pub(super) fn module_member_lambda_shape(
                     .or_else(|| member.params.get(parameter).copied());
                 match semantic.map(Ty::kind) {
                     Some(TyKind::Fun(signature)) => Some(signature),
-                    _ => None,
+                    // A functional interface parameter expects the function shape of its abstract
+                    // method, result included, as a function-typed one does.
+                    Some(_) => semantic.and_then(|parameter| {
+                        let sam =
+                            crate::symbol_resolver::semantic_sam_signature(source, parameter)?;
+                        match Ty::fun_with_shape(
+                            sam.params,
+                            sam.ret,
+                            sam.context_count,
+                            sam.has_receiver,
+                            sam.suspend,
+                        )
+                        .kind()
+                        {
+                            TyKind::Fun(signature) => Some(signature),
+                            _ => None,
+                        }
+                    }),
+                    None => None,
                 }
             })
             .collect(),

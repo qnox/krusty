@@ -17,6 +17,10 @@ pub struct FileLanguagePolicy {
     /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
     /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
     pub references_to_synthetic_java_properties: bool,
+    /// `+ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty`: an access that
+    /// resolves to a Java field behind a hiding Kotlin property is accepted. Without it (every
+    /// released language version) kotlinc reports it as `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY`.
+    pub proper_field_access_behind_kotlin_property: bool,
     /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
     /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
     pub assertions: Option<crate::types::AssertionCompilation>,
@@ -57,6 +61,10 @@ pub struct FileLanguagePolicy {
     /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
     /// non-`Unit` may be converted to a function type returning `Unit`.
     pub unit_conversions_on_arbitrary_expressions: bool,
+    /// `-ImprovedCapturedTypeApproximationInInference`: the capture a supertype walk introduces
+    /// (a capture read through its bound at another class) is approximated to its projections
+    /// before it is related, so it is no longer the capture the rest of the call mentions.
+    pub legacy_captured_type_approximation: bool,
     /// `+EagerLambdaAnalysis`: a lambda that does not discriminate applicable candidates by its
     /// shape is analyzed before the most specific candidate is chosen.
     pub eager_lambda_analysis: bool,

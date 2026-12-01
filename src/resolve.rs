@@ -37,9 +37,12 @@ mod class_capture_discovery;
 mod class_names;
 mod common_supertype;
 use class_capture_discovery::*;
+mod argument_mapping_site;
+mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
 mod source_constructor_failure;
+mod this_delegation_candidates;
 use source_constructor_failure::ConstructorValueParameters;
 mod symbol_table;
 use common_supertype::*;
@@ -74,6 +77,7 @@ mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
 mod enum_entries_factory;
+mod equality_argument_admission;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
@@ -86,6 +90,8 @@ mod implicit_source_member_lambda;
 mod null_check_narrowing;
 use constructor_references::ReferenceReceiver;
 mod access_control;
+mod construction_argument_order;
+use construction_argument_order::construction_argument_typing_order;
 mod accessor_annotations;
 mod accessor_bodies;
 mod actualization_names;
@@ -1522,11 +1528,11 @@ pub struct TypeInfo {
     /// Selected `provideDelegate` conventions. Lowering stores the selected call's semantic result
     /// type and consumes this exact target to emit the initialization call.
     pub delegate_provide_targets: HashMap<ExprId, DelegateGetValueTarget>,
-    /// The `KProperty` classifier the ordinary symbol source answered with when a delegated
-    /// property's conventions were selected against it. Recorded once, here, so the checked plan
+    /// The `KProperty` classifier the conventions were selected against, and the exact
+    /// `KPropertyN` each delegated property's metadata is. Recorded once, here, so the checked plan
     /// and every value built from it carry the resolution actually used rather than each phase
     /// spelling the name again.
-    pub delegate_property_reference_type: Option<Ty>,
+    pub delegated_property_references: delegated_properties::DelegatedPropertyReferences,
     /// For a call to a function with CONTEXT PARAMETERS (`context(a: A) fun f()`) where the context
     /// arguments are supplied IMPLICITLY, the checker-selected source for each leading context
     /// parameter. Keyed by the call `ExprId`; lowering consumes this identity without repeating scope
@@ -1583,6 +1589,45 @@ pub struct ResolvedEnumEntry {
     /// Stable source declaration identity when the selected entry belongs to the current module.
     /// Dependency entries have no local declaration and remain target-realized static reads.
     pub declaration: Option<crate::fir::DeclarationId>,
+}
+
+impl ResolvedCall {
+    /// The result a call publishes: a capture its solution left in it reads as `approximate`.
+    fn map_result(&mut self, approximate: &dyn Fn(Ty) -> Ty) {
+        let approximate_ret = |ret: &mut Ty| {
+            if ret.mentions_capture() {
+                *ret = approximate(*ret);
+            }
+        };
+        match self {
+            Self::Member(member) => {
+                approximate_ret(&mut member.ret);
+                approximate_ret(&mut member.member.ret);
+            }
+            Self::TopLevel(call) => approximate_ret(&mut call.callable.ret),
+            Self::Companion(member) => approximate_ret(&mut member.ret),
+            Self::Extension(call) => approximate_ret(&mut call.callable.ret),
+            Self::MemberExtension { ret, .. } => approximate_ret(ret),
+            Self::LocalFunction(_) => {}
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// Each selected call's recorded result with the captures its solution left in it
+    /// approximated as a call's expression type is, so the two agree at publication.
+    fn approximate_selected_call_results(&mut self) {
+        let mut calls = std::mem::take(&mut self.resolved_calls);
+        let approximate = |ty: Ty| {
+            ty.approximate_result_captures_with(&|classifier, index| {
+                crate::assignable::TypeOracle::type_param_variance(&*self, classifier, index)
+            })
+        };
+        for call in calls.values_mut() {
+            call.map_result(&approximate);
+        }
+        self.resolved_calls = calls;
+    }
 }
 
 impl ResolvedExtensionCall {
@@ -2475,7 +2520,7 @@ impl TypeInfo {
     }
     /// The resolved `KProperty` classifier; `None` when this file checked no delegated property.
     pub fn delegate_property_reference_type(&self) -> Option<Ty> {
-        self.delegate_property_reference_type
+        self.delegated_property_references.classifier
     }
 }
 
@@ -3832,19 +3877,6 @@ struct ScopedProperty {
     stable_declaration: Option<crate::fir::DeclarationId>,
 }
 
-#[derive(Clone)]
-struct CheckedLocalProperty {
-    ty: Ty,
-    owner: TypeName,
-    mutable: bool,
-    visibility: Visibility,
-    interface: bool,
-    source_member: crate::libraries::SourceMember,
-    stable_declaration: Option<crate::fir::DeclarationId>,
-    deprecated_hidden: bool,
-    accessor_availability: crate::libraries::PropertyAccessorAvailability,
-}
-
 struct DispatchPropertyBinding {
     read_ty: Ty,
     declared_ty: Ty,
@@ -4445,6 +4477,7 @@ impl<'a> Checker<'a> {
             self.silent_error_exprs.insert(expression);
         }
         if let PropertyReadSelection::Member(member) = &selection {
+            self.report_shadowed_member(member.shadowing_kotlin_property, &member.name, expression);
             if let Some((visibility, owner)) = member.access {
                 let span = self.member_name_span(expression, &member.name);
                 self.report_companion_protected_subclass_use(
@@ -4654,7 +4687,9 @@ impl<'a> Checker<'a> {
                 return self.record_property_read(scope, mexpr, selection);
             }
             Err(ambiguity) => {
-                if report_diagnostics {
+                if report_diagnostics
+                    || matches!(ambiguity, PropertyReadAmbiguity::UnpublishedLocalProperty)
+                {
                     self.report_property_read_ambiguity(diagnostic_span, name, ambiguity);
                 }
                 return Ty::Error;
@@ -5484,7 +5519,8 @@ impl<'a> Checker<'a> {
         if self.postponed_call_mentions(expected) || self.postponed_call_mentions(actual) {
             return Some(0);
         }
-        if expected.is_erased_top()
+        // A capture's upper bound is not what a value must fit: only its lower bound admits one.
+        if (!expected.non_null().is_captured() && expected.is_erased_top())
             || crate::assignable::is_assignable(
                 &crate::assignable::TyCtx::new(),
                 self,
@@ -13006,12 +13042,15 @@ impl<'a> Checker<'a> {
                 if let Some((arguments, candidates, class_name, internal, _, _)) =
                     source_constructor_failure
                 {
+                    let site = self.call_mapping_site(call, args);
+                    let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
                     if !self.report_source_constructor_mapping_error(
-                        call,
+                        &site,
                         args,
                         &arguments,
                         &candidates,
                         &class_name,
+                        trailing_lambda,
                     ) && !self.call_already_has_argument_diagnostic(call, args)
                     {
                         self.diags
@@ -14073,6 +14112,11 @@ impl<'a> Checker<'a> {
                     match property {
                         PropertyWriteSelection::Implicit(resolution) => {
                             self.mark_extension_receiver_stmt_used(s, resolution.receiver);
+                            self.report_shadowed_assignment(
+                                resolution.shadowing_kotlin_property,
+                                &name,
+                                s,
+                            );
                             self.report_companion_protected_property_write(
                                 &resolution,
                                 target_span,
@@ -14210,6 +14254,7 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 };
+                self.report_shadowed_assignment(target.shadowing_kotlin_property, &name, s);
                 let expected = target.params.last().copied().unwrap_or(Ty::Error);
                 let actual = self.expr_expected(scope, value, expected);
                 self.expect_assignable(
@@ -14363,6 +14408,10 @@ impl<'a> Checker<'a> {
             self.report_accessor_ambiguity(self.assignment_target_span(s), candidates);
             return;
         }
+        let shadowing = selected_member_property
+            .as_ref()
+            .and_then(|selected| selected.shadowing_kotlin_property);
+        self.report_shadowed_assignment(shadowing, &name, s);
         let accessor_member_property = selected_member_property.as_ref().and_then(|selected| {
             let property = selected.property.as_ref()?;
             Some((selected.owner, selected.interface, property.clone()))
@@ -17874,6 +17923,7 @@ fun box(): String {
                         getter.external_property_identity =
                             Some(crate::fir::ExternalPropertyId::from_raw(1));
                         let property = crate::libraries::PropertyInfo {
+                            stores_backing_field: false,
                             return_value_status: None,
                             name: "prop".to_string(),
                             kind: crate::libraries::PropKind::MemberExtension,
@@ -23476,7 +23526,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         ),
         deprecation_use_sites: Default::default(),
         suspension_points: Default::default(),
-        delegate_property_reference_type: None,
+        delegated_property_references: Default::default(),
         super_ctor_params: HashMap::default(),
         context_args: HashMap::default(),
         fn_reassigned: crate::fx_hash::HashSet::default(),
@@ -23744,6 +23794,7 @@ fn install_anonymous_object_captures(
                 class.declared_props.insert(
                     capture.name.clone(),
                     DeclaredPropertySig {
+                        stores_backing_field: false,
                         ty: capture.ty,
                         storage_ty: None,
                         visibility: Visibility::Private,
@@ -24377,6 +24428,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
             HashMap::default()
         }
     };
+    c.approximate_selected_call_results();
     let Checker {
         selected_external_members: _,
         receiver_captures: _,
@@ -24459,7 +24511,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegate_getvalue_targets,
         delegate_setvalue_targets,
         delegate_provide_targets,
-        delegate_property_reference_type,
+        delegated_property_references,
         context_args,
         super_ctor_params,
         discovered_anonymous_captures,
@@ -24808,7 +24860,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegate_getvalue_targets,
         delegate_setvalue_targets,
         delegate_provide_targets,
-        delegate_property_reference_type,
+        delegated_property_references,
         context_args,
         lambda_body_results,
     }
@@ -25136,6 +25188,15 @@ struct CtorDelegationSite<'a> {
     class: DeclId,
     secondary: usize,
     span: Span,
+    /// The written `this`/`super` keyword, or empty when the delegation is implicit.
+    keyword: Span,
+    /// Each argument's `name =` label, parallel to the arguments; empty when none is named.
+    argument_names: &'a [Option<Span>],
+    /// The delegating class's name, which a `this(...)` delegation's target constructors belong to.
+    class_name: &'a str,
+    /// Every constructor `this(...)` can name, including the delegating one, when a failure is
+    /// reported; empty for a delegation whose selection candidates are all of them.
+    reporting_candidates: Vec<CtorDelegationCandidate>,
     label: &'a str,
 }
 
@@ -25458,7 +25519,8 @@ struct Checker<'a> {
     /// finalized module provider is immutable during that check, so later expressions in the same
     /// unit consult this semantic overlay. It is dropped with the checker and never becomes a third
     /// pass, retained AST coordinate, or lowering fallback.
-    checked_local_properties: HashMap<(TypeName, String), CheckedLocalProperty>,
+    checked_local_properties:
+        HashMap<(TypeName, String), body_local_property_selection::CheckedLocalProperty>,
     /// Member-extension property headers declared by classifiers in the active bounded body. They
     /// join provider declarations before ordinary applicability/specificity and disappear with the
     /// checker; the immutable index is completed only after the body check succeeds.
@@ -25683,8 +25745,8 @@ struct Checker<'a> {
         selected_external_members::SelectionTable<ExprId, DelegateGetValueTarget>,
     deprecation_use_sites: deprecation_usage::DeprecationUseSites,
     suspension_points: critical_section_suspension::SuspensionPoints,
-    /// See [`TypeInfo::delegate_property_reference_type`].
-    delegate_property_reference_type: Option<Ty>,
+    /// See [`TypeInfo::delegated_property_references`].
+    delegated_property_references: delegated_properties::DelegatedPropertyReferences,
     /// Implicit context arguments per call (see [`TypeInfo::context_args`]).
     context_args: HashMap<ExprId, Vec<ResolvedContextArgument>>,
     /// Names reassigned anywhere in the function body currently being checked (including inside its
@@ -25900,48 +25962,6 @@ struct MemberMappingFailure {
     candidate: crate::libraries::FunctionInfo,
 }
 
-/// The order a construction's arguments are typed in: every CONTEXTUAL (lambda) argument after the
-/// arguments that can bind the type parameters ITS OWN parameters mention.
-///
-/// `Store(toRoot = { list -> … }, toDomain = { dto -> … }, …)` writes the two lambdas in the order
-/// that does not work: `toRoot: (DOMAIN) -> ROOT` can only be checked once `DOMAIN` is known, and
-/// `DOMAIN` appears nowhere but the RESULT of `toDomain`. Source order would type `list` as the
-/// erased bound and lose the body. Lambdas whose inputs never become known keep source order, so
-/// this only ever moves an argument that had something to gain.
-fn construction_argument_typing_order(is_lambda: &[bool], symbolic: &[Option<Ty>]) -> Vec<usize> {
-    let names_of = |slot: usize, inputs_only: bool| {
-        let mut names = Vec::new();
-        if let Some(shape) = symbolic.get(slot).copied().flatten() {
-            match shape.kind() {
-                TyKind::Fun(signature) if inputs_only => {
-                    for &parameter in &signature.params {
-                        ty_param_names_into(parameter, &mut names);
-                    }
-                }
-                _ => ty_param_names_into(shape, &mut names),
-            }
-        }
-        names
-    };
-    let mut ordered: Vec<usize> = (0..is_lambda.len()).filter(|&i| !is_lambda[i]).collect();
-    let mut covered: crate::fx_hash::HashSet<&'static str> = ordered
-        .iter()
-        .flat_map(|&slot| names_of(slot, false))
-        .collect();
-    let mut remaining: Vec<usize> = (0..is_lambda.len()).filter(|&i| is_lambda[i]).collect();
-    while let Some(position) = remaining.iter().position(|&slot| {
-        names_of(slot, true)
-            .iter()
-            .all(|name| covered.contains(name))
-    }) {
-        let slot = remaining.remove(position);
-        covered.extend(names_of(slot, false));
-        ordered.push(slot);
-    }
-    ordered.extend(remaining);
-    ordered
-}
-
 struct SourceConstructorBindings<'a> {
     bindings: &'a mut [Ty],
     lower: &'a mut [Vec<(Ty, ExprId)>],
@@ -26094,6 +26114,10 @@ fn merge_source_constructor_shape_bindings(
 }
 
 impl crate::assignable::TypeOracle for Checker<'_> {
+    fn legacy_captured_approximation(&self) -> bool {
+        self.file.language.legacy_captured_type_approximation
+    }
+
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
         let mut supertypes = self.body_local_supertypes(ty);
         for candidate in crate::symbol_resolver::direct_supertypes(&self.fed_source(), ty) {
@@ -28624,10 +28648,8 @@ impl<'a> Checker<'a> {
     }
 
     fn arity_diagnostic_span(&self, call: ExprId, args: &[ExprId], expected: usize) -> Span {
-        if args.len() > expected {
-            return self.span(args[expected]);
-        }
-        self.call_argument_list_span(call, args)
+        let site = self.call_mapping_site(call, args);
+        self.arity_error_span(&site, args, expected)
     }
 
     /// Rebind `this` (receiver lambda, inner class, extension receiver, class-member scope). EVERY
@@ -30070,124 +30092,6 @@ impl<'a> Checker<'a> {
         scope.rebind(name, Ns::Function, ScopeBinding::Funs(entries));
     }
 
-    fn this_ctor_delegation_candidates(
-        &self,
-        scope: &CheckerScope<'_>,
-        class: &ClassDecl,
-        secondary: usize,
-        primary_params: &[Ty],
-        secondary_params: &[Vec<Ty>],
-        supports_default_abi: bool,
-    ) -> Vec<CtorDelegationCandidate> {
-        let mut candidates = Vec::new();
-        let context_count = class
-            .context_params
-            .len()
-            .min(primary_params.len().saturating_sub(class.props.len()));
-        if class.primary_ctor_annotations.is_some() {
-            candidates.push(CtorDelegationCandidate {
-                target: ResolvedCtorDelegationTarget::ThisPrimary {
-                    params: primary_params.to_vec(),
-                },
-                context_count,
-                param_names: class
-                    .context_params
-                    .iter()
-                    .take(context_count)
-                    .map(|parameter| parameter.name.clone())
-                    .chain(class.props.iter().map(|parameter| parameter.name.clone()))
-                    .collect(),
-                defaults: std::iter::repeat_n(false, context_count)
-                    .chain(
-                        class
-                            .props
-                            .iter()
-                            .map(|parameter| parameter.default.is_some()),
-                    )
-                    .collect(),
-                vararg: class
-                    .props
-                    .iter()
-                    .position(|parameter| parameter.is_vararg)
-                    .map(|ordinal| ordinal + context_count),
-                supports_default_abi,
-                low_priority: class
-                    .primary_ctor_annotations
-                    .as_ref()
-                    .is_some_and(|annotations| {
-                        self.has_low_priority_annotation(scope, annotations)
-                    }),
-                parameter_constraints: primary_params
-                    .iter()
-                    .copied()
-                    .map(Self::constructor_shape_constraint)
-                    .collect(),
-                implicit_integer_coercion: std::iter::repeat_n(false, context_count)
-                    .chain(class.props.iter().map(|parameter| {
-                        self.parameter_has_implicit_integer_coercion(scope, &parameter.annotations)
-                    }))
-                    .collect(),
-                lambda_receivers: Self::semantic_lambda_receiver_flags(primary_params),
-            });
-        }
-        for (index, constructor) in class.secondary_ctors.iter().enumerate() {
-            if index == secondary {
-                continue;
-            }
-            let params = &secondary_params[index];
-            let secondary_context_count = class
-                .context_params
-                .len()
-                .min(params.len().saturating_sub(constructor.params.len()));
-            candidates.push(CtorDelegationCandidate {
-                target: ResolvedCtorDelegationTarget::ThisSecondary {
-                    index,
-                    params: params.clone(),
-                },
-                context_count: secondary_context_count,
-                param_names: class
-                    .context_params
-                    .iter()
-                    .take(secondary_context_count)
-                    .map(|parameter| parameter.name.clone())
-                    .chain(
-                        constructor
-                            .params
-                            .iter()
-                            .map(|parameter| parameter.name.clone()),
-                    )
-                    .collect(),
-                defaults: std::iter::repeat_n(false, secondary_context_count)
-                    .chain(
-                        constructor
-                            .params
-                            .iter()
-                            .map(|parameter| parameter.default.is_some()),
-                    )
-                    .collect(),
-                vararg: constructor
-                    .params
-                    .iter()
-                    .position(|parameter| parameter.is_vararg)
-                    .map(|ordinal| ordinal + secondary_context_count),
-                supports_default_abi,
-                low_priority: self.has_low_priority_annotation(scope, &constructor.annotations),
-                parameter_constraints: params
-                    .iter()
-                    .copied()
-                    .map(Self::constructor_shape_constraint)
-                    .collect(),
-                implicit_integer_coercion: std::iter::repeat_n(false, secondary_context_count)
-                    .chain(constructor.params.iter().map(|parameter| {
-                        self.parameter_has_implicit_integer_coercion(scope, &parameter.annotations)
-                    }))
-                    .collect(),
-                lambda_receivers: Self::semantic_lambda_receiver_flags(params),
-            });
-        }
-        candidates
-    }
-
     fn select_source_constructor(
         &self,
         scope: &CheckerScope<'_>,
@@ -30553,6 +30457,10 @@ impl<'a> Checker<'a> {
             class,
             secondary,
             span,
+            keyword,
+            argument_names,
+            class_name,
+            reporting_candidates,
             label,
         } = site;
         let selected = match self.select_source_constructor(scope, arguments, &candidates) {
@@ -30565,6 +30473,20 @@ impl<'a> Checker<'a> {
                     arguments,
                     &candidates,
                     &rejected,
+                ) && !self.report_delegation_mapping_error(
+                    if keyword == Span::new(0, 0) {
+                        span
+                    } else {
+                        keyword
+                    },
+                    class_name,
+                    arguments,
+                    argument_names,
+                    if reporting_candidates.is_empty() {
+                        &candidates
+                    } else {
+                        &reporting_candidates
+                    },
                 ) {
                     self.diags.error(
                         span,
@@ -34844,37 +34766,48 @@ impl<'a> Checker<'a> {
                 self.with_this_unavailable(|c| match &sc.delegation {
                     CtorDelegation::This(delegation) => {
                         c.type_delegation_arguments(delegation_scope, &delegation.args);
-                        let candidates = c.this_ctor_delegation_candidates(
-                            delegation_scope,
-                            cl,
-                            sc_index,
-                            &primary_params,
-                            &secondary_params,
-                            // An unboxed value class has no ordinary `$default` constructor. A boxed
-                            // full value class does, so `this(x)` may omit a parameter that has one.
-                            !cl.is_value
-                                || current_owner.is_some_and(|owner| {
-                                    c.resolved_index.is_some_and(|index| {
-                                        index
-                                            .classifier_declaration(owner)
-                                            .and_then(|declaration| {
-                                                index.declaration_header(declaration)
-                                            })
-                                            .is_some_and(|header| {
-                                                header
-                                                    .flags
-                                                    .has(crate::fir::DeclarationFlags::FULL_VALUE)
-                                            })
-                                    })
-                                }),
-                        );
+                        // An unboxed value class has no ordinary `$default` constructor. A boxed
+                        // full value class does, so `this(x)` may omit a parameter that has one.
+                        let supports_default_abi = !cl.is_value
+                            || current_owner.is_some_and(|owner| {
+                                c.resolved_index.is_some_and(|index| {
+                                    index
+                                        .classifier_declaration(owner)
+                                        .and_then(|declaration| {
+                                            index.declaration_header(declaration)
+                                        })
+                                        .is_some_and(|header| {
+                                            header
+                                                .flags
+                                                .has(crate::fir::DeclarationFlags::FULL_VALUE)
+                                        })
+                                })
+                            });
+                        let [candidates, reporting_candidates] =
+                            [false, true].map(|include_self| {
+                                c.this_ctor_delegation_candidates(
+                                    delegation_scope,
+                                    cl,
+                                    sc_index,
+                                    &primary_params,
+                                    &secondary_params,
+                                    this_delegation_candidates::ThisCandidatePolicy {
+                                        supports_default_abi,
+                                        include_self,
+                                    },
+                                )
+                            });
                         c.select_ctor_delegation(
                             delegation_scope,
                             CtorDelegationSite {
                                 class: d,
                                 secondary: sc_index,
                                 span: sc.span,
+                                keyword: sc.delegation_keyword,
+                                argument_names: &sc.delegation_argument_name_spans,
+                                class_name: &cl.name,
                                 label: "this",
+                                reporting_candidates,
                             },
                             delegation,
                             candidates,
@@ -34889,6 +34822,10 @@ impl<'a> Checker<'a> {
                                 class: d,
                                 secondary: sc_index,
                                 span: sc.span,
+                                keyword: sc.delegation_keyword,
+                                argument_names: &sc.delegation_argument_name_spans,
+                                class_name: &cl.name,
+                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             delegation,
@@ -34912,6 +34849,10 @@ impl<'a> Checker<'a> {
                                 class: d,
                                 secondary: sc_index,
                                 span: sc.span,
+                                keyword: sc.delegation_keyword,
+                                argument_names: &sc.delegation_argument_name_spans,
+                                class_name: &cl.name,
+                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             &arguments,
@@ -37954,9 +37895,12 @@ impl<'a> Checker<'a> {
         // owns the same formal, its constraints must not leak into an enclosing invocation of that
         // declaration. Walk the inference frames innermost-first and shadow only duplicate formal
         // identities; constraints on distinct enclosing variables continue to propagate normally.
+        // A value fits a capture when it fits the capture's lower bound, which may name a call
+        // variable (`Int` against `Cap(in K)` bounds `K` from below).
+        let constrained = expected.written_face();
         let inferred = crate::symbol_resolver::collect_assignability_constraints_from_symbols(
             &self.fed_source(),
-            expected,
+            constrained,
             actual,
         );
         let mut shadowed_formals = crate::fx_hash::HashSet::default();
@@ -37964,7 +37908,7 @@ impl<'a> Checker<'a> {
         for constraints in frames.iter_mut().rev() {
             constraints.constrain_assignable(
                 &self.fed_source(),
-                expected,
+                constrained,
                 actual,
                 &inferred,
                 &shadowed_formals,
@@ -38014,7 +37958,8 @@ impl<'a> Checker<'a> {
         // already been admitted by the ordinary nullability relation above.
         if !matches!(ctx, "argument" | "generic argument")
             && expected.non_null().is_ty_param()
-            && (!actual.mentions_ty_param() || !self.receiver_is_assignable(actual, expected))
+            && (!(actual.mentions_ty_param() || actual.non_null().is_captured())
+                || !self.receiver_is_assignable(actual, expected))
         {
             self.report_assignability_error(declared_expected, declared_actual, span, ctx);
             return;
@@ -38044,7 +37989,9 @@ impl<'a> Checker<'a> {
         // In Kotlin every type is a subtype of `Any`. Representation changes needed when a value
         // crosses that boundary belong to emission, but the source-level relation remains one-way:
         // `Any` never becomes an arbitrary concrete type without an explicit cast.
-        if expected.is_erased_top() {
+        // A capture is rigid: its upper bound being `Any` makes it no more the top type than a
+        // declaration's type parameter is.
+        if expected.is_erased_top() && !expected.non_null().is_captured() {
             return;
         }
         if primitive_reference::reaches_reference(self, actual, expected) {
@@ -38335,12 +38282,20 @@ impl<'a> Checker<'a> {
         // A call completes before its consumer reads it: kotlinc approximates a captured type its
         // result mentions, so a capture never leaves the call that introduced it. A property read
         // keeps the capture, which is how two members of one receiver share it.
+        // A result that is checked against an expectation naming a capture is that capture's
+        // to relate: `mc.addAll(arrayListOf())` solves `arrayListOf`'s variable to the capture.
         let t = if matches!(
             self.file.expr(e),
             Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
         ) && t.mentions_capture()
+            && !expected.is_some_and(|expected| expected.mentions_capture())
         {
-            self.set(e, t.approximate_result_captures())
+            self.set(
+                e,
+                t.approximate_result_captures_with(&|classifier, index| {
+                    crate::assignable::TypeOracle::type_param_variance(self, classifier, index)
+                }),
+            )
         } else {
             t
         };
@@ -42828,6 +42783,7 @@ impl<'a> Checker<'a> {
                         &name,
                         false,
                     ) {
+                        self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);

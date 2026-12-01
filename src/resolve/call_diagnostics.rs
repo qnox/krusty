@@ -469,8 +469,8 @@ impl Checker<'_> {
             if let Some(projection) =
                 projection.filter(|_| !self.receiver_is_assignable(actual, input))
             {
-                let receiver =
-                    self.diagnostic_type_name(constraints.receiver, &[constraints.receiver]);
+                let written_receiver = constraints.receiver.approximate_captures();
+                let receiver = self.diagnostic_type_name(written_receiver, &[written_receiver]);
                 let display = self.source_callable_display(candidate).unwrap_or_else(|| {
                     candidate.source_inputs.as_deref().map_or_else(
                         || Self::callable_candidate_display(name, candidate),
