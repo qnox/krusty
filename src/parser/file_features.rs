@@ -14,6 +14,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("CallableReferencesToContextual");
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
+    file.language.proper_field_access_behind_kotlin_property =
+        features.has("ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty");
     file.language
         .context_sensitive_resolution_using_expected_type =
         features.has("ContextSensitiveResolutionUsingExpectedType");

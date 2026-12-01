@@ -181,6 +181,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
         .collect();
     let mut options = NativeCompileOptions::new(sources, target);
     options.features = read.language_settings.features.with_fixes(fixes);
+    options.api_version = read.language_settings.api_version;
     options.libraries = libraries;
     options.plugins = read.plugins;
     options.output = output;

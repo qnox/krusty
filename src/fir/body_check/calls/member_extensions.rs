@@ -31,6 +31,7 @@ impl BodyFirChecker<'_> {
             declared_ret,
             overridden_results,
             vararg_index,
+            generic_sig,
             ..
         } = selected
         else {
@@ -122,6 +123,18 @@ impl BodyFirChecker<'_> {
         }
         let mut target_parameters = parameters.clone();
         target_parameters.insert(extension_parameter, *extension_receiver);
+        // The inline plan numbers the extension receiver among the parameters, after the context
+        // parameters, as the target's parameters do.
+        let inline_signature =
+            generic_sig
+                .as_deref()
+                .map(|signature| crate::libraries::GenericSig {
+                    receiver: None,
+                    params: signature
+                        .parameters_with_receiver(context_args.len())
+                        .into_vec(),
+                    ..signature.clone()
+                });
         let (mut target, substitutions) = self.external_call_target_with_identity(
             expression,
             ExternalCallTarget {
@@ -144,7 +157,7 @@ impl BodyFirChecker<'_> {
                 inline: *inline,
                 inline_plan: inline_body_plan.as_deref(),
                 inline_receiver_parameter: None,
-                inline_declared_receiver: None,
+                inline_signature: inline_signature.as_ref(),
                 reified_type_parameter_ordinals,
             },
         )?;

@@ -42,10 +42,17 @@ pub struct InheritedDependencyMember {
     pub(crate) annotation_constructor: Option<AnnotationConstructorDefaults>,
 }
 
-/// Whether every value parameter of a dependency annotation's constructor has a default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which value parameters of a dependency annotation's constructor have a default.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnotationConstructorDefaults {
-    pub(crate) every_parameter_defaulted: bool,
+    pub(crate) defaulted: Box<[bool]>,
+}
+
+impl AnnotationConstructorDefaults {
+    /// Whether every value parameter has a default.
+    pub(crate) fn every_parameter_defaulted(&self) -> bool {
+        self.defaulted.iter().all(|defaulted| *defaulted)
+    }
 }
 
 /// What the inherited members of one name prove about an `expect` member.
@@ -283,7 +290,8 @@ fn implements(
                 annotation_constructor: member.annotation_constructor.is_some(),
                 every_parameter_defaulted: member
                     .annotation_constructor
-                    .is_some_and(|defaults| defaults.every_parameter_defaulted),
+                    .as_ref()
+                    .is_some_and(|defaults| defaults.every_parameter_defaulted()),
             },
         );
         if !counts_compatible {

@@ -500,12 +500,13 @@ impl Checker<'_> {
                             },
                             &mut bindings,
                         );
-                        // A caller-owned lexical variable cannot ordinarily be constructed from
-                        // its upper bound. Integer constants are the exception when contextual
-                        // literal typing can publish that exact symbolic type (`T : Int`, then
-                        // `IntBox(-1)` in an `IntBox<T>` position). Prove the complete parameter
-                        // substitution before committing this equality; an ordinary `Int` value
-                        // still cannot masquerade as an arbitrary lexical `T`.
+                        // An invariant occurrence of a class variable in the constructed result is an
+                        // equality constraint from the expected type, the same rule an ordinary
+                        // generic call applies. Argument evidence is only a bound on the variable
+                        // (a `Strategy<in K>` argument bounds `K` from above), so the equality
+                        // replaces it once the complete parameter substitution admits every
+                        // argument and the declared bounds. An ordinary `Int` value still cannot
+                        // masquerade as an arbitrary lexical `T`: it does not fit `T`.
                         let invariant = crate::symbol_resolver::expected_result_equality_formals(
                             &source,
                             signature,
@@ -526,52 +527,53 @@ impl Checker<'_> {
                             {
                                 continue;
                             }
-                            let Some(&fixed) =
-                                expected_bindings.get(formal.as_str()).filter(|&&fixed| {
-                                    fixed.non_null().is_ty_param()
-                                        && Self::type_is_lexically_fixed(scope, fixed)
-                                })
-                            else {
+                            let Some(&fixed) = expected_bindings.get(formal.as_str()) else {
                                 continue;
                             };
-                            let mut trial = bindings.clone();
-                            trial.insert(crate::types::TyParamName::new(&formal), fixed);
-                            if !crate::symbol_resolver::generic_bindings_satisfy_bounds(
-                                signature,
-                                &trial,
-                                |actual, bound| self.generic_bound_admits(actual, bound),
-                            ) {
+                            if bindings.get(formal.as_str()).copied() == Some(fixed) {
                                 continue;
                             }
                             let mut contributed = false;
-                            let arguments_fit = actuals.iter().all(
-                                |&(source_argument, parameter_index, _, whole_array)| {
-                                    let symbolic = signature.params[parameter_index];
-                                    if !ty_mentions_param(symbolic, std::slice::from_ref(&formal)) {
-                                        return true;
-                                    }
-                                    contributed = true;
-                                    let mut parameter =
-                                        crate::symbol_resolver::ty_subst_keep_unbound(
-                                            symbolic, &trial,
-                                        );
-                                    if call_sig.vararg_index == Some(parameter_index)
-                                        && !whole_array
-                                    {
-                                        parameter =
-                                            parameter.array_read_elem().unwrap_or(parameter);
-                                    }
-                                    let expression = args[source_argument];
-                                    let nominal = self.expr_types[expression.0 as usize];
-                                    let contextual = self.argument_type_for_expected(
-                                        scope, expression, nominal, parameter,
+                            crate::symbol_resolver::commit_expected_result_equality(
+                                signature,
+                                &mut bindings,
+                                crate::types::TyParamName::new(&formal),
+                                fixed,
+                                |actual, bound| self.generic_bound_admits(actual, bound),
+                                |trial| {
+                                    let fits = actuals.iter().all(
+                                        |&(source_argument, parameter_index, _, whole_array)| {
+                                            let symbolic = signature.params[parameter_index];
+                                            if !ty_mentions_param(
+                                                symbolic,
+                                                std::slice::from_ref(&formal),
+                                            ) {
+                                                return true;
+                                            }
+                                            contributed = true;
+                                            let mut parameter =
+                                                crate::symbol_resolver::ty_subst_keep_unbound(
+                                                    symbolic, trial,
+                                                );
+                                            if call_sig.vararg_index == Some(parameter_index)
+                                                && !whole_array
+                                            {
+                                                parameter = parameter
+                                                    .array_read_elem()
+                                                    .unwrap_or(parameter);
+                                            }
+                                            let expression = args[source_argument];
+                                            self.argument_fits_equality_substitution(
+                                                scope,
+                                                expression,
+                                                self.expr_types[expression.0 as usize],
+                                                parameter,
+                                            )
+                                        },
                                     );
-                                    self.receiver_is_assignable(contextual, parameter)
+                                    contributed && fits
                                 },
                             );
-                            if contributed && arguments_fit {
-                                bindings = trial;
-                            }
                         }
                         // An invariant constructor result is an equality constraint on its class
                         // variables, but only when every argument still fits after applying that

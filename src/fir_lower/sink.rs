@@ -1751,7 +1751,7 @@ impl<'a> CommonIrBodySink<'a> {
                 roots,
                 result,
                 lowered.implicit_return,
-                false,
+                super::CallableBodyShape::DECLARED,
                 Some(super::UnitReturnLine::ExpressionEnd),
                 origin,
             )

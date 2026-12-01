@@ -1,6 +1,6 @@
 //! The values a composable call's arguments read, and kotlinc's `argumentMetaOf` verdict on each:
 //! a function's parameters, or the captures of a lambda, classified against the caller's frame.
-use crate::ir::{ExprId, FunId, IrExpr, IrFile};
+use crate::ir::{ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 
 use super::ArgumentState;
 
@@ -120,6 +120,16 @@ pub(super) fn argument_state(
     argument: ExprId,
     values: CallValues<'_>,
 ) -> Option<ArgumentState> {
+    // An implicit coercion changes the value's static type, not whether it is static.
+    let mut argument = argument;
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[argument as usize]
+    {
+        argument = arg;
+    }
     match ir.exprs[argument as usize] {
         IrExpr::Const(_) => Some(ArgumentState::Static),
         // A captured value is not a parameter: its callee compares it itself.
