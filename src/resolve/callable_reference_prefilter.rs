@@ -70,7 +70,9 @@ impl Checker<'_> {
                 .is_some()
         });
         implicit_receiver_fits
-            || self.constructor_reference_adapts_to(scope, name, expected)
+            || self
+                .constructor_reference_adapts_to(scope, name, expected)
+                .unwrap_or(false)
             || self
                 .resolver()
                 .top_level_candidates(name)
@@ -100,55 +102,37 @@ impl Checker<'_> {
     }
 
     /// Applicability of a receiver-less reference that names a classifier in scope, `::ClassA`, to
-    /// the shape an enclosing overload supplies. Only the arity and parameter types the shape
-    /// fixes are asked: a result it leaves open (an unbound callee formal, read as an error type)
-    /// constrains nothing here. An interface (a SAM constructor) and an inner class (whose outer
-    /// instance is a leading parameter) are left to the selected reference pass.
-    fn constructor_reference_adapts_to(
+    /// the shape an enclosing overload supplies, or `None` when the name is no classifier. The
+    /// constructors are mapped by the same parameter plan the selected reference uses; an
+    /// interface (a SAM constructor) and an inner class (whose outer instance is a leading
+    /// parameter) are left to the selected reference pass.
+    pub(super) fn constructor_reference_adapts_to(
         &self,
         scope: &CheckerScope<'_>,
         name: &str,
         expected: &'static crate::types::FnSig,
-    ) -> bool {
+    ) -> Option<bool> {
         let InheritedNestedClassifier::Found(internal) = self.select_classifier(scope, name) else {
-            return false;
+            return None;
         };
         let source = self.fed_source();
-        let Some(classifier) = source.classifier(internal) else {
-            return false;
-        };
+        let classifier = source.classifier(internal)?;
         if classifier.is_interface() || classifier.outer_instance.is_some() {
-            return true;
+            return Some(true);
         }
         if classifier.inheritance.is_abstract
             || classifier.is_object()
             || classifier.is_annotation()
         {
-            return false;
+            return Some(false);
         }
-        let open = expected
-            .params
-            .iter()
-            .any(|parameter| parameter.mentions_error());
-        classifier.constructors.iter().any(|constructor| {
-            if open {
-                // With a parameter type still open only the count of values the shape passes can
-                // decide: from the constructor's required parameters up to all of them, or any
-                // number when it takes a vararg.
-                let declared = constructor.params.len();
-                let required = crate::libraries::required_arity(
-                    declared,
-                    &constructor.call_sig.param_defaults,
-                );
-                return constructor.call_sig.vararg_index.is_some()
-                    || (required..=declared).contains(&expected.params.len());
-            }
+        Some(classifier.constructors.iter().any(|constructor| {
             self.callable_ref_parameter_plan(
                 &constructor.params,
                 &constructor.call_sig,
                 &expected.params,
             )
             .is_some()
-        })
+        }))
     }
 }

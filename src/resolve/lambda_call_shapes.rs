@@ -712,14 +712,18 @@ impl Checker<'_> {
             return true;
         };
         // A shape that still mentions an unbound callee formal fixes no parameter or result type
-        // yet, but it does fix how many values the reference must accept. Probe the reference
-        // against the shape with each position the declaration types by such a formal left open
-        // (an error type), so `::ClassA` cannot fit `(T1) -> R`. The expectation may already have
-        // erased the formal to its bound, so the openness is read from the declared shape.
+        // yet. A reference to a class constructor still decides how many values it accepts, so it
+        // is probed against the declared shape, whose open formals the shared reference mapper
+        // reads as inputs constrained only by their bounds (`::ClassA` cannot fit `(T1) -> R`).
+        // The expectation may already have erased a formal to its bound, hence the declared shape.
+        // Any other reference stays postponed until the call supplies its types.
         let unbound = declared_with_unbound_formals.filter(|(declared, formals)| {
             !formals.is_empty() && ty_mentions_param(*declared, formals)
         });
-        let expected = if let Some((declared, formals)) = unbound {
+        if let Some((declared, _)) = unbound {
+            if receiver.is_some() {
+                return true;
+            }
             let TyKind::Fun(declared_function) = self
                 .declared_function_semantic_type(declared)
                 .non_null()
@@ -727,36 +731,13 @@ impl Checker<'_> {
             else {
                 return true;
             };
-            if declared_function.params.len() != expected_function.params.len() {
-                return true;
-            }
-            let open = |declared: Ty, expected: Ty| {
-                if ty_mentions_param(declared, formals) {
-                    Ty::Error
-                } else {
-                    expected
-                }
-            };
-            Ty::fun_with_shape(
-                declared_function
-                    .params
-                    .iter()
-                    .zip(expected_function.params.iter())
-                    .map(|(&declared, &expected)| open(declared, expected))
-                    .collect(),
-                open(declared_function.ret, expected_function.ret),
-                expected_function.context_count,
-                expected_function.has_receiver,
-                expected_function.suspend,
-            )
-        } else if expected.mentions_ty_param() {
+            return self
+                .constructor_reference_adapts_to(scope, name, declared_function)
+                .unwrap_or(true);
+        }
+        if expected.mentions_ty_param() {
             return true;
-        } else {
-            expected
-        };
-        let TyKind::Fun(expected_function) = expected.non_null().kind() else {
-            return true;
-        };
+        }
         receiver.map_or_else(
             || self.callable_reference_adapts_to(scope, argument, expected),
             |receiver| {
