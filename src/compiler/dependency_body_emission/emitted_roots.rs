@@ -867,10 +867,9 @@ pub(super) fn ordinary_root_objects(
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(&source.ir, root))
     {
-        let IrExpr::SingletonValue { classifier } = source.ir.expr(expression) else {
+        let Some(classifier) = crate::ir::instances_read(&source.ir, expression) else {
             continue;
         };
-        let classifier = *classifier;
         if source.ir.class_id_by_name(classifier).is_some()
             || target_represents_classifier(classifier)
             || objects.iter().any(|object| object.classifier == classifier)
