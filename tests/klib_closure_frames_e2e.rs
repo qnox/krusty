@@ -256,7 +256,7 @@ fun box(): String {
 }
 
 #[test]
-fn dependency_class_cannot_consume_same_name_source_classifier_facts() {
+fn a_dependency_class_the_consumer_redeclares_is_linked_to_the_consumers_class() {
     let consumer = format!(
         "class BodyOnly(seed: Int) {{ val replacement: Long = seed.toLong() }}\n{CONSTRUCTOR_CONSUMER}"
     );
@@ -562,8 +562,9 @@ fn assert_official_dependency_closures(
                 "OK",
                 "{fixture_name}: unexpected kotlinc result"
             );
-            // Different modules with equal classifier names are not a source redeclaration, so
-            // only the other consumers also run as one krusty source module.
+            // The consumer redeclares the library's class, which kotlinc links to the consumer's;
+            // a source module holds both declarations as one redeclaration, so only the other
+            // consumers also run as one krusty source module.
             if !matches!(purpose, DependencyConsumer::SourceClassifierCollision) {
                 common::expect_box_ok_with_stdlib(
                     &format!("{library_source}\n{consumer}"),
@@ -698,22 +699,6 @@ fn assert_official_dependency_sources_produced_with(
             )
         }
     };
-    if matches!(purpose, DependencyConsumer::SourceClassifierCollision) {
-        assert_eq!(
-            diags.diags.iter().map(|diag| (
-                diag.file, diag.span, diag.editor_span, diag.severity, diag.name,
-                diag.kind, diag.identity, diag.msg.as_str(),
-            )).collect::<Vec<_>>(),
-            vec![(
-                0, krusty::diag::Span::new(0, 0), None, krusty::diag::Severity::Error, None,
-                krusty::diag::DiagnosticKind::Compiler, None,
-                "cannot materialize a dependency class that collides with a current-module classifier",
-            )]
-        );
-        assert!(artifacts.is_empty());
-        std::fs::remove_dir_all(work).unwrap();
-        return;
-    }
     assert_eq!(
         diags
             .diags
