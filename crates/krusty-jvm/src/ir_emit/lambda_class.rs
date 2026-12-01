@@ -551,19 +551,7 @@ fn emit_sam_bridges(
     // checker froze (a generic parent's erased member), as kotlinc bridges every overridden
     // signature the class's method does not already wear.
     let mut slots = vec![erased_sam_slots(ir, invoke, target)];
-    for frame in &target.dispatch_methods {
-        if !matches!(
-            frame.method,
-            Some(krusty::ir::IrSamMethod::Module(_) | krusty::ir::IrSamMethod::External(_))
-        ) || frame.method == Some(target.method_target)
-            || frame.parameters.len() != target.declared_parameters.len()
-        {
-            continue;
-        }
-        let erased = (
-            krusty::jvm::method_descriptors::jvm_tys(&frame.parameters),
-            jvm_declared_ty(&frame.result),
-        );
+    for erased in sam_family_slots(target) {
         if !slots.contains(&erased) {
             slots.push(erased);
         }
@@ -715,10 +703,31 @@ pub(super) struct SamBootstrapDescriptors {
     pub(super) instantiated_method: String,
 }
 
-/// The erased descriptors, other than the interface method's own, under which the interface's
-/// override family declares the method: `Local.value(): String` overriding `Root<T>.value(): T`
-/// also answers `value()Ljava/lang/Object;`. `LambdaMetafactory.altMetafactory` implements each as
-/// a bridge, as kotlinc's call site asks for them.
+/// The erased slots of the declarations of `target`'s override family other than its own method,
+/// as the checker froze them: a generic parent's member the interface method overrides. Both
+/// realizations of a SAM conversion bridge exactly these, the class strategy as methods
+/// ([`emit_sam_bridges`]) and `altMetafactory` as the call site's bridge list
+/// ([`sam_bridge_descriptors`]).
+fn sam_family_slots(target: &krusty::ir::IrSamTarget) -> Vec<(Vec<Ty>, Ty)> {
+    let mut slots: Vec<(Vec<Ty>, Ty)> = Vec::new();
+    for frame in crate::override_results::sam_family_frames(target) {
+        let erased = (
+            krusty::jvm::method_descriptors::jvm_tys(&frame.parameters),
+            krusty::jvm::method_descriptors::jvm_declared_ty(&frame.result),
+        );
+        if !slots.contains(&erased) {
+            slots.push(erased);
+        }
+    }
+    slots
+}
+
+/// The erased descriptors, other than the interface method's own (`erased`), under which the
+/// interface's override family declares the method: `Local.value(): String` overriding
+/// `Root<T>.value(): T` also answers `value()Ljava/lang/Object;`.
+/// `LambdaMetafactory.altMetafactory` implements each as a bridge, as kotlinc's call site asks
+/// for them. A conversion whose bridges the metafactory cannot adapt is a class
+/// (`factory_adaptation::sam_conflict`), so none reaches this call site.
 pub(super) fn sam_bridge_descriptors(
     target: &krusty::ir::IrSamTarget,
     erased: &str,
@@ -727,47 +736,13 @@ pub(super) fn sam_bridge_descriptors(
         return Vec::new();
     }
     let mut bridges = Vec::new();
-    for frame in &target.dispatch_methods {
-        let parameters = krusty::jvm::method_descriptors::jvm_tys(&frame.parameters);
-        let result = krusty::jvm::method_descriptors::jvm_declared_ty(&frame.result);
+    for (parameters, result) in sam_family_slots(target) {
         let descriptor = krusty::jvm::names::method_descriptor(&parameters, result);
         if descriptor != erased && !bridges.contains(&descriptor) {
             bridges.push(descriptor);
         }
     }
-    // `LambdaMetafactory` adapts a bridge by casting references only: a bridge that would box or
-    // unbox against the interface method is one kotlinc realizes as a class instead.
-    if bridges
-        .iter()
-        .any(|bridge| !bridge_adapts_by_cast(erased, bridge))
-    {
-        return Vec::new();
-    }
     bridges
-}
-
-/// Whether `bridge` differs from `erased` only where both sides are references.
-fn bridge_adapts_by_cast(erased: &str, bridge: &str) -> bool {
-    let (Some((erased_parameters, erased_result)), Some((bridge_parameters, bridge_result))) = (
-        krusty::jvm::names::parse_method_descriptor(erased),
-        krusty::jvm::names::parse_method_descriptor(bridge),
-    ) else {
-        return false;
-    };
-    erased_parameters.len() == bridge_parameters.len()
-        && erased_parameters
-            .iter()
-            .chain(std::iter::once(&erased_result))
-            .zip(
-                bridge_parameters
-                    .iter()
-                    .chain(std::iter::once(&bridge_result)),
-            )
-            .all(|(own, other)| {
-                own == other
-                    || (super::descriptor_is_reference(own)
-                        && super::descriptor_is_reference(other))
-            })
 }
 
 /// Build the erased SAM and instantiated method descriptors once for class-mode selection and

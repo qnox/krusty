@@ -103,7 +103,10 @@ pub(super) fn function_conflict(
 
 /// Whether `LambdaMetafactory` cannot adapt a SAM-converted lambda to its interface method: the
 /// method's instantiated slots are the adaptee, and the method's declaration, with every
-/// declaration it overrides, gives the expected slots.
+/// declaration it overrides, gives the expected slots. Each slot joins the constraints of every
+/// declaration of the override family, parameters and result alike
+/// (`joinSignatureAdaptationConstraints`): `put(Int)` overriding `Sink<Int>.put(T)` keeps the
+/// parameter unboxed for one and boxes it for the other.
 pub(super) fn sam_conflict(
     ir: &IrFile,
     classifiers: &dyn krusty::types::ClassifierFactSource,
@@ -113,9 +116,15 @@ pub(super) fn sam_conflict(
         || target
             .parameters
             .iter()
-            .zip(&target.declared_parameters)
-            .any(|(&adaptee, &expected)| {
-                conflicting([parameter_adaptation(ir, classifiers, adaptee, expected)])
+            .enumerate()
+            .any(|(index, &adaptee)| {
+                let family = crate::override_results::sam_family_frames(target)
+                    .map(|frame| frame.parameters[index]);
+                conflicting(
+                    std::iter::once(target.declared_parameters[index])
+                        .chain(family)
+                        .map(|expected| parameter_adaptation(ir, classifiers, adaptee, expected)),
+                )
             })
         || conflicting(
             std::iter::once(target.declared_result)
