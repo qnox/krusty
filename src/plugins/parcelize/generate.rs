@@ -123,7 +123,12 @@ fn write_to_parcel(
     };
     // `this`, `dest` and `flags` come first; each null-aware write keeps its value in a temporary.
     let mut temporary = 3;
-    let mut stmts = Vec::with_capacity(class.properties.len());
+    let mut stmts = Vec::with_capacity(class.properties.len().max(1));
+    if class.is_object {
+        // `dest.writeInt(1)`: an object has no state, only the marker.
+        let marker = facts.runtime.write_marker(ir, &context);
+        stmts.push(marker);
+    }
     for property in &class.properties {
         let this = ir.add_expr(IrExpr::GetValue(0));
         let value = ir.add_expr(IrExpr::GetField {
@@ -274,6 +279,30 @@ fn create_from_parcel(
         owner: ir.classes[class.class as usize].fq_name_id(),
         targets,
     };
+    if class.is_object {
+        // `parcel.readInt(); return Object`.
+        let marker = facts.runtime.read_marker(ir, &context);
+        let id = class.class;
+        let instance = ir.add_expr(IrExpr::StaticInstance {
+            owner: id,
+            ty: id,
+            field: "INSTANCE",
+        });
+        let returned = ir.add_expr(IrExpr::Return(Some(instance)));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![marker, returned],
+            value: None,
+        });
+        return ir.add_fun(IrFunction {
+            name: "createFromParcel".to_string(),
+            params: vec![Ty::obj(super::PARCEL)],
+            ret: parcelized,
+            body: Some(body),
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: vec![Some(IrParameterCheck::NonNull)],
+        });
+    }
     let args = class
         .properties
         .iter()
