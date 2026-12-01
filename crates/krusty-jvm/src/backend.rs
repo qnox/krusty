@@ -1035,6 +1035,7 @@ impl JvmBackend {
             mut callables,
             native_plugins,
             module_name,
+            program_module_name: _,
             stems,
             ..
         } = file;

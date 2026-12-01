@@ -311,9 +311,6 @@ impl Backend for WasmBackend {
             return Vec::new();
         }
         if file.kind == krusty::backend::CheckedIrUnitKind::Source {
-            // A support unit has no source `CallableId`s. It is emitted immediately before the
-            // source file that selected it, so rotating the source registry here would discard
-            // cross-file reservations from the current source module.
             started.callables.enter_source_module(file.module_name);
             started.properties.enter_source_module(file.module_name);
             started.classes.enter_source_module(
@@ -324,6 +321,15 @@ impl Backend for WasmBackend {
                 &mut started.module,
             );
         } else {
+            // A support unit names the declarations of the program module it is lowered into
+            // where a library body reaches a class that module redeclares, so it reserves them in
+            // that module's registry, which the module's own files then define.
+            started
+                .callables
+                .enter_source_module(file.program_module_name);
+            started
+                .properties
+                .enter_source_module(file.program_module_name);
             started.classes.enter_dependency_support(
                 &file.ir,
                 &file.callables,
@@ -344,10 +350,10 @@ impl Backend for WasmBackend {
             );
             state.slot_plan = Some((file.module_name.to_owned(), plan));
             // The table types are built from the plan, so they are that module's too, except a
-            // dependency class's, which is the whole program's.
+            // dependency class's, which is the whole program's. A support unit reaches the tables
+            // of the program module it is lowered into, whose classes its bodies may dispatch on.
             started.tables.enter_plan(
-                (file.kind == krusty::backend::CheckedIrUnitKind::Source)
-                    .then_some(file.module_name),
+                Some(file.program_module_name),
                 file.classifiers.module().classes(),
                 &file.classifiers,
                 &started.classes,
@@ -366,6 +372,7 @@ impl Backend for WasmBackend {
                 }),
                 dependency_exports: &file.dependency_exports,
                 module_name: file.module_name,
+                program_module_name: file.program_module_name,
                 plan,
                 initialization: match file.kind {
                     krusty::backend::CheckedIrUnitKind::Source

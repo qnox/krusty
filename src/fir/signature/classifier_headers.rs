@@ -27,6 +27,9 @@ pub struct ResolvedClassifierHeader {
     /// Closed direct subclass identities for a sealed classifier. Pass 1 computes this from stable
     /// declarations; common-IR lowering copies it without reopening a symbol table.
     pub sealed_subclasses: Box<[TypeName]>,
+    /// Whether a KLIB dependency declares a classifier of this identity too, which this
+    /// declaration replaces where the program links a library's references to it.
+    redeclares_dependency: bool,
 }
 
 /// A classifier's resolved superclass and how many declared interfaces precede it.
@@ -64,6 +67,12 @@ pub(crate) fn superclass_slot(
 }
 
 impl ResolvedClassifierHeader {
+    /// Whether a KLIB dependency declares a classifier of this identity, which this declaration
+    /// replaces at link: the program's own module wins every signature it declares.
+    pub(crate) fn redeclares_dependency(&self) -> bool {
+        self.redeclares_dependency
+    }
+
     /// The interfaces the declaration lists before its superclass.
     pub(crate) fn interfaces_written_before_superclass(&self) -> &[ResolvedTy] {
         &self.interfaces[..self.interfaces_before_superclass as usize]
@@ -126,6 +135,14 @@ impl ResolvedModuleIndex {
         );
     }
 
+    /// Record that a KLIB dependency declares a classifier of `declaration`'s identity too.
+    pub(crate) fn publish_dependency_redeclaration(&mut self, declaration: DeclarationId) {
+        self.classifiers
+            .get_mut(&declaration)
+            .expect("a redeclaration belongs to a published classifier header")
+            .redeclares_dependency = true;
+    }
+
     pub(crate) fn publish_classifier_header(
         &mut self,
         declaration: DeclarationId,
@@ -185,6 +202,7 @@ impl ResolvedModuleIndex {
                         interface_delegations,
                         context_parameters,
                         sealed_subclasses,
+                        redeclares_dependency: false,
                     },
                 )
                 .is_none(),

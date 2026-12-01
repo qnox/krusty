@@ -19,6 +19,32 @@ impl<'s> Linker<'_, 's> {
             )
         })?;
         super::super::constructor_calls::require_constructor_kind(function)?;
+        // The module being compiled keeps the signature of a class it redeclares: the program
+        // constructs the module's class, as the module's own files do.
+        let redeclared = self
+            .sources
+            .callees
+            .constructor(&identity, self.sources.bodies)?
+            .filter(|declaration| self.program.redeclares(declaration.classifier));
+        if let Some(declaration) = redeclared {
+            let program = self
+                .program
+                .constructor(declaration.classifier, declaration.declared_parameters())
+                .ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "the module's redeclaration of a class has no constructor of the signature"
+                            .to_owned(),
+                    )
+                })?;
+            ir.module_constructions
+                .records
+                .insert(program.declaration, program.record.clone());
+            return Ok(LinkedConstructor {
+                target: ConstructorTarget::Program(program.declaration),
+                declaration,
+                materialized: None,
+            });
+        }
         if matches!(self.sources.callees.get(&identity), Some(KlibCalleeFact::Selected(callables))
             if callables[0].kind() != crate::libraries::ExternalCallableKind::Constructor)
         {
@@ -49,7 +75,7 @@ impl<'s> Linker<'_, 's> {
             .ok_or_else(|| KlibBodyDeclineReason::UnsupportedCallee(Box::new(callee.clone())))?;
         if let Some(initializer) = retained_initializer {
             return Ok(LinkedConstructor {
-                target: initializer.target(),
+                target: ConstructorTarget::External(initializer.target()),
                 declaration,
                 materialized: None,
             });
@@ -92,7 +118,7 @@ impl<'s> Linker<'_, 's> {
                 })
         };
         Ok(LinkedConstructor {
-            target,
+            target: ConstructorTarget::External(target),
             declaration,
             materialized,
         })

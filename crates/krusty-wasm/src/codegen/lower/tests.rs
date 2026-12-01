@@ -60,6 +60,7 @@ pub(super) fn lower_with_classifiers(
             callables: &CheckedBackendCallables::default(),
             dependency_exports: &DependencyExportSignatures::default(),
             module_name: "main",
+            program_module_name: "main",
             plan: &ModuleSlotPlan::empty(),
             initialization: FileInitialization::Eager,
         },

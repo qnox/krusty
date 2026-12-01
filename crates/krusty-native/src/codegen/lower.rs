@@ -173,6 +173,9 @@ pub struct FileInput<'a> {
     /// include it because stable callable/source ids restart for every independently analyzed
     /// module in one emission session.
     pub module_name: &'a str,
+    /// The module whose declarations this file's module records name: its own module, or the
+    /// program module a support unit is lowered into.
+    pub program_module_name: &'a str,
     /// Support units expose only their exact dependency exports; their internal functions are
     /// object-local and never enter the source module's C ABI.
     pub unit_kind: krusty::backend::CheckedIrUnitKind,
@@ -235,6 +238,7 @@ pub fn lower_file(
         imported_abis,
         source,
         module_name,
+        program_module_name,
         unit_kind,
         dependency_exports,
         dependency_signatures,
@@ -363,6 +367,7 @@ pub fn lower_file(
         implemented_dependencies: program_declarations
             .implemented_dependencies_with(ir, |owner| laid_out.get(owner).is_some()),
         module_name,
+        program_module_name,
         unit_kind,
         dependency_signatures,
         dependency_symbols,
@@ -649,6 +654,9 @@ struct FileLowering<'a> {
     declares_its_own_comparable: bool,
     /// Exact source-module identity used only for collision-free target symbol realization.
     module_name: &'a str,
+    /// The module whose declarations the module records of this file name, which defines their
+    /// symbols: [`Self::module_name`] for a source file, the program's module for a support unit.
+    program_module_name: &'a str,
     unit_kind: krusty::backend::CheckedIrUnitKind,
     /// The KLIB identities this file publishes: what its interface members are named by in the
     /// modules that implement them.

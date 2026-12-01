@@ -274,7 +274,7 @@ impl Body<'_> {
         let constructor = *self.ir.module_constructions.selected.get(&site)?;
         let function = self.calls.instance(
             &krusty::backend::instance_links::InstanceEntry::Constructor {
-                module: self.module_name.into(),
+                module: self.program_module_name.into(),
                 declaration: constructor,
             },
         )?;
