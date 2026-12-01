@@ -1,179 +1,165 @@
 //! A receiver lambda of a call with an explicit receiver (`bus.subscribe { send(null) }`) is
 //! analyzed under the call's own inference variables, exactly like one of a bare call: its body's
 //! calls constrain the callee's open formals, and the solved formals reach overload selection
-//! through the argument's type (kotlinc's PCLA).
+//! through the argument's type (kotlinc's PCLA). The analysis is the bare call's own operation;
+//! this module only reads the selected candidate's shape into it.
 
-use super::postponed_constraints::PostponedRefinementSite;
+use super::postponed_constraints::{DeclaredLambdaParameters, PostponedLambdaTypes};
+use super::postponed_lambda_argument::{
+    LambdaInlining, PostponedCallSettlement, PostponedCallState, PostponedLambdaArgument,
+};
 use super::*;
 
-/// One lambda argument of an explicit-receiver call, with the shape the selected candidate gave it.
-pub(super) struct ExplicitReceiverLambda<'a> {
-    pub(super) call: ExprId,
-    pub(super) argument: ExprId,
-    pub(super) index: usize,
-    pub(super) shape: Option<&'a crate::symbol_resolver::LambdaCallShape>,
-    pub(super) label: Option<&'a str>,
+/// The postponed lambdas of one call with an explicit receiver: the shape the selected candidate
+/// gave its arguments, the solutions fixed so far, and what the lambdas' bodies constrained.
+pub(super) struct ExplicitReceiverPostponed<'a> {
+    call: ExprId,
+    shape: Option<&'a crate::symbol_resolver::LambdaCallShape>,
+    label: Option<&'a str>,
+    known: crate::symbol_resolver::GSigBinds,
+    aggregate: PostponedCallConstraints,
 }
 
-impl Checker<'_> {
-    /// Check `lambda` under the call's inference variables, or `None` when the selected candidate
-    /// gave it no shape or no formal is still open in its shape (an ordinary closed lambda).
-    pub(super) fn check_explicit_receiver_postponed_lambda(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        lambda: ExplicitReceiverLambda<'_>,
-        aggregate: &mut PostponedCallConstraints,
-    ) -> Option<Ty> {
-        let ExplicitReceiverLambda {
+impl<'a> ExplicitReceiverPostponed<'a> {
+    pub(super) fn new(
+        call: ExprId,
+        shape: Option<&'a crate::symbol_resolver::LambdaCallShape>,
+        label: Option<&'a str>,
+    ) -> Self {
+        let mut known = crate::symbol_resolver::GSigBinds::default();
+        lambda_call_shapes::seed_fixed_input_bindings(shape, &mut known);
+        Self {
             call,
-            argument,
-            index,
             shape,
             label,
-        } = lambda;
-        let shape = shape?;
-        let parameters = shape.param_types.as_ref()?.get(index)?;
+            known,
+            aggregate: PostponedCallConstraints::default(),
+        }
+    }
+
+    fn state(&mut self) -> PostponedCallState<'_> {
+        PostponedCallState {
+            known: &mut self.known,
+            aggregate: &mut self.aggregate,
+        }
+    }
+
+    /// Check the lambda `argument` (the call's `index`th) under the call's inference variables, or
+    /// `None` when the candidate's shape leaves its expected type no open formal: such a lambda is
+    /// an ordinary closed one and takes the ordinary argument path.
+    pub(super) fn check_lambda(
+        &mut self,
+        checker: &mut Checker<'_>,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        index: usize,
+    ) -> Option<Ty> {
+        let shape = self.shape?;
+        // A shape that publishes no lambda inputs for this argument describes a parameter that
+        // is not function-typed.
+        let inputs = shape.param_types.as_ref()?.get(index)?;
+        checker.fix_postponed_lambda_inputs(
+            &shape.generic_formals,
+            inputs,
+            &mut self.aggregate,
+            &mut self.known,
+        );
+        let substitute = |ty: Ty| crate::types::ty_subst_keep_unbound_closed(ty, &self.known);
         let expected = shape
             .expected_types
             .as_ref()?
             .get(index)
             .copied()
-            .flatten()?;
-        let declared = *shape.argument_parameters.get(index)?;
-        let mut known = crate::symbol_resolver::GSigBinds::default();
-        lambda_call_shapes::seed_fixed_input_bindings(Some(shape), &mut known);
-        let formals = shape
-            .generic_formals
-            .iter()
-            .filter(|formal| !known.contains_key(formal.as_str()))
-            .cloned()
-            .collect::<Vec<_>>();
-        let receiver = shape
-            .receivers
-            .as_ref()
-            .and_then(|receivers| receivers.get(index))
-            .copied()
-            .flatten();
-        let context_count = shape
-            .context_counts
-            .as_ref()
-            .and_then(|counts| counts.get(index))
-            .copied()
-            .unwrap_or_default()
-            .min(parameters.len());
-        // An anonymous function may spell the receiver as its first parameter; the shared layout
-        // decides whether the receiver is implicit or a value parameter.
-        let receiver = receiver.and_then(|receiver| {
-            lambda_expectation::FunctionLambdaInputLayout::new(
-                self.file,
-                argument,
-                parameters,
-                context_count,
-                true,
-            )
-            .receiver
-            .map(|_| receiver)
-        });
-        let substitute = |ty: Ty| crate::types::ty_subst_keep_unbound_closed(ty, &known);
-        let (entered, collects) = PostponedCallConstraints::enter_lambda(
-            self.postponed_call_site(call, argument),
-            &mut self.postponed_call_constraints,
-            &formals,
-            PostponedLambdaTypes {
-                parameters: parameters.iter().copied().map(substitute).collect(),
-                expected: Some(substitute(expected)),
-                fixed: None,
-                receiver: receiver.map(substitute),
-            },
-        );
-        if !collects {
-            return None;
-        }
-        let value_start = context_count + usize::from(entered.receiver.is_some());
+            .flatten()
+            .map(substitute)?;
         let TyKind::Fun(function) = expected.non_null().kind() else {
             return None;
         };
-        let coerce_return_to_unit = function.ret == Ty::Unit;
-        let checked = self.with_argument_lambda(
-            argument,
-            shape.inlines_argument(index).unwrap_or(false),
-            |checker| {
-                checker.check_lambda_with_implicit_receivers_and_return_labeled(
-                    scope,
-                    argument,
-                    LambdaShape {
-                        context_types: &entered.parameters[..context_count],
-                        extension_receiver: entered.receiver,
-                        value_types: entered.parameters.get(value_start..).unwrap_or_default(),
-                    },
-                    label,
-                    LambdaCheckMode {
-                        suspend: function.suspend,
-                        coerce_return_to_unit,
-                        result_constraint: LambdaResultConstraint::Open,
-                    },
-                )
+        let types = PostponedLambdaTypes {
+            parameters: inputs.iter().copied().map(substitute).collect(),
+            expected: Some(expected),
+            fixed: shape
+                .fixed_expected_types
+                .as_ref()
+                .and_then(|types| types.get(index))
+                .copied()
+                .flatten(),
+            receiver: shape
+                .receivers
+                .as_ref()
+                .and_then(|receivers| receivers.get(index))
+                .copied()
+                .flatten()
+                .map(substitute),
+        };
+        let open_formals = shape
+            .generic_formals
+            .iter()
+            .filter(|formal| !self.known.contains_key(formal.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !PostponedCallConstraints::lambda_collects(
+            checker.postponed_call_site(self.call, argument),
+            &open_formals,
+            types.expected,
+        ) {
+            return None;
+        }
+        // The selected parameter's modifier says whether the body shares the caller's frame; a
+        // declaration that publishes none never grants it.
+        let inlined = shape.inlines_argument(index).unwrap_or(false);
+        Some(checker.check_postponed_lambda_argument(
+            scope,
+            PostponedLambdaArgument {
+                call: self.call,
+                argument,
+                label: self.label,
+                formals: &shape.generic_formals,
+                declared: shape.argument_parameters.get(index).copied(),
+                types,
+                context_count: function.context_count,
+                suspend: function.suspend,
+                inlining: LambdaInlining {
+                    argument_inlined: inlined,
+                    allows_mutation: inlined,
+                },
             },
-        );
-        let frame = self
-            .postponed_call_constraints
-            .pop()
-            .expect("postponed lambda binding frame");
-        let checked = self.merge_postponed_function_argument(argument, checked, aggregate, frame);
-        aggregate.constrain_function_result(
-            &self.fed_source(),
-            argument,
-            &formals,
-            declared,
-            crate::types::ty_declared_at_call(checked, self.call_site(call)),
-        );
-        Some(checked)
+            self.state(),
+        ))
     }
-}
 
-impl Checker<'_> {
-    /// Solve the variables the call's lambdas constrained and give selection the solved argument
-    /// types, so a formal only the lambdas speak about reaches the call's result.
-    pub(super) fn solve_explicit_receiver_postponed_lambdas(
+    /// Settle the variables the call's lambdas constrained and give selection the solved argument
+    /// types.
+    pub(super) fn settle(
         &mut self,
+        checker: &mut Checker<'_>,
         scope: &CheckerScope<'_>,
-        (call, name): (ExprId, &str),
-        shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+        (name, expected): (&str, Option<Ty>),
         arg_tys: &mut [Ty],
-        aggregate: &mut PostponedCallConstraints,
     ) {
-        let Expr::Call { args, .. } = self.file.expr(call).clone() else {
+        let Expr::Call { args, .. } = checker.file.expr(self.call).clone() else {
             return;
         };
-        let mut known = crate::symbol_resolver::GSigBinds::default();
-        lambda_call_shapes::seed_fixed_input_bindings(shape, &mut known);
-        let solutions = self.refine_postponed_function_arguments(
-            PostponedRefinementSite {
-                scope,
-                call_name: name,
-                call_label: Some(name),
+        let shape = self.shape;
+        checker.settle_postponed_call_arguments(
+            scope,
+            PostponedCallSettlement {
+                call: self.call,
+                name,
+                label: Some(name),
                 arguments: &args,
-                selected_shape: shape,
+                shape,
                 known_signature: None,
                 parameter_by_argument: None,
+                declared: shape.map(|shape| DeclaredLambdaParameters {
+                    formals: &shape.generic_formals,
+                    parameters: &shape.argument_parameters,
+                }),
+                expected,
             },
             arg_tys,
-            &mut known,
-            aggregate,
+            self.state(),
         );
-        if solutions.is_empty() {
-            return;
-        }
-        let variable_solutions = self.postponed_call_variable_solutions(call, &solutions);
-        for (index, argument_ty) in arg_tys.iter_mut().enumerate() {
-            let solved =
-                crate::types::ty_subst_keep_unbound_closed(*argument_ty, &variable_solutions);
-            if solved != *argument_ty && matches!(self.file.expr(args[index]), Expr::Lambda { .. })
-            {
-                self.set(args[index], solved);
-            }
-            *argument_ty = solved;
-        }
     }
 }
 
@@ -232,6 +218,45 @@ fun use(bus: Bus): Flow<Int> =
         oks(r#"
 class Bus { fun <T> use(block: String.() -> T): T = "".block() }
 fun use(bus: Bus): Int = bus.use(fun(s) = s.length)
+"#);
+    }
+
+    #[test]
+    fn explicit_receiver_member_lambda_follows_a_leading_non_lambda_argument() {
+        oks(r#"
+class Scope<T> { fun send(value: T) {} }
+class Flow<T>
+class Bus { fun <T> subscribe(tag: Int, block: Scope<T>.() -> Unit): Flow<T> = Flow<T>() }
+@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+fun <T> exact(value: @kotlin.internal.Exact T) {}
+fun use(bus: Bus) {
+    val flow = bus.subscribe(1) { send(null) }
+    exact<Flow<Nothing?>>(flow)
+}
+"#);
+    }
+
+    #[test]
+    fn explicit_receiver_member_lambda_follows_named_arguments_in_any_order() {
+        oks(r#"
+class Scope<T> { fun send(value: T) {} }
+class Flow<T>
+class Bus { fun <T> subscribe(tag: Int, block: Scope<T>.() -> Unit): Flow<T> = Flow<T>() }
+@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+fun <T> exact(value: @kotlin.internal.Exact T) {}
+fun use(bus: Bus) {
+    val flow = bus.subscribe(block = { send(null) }, tag = 1)
+    exact<Flow<Nothing?>>(flow)
+}
+"#);
+    }
+
+    #[test]
+    fn explicit_receiver_member_lambda_packed_into_a_vararg_of_function_type() {
+        oks(r#"
+class Scope<T> { fun send(value: T) {} }
+class Bus { fun <T> subscribe(vararg blocks: Scope<T>.() -> Unit): Int = blocks.size }
+fun use(bus: Bus): Int = bus.subscribe({ send(null) }, { send("x") })
 "#);
     }
 }
