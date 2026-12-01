@@ -1015,6 +1015,9 @@ pub struct DependencyCallableShape {
     pub context_parameters: bool,
     /// A source parameter declares a default value.
     pub defaults: bool,
+    /// Per value parameter, whether it declares a default value. An inline function's body
+    /// stores that default into the parameter, so a lambda passed for it is not spliced.
+    pub default_parameters: crate::libraries::ParamFlags,
     /// The parameters the declaration's compiled entry takes after its source parameters, which
     /// a plugin's transformation appended (Compose's composer, `$changed` and `$default`). Empty
     /// when it takes none, or when its entry does not begin with the source parameters.
