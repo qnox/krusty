@@ -13,6 +13,8 @@ import org.jetbrains.kotlin.compiler.plugin.CommandLineProcessor
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.KotlinCompilerVersion
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -32,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 6
+const val PROTOCOL = 7
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -216,6 +218,11 @@ private class Loaded(val plugins: List<LoadedPlugin>) : Reply {
                 out.writeString(point)
                 out.writeInt(count)
             }
+            out.writeInt(plugin.firExtensions.size)
+            for ((extension, count) in plugin.firExtensions) {
+                out.writeString(extension)
+                out.writeInt(count)
+            }
         }
     }
 }
@@ -226,6 +233,11 @@ private class LoadedPlugin(
     val supportsK2: Boolean,
     /** Each extension point the plugin registered extensions for, by name, in registration order. */
     val extensions: List<Pair<String, Int>>,
+    /**
+     * Each FIR extension the plugin's FIR registrars configure, by the name of the extension class
+     * kotlinc registers it under, with how many factories, in registration order.
+     */
+    val firExtensions: List<Pair<String, Int>>,
 )
 
 /**
@@ -279,6 +291,7 @@ private fun load(entries: List<String>, options: List<String>): Reply {
         processCompilerPluginsOptions(configuration, options, processors)
         val plugins = ServiceLoader.load(CompilerPluginRegistrar::class.java, loader).map { registrar ->
             val before = counts(shared)
+            val firBefore = shared.registeredExtensions[FirExtensionRegistrarAdapter].orEmpty().size
             with(registrar) { shared.registerExtensions(configuration) }
             LoadedPlugin(
                 registrar = registrar.javaClass.name,
@@ -288,6 +301,7 @@ private fun load(entries: List<String>, options: List<String>): Reply {
                     val added = count - (before[point] ?: 0)
                     if (added > 0) point to added else null
                 },
+                firExtensions = firExtensions(shared, firBefore),
             )
         }
         own(resources, shared)
@@ -304,6 +318,27 @@ private fun load(entries: List<String>, options: List<String>): Reply {
         }
         throw error
     }
+}
+
+/**
+ * The FIR extensions the FIR registrars added to [storage] after the first [skipped] of them
+ * configure, as `configure()` records them: the extension class's name and the number of
+ * factories. A registrar that is not a [FirExtensionRegistrar] configures nothing through it.
+ */
+private fun firExtensions(
+    storage: CompilerPluginRegistrar.ExtensionStorage,
+    skipped: Int,
+): List<Pair<String, Int>> {
+    val configured = LinkedHashMap<String, Int>()
+    for (adapter in storage.registeredExtensions[FirExtensionRegistrarAdapter].orEmpty().drop(skipped)) {
+        val registrar = adapter as? FirExtensionRegistrar ?: continue
+        for ((extension, factories) in registrar.configure().extensions) {
+            if (factories.isEmpty()) continue
+            val name = extension.qualifiedName ?: extension.toString()
+            configured[name] = (configured[name] ?: 0) + factories.size
+        }
+    }
+    return configured.toList()
 }
 
 /**

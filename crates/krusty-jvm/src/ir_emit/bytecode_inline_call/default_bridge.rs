@@ -217,6 +217,15 @@ impl Emitter<'_> {
             .defaulted_declaration(call.call_expression)
         {
             Ok(Some(declaration)) => declaration.name.as_str(),
+            // A body that tests its own mask is the declaration it fills.
+            Ok(None)
+                if self
+                    .ir
+                    .inline_default_masks
+                    .contains_key(&call.call_expression) =>
+            {
+                call.target.name
+            }
             Ok(None) => {
                 return Err(inliner::InlineError::DefaultLambda(
                     "a default lambda of a call that is not a default call",
