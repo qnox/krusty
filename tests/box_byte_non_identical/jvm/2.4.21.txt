@@ -227,7 +227,6 @@ casts/functions/reifiedSafeAsFunKSmall.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
-casts/kt82732.kt
 casts/mutableCollections/asWithMutable.kt
 casts/mutableCollections/isWithMutable.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
@@ -1424,7 +1423,6 @@ ir/serializationRegressions/innerClassInEnumEntryClass.kt
 ir/serializationRegressions/useImportedMember.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
-jsAstOptimizations/inlineEmptyFunction.kt
 kclass/kclass1.kt
 ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
@@ -1623,8 +1621,6 @@ primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
 primitiveTypes/reassignDestructured.kt
-private/arrayConvention.kt
-private/kt9855.kt
 properties/accessToPrivateProperty.kt
 properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/anyPropertyWithValueClassExplicitBackingField.kt
@@ -1680,7 +1676,6 @@ ranges/evaluationOrder/stepped/forInRangeLiteral/forInRangeLiteralStepStep.kt
 ranges/expression/openRangeUntil.kt
 ranges/expression/overflowZeroToMinValue.kt
 ranges/forInCharSequenceWithCustomIterator.kt
-ranges/forInCustomCharSequence.kt
 ranges/forInDoubleRangeWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
 ranges/forInFloatRangeWithCustomIterator.kt

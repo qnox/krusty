@@ -420,6 +420,16 @@ pub fn fetch_maven_or_reason(
     fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, "jar")
 }
 
+/// A file of any extension from Maven Central, as [`fetch_maven_or_reason`] fetches a jar.
+pub fn fetch_maven_artifact_or_reason(
+    group: &str,
+    artifact: &str,
+    version: &str,
+    extension: &str,
+) -> Result<PathBuf, String> {
+    fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
+}
+
 /// [`ensure_google_maven`] that says why the jar is unavailable.
 pub fn fetch_google_maven_or_reason(
     group: &str,
@@ -719,24 +729,26 @@ pub fn klib_libraries_for(
     target: crate::compilation_target::CompilationTarget,
 ) -> Result<Vec<PathBuf>, String> {
     let mut libraries = Vec::new();
-    if crate::conformance::plugin_corpus::named("atomicfu").enabled_by(src) {
-        if let Some(library) =
-            atomicfu_klib(target).map_err(|reason| atomicfu_klib_unavailable(target, &reason))?
-        {
-            libraries.push(library);
-        }
+    for corpus in crate::conformance::plugin_corpus::enabled_by(src) {
+        libraries.extend(
+            corpus
+                .klib_runtime_libraries(target)
+                .map_err(|reason| klib_runtime_unavailable(corpus, target, &reason))?,
+        );
     }
     Ok(libraries)
 }
 
-/// Why a `// WITH_ATOMICFU` case has no atomicfu runtime KLIB: the target and the reason the
-/// download or lookup gave, so a refused answer from Maven Central is named in the failure.
-fn atomicfu_klib_unavailable(
+/// The refusal for a directive whose plugin runtime KLIB for `target` cannot be provisioned.
+fn klib_runtime_unavailable(
+    corpus: &crate::conformance::plugin_corpus::PluginCorpus,
     target: crate::compilation_target::CompilationTarget,
     reason: &str,
 ) -> String {
     format!(
-        "box directive `// WITH_ATOMICFU` needs the atomicfu runtime KLIB for {target:?}: {reason}"
+        "box directive `// {}` needs the {} runtime KLIB for {target:?}: {reason}",
+        corpus.directive.as_deref().unwrap_or(&corpus.plugin),
+        corpus.plugin
     )
 }
 
@@ -753,35 +765,13 @@ pub fn kotlin_native_debug_static_caches(native_root: &Path) -> Option<PathBuf> 
 /// the targets without a KLIB form (the JVM lane uses [`atomicfu_runtime_jar`] and the compiler
 /// plugin instead). An `Err` says why the KLIB is unavailable: the URL and the status or deadline
 /// that stopped the download.
-///
-/// Native and Wasm `// WITH_ATOMICFU` cases resolve `kotlinx.atomicfu` against this library. Maven
-/// drops the underscores of a Kotlin/Native target name, so `linux_x64` is `atomicfu-linuxx64`.
 pub fn atomicfu_klib(
     target: crate::compilation_target::CompilationTarget,
 ) -> Result<Option<PathBuf>, String> {
-    use crate::compilation_target::CompilationTarget;
-    let artifact = match target {
-        CompilationTarget::Native => {
-            let konan = crate::native_target::NativeTarget::host()
-                .and_then(|host| host.konan_name())
-                .ok_or_else(|| "this host has no Kotlin/Native target".to_string())?;
-            format!("atomicfu-{}", konan.replace('_', ""))
-        }
-        CompilationTarget::WasmJs => "atomicfu-wasm-js".to_string(),
-        CompilationTarget::WasmWasi => "atomicfu-wasm-wasi".to_string(),
-        CompilationTarget::Jvm | CompilationTarget::Js => return Ok(None),
-    };
-    let version = crate::conformance::plugin_corpus::named("atomicfu")
-        .runtime_version("atomicfu-jvm")
-        .ok_or_else(|| "the atomicfu corpus names no `atomicfu-jvm` runtime version".to_string())?;
-    fetch_repository_artifact(
-        MAVEN_CENTRAL,
-        "org.jetbrains.kotlinx",
-        &artifact,
-        version,
-        "klib",
-    )
-    .map(Some)
+    Ok(crate::conformance::plugin_corpus::named("atomicfu")
+        .klib_runtime_libraries(target)?
+        .into_iter()
+        .next())
 }
 
 /// Locate the coroutines runtime jar used by classpath suspend tests.
@@ -1136,13 +1126,24 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_atomicfu_klib_names_the_target_and_the_download_failure() {
+    fn a_missing_plugin_runtime_klib_names_the_directive_target_and_the_download_failure() {
+        use crate::compilation_target::CompilationTarget;
+        let reason = "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/atomicfu-linuxx64/0.32.1/atomicfu-linuxx64-0.32.1.klib was not downloaded after 5 attempt(s): curl: (22) The requested URL returned error: 429";
         assert_eq!(
-            atomicfu_klib_unavailable(
-                crate::compilation_target::CompilationTarget::Native,
-                "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/atomicfu-linuxx64/0.32.1/atomicfu-linuxx64-0.32.1.klib was not downloaded after 5 attempt(s): curl: (22) The requested URL returned error: 429",
+            klib_runtime_unavailable(
+                crate::conformance::plugin_corpus::named("atomicfu"),
+                CompilationTarget::Native,
+                reason,
             ),
-            "box directive `// WITH_ATOMICFU` needs the atomicfu runtime KLIB for Native: https://repo1.maven.org/maven2/org/jetbrains/kotlinx/atomicfu-linuxx64/0.32.1/atomicfu-linuxx64-0.32.1.klib was not downloaded after 5 attempt(s): curl: (22) The requested URL returned error: 429"
+            format!("box directive `// WITH_ATOMICFU` needs the atomicfu runtime KLIB for Native: {reason}")
+        );
+        assert_eq!(
+            klib_runtime_unavailable(
+                crate::conformance::plugin_corpus::named("serialization"),
+                CompilationTarget::WasmJs,
+                "no network",
+            ),
+            "box directive `// WITH_SERIALIZATION` needs the serialization runtime KLIB for WasmJs: no network"
         );
     }
 

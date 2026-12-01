@@ -97,18 +97,18 @@ pub(super) fn declares_its_own_comparable(ir: &IrFile) -> bool {
             )
             .any(crate::intrinsics::is_comparable_supertype)
     };
-    ir.classes.iter().any(|class| {
-        // The runtime orders an enum's constants by their ordinals, its own storage.
-        !(super::super::super::classes::is_enum(class) || class.is_enum_entry) && named(class)
-    }) || ir.function_overrides.values().flatten().any(|edge| {
-        matches!(
-            edge.overridden,
-            krusty::fir::ResolvedFunctionOverrideTarget::External(_)
-        ) && edge.overridden_owner == krusty::types::wk::comparable()
-            && edge.name == "compareTo"
-            && matches!(edge.declared_parameters.as_slice(), [parameter] if parameter.is_ty_param())
-            && edge.declared_result == Ty::Int
-    })
+    ir.classes
+        .iter()
+        .any(|class| !class.enum_entries.is_empty() || class.is_enum_entry || named(class))
+        || ir.function_overrides.values().flatten().any(|edge| {
+            matches!(
+                edge.overridden,
+                krusty::fir::ResolvedFunctionOverrideTarget::External(_)
+            ) && edge.overridden_owner == krusty::types::wk::comparable()
+                && edge.name == "compareTo"
+                && matches!(edge.declared_parameters.as_slice(), [parameter] if parameter.is_ty_param())
+                && edge.declared_result == Ty::Int
+        })
 }
 
 /// The capabilities the files of one program made unsafe for the runtime's own tables, kept across
