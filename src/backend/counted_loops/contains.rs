@@ -71,6 +71,90 @@ impl Realizer<'_> {
         self.conjunction(ordered, lower_clause, upper_clause)
     }
 
+    /// The node testing whether the reference value of `membership` is a boxed element of its
+    /// counted range: `value is T && start <= value as T && value as T <= end`, the bounds and
+    /// the value stored first in their written order.
+    pub(super) fn element_contains(&mut self, membership: &Membership) -> IrExpr {
+        let comparison = membership.comparison;
+        let start = self.coerced(membership.start, comparison);
+        let (start_declaration, start) = self.stored(start, comparison);
+        let end = self.coerced(membership.end, comparison);
+        let (end_declaration, end) = self.stored(end, comparison);
+        let value_type = crate::types::stored_value_ty(
+            self.ir
+                .checked_type(membership.value)
+                .expect("a membership value carries its checked type"),
+        );
+        let (value_declaration, value) = self.stored(membership.value, value_type);
+        let value_read = self.reread(value);
+        let matches = self.add(IrExpr::type_op(
+            IrTypeOp::InstanceOf,
+            value_read,
+            comparison,
+        ));
+        let value_read = self.reread(value);
+        let scalar = self.coerced(value_read, comparison);
+        let (scalar_declaration, scalar) = self.stored(scalar, comparison);
+        let (low, high, high_strict) = match membership.operation {
+            FirRangeOperation::Through => (start, end, false),
+            FirRangeOperation::OpenEnd | FirRangeOperation::Until => (start, end, true),
+            FirRangeOperation::DownTo => (end, start, false),
+        };
+        let low = self.reread(low);
+        let scalar_for_low = self.reread(scalar);
+        let above_low = self.primitive_comparison(IrBinOp::Le, comparison, low, scalar_for_low);
+        let scalar_for_high = self.reread(scalar);
+        let high = self.reread(high);
+        let high_operation = if high_strict {
+            IrBinOp::Lt
+        } else {
+            IrBinOp::Le
+        };
+        let below_high =
+            self.primitive_comparison(high_operation, comparison, scalar_for_high, high);
+        let contained = self.add(IrExpr::primitive_bin_op(
+            IrBinOp::And,
+            above_low,
+            below_high,
+        ));
+        let matched = self.add_checked(
+            IrExpr::Block {
+                stmts: vec![scalar_declaration],
+                value: Some(contained),
+            },
+            Ty::Boolean,
+        );
+        let mismatch = self.add(IrExpr::Const(IrConst::Boolean(false)));
+        let result = self.add_checked(
+            IrExpr::When {
+                branches: vec![(Some(matches), matched), (None, mismatch)],
+                origin: crate::ir::IrWhenOrigin::Synthesized,
+            },
+            Ty::Boolean,
+        );
+        IrExpr::Block {
+            stmts: vec![start_declaration, end_declaration, value_declaration],
+            value: Some(result),
+        }
+    }
+
+    /// `operand` converted to `target`, as a membership compares it.
+    fn coerced(&mut self, operand: ExprId, target: Ty) -> ExprId {
+        self.add(IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target))
+    }
+
+    /// A temporary of type `ty` holding `operand`, and a read of it.
+    fn stored(&mut self, operand: ExprId, ty: Ty) -> (ExprId, ExprId) {
+        let slot = self.allocate_temporary();
+        let declaration = self.add(IrExpr::Variable {
+            index: slot,
+            ty,
+            init: Some(operand),
+            named: false,
+        });
+        (declaration, self.add_checked(IrExpr::GetValue(slot), ty))
+    }
+
     /// The node testing membership in the closed range `Comparable.rangeTo` builds (kotlinc's
     /// `ComparableRangeInfo`): `0 <= value.compareTo(start) && value.compareTo(end) <= 0`, both
     /// through the checked `compareTo` call `lower` holds, with the operands ordered and stored as
@@ -274,10 +358,13 @@ impl Realizer<'_> {
     }
 
     /// `castIfNecessary`: a constant is folded to the comparison type and any other operand of
-    /// another type is converted.
+    /// another type is converted. A constant the call coerced to its parameter (`0` passed as
+    /// `LongRange.contains`'s `Long`) is the constant kotlinc's argument already is.
     fn cast(&mut self, operand: ExprId, target: Ty) -> ExprId {
         let ty = self.ir.checked_type(operand);
-        if ty == Some(target) || ty == Some(Ty::Nothing) {
+        if ty == Some(Ty::Nothing)
+            || (ty == Some(target) && matches!(self.ir.expr(operand), IrExpr::Const(_)))
+        {
             return operand;
         }
         if let Some(constant) = constant_bound(self.ir, operand) {
@@ -285,6 +372,9 @@ impl Realizer<'_> {
                 let converted = self.add_checked(IrExpr::Const(converted), target);
                 return self.derived_constant(operand, converted);
             }
+        }
+        if ty == Some(target) {
+            return operand;
         }
         self.add_checked(
             IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target),

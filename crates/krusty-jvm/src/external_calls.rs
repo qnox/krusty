@@ -477,7 +477,7 @@ fn realize_expressions(
                     substitutions: substitutions.to_vec(),
                     defaults: Vec::new(),
                     extension_receiver_parameter,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: *receiver,
                 args: arguments.to_vec(),

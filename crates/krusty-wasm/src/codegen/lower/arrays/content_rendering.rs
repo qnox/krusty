@@ -28,7 +28,14 @@ impl Body<'_> {
             )
         } else if !matches!(
             stored,
-            Ty::Boolean | Ty::Byte | Ty::Short | Ty::Char | Ty::Int | Ty::Long
+            Ty::Boolean
+                | Ty::Byte
+                | Ty::Short
+                | Ty::Char
+                | Ty::Int
+                | Ty::Long
+                | Ty::Float
+                | Ty::Double
         ) {
             return Err(format!(
                 "the content rendering of a `{}` property",

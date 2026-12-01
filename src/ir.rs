@@ -88,7 +88,9 @@ pub use generic_signature::{
 };
 mod coroutine_runtime;
 mod inline_copies;
+mod range_runtime;
 pub use coroutine_runtime::IrCoroutineRuntime;
+pub use range_runtime::IrRangeRuntime;
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;
@@ -168,7 +170,7 @@ pub use bridges::{
     Bridge, BridgeAccessorRole, BridgeKind, BridgeParameter, BridgePropertyImplementation,
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
-pub use callee::{Callee, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
+pub use callee::{Callee, IrCallOperator, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};
@@ -233,6 +235,19 @@ pub use static_properties::{IrStatic, IrStaticAccessor, IrStaticAccessors};
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
+
+/// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInterfaceDelegationOrigin {
+    /// The delegated interface, as the class declares it.
+    pub interface: TypeName,
+    /// The class's delegations in declaration order.
+    pub delegation: u32,
+    /// The interface itself declares the forwarded member; otherwise a supertype does.
+    pub declared_by_interface: bool,
+    /// How the forwarded member is realized on its platform.
+    pub platform: crate::fir::PlatformMember,
+}
 
 /// What checking decided about a context argument's evaluation, recorded with the argument so a copy
 /// of the call keeps it.
@@ -2313,11 +2328,17 @@ pub struct IrFile {
     /// for a file that declares a suspend function. `None` when the file has none or the
     /// compilation's classpath does not declare them.
     pub coroutine_runtime: Option<IrCoroutineRuntime>,
+    /// The stdlib declarations range realization calls on its own, selected by the handoff.
+    pub range_runtime: IrRangeRuntime,
     /// Functions that exist only to forward an interface member to its delegate (`: I by d`).
     /// A suspend forwarder threads its own continuation into that one call. It is not a user tail
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier
     /// after returning `COROUTINE_SUSPENDED` unchanged.
     pub interface_delegation_forwarders: crate::fx_hash::HashSet<u32>,
+    /// For each interface-delegation forwarder (a property's accessors included), the delegation
+    /// that generated it. A backend that orders a delegation's members by a platform fact reads
+    /// it; no other phase does.
+    pub interface_delegation_origins: crate::fx_hash::HashMap<u32, IrInterfaceDelegationOrigin>,
     /// `FunId`s the source declared `tailrec` that KOTLIN loops and the checked lowering does not.
     /// The declaration promises constant stack and the body still recurses, so a backend that
     /// cannot supply the guarantee itself must decline the function rather than emit a program that

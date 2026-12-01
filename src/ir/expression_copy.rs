@@ -364,7 +364,9 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         top_level_inline_functions: _,
         suspend_funs: _,
         coroutine_runtime: _,
+        range_runtime: _,
         interface_delegation_forwarders: _,
+        interface_delegation_origins: _,
         unlooped_tailrec: _,
         fresh_method_decls: _,
         suspend_declared_sigs: _,
@@ -730,7 +732,7 @@ mod tests {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         };
         let source = ir.add_expr(IrExpr::Call {
             callee: Box::new(source_callee.clone()),
