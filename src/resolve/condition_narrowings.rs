@@ -72,6 +72,7 @@ impl Checker<'_> {
     /// (`is A, is B` and `x is A || x is B` both prove the supertype `A` and `B` share).
     pub(super) fn joined_alternative_narrowings(
         &self,
+        scope: &CheckerScope<'_>,
         alternatives: &[Vec<FlowNarrowing>],
     ) -> Vec<FlowNarrowing> {
         let Some((first, rest)) = alternatives.split_first() else {
@@ -109,7 +110,43 @@ impl Checker<'_> {
                     }
                 }
             }
-            if common && ty.non_null() != Ty::obj("kotlin/Any") {
+            // A join no site can name stays unproven here, as kotlinc keeps `Any` for a shared
+            // supertype the use site cannot see.
+            let nameable = ty.non_null().obj_internal().is_none_or(|classifier| {
+                self.inaccessible_classifier_reference(classifier).is_none()
+            });
+            // A join that only restates a supertype of the declared classifier adds no member the
+            // declaration lacks, and would replace its type arguments (`A<T>` for `A<out Number>`).
+            // It still proves non-nullness when the declaration admits null.
+            let adds_members = match (
+                StablePathRead::new(self)
+                    .declared_ty(scope, path)
+                    .and_then(|declared| declared.non_null().obj_internal()),
+                ty.non_null().obj_internal(),
+            ) {
+                (Some(declared), Some(joined)) => {
+                    // Classifiers alone: every type argument is a star on both sides.
+                    let stars = |classifier: TypeName, arity: usize| {
+                        let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+                        Ty::obj_args_name(classifier, &vec![Ty::star_projection(any); arity])
+                    };
+                    let declared_arity = StablePathRead::new(self)
+                        .declared_ty(scope, path)
+                        .map_or(0, |declared| declared.non_null().type_args().len());
+                    let drops_null = StablePathRead::new(self)
+                        .declared_ty(scope, path)
+                        .is_some_and(|declared| declared.is_nullable() && !ty.is_nullable());
+                    drops_null
+                        || !crate::assignable::is_subtype(
+                            &crate::assignable::TyCtx::new(),
+                            self,
+                            stars(declared, declared_arity),
+                            stars(joined, ty.non_null().type_args().len()),
+                        )
+                }
+                _ => true,
+            };
+            if common && nameable && adds_members && ty.non_null() != Ty::obj("kotlin/Any") {
                 joined.push((path.clone(), ty));
             }
         }
@@ -170,14 +207,14 @@ impl Checker<'_> {
                 return;
             }
             // `a || b` true (and `a && b` false) proves what holds on either side, so a path both
-            // sides narrow is known to be their common supertype.
+            // sides narrow is known to be their common supertype. The facts the whole condition proves
+            // regardless (a definitely evaluated `as` cast) are collected below as for any condition.
             let alternatives = (truth && op == BinOp::Or) || (!truth && op == BinOp::And);
             if alternatives {
                 let (mut left, mut right) = (Vec::new(), Vec::new());
                 self.collect_condition_narrowings(scope, lhs, truth, &mut left, declined);
                 self.collect_condition_narrowings(scope, rhs, truth, &mut right, declined);
-                out.extend(self.joined_alternative_narrowings(&[left, right]));
-                return;
+                out.extend(self.joined_alternative_narrowings(scope, &[left, right]));
             }
         }
         self.contract_condition_narrowings(scope, cond, truth, out, declined);

@@ -32,5 +32,21 @@ fun box(): String {
     if (content.classes.map { it.name } != listOf("K")) return "classes"
     if (describe(Alias("x")) != "alias x" || describe(Klass("K")) != "K") return "describe"
     if (skipped(Function("g")) != "fun g" || skipped(Klass("L")) != "L") return "skipped"
+    if (evaluatedCast(Both(7), false) != 7 || evaluatedCast(Both(3), true) != 3) return "evaluatedCast"
+    if (evaluatedCastNegated(Both(7), false) != 7) return "evaluatedCastNegated"
     return "OK"
+}
+
+interface First
+interface Second { val count: Int }
+class Both(override val count: Int) : First, Second
+
+fun evaluatedCast(value: First, flag: Boolean): Int {
+    if ((value as Second).count == 7 || flag) return value.count
+    return 0
+}
+
+fun evaluatedCastNegated(value: First, flag: Boolean): Int {
+    if (!((value as Second).count == 7 && flag)) return value.count
+    return 0
 }

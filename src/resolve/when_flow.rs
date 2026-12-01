@@ -212,7 +212,10 @@ impl Checker<'_> {
             alternatives.push(casts);
             declined.append(&mut condition_declined);
         }
-        (self.joined_alternative_narrowings(&alternatives), declined)
+        (
+            self.joined_alternative_narrowings(scope, &alternatives),
+            declined,
+        )
     }
 
     /// The facts every later arm may assume once this arm's conditions all failed. Conditions
