@@ -338,6 +338,8 @@ impl Checker<'_> {
                     );
                     return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
                 }
+                let explicit_bindings =
+                    crate::symbol_resolver::seeded_gsig_binds(signature, &explicit_type_arguments);
                 let mut enclosing_context_formals = crate::fx_hash::HashSet::default();
                 let actuals = args
                     .iter()
@@ -375,7 +377,13 @@ impl Checker<'_> {
                                 element.non_null().kind(),
                                 TyKind::TyParam(..) | TyKind::Var(..)
                             )
-                            && self.lambda_awaits_unshaped_analysis(argument, element);
+                            && super::lambda_call_shapes::unfixed_parameter(
+                                element,
+                                &explicit_bindings,
+                            )
+                            .is_some_and(|element| {
+                                self.lambda_awaits_unshaped_analysis(argument, element)
+                            });
                         if unshaped_lambda {
                             let natural = self.check_unshaped_argument(
                                 scope,
