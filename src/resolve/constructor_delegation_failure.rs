@@ -39,6 +39,62 @@ impl Checker<'_> {
         )
     }
 
+    /// The constructors a `this(...)` delegation of the secondary constructor `secondary` selects
+    /// among, with their indices in `candidates`. A constructor never delegates to itself, so the
+    /// delegating constructor is left out of the selection.
+    pub(super) fn delegation_selectable(
+        candidates: &[CtorDelegationCandidate],
+        secondary: usize,
+    ) -> (Vec<usize>, Vec<CtorDelegationCandidate>) {
+        candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| !is_delegating_constructor(candidate, secondary))
+            .map(|(index, candidate)| (index, candidate.clone()))
+            .unzip()
+    }
+
+    /// The rejections a failed delegation reports: the selection's own, re-indexed to `candidates`,
+    /// with the delegating constructor assessed once, on its own, at its place in candidate order.
+    /// `selection` is the indices [`Self::delegation_selectable`] returned and the selection's
+    /// rejections, which index the selected-among list.
+    pub(super) fn delegation_rejections(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        arguments: &CtorDelegationCall,
+        candidates: &[CtorDelegationCandidate],
+        secondary: usize,
+        selection: (&[usize], Vec<ConstructorCandidateRejection>),
+    ) -> Vec<ConstructorCandidateRejection> {
+        let (selectable_indices, mut rejected) = selection;
+        for rejection in &mut rejected {
+            rejection.candidate_index = selectable_indices[rejection.candidate_index];
+        }
+        let Some(delegating) = candidates
+            .iter()
+            .position(|candidate| is_delegating_constructor(candidate, secondary))
+        else {
+            return rejected;
+        };
+        let mut rejection = ConstructorCandidateRejection::new(delegating);
+        if self
+            .match_ctor_delegation_candidate(
+                scope,
+                arguments,
+                &candidates[delegating],
+                &mut rejection,
+            )
+            .is_none()
+        {
+            let at = rejected
+                .iter()
+                .position(|other| other.candidate_index > delegating)
+                .unwrap_or(rejected.len());
+            rejected.insert(at, rejection);
+        }
+        rejected
+    }
+
     /// Report why `this(...)` or `super(...)` reached no constructor: the type mismatches of the
     /// candidates whose arguments mapped, through the report every call shares; else the mapping
     /// failure every candidate agrees on; else a plain "no matching target constructor".
@@ -102,4 +158,11 @@ pub(super) struct DelegationFailureSite<'a> {
     pub(super) label: &'a str,
     /// Each argument's `name =` label, parallel to the arguments; empty when none is named.
     pub(super) argument_names: &'a [Option<Span>],
+}
+
+fn is_delegating_constructor(candidate: &CtorDelegationCandidate, secondary: usize) -> bool {
+    matches!(
+        candidate.target,
+        ResolvedCtorDelegationTarget::ThisSecondary { index, .. } if index == secondary
+    )
 }
