@@ -1,4 +1,3 @@
-// TARGET_BACKEND: JVM
 // The class formal `E` is inferred from an argument whose own formal `T` is bound by its receiver,
 // not completed by the lambda: `keep`'s `T` is the receiver's `Long` before the predicate runs.
 class Bag<E>(val items: Collection<E>)
