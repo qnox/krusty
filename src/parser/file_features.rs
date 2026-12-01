@@ -14,6 +14,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("CallableReferencesToContextual");
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
+    file.language.proper_field_access_behind_kotlin_property =
+        features.has("ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty");
     file.language
         .context_sensitive_resolution_using_expected_type =
         features.has("ContextSensitiveResolutionUsingExpectedType");
@@ -128,6 +130,22 @@ mod tests {
     use super::*;
     use crate::kotlin_version::KotlinVersion;
     use crate::language_version::LanguageVersion;
+
+    #[test]
+    fn the_legacy_captured_type_approximation_is_the_improved_features_absence() {
+        let mut features = LangFeatures::for_release(
+            KotlinVersion::V2_4_21,
+            LanguageVersion::V2_4,
+            LanguageVersion::V2_4,
+        );
+        let mut file = File::default();
+        apply_file_features(&mut file, &features);
+        assert!(!file.language.legacy_captured_type_approximation);
+
+        features.apply_directive("-ImprovedCapturedTypeApproximationInInference");
+        apply_file_features(&mut file, &features);
+        assert!(file.language.legacy_captured_type_approximation);
+    }
 
     #[test]
     fn deprecation_policies_come_from_each_compilations_release() {

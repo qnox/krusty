@@ -76,10 +76,14 @@ impl Body<'_> {
                             && (rank(source).is_none() || rank(target).is_none()))
                 }) =>
             {
-                if op != IrTypeOp::ImplicitCoercion {
-                    return Err(format!("a coercion to `{}`", describe(type_operand)));
+                // A source `as` never converts a number: the value is boxed and checked against
+                // the target's box, which throws the `ClassCastException` (`(this as Double)` on
+                // a `Long`).
+                if op == IrTypeOp::ImplicitCoercion {
+                    self.numeric_narrowing(arg, type_operand)
+                } else {
+                    self.checked_primitive_cast(arg, type_operand)
                 }
-                self.numeric_narrowing(arg, type_operand)
             }
             Some(target) => {
                 self.value(arg, type_operand)?;

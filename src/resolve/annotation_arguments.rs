@@ -58,7 +58,12 @@ impl Checker<'_> {
             }
             None => arguments
                 .iter()
-                .map(|argument| self.file.annotation_arg_names.get(&argument.0).cloned())
+                .map(|argument| {
+                    self.file
+                        .annotation_arg_names
+                        .get(&argument.0)
+                        .map(|(name, _)| name.clone())
+                })
                 .collect::<Vec<_>>(),
         }
     }
@@ -102,9 +107,23 @@ impl Checker<'_> {
                 | CallArgMappingError::TrailingLambdaOnVararg { argument } => Some(*argument),
                 CallArgMappingError::MissingRequired { .. } => None,
             };
+            // A name error points at the argument's label, as kotlinc's does; any other at the
+            // argument, or at the application for a parameter left unfilled.
+            let label = matches!(
+                error,
+                CallArgMappingError::NoParameterNamed { .. }
+                    | CallArgMappingError::NamedArgumentNotAllowed { .. }
+                    | CallArgMappingError::AlreadyPassed { .. }
+            );
             let span = argument
                 .and_then(|index| arguments.get(index).copied())
-                .map_or(application_span, |argument| self.span(argument));
+                .map_or(application_span, |argument| {
+                    self.file
+                        .annotation_arg_names
+                        .get(&argument.0)
+                        .filter(|_| label)
+                        .map_or_else(|| self.span(argument), |(_, span)| *span)
+                });
             self.diags.report_finding(span, error.finding());
         }
     }

@@ -1983,6 +1983,18 @@ pub enum Visibility {
     PackagePrivate,
 }
 
+impl Visibility {
+    /// The visibility of a constructor declared with `self` in a class that is or is not sealed:
+    /// a sealed class's constructors are protected unless declared private.
+    pub fn constructor_of(self, class_is_sealed: bool) -> Self {
+        match self {
+            Self::Private => Self::Private,
+            _ if class_is_sealed => Self::Protected,
+            declared => declared,
+        }
+    }
+}
+
 /// Kotlin annotation retention after frontend resolution. `Default` is runtime retention without
 /// an explicit `@Retention` declaration; keeping it distinct lets metadata emission omit the Kotlin
 /// meta-annotation while still stamping the JVM runtime policy.
