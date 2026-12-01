@@ -730,15 +730,26 @@ pub fn klib_libraries_for(
 ) -> Result<Vec<PathBuf>, String> {
     let mut libraries = Vec::new();
     for corpus in crate::conformance::plugin_corpus::enabled_by(src) {
-        libraries.extend(corpus.klib_runtime_libraries(target).map_err(|reason| {
-            format!(
-                "box directive `// {}` needs the {} runtime KLIB for {target:?}: {reason}",
-                corpus.directive.as_deref().unwrap_or(&corpus.plugin),
-                corpus.plugin
-            )
-        })?);
+        libraries.extend(
+            corpus
+                .klib_runtime_libraries(target)
+                .map_err(|reason| klib_runtime_unavailable(corpus, target, &reason))?,
+        );
     }
     Ok(libraries)
+}
+
+/// The refusal for a directive whose plugin runtime KLIB for `target` cannot be provisioned.
+fn klib_runtime_unavailable(
+    corpus: &crate::conformance::plugin_corpus::PluginCorpus,
+    target: crate::compilation_target::CompilationTarget,
+    reason: &str,
+) -> String {
+    format!(
+        "box directive `// {}` needs the {} runtime KLIB for {target:?}: {reason}",
+        corpus.directive.as_deref().unwrap_or(&corpus.plugin),
+        corpus.plugin
+    )
 }
 
 /// The prebuilt static caches a Kotlin/Native distribution rooted at `native_root` ships for debug
@@ -1112,6 +1123,28 @@ mod tests {
         );
 
         std::fs::remove_dir_all(directory).expect("remove isolated Maven cache");
+    }
+
+    #[test]
+    fn a_missing_plugin_runtime_klib_names_the_directive_target_and_the_download_failure() {
+        use crate::compilation_target::CompilationTarget;
+        let reason = "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/atomicfu-linuxx64/0.32.1/atomicfu-linuxx64-0.32.1.klib was not downloaded after 5 attempt(s): curl: (22) The requested URL returned error: 429";
+        assert_eq!(
+            klib_runtime_unavailable(
+                crate::conformance::plugin_corpus::named("atomicfu"),
+                CompilationTarget::Native,
+                reason,
+            ),
+            format!("box directive `// WITH_ATOMICFU` needs the atomicfu runtime KLIB for Native: {reason}")
+        );
+        assert_eq!(
+            klib_runtime_unavailable(
+                crate::conformance::plugin_corpus::named("serialization"),
+                CompilationTarget::WasmJs,
+                "no network",
+            ),
+            "box directive `// WITH_SERIALIZATION` needs the serialization runtime KLIB for WasmJs: no network"
+        );
     }
 
     #[test]
