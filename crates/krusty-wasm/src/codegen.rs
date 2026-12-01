@@ -176,21 +176,9 @@ impl Backend for WasmBackend {
     }
 
     /// The runtime's `StringBuilder` answers the `Appendable` and `CharSequence` members it
-    /// overrides, and an unsigned array its `Collection` members (`crate::builtin_members`).
+    /// overrides (`crate::builtin_members`).
     fn dispatched_dependency_classes(&self) -> Vec<krusty::backend::DependencyClassifier> {
-        let mut classes = vec![crate::string_builders::class()];
-        classes.extend(
-            [
-                krusty::types::Ty::UByte,
-                krusty::types::Ty::UShort,
-                krusty::types::Ty::UInt,
-                krusty::types::Ty::ULong,
-            ]
-            .into_iter()
-            .filter_map(krusty::types::prim_array_name)
-            .map(krusty::types::type_name),
-        );
-        classes
+        vec![crate::string_builders::class()]
     }
 
     /// Both stdlibs read an appended sequence's `length`: the WASI one copies that many indexed
