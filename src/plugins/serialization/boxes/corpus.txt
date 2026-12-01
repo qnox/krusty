@@ -2,6 +2,8 @@
 # src/conformance/plugin_corpus.rs for the format. The plugin is native in krusty; the directive
 # makes a whole-program regression compile with the reference distribution's plugin jar on kotlinc
 # and activates krusty's own plugin on every lane, against the runtime of that lane's target.
+# The upstream `testData/boxIr` corpus is not listed: it has no recorded inclusion inventories
+# here, and a directive with an upstream corpus would put it under the plugin box-corpus ratchet.
 plugin = serialization
 directive = WITH_SERIALIZATION
 plugin-jar = dist:kotlinx-serialization-compiler-plugin.jar
