@@ -6,7 +6,7 @@
 //! for the star. A type that is stored (a declaration's inferred type, a published expression type)
 //! cannot name it, so it is approximated by the use-site projection that reads the same values.
 
-use super::{Ty, TyKind};
+use super::{CaptureId, Ty, TyKind, TypeName, TypeVariance};
 
 /// Which side of a value flow an occurrence is on, which decides the bound a capture approximates
 /// to there.
@@ -17,6 +17,10 @@ enum Flow {
     /// The occurrence is written: a capture admits only its lower bound.
     Write,
 }
+
+/// The declared variance of a classifier's formal, where the position being approximated has a
+/// class model to ask.
+type Variance<'a> = Option<&'a dyn Fn(TypeName, usize) -> TypeVariance>;
 
 /// Whether a projection of a capture is approximated with the capture inside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +50,7 @@ impl Ty {
         if !self.mentions_capture() {
             return self;
         }
-        approximate(self, Flow::Read, Projected::Approximate)
+        approximate(self, Flow::Read, Projected::Approximate, None)
     }
 
     /// The type of a lambda expression with its own parameters read: a lambda declares its
@@ -58,7 +62,7 @@ impl Ty {
         if !self.mentions_capture() {
             return self;
         }
-        approximate(self, Flow::Read, Projected::Declared)
+        approximate(self, Flow::Read, Projected::Declared, None)
     }
 
     /// [`Self::approximate_captures`] for the result of a call that its consumer may still relate to
@@ -68,7 +72,72 @@ impl Ty {
         if !self.mentions_capture() {
             return self;
         }
-        approximate(self, Flow::Read, Projected::Keep)
+        approximate(self, Flow::Read, Projected::Keep, None)
+    }
+
+    /// [`Self::approximate_result_captures`] where a capture standing for a covariant formal's
+    /// argument (`Pair<Cap, R>` of `Pair<out A, out B>`) reads as its upper bound, the type
+    /// argument a call's own solution gives that formal, instead of the projection it came from.
+    pub fn approximate_result_captures_with(
+        self,
+        variance: &dyn Fn(TypeName, usize) -> TypeVariance,
+    ) -> Ty {
+        if !self.mentions_capture() {
+            return self;
+        }
+        approximate(self, Flow::Read, Projected::Keep, Some(variance))
+    }
+
+    /// What a value must be to fit `self`: a capture with a lower bound (`Cap(in X)`) admits
+    /// exactly the values that fit that bound, so it reads as the bound; any other type is itself.
+    pub fn written_face(self) -> Ty {
+        let (inner, nullable) = match self.kind() {
+            TyKind::Nullable(inner) => (inner, true),
+            _ => (self, false),
+        };
+        match inner.kind() {
+            TyKind::Captured(_, bounds) if bounds.lower != Ty::Nothing => {
+                if nullable {
+                    Ty::nullable(bounds.lower)
+                } else {
+                    bounds.lower
+                }
+            }
+            _ => self,
+        }
+    }
+
+    /// Whether the capture `id` occurs anywhere in this type.
+    pub fn mentions_capture_id(self, id: CaptureId) -> bool {
+        match self.kind() {
+            TyKind::Captured(found, _) => found == id,
+            TyKind::Obj(_, arguments) => arguments
+                .iter()
+                .any(|argument| argument.mentions_capture_id(id)),
+            TyKind::Fun(signature) => {
+                signature
+                    .params
+                    .iter()
+                    .any(|parameter| parameter.mentions_capture_id(id))
+                    || signature.ret.mentions_capture_id(id)
+            }
+            TyKind::Nullable(inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner)
+            | TyKind::DefinitelyNotNull(inner)
+            | TyKind::InProjection(inner)
+            | TyKind::OutProjection(inner)
+            | TyKind::StarProjection(inner)
+            | TyKind::RawProjection(inner) => inner.mentions_capture_id(id),
+            TyKind::Intersection(parts) => parts.iter().any(|part| part.mentions_capture_id(id)),
+            TyKind::Unit
+            | TyKind::Null
+            | TyKind::Nothing
+            | TyKind::Error
+            | TyKind::Pending
+            | TyKind::TyParam(..)
+            | TyKind::Var(..) => false,
+        }
     }
 
     /// Whether a capture occurs anywhere in this type.
@@ -105,22 +174,45 @@ impl Ty {
     }
 }
 
-fn approximate(ty: Ty, flow: Flow, projected: Projected) -> Ty {
+fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>) -> Ty {
     if !ty.mentions_capture() {
         return ty;
     }
     match ty.kind() {
         TyKind::Captured(_, bounds) => match flow {
-            Flow::Read => approximate(bounds.upper, flow, projected),
-            Flow::Write => approximate(bounds.lower, flow, projected),
+            Flow::Read => approximate(bounds.upper, flow, projected, variance),
+            Flow::Write => approximate(bounds.lower, flow, projected, variance),
         },
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             classifier,
             &arguments
                 .iter()
-                .map(|&argument| match argument.kind() {
+                .enumerate()
+                .map(|(index, &argument)| match argument.kind() {
+                    TyKind::Captured(_, bounds)
+                        if matches!(
+                            bounds.projection.kind(),
+                            TyKind::StarProjection(_) | TyKind::OutProjection(_)
+                        ) && variance.is_some_and(|variance| {
+                            variance(classifier, index) == TypeVariance::Out
+                        }) =>
+                    {
+                        approximate(bounds.upper, Flow::Read, projected, variance)
+                    }
+                    // A contravariant formal takes what a capture of its projection admits, which
+                    // nothing does for `out` and `*`: `In<Cap(out T)>` is `In<Nothing>`.
+                    TyKind::Captured(_, bounds)
+                        if matches!(
+                            bounds.projection.kind(),
+                            TyKind::StarProjection(_) | TyKind::OutProjection(_)
+                        ) && variance.is_some_and(|variance| {
+                            variance(classifier, index) == TypeVariance::In
+                        }) =>
+                    {
+                        approximate(bounds.lower, Flow::Write, projected, variance)
+                    }
                     TyKind::Captured(_, bounds) => bounds.projection,
-                    _ => approximate(argument, Flow::Read, projected),
+                    _ => approximate(argument, Flow::Read, projected, variance),
                 })
                 .collect::<Vec<_>>(),
         ),
@@ -134,23 +226,23 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected) -> Ty {
                     } else {
                         flow.flipped()
                     };
-                    approximate(parameter, flow, projected)
+                    approximate(parameter, flow, projected, variance)
                 })
                 .collect(),
-            approximate(signature.ret, flow, projected),
+            approximate(signature.ret, flow, projected, variance),
             signature.context_count,
             signature.has_receiver,
             signature.suspend,
         ),
-        TyKind::Nullable(inner) => Ty::nullable(approximate(inner, flow, projected)),
+        TyKind::Nullable(inner) => Ty::nullable(approximate(inner, flow, projected, variance)),
         TyKind::PlatformNullable(inner) => {
-            Ty::platform_nullable(approximate(inner, flow, projected))
+            Ty::platform_nullable(approximate(inner, flow, projected, variance))
         }
         TyKind::MutabilityFlexible(inner) => {
-            Ty::mutability_flexible(approximate(inner, flow, projected))
+            Ty::mutability_flexible(approximate(inner, flow, projected, variance))
         }
         TyKind::DefinitelyNotNull(inner) => {
-            approximate(inner, flow, projected).definitely_non_null()
+            approximate(inner, flow, projected, variance).definitely_non_null()
         }
         TyKind::InProjection(inner) | TyKind::OutProjection(inner)
             if projected == Projected::Keep && inner.is_captured() =>
@@ -163,19 +255,21 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected) -> Ty {
             } else {
                 Flow::Write
             };
-            Ty::in_projection(approximate(inner, flow, projected))
+            Ty::in_projection(approximate(inner, flow, projected, variance))
         }
         TyKind::OutProjection(inner) => {
-            Ty::out_projection(approximate(inner, Flow::Read, projected))
+            Ty::out_projection(approximate(inner, Flow::Read, projected, variance))
         }
         TyKind::StarProjection(inner) => {
-            Ty::star_projection(approximate(inner, Flow::Read, projected))
+            Ty::star_projection(approximate(inner, Flow::Read, projected, variance))
         }
-        TyKind::RawProjection(inner) => Ty::raw_projection(approximate(inner, flow, projected)),
+        TyKind::RawProjection(inner) => {
+            Ty::raw_projection(approximate(inner, flow, projected, variance))
+        }
         TyKind::Intersection(parts) => Ty::intersection(
             &parts
                 .iter()
-                .map(|&part| approximate(part, flow, projected))
+                .map(|&part| approximate(part, flow, projected, variance))
                 .collect::<Vec<_>>(),
         ),
         TyKind::Unit

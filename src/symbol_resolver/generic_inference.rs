@@ -543,6 +543,14 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             {
                 return;
             }
+            // A variable bound to a type that holds a capture (`T` of `b.checkType {}` for a
+            // `MutableList<Cap>` receiver) is that type read through its projections: only a
+            // capture that is the whole argument is a type of its own for the call to relate.
+            let actual = if actual.mentions_capture() && !actual.non_null().is_captured() {
+                actual.approximate_captures()
+            } else {
+                actual
+            };
             match binds.entry(n) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(actual);
@@ -805,6 +813,30 @@ pub(crate) fn callable_reference_expected_bindings(
         }
     }
     expected
+}
+
+/// Commit the equality `formal = fixed` that an expected result imposes, replacing whatever
+/// argument evidence bound `formal` before. The equality is accepted only when the complete
+/// substitution still satisfies every declared bound (`bound_admits`) and every argument the
+/// caller checks (`arguments_admit`, given the substitution): argument evidence is a bound on the
+/// variable, not its value, but a value the arguments cannot take is no solution. Ordinary calls
+/// and constructors share this commitment; each supplies only how its own arguments are admitted.
+pub(crate) fn commit_expected_result_equality(
+    signature: &GenericSig,
+    bindings: &mut GSigBinds,
+    formal: crate::types::TyParamName,
+    fixed: Ty,
+    bound_admits: impl FnMut(Ty, Ty) -> bool,
+    arguments_admit: impl FnOnce(&GSigBinds) -> bool,
+) -> bool {
+    let mut trial = bindings.clone();
+    trial.insert(formal, fixed);
+    if !generic_bindings_satisfy_bounds(signature, &trial, bound_admits) || !arguments_admit(&trial)
+    {
+        return false;
+    }
+    *bindings = trial;
+    true
 }
 
 /// Type variables fixed by an expected-result equality.
@@ -2052,7 +2084,7 @@ pub(crate) fn infer_generic_return_bindings(
     expected: Ty,
     admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
-    infer_generic_return_bindings_impl(None, generic_sig, expected, admits)
+    infer_generic_return_bindings_impl(None, generic_sig, expected.written_face(), admits)
 }
 
 fn infer_generic_return_bindings_impl(
@@ -2184,6 +2216,9 @@ pub(crate) fn infer_generic_return_bindings_from_symbols(
     expected: Ty,
     admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
+    // A value fits a capture exactly when it fits the capture's lower bound, so that bound is what
+    // the expectation asks of the produced value.
+    let expected = expected.written_face();
     // A Java collection expectation is mutability-flexible (`(Mutable)Map<K!, V!>!`): a declared
     // read-only result (`emptyMap(): Map<K, V>`) relates through the read-only face.
     let (declared, expected) =

@@ -294,6 +294,18 @@ pub struct IrCheckedSubstitution {
     pub additional_bounds: Vec<Ty>,
 }
 
+impl IrCheckedSubstitution {
+    /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
+    /// parameter of a dependency function: a call rewritten to another generic dependency function
+    /// that declares its parameters in the same order.
+    pub fn rebound_to(mut self, callable: ExternalCallableId) -> Self {
+        if let crate::fir::FirTypeParameterRef::External { ordinal, .. } = self.parameter {
+            self.parameter = crate::fir::FirTypeParameterRef::External { callable, ordinal };
+        }
+        self
+    }
+}
+
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
 /// distinguishes the primary constructor (`0`) from secondary constructors (`1..`). Delegation is
 /// retained as an already-selected checked operation; no later phase may repeat constructor lookup
@@ -785,6 +797,10 @@ pub enum IrExpr {
     /// kotlin/Unit.INSTANCE:Lkotlin/Unit;` — what a `Unit`-returning lambda body yields so its
     /// `FunctionN.invoke` returns an `Object`. Another backend realizes the unit value differently.
     UnitInstance,
+    /// The result of a callable whose body ends without producing one: a lambda whose last
+    /// expression reads a `Nothing` value, which kotlinc drops. The backend completes it with its
+    /// own default result for the callable's physical return.
+    NoResult,
     /// The enclosing suspend function's own `Continuation` — the receiver bound to the lambda parameter
     /// of `suspendCoroutineUninterceptedOrReturn { c -> … }`. Common lowering emits this placeholder;
     /// the CPS pass rewrites it to the real continuation value once the trailing `Continuation`
@@ -2913,7 +2929,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrCheckedOperation, IrModulePropertyReference};
+pub use checked_operation::IrCheckedOperation;
 mod construction_entries;
 mod exported_entries;
 mod function_parameters;

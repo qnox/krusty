@@ -25,6 +25,12 @@ pub trait TypeOracle {
     /// or has none (`kotlin/Any`).
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty>;
 
+    /// Whether the language level approximates a capture that a supertype walk introduces
+    /// (`-ImprovedCapturedTypeApproximationInInference`) instead of relating the capture itself.
+    fn legacy_captured_approximation(&self) -> bool {
+        false
+    }
+
     /// Id-backed class identity comparison used by assignability/coercion walks. Platforms that unify
     /// multiple source names onto one runtime class override this without rendering full internal names.
     fn same_class_name(&self, a: TypeName, b: TypeName) -> bool {
@@ -334,6 +340,21 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     if sub == sup {
         return true;
     }
+    // A capture is one type however far its bound was unrolled where it names itself.
+    if let (TyKind::Captured(a, _), TyKind::Captured(b, _)) = (sub.kind(), sup.kind()) {
+        if a == b {
+            return true;
+        }
+    }
+    // A capture is rigid: its platform form (`Cap!`, a Java parameter read through a projection)
+    // admits what the capture admits, and null.
+    if let TyKind::PlatformNullable(inner) = sup.kind() {
+        if inner.is_captured() {
+            return sub == Ty::Null
+                || assignable_inner(cx, oracle, sub, inner)
+                || assignable_inner(cx, oracle, sub, Ty::nullable(inner));
+        }
+    }
     // A type parameter's semantic identity is its key. The carried bound is constraint metadata and
     // may be normalized differently while a generic call is instantiated (`Any` versus `Any?`).
     if matches!(
@@ -372,6 +393,12 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     // A capture is a supertype of its lower bound and of nothing else: two captures of one
     // projection made apart are unrelated types.
     if let TyKind::Captured(_, bounds) = sup.kind() {
+        // Another capture is below this one when its own bound is (`Cap(out Cap1)` fits `Cap1`).
+        if let TyKind::Captured(_, source) = sub.kind() {
+            if assignable_inner(cx, oracle, source.upper, sup) {
+                return true;
+            }
+        }
         return bounds.lower != Ty::Nothing && assignable_inner(cx, oracle, sub, bounds.lower);
     }
     // `T & Any` is the intersection of the parameter and `Any`: a source fits it only when it fits
@@ -484,7 +511,22 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     // A capture is a subtype of whatever its upper bound is, including a type variable that bound
     // names: `Cap(out E)` fits `E`.
     if let TyKind::Captured(_, bounds) = sub.kind() {
-        return assignable_inner(cx, oracle, bounds.upper, sup);
+        // Before the improved approximation, a capture read through its bound at a different
+        // class (`Cap(DataSub<Cap2>)` against `Data<X>`) relates the bound with its own captures
+        // approximated, so `DataSub<out Any?>` rather than `DataSub<Cap2>` meets `Data<X>`.
+        let reads_at_another_class = match (
+            bounds.upper.kotlin_class_internal(),
+            sup.kotlin_class_internal(),
+        ) {
+            (Some(bound), Some(target)) => !oracle.same_class_name(bound, target),
+            _ => false,
+        };
+        let upper = if oracle.legacy_captured_approximation() && reads_at_another_class {
+            bounds.upper.approximate_captures()
+        } else {
+            bounds.upper
+        };
+        return assignable_inner(cx, oracle, upper, sup);
     }
 
     // A source type variable is a subtype of its declared upper bound, including another variable
@@ -691,6 +733,8 @@ fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool
             !bound.upper_bound_admits_null()
                 && matches!(wrapped.kind(), TyKind::Var(inner, _) if inner == name)
         }
+        // A capture is one type however far its bound was unrolled where it names itself.
+        (TyKind::Captured(a, _), TyKind::Captured(b, _)) => a == b,
         (TyKind::Obj(a, aa), TyKind::Obj(b, ba)) => {
             a == b
                 && aa.len() == ba.len()
@@ -832,6 +876,11 @@ pub(crate) fn applied_supertype(oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> Op
     }
     let mut stack = vec![sub];
     while let Some(cur) = stack.pop() {
+        // A capture names no class: its supertypes are those of its upper bound.
+        if let TyKind::Captured(_, bounds) = cur.kind() {
+            stack.push(bounds.upper);
+            continue;
+        }
         if cur
             .kotlin_class_internal()
             .is_some_and(|owner| oracle.same_class_name(owner, target))
