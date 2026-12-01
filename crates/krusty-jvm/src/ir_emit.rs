@@ -1136,8 +1136,8 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if !jvm_can_emit(ir) {
-        emission_readiness::trace_residual_nodes(ir);
+    if let Some(reason) = emission_readiness::decline_reason(ir) {
+        env.run.set_emit_error(reason);
         return None;
     }
     env.run.inline_failure.clear();
@@ -2206,7 +2206,7 @@ fn emit_class(
     let (before_primary, after_primary) = split_around_primary_constructor(
         ir,
         c,
-        source_ordered_members(ir, c, serialization_constructor),
+        member_schedule::delegated_members_in_java_order(ir, c, serialization_constructor, env),
     );
     for member in before_primary {
         emit_scheduled_member(&member_emission, member, &mut cw);

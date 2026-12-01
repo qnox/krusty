@@ -60,6 +60,7 @@ mod local_class_names;
 mod local_delegate_accessors;
 mod local_delegate_closures;
 mod local_properties;
+mod mapped_delegation_order;
 mod member_dispatch;
 mod metadata_method_signatures;
 mod method_parameters;

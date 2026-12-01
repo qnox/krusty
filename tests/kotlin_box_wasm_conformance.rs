@@ -1106,6 +1106,40 @@ fn wasm_class_properties_export_their_checked_accessors() {
     }
 }
 
+/// A lambda converted to a dependency's fun interface that declares a concrete property: the
+/// property's accessors are effective defaults of the converted object, which the Wasm lowering does
+/// not implement, so the conversion is declined instead of leaving the getter without a body.
+#[test]
+fn wasm_a_dependency_fun_interface_with_a_default_property_is_declined() {
+    let source = "// WITH_STDLIB\n\
+// MODULE: lib\n\
+// FILE: Library.kt\n\
+package fixture\n\
+fun interface Labeled {\n\
+    fun run(): String\n\
+    val label: String get() = run() + \"!\"\n\
+}\n\
+fun use(labeled: Labeled): String = labeled.label\n\
+// MODULE: main(lib)\n\
+// FILE: Consumer.kt\n\
+package fixture\n\
+fun box(): String = if (use(Labeled { \"OK\" }) == \"OK!\") \"OK\" else \"FAIL\"\n";
+    let stem = "dependencyFunInterfaceDefaultProperty";
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let outcome = lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source);
+        assert!(
+            matches!(&outcome, Outcome::Declined(reason)
+                if reason.contains("a functional interface inheriting a dependency's default")),
+            "{outcome:?} on {}",
+            target.name()
+        );
+    }
+}
+
 #[test]
 fn wasm_source_library_superclasses_keep_their_layout_and_dispatch() {
     let source = include_str!("box_regressions/multimodule/sourceLibraryClassLayout.kt");
