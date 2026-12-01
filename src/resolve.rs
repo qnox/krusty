@@ -39466,62 +39466,9 @@ impl<'a> Checker<'a> {
                 });
             }
             Expr::Name(n) if n == "this" => {
-                // A smart-cast narrowing (`this != null` in a nullable-prim-receiver extension)
-                // declares a `"this"` scope entry; it wins over the declared receiver type. `this`
-                // is otherwise never a scope local.
                 self.mark_current_extension_receiver_used(e);
-                let selected_receiver = self.implicit_receivers(scope).into_iter().next();
-                let declared_ty = if let Some(l) = self.lookup(scope, "this") {
-                    l.ty
-                } else {
-                    match scope.this_ty() {
-                        Some(t)
-                            if self.this_unavailable
-                                && self.static_companion_this.is_none()
-                                && self.static_singleton_this.is_none()
-                                && self.this_labels.last().is_some_and(
-                                    |(_, receiver, is_class, _)| *is_class && *receiver == t,
-                                ) =>
-                        {
-                            self.diags.error(
-                                self.span(e),
-                                "cannot access '<this>' before the instance has been initialized."
-                                    .to_string(),
-                            );
-                            Ty::Error
-                        }
-                        Some(t) => {
-                            if let Some(instance) = self
-                                .static_singleton_this
-                                .as_ref()
-                                .filter(|instance| t == Ty::obj_name(instance.classifier))
-                            {
-                                self.expr_lowers
-                                    .insert(e, ExprLowering::SingletonValue(instance.clone()));
-                            } else if let Some(instance) = self
-                                .static_companion_this
-                                .as_ref()
-                                .filter(|instance| t == Ty::obj_name(instance.companion))
-                            {
-                                self.expr_lowers.insert(
-                                    e,
-                                    ExprLowering::SingletonValue(SingletonValue {
-                                        classifier: instance.companion,
-                                        companion_owner: None,
-                                    }),
-                                );
-                            }
-                            t
-                        }
-                        None => {
-                            self.diags.error(
-                                self.span(e),
-                                "'this' is not defined in this context.".to_string(),
-                            );
-                            Ty::Error
-                        }
-                    }
-                };
+                let (declared_ty, selected_receiver) =
+                    receiver_tower::unqualified_this(self, scope, e);
                 let ty = self.actual_this_narrow(scope).unwrap_or(declared_ty);
                 if ty != declared_ty && ty != Ty::Error {
                     // The receiver expression itself is narrowed. Publish that checked conversion
