@@ -973,8 +973,17 @@ jobs:
         with:
           path: target/cache/krusty-deps
           key: plugin-jars-v1-${{ matrix.version }}-${{ hashFiles('src/plugins/*/boxes/corpus.txt') }}
+      # Maven Central answers 429 to the first download of a new KLIB a queue branch needs (a queue
+      # branch never saves these caches), so the jars and KLIBs come through Infragnite's package
+      # cache (maven.infragnite.dev), which takes the cache token as a Basic password.
+      - name: send the plugin runtime downloads through the package cache
+        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
+        with:
+          gradle: 'false'
       - name: provision plugin jars (${{ matrix.version }})
-        run: scripts/provision-plugin-jars.sh "${{ matrix.version }}"
+        run: |
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
+          scripts/provision-plugin-jars.sh "${{ matrix.version }}"
       - name: restore Wasm target KLIB dependencies (${{ matrix.version }})
         if: startsWith(matrix.target, 'wasm-')
         id: wasm-klibs
@@ -983,12 +992,7 @@ jobs:
           path: target/cache/krusty-deps
           key: wasm-target-klibs-v1-${{ matrix.target }}-${{ matrix.version }}
       # Native cases are analyzed against this version's Kotlin/Native distribution, fetched
-      # through Infragnite's package cache.
-      - name: send the Kotlin/Native download through the package cache
-        if: matrix.target == 'native'
-        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
-        with:
-          gradle: 'false'
+      # through Infragnite's package cache (set up above).
       - name: provision Kotlin/Native ${{ matrix.version }}
         if: matrix.target == 'native'
         run: |
