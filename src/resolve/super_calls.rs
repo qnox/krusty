@@ -58,6 +58,9 @@ pub struct ResolvedSuperCall {
     pub external_property: Option<crate::fir::ExternalPropertyId>,
     /// The selected declaration is a `suspend` function, so the call is a suspension point.
     pub suspend: bool,
+    /// Exact identities of the declarations the selected declaration overrides, as the member
+    /// hierarchy proved them.
+    pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
 }
 
 impl ResolvedSuperCall {
@@ -73,6 +76,7 @@ impl ResolvedSuperCall {
         let source_member = member.source_member;
         let external_property = member.external_property_identity;
         let suspend = member.suspend();
+        let overridden_declarations = member.overridden_declarations.clone();
         let vararg_index = member.call_sig.vararg_index;
         let physical_owner = member.owner?;
         let (owner, interface) = match realization {
@@ -115,6 +119,7 @@ impl ResolvedSuperCall {
             source_member,
             external_property,
             suspend,
+            overridden_declarations,
         })
     }
 
@@ -161,6 +166,7 @@ impl ResolvedSuperCall {
             source_member: selected.source_member,
             external_property: callable.external_property_identity,
             suspend: false,
+            overridden_declarations: callable.overridden_declarations,
         })
     }
 }
