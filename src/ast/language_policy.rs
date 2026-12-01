@@ -74,6 +74,8 @@ pub struct FileLanguagePolicy {
     /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
     /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
+    /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
+    pub explicit_inline_value_classes: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
     /// another module is a stable smart-cast subject.
     pub smart_cast_value_class_components: bool,
