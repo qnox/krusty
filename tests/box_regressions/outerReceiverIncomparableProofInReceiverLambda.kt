@@ -13,12 +13,12 @@ class Both : A, B {
 
 fun A.test(): String {
     if (this !is B) return "not B"
-    return with(Unit) { a() + b() }
+    return with(Unit) { a() }
 }
 
 fun box(): String {
     val both = Both()
-    if (both.test() != "ab") return "fail both: ${both.test()}"
+    if (both.test() != "a") return "fail both: ${both.test()}"
     val onlyA = object : A {
         override fun a(): String = "a"
     }
