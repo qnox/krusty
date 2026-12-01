@@ -308,6 +308,13 @@ fn static_storage(ir: &IrFile, c: &IrClass) -> bool {
     object_static_storage(c) || companion_of_interface(ir, c)
 }
 
+/// Whether field `field_index` of `c` is a static field. A named object's property backing fields
+/// are static, but an interface delegate (`$$delegate_N`) stays a per-instance field the
+/// constructor stores, as in kotlinc.
+fn field_in_static_storage(ir: &IrFile, c: &IrClass, field_index: usize) -> bool {
+    static_storage(ir, c) && !c.fields[field_index].is_interface_delegate()
+}
+
 fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
     // An INTERFACE's companion self-constructs in its own `<clinit>` (no cross-class construction),
     // so kotlinc emits no marker ctor for it.
@@ -2038,8 +2045,13 @@ fn emit_class(
     // Backing fields are private; access goes through the synthesized `getX()`/`setX()` accessors
     // (kotlinc does the same) — for both normal classes and objects.
     // A static-storage object's field table leads with INSTANCE, then its backing fields.
+    // Only an interface delegate is a per-instance field there.
     let mut field_order: Vec<(usize, &krusty::ir::IrField)> = if static_storage(ir, c) {
-        Vec::new()
+        c.fields
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !field_in_static_storage(ir, c, *index))
+            .collect()
     } else {
         capture_order::physical_fields(ir, c, c.fields.iter().enumerate().collect())
     };
@@ -2069,7 +2081,7 @@ fn emit_class(
         } else if captured_storage::stores_constructor_prefix(c, field_index) {
             0x1010
         } else {
-            declared_field_access(c, field_index, static_storage(ir, c))
+            declared_field_access(c, field_index, field_in_static_storage(ir, c, field_index))
         };
         // A bare type parameter field (`val a: A`) signs `TA;`, a parameterized one its generic type;
         // a property's `x$delegate` storage signs nothing (kotlinc's `PROPERTY_DELEGATE` origin).
@@ -2294,10 +2306,16 @@ fn emit_class(
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
             // The delegate expression sees parameters, not the properties those parameters become.
+            // A named object's remaining initializers run in `<clinit>`; only its delegates are
+            // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let initializer_rest = initializer
+            let mut initializer_rest = c
+                .init_body
                 .map(|body| e.emit_interface_delegation_initializers(class_id, body, &mut ctor))
                 .unwrap_or_default();
+            if static_storage(ir, c) {
+                initializer_rest.clear();
+            }
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come
@@ -2526,7 +2544,7 @@ fn emit_class(
     if static_storage(ir, c) {
         object_static_initialization::emit(
             ir,
-            c,
+            (class_id, c),
             facade,
             env,
             &signature_formatter,
