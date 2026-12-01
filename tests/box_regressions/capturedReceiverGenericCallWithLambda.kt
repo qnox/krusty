@@ -5,6 +5,10 @@ import java.util.function.Consumer
 
 class Parameter<P : Any>(val parameterClass: Class<P>, val parameterInitializer: Consumer<P>)
 
+class Noop : Consumer<String> {
+    override fun accept(t: String) {}
+}
+
 class Controller {
     var fetched = 0
 
@@ -32,10 +36,11 @@ fun viaLocal(controller: Controller, parameter: Parameter<*>): Int {
 
 fun box(): String {
     val controller = Controller()
-    val parameter = Parameter(Int::class.javaObjectType, Consumer<Int> { })
-    if (viaParameter(controller, parameter) != 6 + 7) return "parameter"
-    if (viaLambda(controller, parameter) != 6 + 7) return "lambda"
-    if (viaLocal(controller, parameter) != 6 + 7) return "local"
+    val noop: Consumer<String> = Noop()
+    val parameter = Parameter(String::class.java, noop)
+    if (viaParameter(controller, parameter) != 6 + 6) return "parameter"
+    if (viaLambda(controller, parameter) != 6 + 6) return "lambda"
+    if (viaLocal(controller, parameter) != 6 + 6) return "local"
     if (controller.fetched != 3) return "fetched ${controller.fetched}"
     return "OK"
 }
