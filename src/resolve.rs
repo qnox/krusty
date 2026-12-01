@@ -10485,12 +10485,7 @@ impl<'a> Checker<'a> {
                 let toplevel_must_inline = !lexical_value_claims_call
                     && !self.module_declares(&fname)
                     && known_sig.is_none()
-                    && args
-                        .iter()
-                        .any(|&a| matches!(self.file.expr(a), Expr::Lambda { .. }))
-                    && top_level_functions
-                        .top_level()
-                        .any(|o| o.flags.inline.must_inline());
+                    && self.family_inlines_lambda_arguments(&top_level_functions, call, args);
                 let this_member_partial = if has_lambda_argument {
                     Some(
                         args.iter()
