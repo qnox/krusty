@@ -75,10 +75,20 @@ public final class Parcel {
 
 /// The `android.os` stubs, compiled once per test, and the Parcelize runtime's annotations.
 fn android_classpath() -> Vec<PathBuf> {
-    let sources = [
+    android_classpath_with(&[])
+}
+
+/// The Android stubs plus `extra` Java sources.
+fn android_classpath_with(extra: &[(&str, &str)]) -> Vec<PathBuf> {
+    let mut sources = vec![
         ("Parcelable.java".to_string(), PARCELABLE.to_string()),
         ("Parcel.java".to_string(), PARCEL.to_string()),
     ];
+    sources.extend(
+        extra
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string())),
+    );
     let (stubs, _) =
         common::javac_compile(&sources, &[]).expect("javac compiles the android stubs");
     vec![stubs, kotlinc_plugin_jar("parcelize-runtime.jar")]
@@ -495,6 +505,29 @@ class Tags(val tags: List<String>) : Parcelable
 
 @Parcelize
 interface Marker : Parcelable
+
+@Parcelize
+class Bundled(val extras: android.os.Bundle) : Parcelable
+
+@Parcelize
+class Elsewhere(val inner: Other) : Parcelable
+"#;
+
+const UNSUPPORTED_OTHER_FILE: &str = r#"package demo
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Other(val id: Int) : Parcelable
+"#;
+
+const BUNDLE: &str = r#"package android.os;
+
+public class Bundle implements Parcelable {
+    public int describeContents() { return 0; }
+    public void writeToParcel(Parcel dest, int flags) {}
+}
 "#;
 
 /// A class the port does not cover yet is refused with a diagnostic naming it, never compiled
@@ -502,12 +535,12 @@ interface Marker : Parcelable
 #[test]
 fn unsupported_parcelized_classes_are_refused() {
     let fixture = PluginFixture::new("parcelize-unsupported");
-    let sources = [("Tags.kt", UNSUPPORTED)];
+    let sources = [("Tags.kt", UNSUPPORTED), ("Other.kt", UNSUPPORTED_OTHER_FILE)];
     assert_eq!(
         fixture.krusty_refuses(
             "main",
             &sources,
-            &android_classpath(),
+            &android_classpath_with(&[("Bundle.java", BUNDLE)]),
             &parcelize_switches()
         ),
         "<fixture>/main/src/Tags.kt:7:1: error: krusty's Parcelize compiler plugin does not \
@@ -518,6 +551,14 @@ fn unsupported_parcelized_classes_are_refused() {
          support a parcelized interface, annotation or value class yet; compile this module \
          with kotlinc\n\
          interface Marker : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:13:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Bundled(val extras: android.os.Bundle) : Parcelable\n\
+         ^\n\
+         <fixture>/main/src/Tags.kt:16:1: error: krusty's Parcelize compiler plugin does not \
+         support a property of this type yet; compile this module with kotlinc\n\
+         class Elsewhere(val inner: Other) : Parcelable\n\
          ^\n"
     );
 }
