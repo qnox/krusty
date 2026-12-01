@@ -134,12 +134,13 @@ impl BodyFirChecker<'_> {
             target.call.as_ref(),
             crate::resolve::ResolvedCall::MemberExtension { .. }
         ) {
-            let call = self.member_extension_operator_call_on_value(
+            let mut call = self.member_extension_operator_call_on_value(
                 receiver_source,
                 target.call.as_ref(),
                 receiver,
                 std::slice::from_ref(&argument_source),
             )?;
+            self.guard_operator_extension_receiver(receiver_source, &mut call)?;
             return Ok(self.body.add_expr(FirExpr {
                 origin,
                 ty: ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type"),
