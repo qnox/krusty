@@ -281,6 +281,11 @@ pub(super) fn published_property(
             &mut property,
         );
     }
+    property.deprecated_hidden = identities.api_version().withholds_declaration(
+        false,
+        signed.declaration.hidden_since,
+        signed.declaration.since_kotlin,
+    );
     let kind = realization_kind(placement, property.receiver.is_some());
     identities.assign_property(signed, kind, enclosing, &mut property);
     property

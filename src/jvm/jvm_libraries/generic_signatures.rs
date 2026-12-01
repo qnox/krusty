@@ -5,10 +5,12 @@
 //! source publishes — the field's own type, a type parameter's erasure, a generic return, a suspend
 //! function's pre-CPS result, and a class's parameters with their bounds.
 
+use super::java_nullability::java_qualified_type;
 use super::signature_parser::{
     ordinary_application, parse_formals_with, parse_type_with, ClassApplication, ClassSegment,
 };
 use super::*;
+use crate::jvm::classreader::TypeArgumentQualifiers;
 use crate::types::TyKind;
 use crate::types::TypeParameters;
 
@@ -17,6 +19,17 @@ use crate::types::TypeParameters;
 /// them from the applied receiver and falls back to `erased_ty` only for a raw receiver.
 /// `class_bounds` are the declaring class's formals ([`JvmLibraries::member_class_formal_bounds`]).
 pub(super) fn parse_field_gsig(
+    signature: &str,
+    erased_descriptor: &str,
+    class_bounds: &crate::fx_hash::HashMap<String, Ty>,
+) -> Option<(Ty, bool)> {
+    parse_declared_field_gsig(signature, erased_descriptor, class_bounds)
+        .map(|(ty, has_free)| (canonicalize_jvm_collections(ty), has_free))
+}
+
+/// A field's `Signature` exactly as declared: boxed wrapper arguments stay `java.lang.Integer`,
+/// so Java's type-use flexibility can still mark them (`Int!`) before they become Kotlin types.
+pub(super) fn parse_declared_field_gsig(
     signature: &str,
     erased_descriptor: &str,
     class_bounds: &crate::fx_hash::HashMap<String, Ty>,
@@ -48,7 +61,7 @@ pub(super) fn parse_field_gsig_with(
     {
         return None;
     }
-    Some((canonicalize_jvm_collections(parsed.ty), parsed.has_free))
+    Some((parsed.ty, parsed.has_free))
 }
 
 /// Compute the descriptor erasure of an outermost declaring-class type variable (or an array of it).
@@ -484,6 +497,7 @@ impl JvmLibraries {
         class_bounds: &crate::fx_hash::HashMap<String, Ty>,
         parameter_nullability: &[Option<JavaNullability>],
         return_nullability: Option<JavaNullability>,
+        argument_qualifiers: &TypeArgumentQualifiers,
         constructor: Option<(Option<&str>, TypeName, &str)>,
     ) -> Option<GenericSig> {
         let mut generic =
@@ -494,14 +508,19 @@ impl JvmLibraries {
         // first would unbox its argument/result slots and lose the evidence needed to publish
         // `Int!` rather than rigid `Int`.
         for (index, parameter) in generic.params.iter_mut().enumerate() {
-            *parameter = java_type_nullability(
+            *parameter = java_qualified_type(
                 java_collection_return_lower_bound(*parameter),
                 parameter_nullability.get(index).copied().flatten(),
+                argument_qualifiers
+                    .parameters
+                    .get(index)
+                    .map_or(&[][..], Vec::as_slice),
             );
         }
-        generic.ret = java_type_nullability(
+        generic.ret = java_qualified_type(
             java_collection_return_lower_bound(generic.ret),
             return_nullability,
+            &argument_qualifiers.result,
         );
         generic = self.semanticize_jvm_generic_sig(generic);
         if let Some((class_signature, owner, descriptor)) = constructor {

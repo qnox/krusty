@@ -364,7 +364,9 @@ impl BodyLowering<'_> {
                 };
                 self.declaration_result(lowered, declared_result, expression.ty.get(), source_line)
             }
-            FirExprKind::ConstructorCall(call) => self.checked_constructor_call(call)?,
+            FirExprKind::ConstructorCall(call) => {
+                self.checked_constructor_call(call, expression.ty.get())?
+            }
             FirExprKind::AnonymousObject(object) => self.anonymous_object(object)?,
             FirExprKind::ComparisonCall { operation, call } => {
                 let call = self
@@ -387,11 +389,10 @@ impl BodyLowering<'_> {
                                     ..
                                 },
                             ..
-                        }
-                        | Callee::External {
-                            relational_operator,
-                            ..
                         } => *relational_operator = true,
+                        Callee::External { operator, .. } => {
+                            *operator = Some(crate::ir::IrCallOperator::Relational);
+                        }
                         _ => {}
                     }
                 }
@@ -409,6 +410,13 @@ impl BodyLowering<'_> {
                 // negation for `!in`. The outer FIR expression records the negation's type, not
                 // this nested call's, so preserve the checker-owned result before building it.
                 self.ir.set_logical_type(call, Ty::Boolean);
+                // kotlinc's `RangeContainsLowering` folds only the `contains` call an `in` wrote,
+                // never an explicit call of the same declaration.
+                if let IrExpr::Call { callee, .. } = &mut self.ir.exprs[call as usize] {
+                    if let Callee::External { operator, .. } = &mut **callee {
+                        *operator = Some(crate::ir::IrCallOperator::In);
+                    }
+                }
                 if *negated {
                     self.ir.add_negation(call)
                 } else {
@@ -960,23 +968,6 @@ impl BodyLowering<'_> {
                     )))
                 }
             }
-            FirExprKind::InRange {
-                operation,
-                provenance: _,
-                comparison,
-                unsigned_compare,
-                value,
-                start,
-                end,
-                negated,
-            } => self.in_range_expression(super::ranges::InRangeLowering::new(
-                *operation,
-                comparison.get(),
-                unsigned_compare.clone(),
-                [*value, *start, *end],
-                *negated,
-                origin,
-            ))?,
             FirExprKind::IndicesContainment {
                 value,
                 indices,

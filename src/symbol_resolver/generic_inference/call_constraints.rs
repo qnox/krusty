@@ -23,6 +23,28 @@ pub(crate) fn infer_generic_call_constraints_from_symbols(
     )
 }
 
+/// Whether an integer literal argument adds no constraint of its own because every formal it
+/// touches is already fixed by the other arguments to a type the literal adapts to (`13` against
+/// `S = Byte` fixed by a `Column<Byte>`). Kotlin integer literals are adaptable lower bounds, not
+/// fixed `Int`s, so a literal that fits what the rest of the call fixed must not widen it.
+pub(crate) fn integer_literal_adapts_to_existing_bindings(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    literal: (usize, Ty, bool),
+    vararg_index: Option<usize>,
+    preliminary: &GSigBinds,
+    adapts_to: impl Fn(Ty) -> bool,
+) -> bool {
+    let constrained =
+        infer_generic_call_constraints_from_symbols(source, signature, [literal], vararg_index);
+    !constrained.bindings.is_empty()
+        && constrained.bindings.keys().all(|formal| {
+            preliminary
+                .get(formal)
+                .is_some_and(|&target| adapts_to(target))
+        })
+}
+
 /// Infer value-argument constraints together with the callable's semantic extension receiver.
 /// Receiver evidence participates in the same declaration-bound graph but has no source-argument
 /// ordinal, so it cannot be misreported as an argument mismatch.
@@ -938,6 +960,30 @@ fn type_depth(ty: Ty) -> usize {
     }
 }
 
+/// kotlinc's `simplifyLowerConstraint`: `Foo <: T!` constrains `T` from below by the flexible
+/// `Foo!`, so a variable reached through a Java type argument infers a platform type. The provider
+/// records that occurrence's flexibility on the variable's bound, so `LinkedHashMap(map)` with
+/// `map: Map<String, Int>` is a `LinkedHashMap<String!, Int!>`. A nullable or null-only actual
+/// keeps its own nullability (`Foo? <: T!` is `Foo? <: T`), and a projection is not a type.
+/// An already flexible actual stays as it is. A type variable stays rigid: its flexibility is
+/// recorded on its bound, not by a platform wrapper, and wrapping it reads as `X & Any!`.
+fn flexible_lower_bound(bound: Ty, actual: Ty, position: ConstraintPosition) -> Ty {
+    let reaches_flexibly = matches!(position, ConstraintPosition::Lower)
+        && bound.is_platform_nullable()
+        && !actual.admits_null()
+        && !matches!(actual, Ty::Nothing | Ty::Error)
+        && !matches!(
+            actual.kind(),
+            TyKind::TyParam(..) | TyKind::Var(..) | TyKind::DefinitelyNotNull(_)
+        )
+        && actual.projection_inner().is_none();
+    if reaches_flexibly {
+        Ty::platform_nullable(actual)
+    } else {
+        actual
+    }
+}
+
 fn collect_call_inference_constraints(
     source: &dyn SymbolSource,
     shape: Ty,
@@ -947,7 +993,8 @@ fn collect_call_inference_constraints(
     constraints: &mut CallInferenceConstraints,
 ) {
     match shape.kind() {
-        TyKind::TyParam(name, _) | TyKind::Var(name, _) => {
+        TyKind::TyParam(name, bound) | TyKind::Var(name, bound) => {
+            let actual = flexible_lower_bound(bound, actual, position);
             constraints.insert(source, name.as_str(), actual, position, origin);
         }
         TyKind::Nullable(inner) => {
@@ -1144,6 +1191,17 @@ fn collect_call_inference_constraints(
                     | (crate::types::TypeVariance::Out, TyKind::OutProjection(inner)) => inner,
                     _ => argument,
                 };
+                // An unprojected invariant variable is an equality, `Slot<Boolean> <: Slot<T!>`:
+                // its upper half `T <: Boolean` keeps the variable rigid, so the value reaches it
+                // as it is rather than as the flexible lower constraint alone would read it.
+                if let (
+                    crate::types::TypeVariance::Invariant,
+                    TyKind::TyParam(name, _) | TyKind::Var(name, _),
+                ) = (declared_variance, argument.kind())
+                {
+                    constraints.insert(source, name.as_str(), actual, argument_position, origin);
+                    continue;
+                }
                 collect_call_inference_constraints(
                     source,
                     argument,
@@ -1155,5 +1213,45 @@ fn collect_call_inference_constraints(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_java_type_argument_occurrence_reads_its_lower_constraint_flexibly() {
+        let java_occurrence = Ty::platform_nullable(Ty::obj("java/lang/Object"));
+        let kotlin_occurrence = Ty::nullable(Ty::obj("kotlin/Any"));
+        let lower = ConstraintPosition::Lower;
+
+        assert_eq!(
+            flexible_lower_bound(java_occurrence, Ty::String, lower),
+            Ty::platform_nullable(Ty::String)
+        );
+        assert_eq!(
+            flexible_lower_bound(java_occurrence, Ty::Int, lower),
+            Ty::platform_nullable(Ty::Int)
+        );
+        assert_eq!(
+            flexible_lower_bound(java_occurrence, Ty::nullable(Ty::String), lower),
+            Ty::nullable(Ty::String),
+            "`Foo? <: T!` is `Foo? <: T`"
+        );
+        assert_eq!(
+            flexible_lower_bound(java_occurrence, Ty::String, ConstraintPosition::Upper),
+            Ty::String
+        );
+        assert_eq!(
+            flexible_lower_bound(kotlin_occurrence, Ty::String, lower),
+            Ty::String
+        );
+        let variable = Ty::ty_param("X", kotlin_occurrence);
+        assert_eq!(
+            flexible_lower_bound(java_occurrence, variable, lower),
+            variable,
+            "a caller's type variable stays rigid"
+        );
     }
 }

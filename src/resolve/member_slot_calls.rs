@@ -2,6 +2,8 @@
 
 use super::*;
 
+use super::intersection_receiver_selection::IntersectionMemberResult;
+
 impl Checker<'_> {
     pub(super) fn record_member_call_with_slots(
         &mut self,
@@ -279,12 +281,30 @@ impl Checker<'_> {
             .unwrap_or(rt);
         let flow_result =
             self.flow_intersection_member_result(scope, &tower_rung, &selected, expected);
+        let mut result_intersection = None;
         let mut member = match flow_result {
-            Some(ret) => self.resolver().commit_selected_member_function_result(
-                member_receiver,
-                selected,
-                ret,
-            ),
+            Some(IntersectionMemberResult::Result {
+                member: overriding,
+                captured,
+                ..
+            }) => {
+                if !captured.is_empty() {
+                    result_intersection = Some((overriding.callable.ret, captured));
+                }
+                self.resolver().commit_selected_member_function_result(
+                    member_receiver,
+                    selected,
+                    overriding.callable.ret,
+                )
+            }
+            Some(IntersectionMemberResult::Intersection {
+                selected: committed,
+                results,
+            }) => {
+                result_intersection = Some((committed, results));
+                self.resolver()
+                    .commit_selected_member_function(member_receiver, selected)
+            }
             None => self
                 .resolver()
                 .commit_selected_member_function(member_receiver, selected),
@@ -313,7 +333,13 @@ impl Checker<'_> {
         }
         match self.record_selected_member_call(scope, call, args, member) {
             Some(Ty::Error) => MemberSlotCall::Rejected,
-            Some(ret) => MemberSlotCall::Resolved(ret),
+            Some(ret) => {
+                // Committing the selected member replaced the call's earlier generic facts.
+                if let Some((committed, results)) = result_intersection {
+                    self.record_intersection_member_result(call, committed, results);
+                }
+                MemberSlotCall::Resolved(ret)
+            }
             None => {
                 self.diags.error(
                     self.call_callee_name_span(call),

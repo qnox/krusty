@@ -111,6 +111,11 @@ impl Emitter<'_> {
     /// `ret`. Common IR returns the Kotlin result; an override whose primitive result the JVM
     /// declares as its wrapper boxes it here, once, as kotlinc's body does.
     pub(super) fn emit_returned_value(&mut self, value: ExprId, ret: Ty, code: &mut CodeBuilder) {
+        // The completion is already the physical return's default: nothing to coerce.
+        if matches!(self.ir.expr(value), IrExpr::NoResult) {
+            self.emit_value(value, code);
+            return;
+        }
         let returned = self.value_ty(value);
         if returned.is_jvm_scalar()
             && !returned.is_unsigned()

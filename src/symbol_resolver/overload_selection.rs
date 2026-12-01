@@ -233,6 +233,20 @@ pub(super) fn select_recorded_exact<'a>(
         })
         .map(|(candidate, parameters)| (parameters.clone(), *candidate))
         .collect::<Vec<_>>();
+    // A vararg twin whose expanded parameters match is exact only by that expansion. A fixed-arity
+    // declaration of the same arity that does not match as exactly (a Java parameter is the
+    // platform `E!` where the element is the plain `E`) is as applicable and as specific, so the
+    // whole comparison decides, and it prefers the declaration without a vararg.
+    if !applicable.is_empty()
+        && applicable
+            .iter()
+            .all(|(_, candidate)| candidate.call_sig.vararg_index.is_some())
+        && candidates.iter().any(|(candidate, parameters)| {
+            candidate.call_sig.vararg_index.is_none() && parameters.len() == args.len()
+        })
+    {
+        return CandidateSelectionWithTies::None;
+    }
     declaration_specificity::retain_equivalent_applicable_extensions(
         source,
         &mut applicable,
@@ -1136,7 +1150,7 @@ pub(super) fn generic_bounds_admit(
 /// `@OnlyInputTypes` are both declaration-owned constraints and must be decided before overload
 /// ranking; otherwise a synthesized common supertype can make an inapplicable member/extension win
 /// and the checker discovers the mismatch only after committing the wrong target.
-fn generic_function_call_admits(
+pub(super) fn generic_function_call_admits(
     src: &dyn SymbolSource,
     overload: &FunctionInfo,
     receiver: Ty,
@@ -1309,6 +1323,60 @@ pub(super) fn logical_value_params(
     params[o.context_count.min(params.len())..].to_vec()
 }
 
+/// Infer a call's bindings from its argument types. Kotlin integer literals are adaptable
+/// constraints, not fixed `Int`s: the non-literal arguments solve first, and a literal that adapts to
+/// what they already fixed adds no competing lower bound (`13` against `S = Byte` from a
+/// `Column<Byte>`). With no other evidence the literal stays `Int`, as in `identity(0)`.
+fn infer_call_bindings_adapting_integer_literals<'a>(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    actuals: impl IntoIterator<Item = (usize, Ty, bool, &'a CallArgKind)>,
+    vararg_index: Option<usize>,
+) -> GSigBinds {
+    let actuals = actuals.into_iter().collect::<Vec<_>>();
+    if !actuals
+        .iter()
+        .any(|(_, _, _, argument)| argument.is_integer_literal())
+    {
+        return infer_generic_call_bindings_from_symbols(
+            source,
+            signature,
+            actuals
+                .into_iter()
+                .map(|(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+            vararg_index,
+        );
+    }
+    let preliminary = infer_generic_call_bindings_from_symbols(
+        source,
+        signature,
+        actuals
+            .iter()
+            .filter(|(_, _, _, argument)| !argument.is_integer_literal())
+            .map(|&(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+        vararg_index,
+    );
+    infer_generic_call_bindings_from_symbols(
+        source,
+        signature,
+        actuals
+            .into_iter()
+            .filter(|&(parameter, actual, whole_array, argument)| {
+                !argument.is_integer_literal()
+                    || !integer_literal_adapts_to_existing_bindings(
+                        source,
+                        signature,
+                        (parameter, actual, whole_array),
+                        vararg_index,
+                        &preliminary,
+                        |target| argument.adapts_integer_literal_to(target),
+                    )
+            })
+            .map(|(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+        vararg_index,
+    )
+}
+
 /// Logical value parameters specialized by the complete call constraint set. Extension receivers and
 /// arguments constrain the same declaration formals, so shaping them in separate passes can freeze a
 /// bottom receiver result (`() -> Nothing`) before a concrete lambda supplies `String`.
@@ -1334,7 +1402,7 @@ pub(super) fn logical_call_params(
     // `Comparable<Any>` and admit a call the receiver does not implement. Bottom is the sole open
     // receiver constraint: `() -> Nothing` may still be refined by a concrete value argument.
     let receiver_bindings = bindings.clone();
-    let inferred = infer_generic_call_bindings_from_symbols(
+    let inferred = infer_call_bindings_adapting_integer_literals(
         source,
         &signature,
         signature
@@ -1352,6 +1420,7 @@ pub(super) fn logical_call_params(
                     parameter,
                     argument.inference_type(source, declared),
                     argument.is_spread(),
+                    argument,
                 ))
             }),
         overload.call_sig.vararg_index,
@@ -1442,10 +1511,11 @@ pub(super) fn indexed_call_shape(
                 parameter,
                 argument.inference_type(source, expected),
                 whole_array,
+                argument,
             ))
         });
     let inferred =
-        infer_generic_call_bindings_from_symbols(source, &signature, actuals, Some(vararg));
+        infer_call_bindings_adapting_integer_literals(source, &signature, actuals, Some(vararg));
     merge_call_argument_bindings(
         source,
         &signature,
@@ -1542,10 +1612,14 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
 /// Whether two candidates with equal compared parameters are two overloads rather than one
 /// declaration reached twice: distinct source declarations, or a library pair of which only one is
 /// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
-/// decides.
+/// decides, or of which only one declares type parameters of its own (`assertThat(Boolean)` and
+/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides. A copy of
+/// one declaration has the same type parameters wherever it is reached.
 fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     distinct_source_declarations(left, right)
         || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
+        || left.semantic_signature().formals.is_empty()
+            != right.semantic_signature().formals.is_empty()
 }
 
 fn source_aware_most_specific_with_ties<'a, I>(

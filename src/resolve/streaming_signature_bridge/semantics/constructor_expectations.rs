@@ -103,14 +103,11 @@ impl ProductionSignatureSemantics<'_> {
                 .map(|argument| argument.name().map(str::to_owned))
                 .collect::<Vec<_>>();
             let call_slots = |constructor: &crate::libraries::LibraryMember| {
-                crate::libraries::map_call_args(
+                crate::libraries::map_call_sig_args(
                     &source_indices,
                     Some(&names),
-                    &constructor.call_sig.param_names,
                     constructor.params.len(),
-                    constructor.call_sig.required,
-                    &constructor.call_sig.param_defaults,
-                    constructor.call_sig.vararg_index,
+                    &constructor.call_sig,
                     trailing_lambda,
                 )
                 .ok()

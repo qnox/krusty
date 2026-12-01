@@ -682,6 +682,7 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
         | IrExpr::EnumAllocation { .. }
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::AbsentArgument { .. }
         | IrExpr::InlineFrameMarker => {}
@@ -868,7 +869,8 @@ fn copy_function_implementation_facts(
     // Left on the source. These name the declaration, not one specialized implementation of it:
     // `checked_callable_functions`, `top_level_function_fids`, `public_inline_functions`,
     // `top_level_inline_functions`, `inline_fns`, `foreign_inline_templates`,
-    // `function_reference_access_bridges`, and `interface_delegation_forwarders`.
+    // `function_reference_access_bridges`, `interface_delegation_forwarders`, and
+    // `interface_delegation_origins`.
     // JVM realization tables (`jvm_*`, `lambda_sam_jvm_signature`, `lambda_class_names`,
     // `generated_static_facts`, `vc_declared_sigs`, `default_stub_boxed_params`) stay empty so the
     // target pass that owns them records the copy.
@@ -1004,7 +1006,7 @@ mod tests {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         };
         let source = ir.add_expr(super::super::IrExpr::Call {
             callee: Box::new(callee.clone()),

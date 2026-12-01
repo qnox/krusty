@@ -636,7 +636,7 @@ impl BodyFirChecker<'_> {
                     inline: member.inline,
                     inline_plan: member.inline_body_plan.as_deref(),
                     inline_receiver_parameter: None,
-                    inline_declared_receiver: None,
+                    inline_signature: member.generic_sig.as_ref(),
                     reified_type_parameter_ordinals: &member
                         .call_sig
                         .reified_type_parameter_ordinals,
@@ -788,13 +788,14 @@ impl BodyFirChecker<'_> {
             | FirCallTarget::Classifier { .. }
             | FirCallTarget::Super { .. } => None,
         };
-        let arguments = self.call_arguments_with_context(
+        let checked_arguments = self.call_arguments_with_context(
             expression,
             arguments,
             &parameters,
             extension.context_args.iter().map(Option::as_ref),
             ArgumentVararg::of_source_parameters(extension.vararg_index),
         )?;
+        let arguments = self.string_plus_arguments(&target, arguments, checked_arguments);
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver,
@@ -935,10 +936,7 @@ impl BodyFirChecker<'_> {
                         inline: extension.callable.inline,
                         inline_plan,
                         inline_receiver_parameter: None,
-                        inline_declared_receiver:
-                            super::inline_body_plan::signature_type_parameter_receiver(
-                                extension.callable.generic_sig.as_deref(),
-                            ),
+                        inline_signature: extension.callable.generic_sig.as_deref(),
                         reified_type_parameter_ordinals: &extension
                             .callable
                             .reified_type_parameter_ordinals,
@@ -1145,13 +1143,7 @@ impl BodyFirChecker<'_> {
                         inline_plan: publish_inline_body_plan(
                             selected.member.inline_body_plan.as_deref(),
                             None,
-                            super::inline_body_plan::type_parameter_receiver(
-                                selected
-                                    .member
-                                    .generic_sig
-                                    .as_ref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            selected.member.generic_sig.as_ref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -1250,13 +1242,7 @@ impl BodyFirChecker<'_> {
                         inline_plan: publish_inline_body_plan(
                             selected.callable.inline_body_plan.as_deref(),
                             Some(context_count),
-                            super::inline_body_plan::type_parameter_receiver(
-                                selected
-                                    .callable
-                                    .generic_sig
-                                    .as_deref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            selected.callable.generic_sig.as_deref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -1514,10 +1500,7 @@ impl BodyFirChecker<'_> {
                 inline: callable.inline,
                 inline_plan,
                 inline_receiver_parameter,
-                inline_declared_receiver:
-                    super::inline_body_plan::signature_type_parameter_receiver(
-                        callable.generic_sig.as_deref(),
-                    ),
+                inline_signature: callable.generic_sig.as_deref(),
                 reified_type_parameter_ordinals: &callable.reified_type_parameter_ordinals,
             },
         )?;
@@ -1553,7 +1536,7 @@ impl BodyFirChecker<'_> {
             inline,
             inline_plan,
             inline_receiver_parameter,
-            inline_declared_receiver,
+            inline_signature,
             reified_type_parameter_ordinals,
         } = call;
         let resolved = |ty| {
@@ -1631,7 +1614,7 @@ impl BodyFirChecker<'_> {
                 inline_plan: publish_inline_body_plan(
                     inline_plan,
                     inline_receiver_parameter,
-                    inline_declared_receiver,
+                    inline_signature,
                 )
                 .map_err(|_| {
                     self.failure(
@@ -2084,23 +2067,10 @@ impl BodyFirChecker<'_> {
                     )
                 })
             };
-            return Ok(FirExprKind::Call(FirCall {
-                target: FirCallTarget::Intrinsic {
-                    operation,
-                    receiver: Some(resolved(selected.receiver)?),
-                    parameters: selected
-                        .member
-                        .params
-                        .iter()
-                        .copied()
-                        .map(resolved)
-                        .collect::<Result<Vec<_>, _>>()?
-                        .into_boxed_slice(),
-                    result: resolved(selected.ret)?,
-                },
-                dispatch_receiver: Some(receiver),
-                extension_receiver: None,
-                parameter_types: selected
+            let target = FirCallTarget::Intrinsic {
+                operation,
+                receiver: Some(resolved(selected.receiver)?),
+                parameters: selected
                     .member
                     .params
                     .iter()
@@ -2108,17 +2078,33 @@ impl BodyFirChecker<'_> {
                     .map(resolved)
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
-                arguments: self.call_arguments_with_context(
-                    expression,
-                    arguments,
-                    &selected.member.params,
-                    selected.context_args.iter().map(Option::as_ref),
-                    self.declared_argument_vararg(
-                        self.file.expr_span(expression),
-                        selected.member.call_sig.vararg_index,
-                        selected.context_args.len(),
-                    )?,
+                result: resolved(selected.ret)?,
+            };
+            let parameter_types = selected
+                .member
+                .params
+                .iter()
+                .copied()
+                .map(resolved)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice();
+            let checked_arguments = self.call_arguments_with_context(
+                expression,
+                arguments,
+                &selected.member.params,
+                selected.context_args.iter().map(Option::as_ref),
+                self.declared_argument_vararg(
+                    self.file.expr_span(expression),
+                    selected.member.call_sig.vararg_index,
+                    selected.context_args.len(),
                 )?,
+            )?;
+            return Ok(FirExprKind::Call(FirCall {
+                arguments: self.string_plus_arguments(&target, arguments, checked_arguments),
+                target,
+                dispatch_receiver: Some(receiver),
+                extension_receiver: None,
+                parameter_types,
                 substitutions: Box::new([]),
             }));
         }
@@ -2373,7 +2359,7 @@ impl BodyFirChecker<'_> {
                 inline: selected.member.inline,
                 inline_plan: selected.member.inline_body_plan.as_deref(),
                 inline_receiver_parameter: None,
-                inline_declared_receiver: None,
+                inline_signature: selected.member.generic_sig.as_ref(),
                 reified_type_parameter_ordinals: &selected
                     .member
                     .call_sig

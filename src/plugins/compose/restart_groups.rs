@@ -279,7 +279,9 @@ pub(super) fn transform(ir: &mut IrFile) {
             }
         }
         for site in &function.calls {
-            pass_composer(ir, slots, &callees, site);
+            if !intrinsic_remember(ir, &facts.runtime, slots, function, site) {
+                pass_composer(ir, slots, &callees, site);
+            }
         }
         if function.restartable {
             restart_group(ir, &facts.runtime, function);
@@ -438,26 +440,37 @@ fn place_lambda(
         unreachable!("a placed lambda's template is a block");
     };
     let mut statements = Vec::with_capacity(stmts.len() + 2);
+    let first_statement = stmts.first().copied();
     if let Some(information) = &lambda.source_information {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(lambda.key)));
         let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
-        statements.push(runtime::call(
+        let start = runtime::call(
             ir,
             &runtime.source_information_marker_start,
             None,
             vec![composer, key, text],
-        ));
+        );
+        // kotlinc lines the opening marker with the body's first statement.
+        if let Some(first) = first_statement {
+            ir.copy_position(first, start);
+        }
+        statements.push(start);
     }
     statements.extend(stmts);
     if lambda.source_information.is_some() {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
-        statements.push(runtime::call(
+        let end = runtime::call(
             ir,
             &runtime.source_information_marker_end,
             None,
             vec![composer],
-        ));
+        );
+        // So does the closing one, whatever statement the body ends with.
+        if let Some(first) = first_statement {
+            ir.copy_position(first, end);
+        }
+        statements.push(end);
     }
     ir.exprs[template as usize] = IrExpr::Block {
         stmts: statements,
@@ -736,6 +749,129 @@ fn traced(
     })
 }
 
+/// kotlinc's intrinsic `remember`: a call of `remember(calculation)` is bracketed by the caller's
+/// own source-information markers, and its value is `$composer.cache(false, calculation)` expanded
+/// in place, never the body of `remember` itself.
+///
+/// ```text
+/// sourceInformationMarkerStart($composer, key, "CC(remember):File.kt#hash")
+/// val tmp = $composer.cache(false, calculation)
+/// sourceInformationMarkerEnd($composer)
+/// tmp
+/// ```
+///
+/// The marker's key is `sourceKey` of the call: the declaration's key folded with the call's start
+/// and end offsets from the declaration's start. Whether the call is one of the `remember` the
+/// runtime declares is decided by its selected identity, not by its name.
+fn intrinsic_remember(
+    ir: &mut IrFile,
+    runtime: &ComposeRuntime,
+    slots: Slots,
+    function: &RestartableFunction,
+    site: &ComposableCallSite,
+) -> bool {
+    let Some(marker) = &site.marker else {
+        return false;
+    };
+    let IrExpr::Call { callee, args, .. } = ir.exprs[site.call as usize].clone() else {
+        return false;
+    };
+    let Callee::External {
+        target,
+        substitutions,
+        ..
+    } = *callee
+    else {
+        return false;
+    };
+    if target != runtime.remember.target {
+        return false;
+    }
+    let [calculation] = args[..] else {
+        return false;
+    };
+    let (start, end) = marker.offsets;
+    let key = function
+        .key
+        .wrapping_mul(31)
+        .wrapping_add(start)
+        .wrapping_mul(31)
+        .wrapping_add(end);
+    let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+    let invalid = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+    for built in [composer, invalid] {
+        ir.mark_positionless(built);
+    }
+    let cache = runtime::call(
+        ir,
+        &runtime.cache,
+        Some(composer),
+        vec![invalid, calculation],
+    );
+    if let IrExpr::Call { callee, .. } = &mut ir.exprs[cache as usize] {
+        if let Callee::External {
+            substitutions: cached,
+            ..
+        } = &mut **callee
+        {
+            *cached = substitutions
+                .into_iter()
+                .map(|substitution| substitution.rebound_to(runtime.cache.target))
+                .collect();
+        }
+    }
+    ir.copy_types(site.call, cache);
+    // kotlinc builds the expansion and its markers at the call's offsets.
+    ir.copy_position(site.call, cache);
+    // The markers are source information: the expansion itself is not optional, and without
+    // them it is the `cache` call alone.
+    if function.source_information.is_none() {
+        ir.exprs[site.call as usize] = IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(cache),
+        };
+        return true;
+    }
+    let ty = ir.logical_type(site.call).unwrap_or(runtime.cache.ret);
+    let temporary = next_value_slot(ir, function.function).max(slots.composer + slots.generated());
+    let start_composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+    let start_key = ir.add_expr(IrExpr::Const(IrConst::Int(key)));
+    let start_text = ir.add_expr(IrExpr::Const(IrConst::String(
+        marker.information.as_str().into(),
+    )));
+    for built in [start_composer, start_key, start_text] {
+        ir.mark_positionless(built);
+    }
+    let start = runtime::call(
+        ir,
+        &runtime.source_information_marker_start,
+        None,
+        vec![start_composer, start_key, start_text],
+    );
+    ir.copy_position(site.call, start);
+    let variable = ir.add_expr(IrExpr::Variable {
+        index: temporary,
+        ty,
+        init: Some(cache),
+        named: false,
+    });
+    let end_composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+    ir.mark_positionless(end_composer);
+    let end = runtime::call(
+        ir,
+        &runtime.source_information_marker_end,
+        None,
+        vec![end_composer],
+    );
+    ir.copy_position(site.call, end);
+    let read = ir.add_expr(IrExpr::GetValue(temporary));
+    ir.exprs[site.call as usize] = IrExpr::Block {
+        stmts: vec![start, variable, end],
+        value: Some(read),
+    };
+    true
+}
+
 /// A parameter's type after `ComposerParamTransformer`, which gives a composable function value the
 /// calling convention too.
 fn physical_type(parameter: &TrackedParameter) -> Ty {
@@ -759,6 +895,7 @@ fn pass_composer(
         library_mask,
         receiver,
         ref stability,
+        marker: _,
     } = *site;
     let arguments = arguments.as_slice();
     let stability = stability.as_slice();

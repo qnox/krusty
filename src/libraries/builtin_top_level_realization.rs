@@ -655,23 +655,6 @@ fn coroutine(facts: &BuiltinFunctionDeclaration<'_>) -> Option<CompilerIntrinsic
     None
 }
 
-/// The package and name of the top-level declaration a compiler-inserted call with `role` reaches.
-/// Only this provider boundary spells it; candidates still carry `role` only after
-/// [`function_realization`] has checked their full signature.
-pub(crate) fn runtime_function_declaration(
-    role: CompilerIntrinsic,
-) -> Option<(TypeName, &'static str)> {
-    match role {
-        CompilerIntrinsic::UnsignedCompare { carrier: Ty::Int } => {
-            Some((crate::types::type_name("kotlin"), "uintCompare"))
-        }
-        CompilerIntrinsic::UnsignedCompare { carrier: Ty::Long } => {
-            Some((crate::types::type_name("kotlin"), "ulongCompare"))
-        }
-        _ => None,
-    }
-}
-
 fn function_realization_with_stdlib_owner(
     facts: BuiltinFunctionDeclaration<'_>,
     compiler_builtin_owner: bool,

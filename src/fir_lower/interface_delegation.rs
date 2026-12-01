@@ -174,7 +174,7 @@ fn materialize_delegation(
         class,
         ordinal: delegation_ordinal,
     } = site;
-    delegation
+    let delegated_interface = delegation
         .interface
         .get()
         .non_null()
@@ -182,6 +182,15 @@ fn materialize_delegation(
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
     let delegation_ordinal = u32::try_from(delegation_ordinal)
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let origin = |declaration_owner: Option<crate::types::TypeName>,
+                  platform: &crate::fir::PlatformMember| {
+        crate::ir::IrInterfaceDelegationOrigin {
+            interface: delegated_interface,
+            delegation: delegation_ordinal,
+            declared_by_interface: declaration_owner == Some(delegated_interface),
+            platform: platform.clone(),
+        }
+    };
     let field = if let ResolvedInterfaceDelegateSource::ConstructorProperty(parameter) =
         delegation.source
     {
@@ -273,6 +282,14 @@ fn materialize_delegation(
                     result,
                 );
                 ir.fn_source_names.insert(function, member.name.to_string());
+                let overridden = member
+                    .overridden
+                    .first()
+                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+                ir.interface_delegation_origins.insert(
+                    function,
+                    origin(overridden.declaration_owner, &overridden.platform),
+                );
                 // The forwarder's status is the shared override rule over the declarations it
                 // overrides, read from the published index.
                 let status = index.delegated_function_status(&member.overridden);
@@ -470,6 +487,18 @@ fn materialize_delegation(
                     ir.fn_params
                         .insert(setter, crate::ir::FnParamInfo::identities(identities));
                 }
+                let overridden = property
+                    .overridden
+                    .first()
+                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+                ir.interface_delegation_origins.insert(
+                    getter,
+                    origin(overridden.declaration_owner, &overridden.getter_platform),
+                );
+                if let Some((setter, platform)) = setter.zip(overridden.setter_platform.as_ref()) {
+                    ir.interface_delegation_origins
+                        .insert(setter, origin(overridden.declaration_owner, platform));
+                }
                 let implementation_owner = ir.classes[class as usize].fq_name;
                 let implementation = property
                     .overridden
@@ -550,6 +579,10 @@ fn materialize_delegation(
                         });
                     continue;
                 }
+                let dispatched = delegation_property_modifiers(&property.overridden).dispatches(
+                    ir.classes[class as usize].is_value,
+                    crate::types::Visibility::Public,
+                );
                 ir.classes[class as usize].properties.push(IrProperty {
                     origin: crate::ir::IrPropertyOrigin::Declaration,
                     name,
@@ -570,6 +603,7 @@ fn materialize_delegation(
                     backing_field: None,
                     is_var: property.setter.is_some(),
                     is_open: true,
+                    dispatched,
                     modifiers: delegation_property_modifiers(&property.overridden),
                     delegate_field: None,
                     has_constant_initializer: false,
@@ -733,7 +767,7 @@ fn delegated_call(
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             },
             (0..semantic_parameters.len())
                 .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))
