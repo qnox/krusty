@@ -35,6 +35,7 @@ const REIFIED_INLINE_FUNCTIONS: &str =
 const SOURCE_FORMS: &str = include_str!("box_regressions/multimodule/librarySourceForms.kt");
 const CONCATENATION_FORMS: &str =
     include_str!("box_regressions/multimodule/libraryConcatenationForms.kt");
+const MULTIPLE_FILES: &str = include_str!("box_regressions/multimodule/libraryMultipleFiles.kt");
 
 /// The provisioned reference Kotlin/Native distribution, whose stdlib the library compiles against.
 /// A missing distribution fails the oracle rather than skipping it.
@@ -57,24 +58,21 @@ fn kotlin_native_root() -> PathBuf {
     root
 }
 
-/// The shared program's library and main sources.
-fn program_sources(program: &str) -> (String, String) {
+/// The shared program's library files, by stem, and its main source.
+fn program_sources(program: &str) -> (Vec<(String, String)>, String) {
     let modules = krusty::conformance::split_modules(program).expect("a two-module program");
     let [library, main] = modules.as_slice() else {
         panic!("the shared program has a library and a main module");
     };
     assert_eq!(main.deps, std::slice::from_ref(&library.name));
-    let [(_, library_source)] = library.files.as_slice() else {
-        panic!("the library module is one Kotlin file");
-    };
     let [(_, main_source)] = main.files.as_slice() else {
         panic!("the main module is one Kotlin file");
     };
-    (library_source.clone(), main_source.clone())
+    (library.files.clone(), main_source.clone())
 }
 
-/// Compile `source` with krusty into an unpacked linux_x64 KLIB under `work`.
-fn write_library(work: &Path, source: &str) -> PathBuf {
+/// Compile the library `files` with krusty into an unpacked linux_x64 KLIB under `work`.
+fn write_library(work: &Path, files: &[(String, String)]) -> PathBuf {
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(
         krusty::compilation_target::CompilationTarget::Native,
     )
@@ -86,8 +84,16 @@ fn write_library(work: &Path, source: &str) -> PathBuf {
         ),
     ])
     .expect("open the Native stdlib KLIB");
-    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Library")];
-    let features = krusty::features::LangFeatures::from_source_in_environment(source);
+    let stems = files
+        .iter()
+        .map(|(stem, _)| stem.clone())
+        .collect::<Vec<_>>();
+    let inputs = files
+        .iter()
+        .zip(&stems)
+        .map(|((_, source), stem)| krusty::source::SourceInput::kotlin(source).with_file_stem(stem))
+        .collect::<Vec<_>>();
+    let features = krusty::features::LangFeatures::from_source_in_environment(&files[0].1);
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
@@ -107,8 +113,7 @@ fn write_library(work: &Path, source: &str) -> PathBuf {
         krusty_native::Os::Linux,
     ))
     .expect("the official consumer fixture targets Kotlin/Native linux_x64");
-    let entries =
-        krusty::compiler::emit_analyzed(analysis, &["Library".to_owned()], &backend, &mut diags);
+    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags
             .diags
@@ -146,9 +151,9 @@ fn scratch(name: &str) -> PathBuf {
 /// library module, and the program prints `OK`.
 fn kotlinc_native_runs(program: &str, name: &str) {
     let native_root = kotlin_native_root();
-    let (library_source, main_source) = program_sources(program);
+    let (library_files, main_source) = program_sources(program);
     let work = scratch(&format!("krusty-{name}-official-consumer"));
-    let library = write_library(&work, &library_source);
+    let library = write_library(&work, &library_files);
     let main = work.join("Main.kt");
     std::fs::write(
         &main,
@@ -336,10 +341,10 @@ const KOTLINC_SHAPED: [&str; 8] = [
 /// writes from `program`'s library module and the one kotlinc-native writes from it.
 fn kotlinc_reads_as_it_writes(program: &str, name: &str, shaped: &[&str]) {
     let native_root = kotlin_native_root();
-    let (library_source, _) = program_sources(program);
+    let (library_files, _) = program_sources(program);
     let work = scratch(&format!("krusty-{name}-dump"));
-    let krusty_library = write_library(&work, &library_source);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_source);
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
     let krusty = dump_ir(&native_root, &krusty_library);
     let kotlinc = dump_ir(&native_root, &kotlinc_library);
     assert_eq!(
@@ -414,15 +419,25 @@ fn kotlinc_native_runs_a_program_against_krusty_written_top_level_properties() {
     kotlinc_native_runs(TOP_LEVEL_PROPERTIES, "top-level-properties");
 }
 
+#[test]
+fn kotlinc_reads_a_krusty_written_library_of_several_files_as_it_writes_it() {
+    assert_kotlinc_dump(MULTIPLE_FILES, "krusty-multiple-files-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_a_krusty_written_library_of_several_files() {
+    kotlinc_native_runs(MULTIPLE_FILES, "multiple-files");
+}
+
 /// `klib dump-ir` prints the same tree for the library module of `program` whether krusty or
 /// kotlinc-native wrote it. Common IR does not record which receivers the source left implicit,
 /// so kotlinc's `IMPLICIT_ARGUMENT` origin reads as no origin.
 fn assert_kotlinc_dump(program: &str, name: &str) {
     let native_root = kotlin_native_root();
-    let (library_source, _) = program_sources(program);
+    let (library_files, _) = program_sources(program);
     let work = scratch(name);
-    let krusty_library = write_library(&work, &library_source);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_source);
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
     let krusty = dump_ir(&native_root, &krusty_library);
     let kotlinc =
         dump_ir(&native_root, &kotlinc_library).replace("origin=IMPLICIT_ARGUMENT", "origin=null");
@@ -430,13 +445,21 @@ fn assert_kotlinc_dump(program: &str, name: &str) {
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
 
-/// kotlinc-native's own unpacked KLIB of `source`, under `work`.
-fn kotlinc_library(native_root: &Path, work: &Path, source: &str) -> PathBuf {
-    let kotlinc_source = work.join("Library.kt");
-    std::fs::write(&kotlinc_source, source).expect("write the library source");
+/// kotlinc-native's own unpacked KLIB of the library `files`, under `work`.
+fn kotlinc_library(native_root: &Path, work: &Path, files: &[(String, String)]) -> PathBuf {
+    let sources = work.join("kotlinc-sources");
+    std::fs::create_dir_all(&sources).expect("create the library source directory");
+    let paths = files
+        .iter()
+        .map(|(stem, source)| {
+            let path = sources.join(format!("{stem}.kt"));
+            std::fs::write(&path, source).expect("write a library source");
+            path
+        })
+        .collect::<Vec<_>>();
     let library = work.join("kotlinc-lib");
     let output = Command::new(native_root.join("bin/kotlinc-native"))
-        .arg(&kotlinc_source)
+        .args(&paths)
         .args([
             "-produce",
             "library",
@@ -467,10 +490,10 @@ fn kotlinc_native_inlines_krusty_written_inline_functions() {
 #[test]
 fn kotlinc_reads_krusty_written_inline_functions_as_it_writes_them() {
     let native_root = kotlin_native_root();
-    let (library_source, _) = program_sources(INLINE_FUNCTIONS);
+    let (library_files, _) = program_sources(INLINE_FUNCTIONS);
     let work = scratch("krusty-inline-functions-dump");
-    let krusty_library = write_library(&work, &library_source);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_source);
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
     let shaped = |dump: String| dump.replace("origin=IMPLICIT_ARGUMENT", "origin=null");
     assert_eq!(
         shaped(dump_inlinable(&native_root, &krusty_library)),
@@ -488,10 +511,10 @@ fn kotlinc_reads_krusty_written_inline_functions_as_it_writes_them() {
 #[test]
 fn kotlinc_reads_krusty_written_inline_copies_of_every_parameter_kind() {
     let native_root = kotlin_native_root();
-    let (library_source, _) = program_sources(REIFIED_INLINE_FUNCTIONS);
+    let (library_files, _) = program_sources(REIFIED_INLINE_FUNCTIONS);
     let work = scratch("krusty-inline-parameter-kinds-dump");
-    let krusty_library = write_library(&work, &library_source);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_source);
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
     assert_eq!(
         dump_inlinable(&native_root, &krusty_library),
         dump_inlinable(&native_root, &kotlinc_library),
@@ -509,10 +532,10 @@ fn kotlinc_native_inlines_krusty_written_public_inline_members() {
 #[test]
 fn kotlinc_reads_krusty_written_inline_members_as_it_writes_them() {
     let native_root = kotlin_native_root();
-    let (library_source, _) = program_sources(INLINE_MEMBERS);
+    let (library_files, _) = program_sources(INLINE_MEMBERS);
     let work = scratch("krusty-inline-members-dump");
-    let krusty_library = write_library(&work, &library_source);
-    let kotlinc_library = kotlinc_library(&native_root, &work, &library_source);
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&native_root, &work, &library_files);
     let implicit = |dump: String| dump.replace("origin=IMPLICIT_ARGUMENT", "origin=null");
     assert_eq!(
         dump_inlinable(&native_root, &krusty_library),
