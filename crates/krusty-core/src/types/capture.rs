@@ -107,6 +107,21 @@ impl Ty {
         }
     }
 
+    /// Whether a type argument anywhere in this type is a use-site projection.
+    pub fn mentions_projection(self) -> bool {
+        match self.kind() {
+            TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_) => true,
+            TyKind::Obj(_, arguments) => arguments
+                .iter()
+                .any(|argument| argument.mentions_projection()),
+            TyKind::Nullable(inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner)
+            | TyKind::DefinitelyNotNull(inner) => inner.mentions_projection(),
+            _ => false,
+        }
+    }
+
     /// Whether the capture `id` occurs anywhere in this type.
     pub fn mentions_capture_id(self, id: CaptureId) -> bool {
         match self.kind() {
@@ -211,16 +226,15 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                     {
                         approximate(bounds.lower, Flow::Write, projected, variance)
                     }
-                    // The bare star a capture stands for reads as the bound its formal declares.
+                    // The bare star a capture stands for reads as the bound its formal declares
+                    // when that bound is a plain type. A bound that is itself projected (a
+                    // recursive formal's `Entity<*>`) is what the star stands for without naming.
                     TyKind::Captured(_, bounds)
-                        if matches!(bounds.projection.kind(), TyKind::StarProjection(_)) =>
+                        if matches!(bounds.projection.kind(), TyKind::StarProjection(_))
+                            && !bounds.upper.mentions_capture()
+                            && !bounds.upper.mentions_projection() =>
                     {
-                        Ty::star_projection(approximate(
-                            bounds.upper,
-                            Flow::Read,
-                            projected,
-                            variance,
-                        ))
+                        Ty::star_projection(bounds.upper)
                     }
                     TyKind::Captured(_, bounds) => bounds.projection,
                     _ => approximate(argument, Flow::Read, projected, variance),
