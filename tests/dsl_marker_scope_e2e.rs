@@ -158,3 +158,21 @@ fn a_substituted_annotated_receiver_hides_the_outer_receiver() {
         }\n",
     );
 }
+
+#[test]
+fn a_type_use_annotation_on_a_function_type_does_not_distinguish_overloads() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "Main.kt",
+            "@Target(AnnotationTarget.TYPE)\n\
+            annotation class Ann\n\
+            fun f(block: @Ann () -> Unit) {}\n\
+            fun f(block: () -> Unit) {}\n\
+            class Host {\n\
+            \x20   fun g(block: (@Ann Int) -> Unit) {}\n\
+            \x20   fun g(block: (Int) -> Unit) {}\n\
+            }\n",
+        )],
+        &[],
+    );
+}

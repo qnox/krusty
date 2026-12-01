@@ -416,6 +416,39 @@ pub fn ty_rename_params(ty: Ty, identities: &HashMap<&str, &'static str>) -> Ty 
     })
 }
 
+/// `ty` without the type-use annotations of any function type inside it. Annotations never change
+/// which type a declaration names, so an exact signature comparison across declarations ignores them.
+pub fn ty_without_type_use_annotations(ty: Ty) -> Ty {
+    let strip = ty_without_type_use_annotations;
+    match ty.kind() {
+        TyKind::Fun(signature) => Ty::fun_with_shape(
+            signature
+                .params
+                .iter()
+                .map(|parameter| strip(*parameter))
+                .collect(),
+            strip(signature.ret),
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+        ),
+        TyKind::Nullable(inner) => Ty::nullable(strip(inner)),
+        TyKind::PlatformNullable(inner) => Ty::platform_nullable(strip(inner)),
+        TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(strip(inner)),
+        TyKind::InProjection(inner) => Ty::in_projection(strip(inner)),
+        TyKind::OutProjection(inner) => Ty::out_projection(strip(inner)),
+        TyKind::StarProjection(inner) => Ty::star_projection(strip(inner)),
+        TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
+            name,
+            &arguments
+                .iter()
+                .map(|argument| strip(*argument))
+                .collect::<Vec<_>>(),
+        ),
+        _ => ty,
+    }
+}
+
 /// Rebuild every type-parameter and inference-variable occurrence of `ty`, innermost bound first:
 /// `rebuild` receives the original occurrence and its already-mapped bound.
 pub fn ty_map_symbols(ty: Ty, rebuild: &dyn Fn(Ty, Ty) -> Ty) -> Ty {
