@@ -276,10 +276,14 @@ impl ReceiverMro {
             && (applied_args.is_empty()
                 || (recv_args.len() == applied_args.len()
                     && applied_args.iter().all(|arg| {
-                        if arg.is_ty_param() {
-                            !recv_args.contains(arg)
+                        // A Java element `A!` is the receiver's own `A` just as a Kotlin one.
+                        let argument = arg.non_null();
+                        if argument.is_ty_param() {
+                            !recv_args
+                                .iter()
+                                .any(|supplied| supplied.non_null() == argument)
                         } else {
-                            arg.is_erased_top()
+                            argument.is_erased_top()
                         }
                     })))
         {
