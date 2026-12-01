@@ -771,6 +771,13 @@ pub struct FunDecl {
 }
 
 impl FunDecl {
+    /// The parameters in the order a contract's `value_parameter_reference` numbers them: the
+    /// value parameters, then the context parameters.
+    pub(crate) fn contract_params(&self) -> impl Iterator<Item = &Param> {
+        let (context, value) = self.params.split_at(self.context_count);
+        value.iter().chain(context)
+    }
+
     /// Number of leading context parameters that have source-level value names. Legacy
     /// `context(A, B)` receivers are represented by leading `_` parameters in the transient AST,
     /// but they remain receiver slots rather than lexical values. The distinction is finalized in
@@ -1694,7 +1701,9 @@ pub struct File {
     /// Sparse: a positional argument has no entry. Annotation elements have defaults and may be
     /// written in any order, so folding an applied annotation must bind by NAME where one is
     /// given — a positional zip would attach the value to the wrong element.
-    pub annotation_arg_names: crate::fx_hash::HashMap<u32, String>,
+    /// Each name is kept with the source span of its label, where kotlinc reports a name no
+    /// element declares.
+    pub annotation_arg_names: crate::fx_hash::HashMap<u32, (String, Span)>,
     /// Per-`Expr::Call` argument names: keyed by the call's `ExprId`, parallel to its `args`
     /// (`None` = positional, `Some(name)` = `name = expr`). Absent ⇒ all positional.
     pub call_arg_names: crate::fx_hash::HashMap<u32, Vec<Option<String>>>,

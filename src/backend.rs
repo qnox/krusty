@@ -5,6 +5,7 @@
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;
+pub mod file_initialization;
 pub use class_tables::is_declared_in_executable_code;
 pub mod construction_entries;
 mod constructor_initializers;
@@ -278,6 +279,13 @@ pub trait Backend {
     /// it can inline that way; every other backend has them expanded in IR.
     fn same_module_inlining(&self) -> crate::ir::SameModuleInlining {
         crate::ir::SameModuleInlining::ExpandInIr
+    }
+
+    /// Whether common lowering expands a call to a dependency's inline function from the body its
+    /// KLIB serializes. A backend that writes a library keeps the call, as kotlinc serializes it,
+    /// and the program that links the library expands it there.
+    fn expands_dependency_inline_calls(&self) -> bool {
+        true
     }
 
     /// Consume one checked common-IR file produced by the streaming FIR path. No parsed source or

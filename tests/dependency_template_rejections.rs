@@ -21,12 +21,17 @@ pub(super) const DECLINED_REQUIRED_INLINE_BODY: Case = Case {
              fun box(): String = if (countOf<String>(\"a\", 2) == 2) \"OK\" else \"fail\"\n",
 };
 
-/// A required inline factory whose prepared body contains a rich function reference, which
-/// template lowering does not yet support. Neither target may emit an illegal direct call to
-/// the factory.
-pub(super) const DECLINED_STDLIB_INLINE_BODY: &str = "fun box(): String {\n\
-                                               \x20   val order = compareBy<String> { it }\n\
-                                               \x20   return if (order.compare(\"a\", \"b\") < 0) \"OK\" else \"fail\"\n\
+/// A required inline stdlib intrinsic, the receiver form of `startCoroutineUninterceptedOrReturn`,
+/// whose body no KLIB target lowers yet. Neither target may emit an illegal direct call to it.
+pub(super) const DECLINED_STDLIB_INLINE_BODY: &str = "import kotlin.coroutines.*\n\
+                                               import kotlin.coroutines.intrinsics.*\n\
+                                               fun box(): String {\n\
+                                               \x20   var result = \"fail\"\n\
+                                               \x20   val block: suspend String.() -> String = { this }\n\
+                                               \x20   val done = Continuation<String>(EmptyCoroutineContext) { result = it.getOrThrow() }\n\
+                                               \x20   val answer = block.startCoroutineUninterceptedOrReturn(\"OK\", done)\n\
+                                               \x20   if (answer !== COROUTINE_SUSPENDED) result = answer as String\n\
+                                               \x20   return result\n\
                                                }\n";
 
 /// Establish that the platform-specific rejection fixture is an ordinary valid Kotlin program.
@@ -111,28 +116,32 @@ pub(super) fn declined_count_of() -> RequiredInlineRejection {
     }
 }
 
-/// The rejection record of the stdlib's compareBy in [`DECLINED_STDLIB_INLINE_BODY`], selected from
-/// the target's stdlib KLIB, whose manifest names its module `stdlib_module`.
-pub(super) fn declined_compare_by(stdlib_module: &str) -> RequiredInlineRejection {
-    let signature = r#"Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "comparisons"] }, declaration: KlibNamePath { segments: ["compareBy"] }, member_id: Some(14579530963861932892), mask: 0 })"#;
+/// The rejection record of the stdlib's `startCoroutineUninterceptedOrReturn` in
+/// [`DECLINED_STDLIB_INLINE_BODY`], selected from the target's stdlib KLIB, whose manifest names
+/// its module `stdlib_module`.
+pub(super) fn declined_start_coroutine(stdlib_module: &str) -> RequiredInlineRejection {
+    let signature = r#"Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "coroutines", "intrinsics"] }, declaration: KlibNamePath { segments: ["startCoroutineUninterceptedOrReturn"] }, member_id: Some(5733573725549021041), mask: 0 })"#;
     let any = r#"Nullable(Obj(TypeName("kotlin/Any"), []))"#;
-    let parameters = format!(
-        r#"[Fun(FnSig {{ params: [TyParam("\0tp0", {any})], ret: Nullable(Obj(TypeName("kotlin/Comparable"), [StarProjection({any})])), context_count: 0, has_receiver: false, suspend: false }})]"#
+    let block = format!(
+        r#"Fun(FnSig {{ params: [TyParam("\0tp0", {any})], ret: TyParam("\0tp1", {any}), context_count: 0, has_receiver: true, suspend: true }})"#
     );
-    let result = format!(r#"Obj(TypeName("kotlin/Comparator"), [TyParam("\0tp0", {any})])"#);
+    let values = format!(
+        r#"TyParam("\0tp0", {any}), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0tp1", {any})])"#
+    );
+    let parameters = format!("[{block}, {values}]");
     RequiredInlineRejection {
         dependency: format!(
             r#"Some(KlibDependencyCallable {{ module: "{stdlib_module}", declaration: {signature} }})"#
         ),
         declaration: format!("Some({signature})"),
-        owner: r#"Some(Package(TypeName("kotlin/comparisons")))"#.to_owned(),
-        name: r#""compareBy""#.to_owned(),
-        kind: "TopLevel".to_owned(),
+        owner: r#"Some(Package(TypeName("kotlin/coroutines/intrinsics")))"#.to_owned(),
+        name: r#""startCoroutineUninterceptedOrReturn""#.to_owned(),
+        kind: "Extension".to_owned(),
         declared_frame: format!(
-            r#"(None, Some({parameters}), None, Some(GenericSig {{ formals: ["\0tp0"], formal_bounds: [[]], receiver: None, params: {parameters}, ret: {result}, return_policy: Exact }}))"#
+            r#"(Some({block}), Some({parameters}), None, Some(GenericSig {{ formals: ["\0tp0", "\0tp1"], formal_bounds: [[], []], receiver: Some({block}), params: [{values}], ret: {any}, return_policy: Exact }}))"#
         ),
         parameters,
-        result,
+        result: any.to_owned(),
         inline: "MustInline".to_owned(),
         role: "None".to_owned(),
         intrinsic: "None".to_owned(),
@@ -236,11 +245,11 @@ fn decimal(value: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{declined_compare_by, declined_count_of, required_inline_rejection};
+    use super::{declined_count_of, declined_start_coroutine, required_inline_rejection};
 
     // Complete selected-declaration values from the two actual Native rejection records.
     const COUNT_OF: &str = r#"internal error: checked FIR lowering failed: Body(UnsupportedExternalCall(ExternalCallableId(132))); selected external ExternalCallableId(132): v1; id=3:132; dependency=233:Some(KlibDependencyCallable { module: "lib", declaration: Public(KlibPublicIdSignature { package: KlibNamePath { segments: [] }, declaration: KlibNamePath { segments: ["countOf"] }, member_id: Some(7723176677164391166), mask: 0 }) }); declaration=178:Some(Public(KlibPublicIdSignature { package: KlibNamePath { segments: [] }, declaration: KlibNamePath { segments: ["countOf"] }, member_id: Some(7723176677164391166), mask: 0 })); owner=27:Some(Package(TypeName(""))); name=9:"countOf"; kind=8:TopLevel; parameters=66:[Obj(TypeName("kotlin/Any"), []), Obj(TypeName("kotlin/Int"), [])]; result=31:Obj(TypeName("kotlin/Int"), []); declared_frame=313:(None, Some([Obj(TypeName("kotlin/Any"), []), Obj(TypeName("kotlin/Int"), [])]), None, Some(GenericSig { formals: ["\0metadata-tp:3600"], formal_bounds: [[]], receiver: None, params: [Obj(TypeName("kotlin/Any"), []), Obj(TypeName("kotlin/Int"), [])], ret: Obj(TypeName("kotlin/Int"), []), return_policy: Exact })); inline=10:MustInline; role=4:None; intrinsic=4:None"#;
-    const COMPARE_BY: &str = r#"internal error: checked FIR lowering failed: Body(UnsupportedExternalCall(ExternalCallableId(66))); selected external ExternalCallableId(66): v1; id=2:66; dependency=262:Some(KlibDependencyCallable { module: "stdlib", declaration: Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "comparisons"] }, declaration: KlibNamePath { segments: ["compareBy"] }, member_id: Some(14579530963861932892), mask: 0 }) }); declaration=204:Some(Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "comparisons"] }, declaration: KlibNamePath { segments: ["compareBy"] }, member_id: Some(14579530963861932892), mask: 0 })); owner=45:Some(Package(TypeName("kotlin/comparisons"))); name=11:"compareBy"; kind=8:TopLevel; parameters=266:[Fun(FnSig { params: [TyParam("\0metadata-tp:2165", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: Nullable(Obj(TypeName("kotlin/Comparable"), [StarProjection(Nullable(Obj(TypeName("kotlin/Any"), [])))])), context_count: 0, has_receiver: false, suspend: false })]; result=110:Obj(TypeName("kotlin/Comparator"), [TyParam("\0metadata-tp:2165", Nullable(Obj(TypeName("kotlin/Any"), [])))]); declared_frame=792:(None, Some([Fun(FnSig { params: [TyParam("\0metadata-tp:2165", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: Nullable(Obj(TypeName("kotlin/Comparable"), [StarProjection(Nullable(Obj(TypeName("kotlin/Any"), [])))])), context_count: 0, has_receiver: false, suspend: false })]), None, Some(GenericSig { formals: ["\0metadata-tp:2165"], formal_bounds: [[]], receiver: None, params: [Fun(FnSig { params: [TyParam("\0metadata-tp:2165", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: Nullable(Obj(TypeName("kotlin/Comparable"), [StarProjection(Nullable(Obj(TypeName("kotlin/Any"), [])))])), context_count: 0, has_receiver: false, suspend: false })], ret: Obj(TypeName("kotlin/Comparator"), [TyParam("\0metadata-tp:2165", Nullable(Obj(TypeName("kotlin/Any"), [])))]), return_policy: Exact })); inline=10:MustInline; role=4:None; intrinsic=4:None"#;
+    const START_COROUTINE: &str = r#"internal error: checked FIR lowering failed: Body(UnsupportedExternalCall(ExternalCallableId(84))); selected external ExternalCallableId(84): v1; id=2:84; dependency=300:Some(KlibDependencyCallable { module: "stdlib", declaration: Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "coroutines", "intrinsics"] }, declaration: KlibNamePath { segments: ["startCoroutineUninterceptedOrReturn"] }, member_id: Some(5733573725549021041), mask: 0 }) }); declaration=242:Some(Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "coroutines", "intrinsics"] }, declaration: KlibNamePath { segments: ["startCoroutineUninterceptedOrReturn"] }, member_id: Some(5733573725549021041), mask: 0 })); owner=55:Some(Package(TypeName("kotlin/coroutines/intrinsics"))); name=37:"startCoroutineUninterceptedOrReturn"; kind=9:Extension; parameters=430:[Fun(FnSig { params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true }), TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), [])))])]; result=41:Nullable(Obj(TypeName("kotlin/Any"), [])); declared_frame=1308:(Some(Fun(FnSig { params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true })), Some([Fun(FnSig { params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true }), TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), [])))])]), None, Some(GenericSig { formals: ["\0metadata-tp:2234", "\0metadata-tp:2235"], formal_bounds: [[], []], receiver: Some(Fun(FnSig { params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true })), params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), [])))])], ret: Nullable(Obj(TypeName("kotlin/Any"), [])), return_policy: Exact })); inline=10:MustInline; role=4:None; intrinsic=4:None"#;
 
     #[test]
     fn complete_selected_contexts_are_the_selected_declarations() {
@@ -249,8 +258,8 @@ mod tests {
             Some(declined_count_of())
         );
         assert_eq!(
-            required_inline_rejection(COMPARE_BY),
-            Some(declined_compare_by("stdlib"))
+            required_inline_rejection(START_COROUTINE),
+            Some(declined_start_coroutine("stdlib"))
         );
         // The opaque numbering is not identity: another load's ids name the same declaration.
         let renumbered = COUNT_OF
