@@ -104,8 +104,10 @@ pub(super) fn declares_its_own_comparable(ir: &IrFile) -> bool {
         matches!(
             edge.overridden,
             krusty::fir::ResolvedFunctionOverrideTarget::External(_)
-        ) && edge.overridden_semantic_role
-            == Some(krusty::types::SemanticCallRole::KotlinComparableCompareTo)
+        ) && edge.overridden_owner == krusty::types::wk::comparable()
+            && edge.name == "compareTo"
+            && matches!(edge.declared_parameters.as_slice(), [parameter] if parameter.is_ty_param())
+            && edge.declared_result == Ty::Int
     })
 }
 

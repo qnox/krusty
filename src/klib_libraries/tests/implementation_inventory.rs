@@ -52,6 +52,9 @@ pub(super) struct ImplementationFact {
     pub(super) placement: CallablePlacement,
     pub(super) body: DecodedBodyState,
     pub(super) external: bool,
+    /// The declaration is abstract: a call runs the override the receiver's class supplies, so
+    /// there is no implementation of the declaration itself to cover.
+    pub(super) is_abstract: bool,
     pub(super) has_operation: bool,
 }
 
@@ -145,6 +148,7 @@ fn record_callable(
         placement,
         body,
         external,
+        is_abstract: callable.is_abstract,
         // A runtime entry is bound by name, so it is implemented exactly when the Native runtime
         // defines that symbol, which the runtime objects themselves say; one it does not define
         // stays in the backlog.
@@ -573,6 +577,7 @@ fn fact(
         placement,
         body,
         external,
+        is_abstract: false,
         has_operation,
     }
 }
