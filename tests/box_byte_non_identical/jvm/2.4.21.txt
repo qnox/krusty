@@ -1623,8 +1623,6 @@ primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
 primitiveTypes/reassignDestructured.kt
-private/arrayConvention.kt
-private/kt9855.kt
 properties/accessToPrivateProperty.kt
 properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/anyPropertyWithValueClassExplicitBackingField.kt
@@ -1680,7 +1678,6 @@ ranges/evaluationOrder/stepped/forInRangeLiteral/forInRangeLiteralStepStep.kt
 ranges/expression/openRangeUntil.kt
 ranges/expression/overflowZeroToMinValue.kt
 ranges/forInCharSequenceWithCustomIterator.kt
-ranges/forInCustomCharSequence.kt
 ranges/forInDoubleRangeWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
 ranges/forInFloatRangeWithCustomIterator.kt
