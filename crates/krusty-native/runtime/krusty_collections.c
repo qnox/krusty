@@ -849,6 +849,9 @@ static kt_boolean kt_mutable_list_open_gap(KRef self, kt_int index, kt_int count
    anything moves, as the JVM does, under `-Xfix-kotlinc-defects`. A range of a list has no storage
    of its own, so it inserts the elements of a snapshot one by one through its parent. */
 static kt_boolean kt_list_insert_all(KRef self, kt_int index, KRef elements, kt_boolean read_first) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return false;
+    }
     kt_int size = kt_list_size(self);
     if (kt_raised()) {
         return false;
@@ -2239,6 +2242,11 @@ kt_int kt_comparator_compare(KRef comparator, KRef left, KRef right) {
 
 void kt_list_sort_with(KRef list, KRef comparator) {
     kt_int size = kt_list_size(list);
+    /* Kotlin/Native's `sortWith` writes every element of a list of two or more back through its
+       iterator, so a built list refuses the sort even when it is already in order. */
+    if (size > 1 && kt_mutable_list_refuses_write(list)) {
+        return;
+    }
     for (kt_int at = 1; at < size; at++) {
         kt_int hole = at;
         while (hole > 0) {
@@ -2251,7 +2259,6 @@ void kt_list_sort_with(KRef list, KRef comparator) {
             if (order <= 0) {
                 break;
             }
-            /* A list that refuses the write, a built one, raised: the sort ends there. */
             (void)kt_mutable_list_set(list, hole - 1, current);
             if (kt_raised()) {
                 return;
