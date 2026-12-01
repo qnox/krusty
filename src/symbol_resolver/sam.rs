@@ -195,7 +195,9 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
     let receiver_annotations = &source.annotation_conventions().sam_with_receiver;
 
     let mut declarations: Vec<OverrideSlot> = Vec::new();
-    let mut property_defaults: Vec<SamMethodFrame> = Vec::new();
+    // Every member property of the hierarchy by its declaring interface and name, with the
+    // accessor frames a target can name (none for an abstract or this module's property).
+    let mut property_declarations: Vec<(TypeName, String, Vec<SamMethodFrame>)> = Vec::new();
     // Each interface of the hierarchy with every interface it extends, for the override rule.
     let mut ancestors: crate::fx_hash::HashMap<TypeName, crate::fx_hash::HashSet<TypeName>> =
         crate::fx_hash::HashMap::default();
@@ -259,7 +261,13 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
                 let (_, properties) =
                     super::declared_member_declarations(source, applied, name).into_parts();
                 for property in properties.overloads {
-                    property_defaults.extend(property_default_frames(&property));
+                    if property.kind == crate::libraries::PropKind::Member {
+                        property_declarations.push((
+                            owner,
+                            name.clone(),
+                            property_default_frames(&property),
+                        ));
+                    }
                 }
             }
         }
@@ -299,7 +307,20 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
     }
 
     let mut abstract_method = None;
-    let mut default_methods = property_defaults;
+    // A property is overridden where another declaration of its name belongs to an interface
+    // extending its own; the interface inherits the ones nothing overrides.
+    let mut default_methods = property_declarations
+        .iter()
+        .filter(|(owner, name, _)| {
+            !property_declarations.iter().any(|(other, other_name, _)| {
+                other_name == name
+                    && ancestors
+                        .get(other)
+                        .is_some_and(|extended| extended.contains(owner))
+            })
+        })
+        .flat_map(|(_, _, frames)| frames.iter().cloned())
+        .collect::<Vec<_>>();
     for (_, declarations) in declarations {
         // A declaration is overridden where another declaration of the same member belongs to an
         // interface extending its own; the interface inherits the ones nothing overrides.
@@ -473,11 +494,7 @@ fn declared_result(member: &LibraryMember) -> Ty {
 /// getter taking nothing, and a setter taking the value. Only a dependency's accessors carry an
 /// identity a target can name.
 fn property_default_frames(property: &crate::libraries::PropertyInfo) -> Vec<SamMethodFrame> {
-    use crate::libraries::PropKind;
-    if property.kind != PropKind::Member
-        || property.visibility != Visibility::Public
-        || property.getter.is_abstract
-    {
+    if property.visibility != Visibility::Public || property.getter.is_abstract {
         return Vec::new();
     }
     let frame = |accessor: &crate::libraries::LibraryCallable| {
