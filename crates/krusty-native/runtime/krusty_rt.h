@@ -805,6 +805,7 @@ KRef kt_double_range(kt_double start, kt_double end);
 KRef kt_float_range(kt_float start, kt_float end);
 kt_boolean kt_floating_range_contains(KRef range, kt_double value);
 kt_boolean kt_floating_range_is_empty(KRef range);
+kt_boolean kt_floating_range_less_than_or_equals(KRef range, kt_double a, kt_double b);
 kt_double kt_floating_range_start(KRef range);
 kt_double kt_floating_range_end(KRef range);
 
