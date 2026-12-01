@@ -205,10 +205,11 @@ fn native_box_outcome(src: &str, stem: &str, target: krusty_native::NativeTarget
 /// `None` when this build has no stdlib to analyze against.
 pub fn native_analysis(
     sources: &[(&str, &str)],
+    release: Option<krusty::kotlin_version::KotlinVersion>,
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    analyze_natively(sources, &[], false, None, module_name, diags)
+    analyze_natively(sources, &[], false, release, module_name, diags)
 }
 
 /// Analyze `sources` for the Native target under `release`, or under the environment's reference
@@ -299,7 +300,7 @@ pub fn native_image_in(
     target: krusty_native::NativeTarget,
     release: Option<krusty::kotlin_version::KotlinVersion>,
 ) -> Result<Vec<u8>, NativeBox> {
-    let objects = native_objects_in(sources, target, release)?;
+    let objects = native_objects(sources, target, release)?;
     let object_refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
     krusty_native::link_program(&object_refs, target)
         .map_err(|error| NativeBox::Failed(format!("link: {error}")))
@@ -310,14 +311,6 @@ pub fn native_image_in(
 pub fn native_objects(
     sources: &[(&str, &str)],
     target: krusty_native::NativeTarget,
-) -> Result<Vec<Vec<u8>>, NativeBox> {
-    native_objects_in(sources, target, None)
-}
-
-/// [`native_objects`] under `release` instead of the environment's reference release.
-pub fn native_objects_in(
-    sources: &[(&str, &str)],
-    target: krusty_native::NativeTarget,
     release: Option<krusty::kotlin_version::KotlinVersion>,
 ) -> Result<Vec<Vec<u8>>, NativeBox> {
     use krusty::diag::DiagSink;
@@ -325,9 +318,7 @@ pub fn native_objects_in(
 
     let mut diags = DiagSink::new();
     let module_name = sources.first().map(|(stem, _)| *stem).unwrap_or("module");
-    let Some((analysis, stems)) =
-        analyze_natively(sources, &[], false, release, module_name, &mut diags)
-    else {
+    let Some((analysis, stems)) = native_analysis(sources, release, module_name, &mut diags) else {
         return Err(NativeBox::Unavailable);
     };
     if let Some(refusal) = diags.diags.first() {
