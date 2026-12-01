@@ -677,3 +677,37 @@ fn a_goto_does_not_leave_its_inline_scope_for_the_comparison() {
     );
     assert_eq!(method.nodes, unchanged);
 }
+
+/// The builder drops dead code but keeps its last line at a label that stands nowhere. kotlinc
+/// still has that code when this pass runs, and deletes the line with it, decided jump or not.
+#[test]
+fn the_line_of_dropped_dead_code_goes_with_it() {
+    folds(
+        "(I)I",
+        1,
+        &[
+            At(0),
+            Line(4, 0),
+            Var(ILOAD, 0),
+            Jump(IFEQ, 1),
+            Op(ICONST_1),
+            Op(IRETURN),
+            Line(7, 7),
+            At(1),
+            Op(ICONST_2),
+            Op(IRETURN),
+        ],
+        &[
+            At(0),
+            Line(4, 0),
+            Var(ILOAD, 0),
+            Jump(IFEQ, 1),
+            Op(ICONST_1),
+            Op(IRETURN),
+            At(1),
+            Op(ICONST_2),
+            Op(IRETURN),
+        ],
+        true,
+    );
+}

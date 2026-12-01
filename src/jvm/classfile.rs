@@ -2009,6 +2009,7 @@ pub struct CodeBuilder {
     line_binds: std::collections::BTreeMap<u16, u32>,
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
+    dead_line: line_numbers::DeadLine,
     /// This method expanded an inline body. kotlinc sorts that method's whole exception table by
     /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
     /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
@@ -2042,6 +2043,7 @@ impl CodeBuilder {
             next_bind: 0,
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
+            dead_line: Default::default(),
             inlined_bytecode: false,
         }
     }
