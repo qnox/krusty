@@ -177,7 +177,7 @@ fn parcelized_class(
 ) -> Result<ParcelizedClass, &'static str> {
     let class = &ir.classes[index as usize];
     if class.is_enum || class.is_interface || class.is_annotation || class.is_value {
-        return Err("a parcelized object, enum, interface or value class");
+        return Err("a parcelized enum, interface or value class");
     }
     if class.is_abstract || class.is_sealed || class.is_open {
         return Err("a parcelized class that is not final");

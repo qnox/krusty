@@ -421,7 +421,7 @@ fn unsupported_parcelized_classes_are_refused() {
          class Tags(val tags: List<String>) : Parcelable\n\
          ^\n\
          <fixture>/main/src/Tags.kt:10:1: error: krusty's Parcelize compiler plugin does not \
-         support a parcelized object, enum, interface or value class yet; compile this module \
+         support a parcelized enum, interface or value class yet; compile this module \
          with kotlinc\n\
          enum class Level : Parcelable { Low }\n\
          ^\n"
