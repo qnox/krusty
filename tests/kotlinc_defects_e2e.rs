@@ -160,6 +160,10 @@ const ORDINARY_FUNCTION_AS_SUSPEND: &str = include_str!("kotlinc_defects/suspend
 /// `NullCastToNonNullTypeIsClassCast`: `null` cast to an interface type.
 const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastToNonNullType.kt");
 
+/// `WasmNonNullTypeParameterCastAcceptsNull`: `null` cast to a type parameter bounded by `Any`.
+const NULL_CAST_TO_NON_NULL_TYPE_PARAMETER: &str =
+    include_str!("kotlinc_defects/nonNullTypeParameterCast.kt");
+
 /// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
 /// `MutableList`.
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
@@ -444,6 +448,15 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("class cast, class cast, class cast".to_string()),
             fixed: Outcome::Answer("null pointer, read null, accepted".to_string()),
+            wasm: None,
+        }),
+        Quirk::WasmNonNullTypeParameterCastAcceptsNull => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: NULL_CAST_TO_NON_NULL_TYPE_PARAMETER,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("accepted".to_string()),
+            fixed: Outcome::Answer("null pointer".to_string()),
             wasm: None,
         }),
         Quirk::ReadOnlyCollectionIsNoMutableCollection => Some(Defect {

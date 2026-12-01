@@ -46,6 +46,9 @@ pub struct IrTypeCheck {
     /// `NullPointerException` ([`Quirk::NullCastToNonNullTypeIsClassCast`]): a non-null `as`, or
     /// a generic declaration's result read at a non-null substitution, which then rejects `null`.
     pub null_is_class_cast: bool,
+    /// Whether a non-null `as` to a type parameter lets `null` through unchecked, as kotlinc-wasm
+    /// compiles it ([`Quirk::WasmNonNullTypeParameterCastAcceptsNull`]).
+    pub null_passes_unchecked: bool,
 }
 
 impl IrFile {
@@ -57,6 +60,8 @@ impl IrFile {
         let null_cast = IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeIsClassCast);
         let suspend_cast =
             IrKlibChecks::reproducing(profile, Quirk::SuspendFunctionCastChecksSuspendInterface);
+        let unchecked_parameter_cast =
+            IrKlibChecks::reproducing(profile, Quirk::WasmNonNullTypeParameterCastAcceptsNull);
         self.null_receiver_is_unchecked =
             IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
         for position in 0..self.exprs.len() {
@@ -66,19 +71,33 @@ impl IrFile {
                     op, type_operand, ..
                 } => {
                     let (op, type_operand) = (*op, *type_operand);
-                    let check = |suspend_checked: bool, null_is_class_cast: bool| IrTypeCheck {
-                        function_interface: self.cast_function_interface(
-                            id,
-                            op,
-                            type_operand,
-                            suspend_checked,
-                        ),
-                        null_is_class_cast: null_is_class_cast
-                            && self.rejects_null_as_class_cast(id, op, type_operand),
-                    };
+                    let check =
+                        |suspend_checked: bool,
+                         null_is_class_cast: bool,
+                         unchecked_parameter_cast: bool| IrTypeCheck {
+                            function_interface: self.cast_function_interface(
+                                id,
+                                op,
+                                type_operand,
+                                suspend_checked,
+                            ),
+                            null_is_class_cast: null_is_class_cast
+                                && self.rejects_null_as_class_cast(id, op, type_operand),
+                            null_passes_unchecked: unchecked_parameter_cast
+                                && op == IrTypeOp::CastNonNull
+                                && type_operand.non_null().is_ty_param(),
+                        };
                     let checks = IrKlibChecks {
-                        native: check(suspend_cast.native, null_cast.native),
-                        wasm: check(suspend_cast.wasm, null_cast.wasm),
+                        native: check(
+                            suspend_cast.native,
+                            null_cast.native,
+                            unchecked_parameter_cast.native,
+                        ),
+                        wasm: check(
+                            suspend_cast.wasm,
+                            null_cast.wasm,
+                            unchecked_parameter_cast.wasm,
+                        ),
                     };
                     if let IrExpr::TypeOp { klib, .. } = &mut self.exprs[position] {
                         *klib = checks;
@@ -196,9 +215,11 @@ impl IrFile {
 }
 
 /// Whether a read at `ty` is cast to it: a non-null type that is no type parameter, which erases
-/// to its bound, and no intersection, which has no single type to cast to.
+/// to its bound, no intersection, which has no single type to cast to, and not `Any`, whose
+/// representation is the one every reference has, so kotlinc-wasm emits no cast to it.
 fn rejects_null_at(ty: Ty) -> bool {
     !ty.is_nullable()
+        && ty.non_null().obj_internal() != Some(crate::types::wk::any())
         && !ty.non_null().is_ty_param()
         && !matches!(ty.non_null().kind(), TyKind::Intersection(_))
 }
