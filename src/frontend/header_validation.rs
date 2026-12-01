@@ -338,9 +338,17 @@ mod tests {
 
     #[test]
     fn a_declaration_error_retains_the_inventory_and_checked_body_in_trimmed_analysis() {
-        for source in [
-            "fun missing(): String\nval wrong: String = 1\n",
-            "val wrong: String = 1\nfun missing(): String\n",
+        const MISSING: &str = "function 'missing' must have a body.";
+        const WRONG: &str = "Initializer type mismatch: expected 'String', actual 'Int'.";
+        for (source, expected) in [
+            (
+                "fun missing(): String\nval wrong: String = 1\n",
+                [MISSING, WRONG],
+            ),
+            (
+                "val wrong: String = 1\nfun missing(): String\n",
+                [WRONG, MISSING],
+            ),
         ] {
             let inputs = [SourceInput::kotlin(source)];
             let mut diagnostics = DiagSink::new();
@@ -365,13 +373,7 @@ mod tests {
                 .iter()
                 .map(|diagnostic| diagnostic.msg.as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(
-                messages,
-                [
-                    "function 'missing' must have a body.",
-                    "Initializer type mismatch: expected 'String', actual 'Int'.",
-                ]
-            );
+            assert_eq!(messages, expected);
         }
     }
 }
