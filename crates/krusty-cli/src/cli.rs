@@ -290,42 +290,10 @@ impl Default for Options {
     }
 }
 
-/// The newest `-jvm-target` the reference release accepts.
-fn newest_jvm_target(release: KotlinVersion) -> u16 {
-    if krusty::kotlin_version::ReferenceProfile::of_release(release)
-        .has(krusty::kotlin_version::Quirk::JvmTargetsEndAt26)
-    {
-        26
-    } else {
-        28
-    }
-}
-
 /// Map a kotlinc `-jvm-target` value to the class-file major version it produces under the
-/// reference `release`, or to kotlinc's own error for a value it refuses: `1.6` is named as no
-/// longer supported, and anything else outside `1.8` and `9` up to [`newest_jvm_target`]
-/// (including the bare `6`, `7` and `8`) is an unknown target.
+/// reference `release`, or to kotlinc's own error for a value it refuses.
 pub fn jvm_target_to_major(v: &str, release: KotlinVersion) -> Result<u16, String> {
-    let newest = newest_jvm_target(release);
-    match v {
-        "1.8" => Ok(52),
-        "1.6" => Err(
-            "JVM target 1.6 is no longer supported. Please migrate to JVM target 1.8 or above"
-                .to_string(),
-        ),
-        _ => v
-            .parse::<u16>()
-            .ok()
-            .filter(|&n| (9..=newest).contains(&n) && n.to_string() == v)
-            .map(|n| n + 44)
-            .ok_or_else(|| {
-                let supported = (9..=newest)
-                    .map(|n| n.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("unknown JVM target version: {v}\nSupported versions: 1.8, {supported}")
-            }),
-    }
+    krusty_jvm::jvm_target::class_major(v, release)
 }
 
 /// Parse argv (already skipping the program name) the way kotlinc does: `@file` argfiles expand
