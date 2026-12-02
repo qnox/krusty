@@ -264,7 +264,7 @@ fn emit_analyzed_into<B: Backend>(
         let features = reparse_sources.features().for_source(source.text());
         ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
         ir.reference = features.reference();
-        ir.floating_point_text_at_run_time = !target.folds_floating_point_text();
+        ir.record_floating_point_text(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
