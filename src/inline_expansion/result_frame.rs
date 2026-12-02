@@ -104,7 +104,8 @@ fn expression_end_when_multiline(
     effect: ExprId,
     close_line: Option<u32>,
 ) -> Option<u32> {
-    if close_line.is_some() {
+    // An inlined lambda's result is a block of that lambda's lines, not this expression's.
+    if close_line.is_some() || matches!(ir.expr(effect), IrExpr::Block { .. }) {
         return None;
     }
     let start = ir.source_line(effect)?;
