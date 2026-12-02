@@ -1471,6 +1471,14 @@ fn lane_outcome(
                 lane.compile_modules_and_run(scratch, stem, &units, &source)
             })
         };
+        // kotlinc links a graph that declares a classifier in several modules through KLIBs, which
+        // bind every use of its signature to one declaration. The source route has no such link,
+        // so the KLIB route is this graph's verdict.
+        if krusty::conformance::declares_a_classifier_in_several_units(&units) {
+            return timed(Stage::Lane, || {
+                lane.compile_klib_modules_and_run(scratch, stem, &units, &source)
+            });
+        }
         if !klib_route.enabled() {
             return source_route();
         }
