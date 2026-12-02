@@ -85,11 +85,9 @@ fn validate_fixed_application(
         return None;
     };
     let expected = Ty::fun_with_shape(
-        signature
-            .params
-            .iter()
-            .copied()
-            .map(|parameter| sam_comparison_parameter(&signature, result, parameter))
+        sam_parameter_views(source, &signature, result)
+            .into_iter()
+            .map(|view| view.check)
             .collect(),
         signature.ret,
         signature.context_count,
@@ -120,31 +118,87 @@ fn validate_fixed_application(
     .then_some(SelectedSamConstructor { result, signature })
 }
 
-/// The parameter a SAM application is checked against.
+/// How one SAM parameter is checked, and how that parameter is rendered when the check fails.
 ///
-/// A Java type parameter stays flexible after substitution, including when the argument is
-/// nullable (`String?` applied to `T!` is `String!`). A parameter the method itself declares
-/// nullable is not that type parameter and keeps the nullability the provider recorded. Kotlin
-/// fun interfaces are not flexible. The converted function that types a lambda keeps the
-/// signature's own parameters; only this comparison uses the flexible form, so an expected
-/// function type is not rendered with a platform marker the enhanced signature does not have.
-pub(super) fn sam_comparison_parameter(
+/// `check` is the type the operand must accept. `diagnostic` is the type named in the diagnostic.
+/// They differ when a nullable type argument is still flexible: `String?` applied to `T` accepts
+/// `String`, and the diagnostic still says `String?`.
+pub(super) struct SamParameterView {
+    pub(super) check: Ty,
+    pub(super) diagnostic: Ty,
+}
+
+/// The SAM parameters of `application`, paired with the method's open declaration.
+///
+/// Flexibility belongs to the declared parameter. A Java type parameter (`T` or `T!` on the open
+/// method) stays flexible after substitution, so `String?` applied to `T` still accepts `String`.
+/// A parameter the method itself declares, including `@Nullable String` that happens to equal that
+/// argument, keeps the nullability the provider recorded. Kotlin fun interfaces are not flexible.
+pub(super) fn sam_parameter_views(
+    source: &dyn SymbolSource,
     signature: &SamSignature,
     application: Ty,
-    parameter: Ty,
-) -> Ty {
-    if signature.kotlin_interface {
-        return parameter;
-    }
-    let matches_type_argument = application
-        .type_args()
+) -> Vec<SamParameterView> {
+    let open = open_sam_signature(source, signature);
+    signature
+        .params
         .iter()
-        .any(|argument| *argument == parameter);
-    if matches_type_argument {
-        Ty::platform_nullable(parameter)
+        .enumerate()
+        .map(|(index, &parameter)| {
+            let declared = open
+                .as_ref()
+                .and_then(|open| open.params.get(index).copied())
+                .unwrap_or(parameter);
+            sam_parameter_view(signature, application, declared, parameter)
+        })
+        .collect()
+}
+
+fn sam_parameter_view(
+    signature: &SamSignature,
+    application: Ty,
+    declared: Ty,
+    parameter: Ty,
+) -> SamParameterView {
+    let argument = (!signature.kotlin_interface)
+        .then_some(declared)
+        .and_then(java_type_parameter_name)
+        .and_then(|name| application_argument(signature, application, name));
+    let Some(argument) = argument else {
+        return SamParameterView {
+            check: parameter,
+            diagnostic: parameter,
+        };
+    };
+    // A nullable argument is still flexible for the check (`String` fits `T = String?`) and is
+    // rendered as that argument. A non-null argument is the platform type (`Int!`).
+    let diagnostic = if argument.is_nullable() {
+        argument
     } else {
-        parameter
+        Ty::platform_nullable(parameter)
+    };
+    SamParameterView {
+        check: Ty::platform_nullable(parameter),
+        diagnostic,
     }
+}
+
+/// The type parameter an open Java method parameter is, when the parameter is that occurrence
+/// (`T` or platform `T!`) and not a type that merely mentions it.
+fn java_type_parameter_name(declared: Ty) -> Option<&'static str> {
+    match declared.kind() {
+        TyKind::TyParam(name, _) => Some(name.as_str()),
+        TyKind::PlatformNullable(inner) => inner.ty_param_name(),
+        _ => None,
+    }
+}
+
+fn application_argument(signature: &SamSignature, application: Ty, name: &str) -> Option<Ty> {
+    let index = signature
+        .type_parameters
+        .iter()
+        .position(|parameter| parameter.name == name)?;
+    application.type_args().get(index).copied()
 }
 
 /// The SAM method with the classifier's own formals still open. A raw application would replace
