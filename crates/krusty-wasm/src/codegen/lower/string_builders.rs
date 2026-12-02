@@ -61,6 +61,8 @@ enum Member {
     Insert(Inserted),
     Length,
     Get,
+    /// `toString()` the library's own `StringBuilder` override declares: the units in use, copied.
+    ToString,
 }
 
 /// What an `insert` overload inserts, by the parameter it declares.
@@ -125,6 +127,7 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         }
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
+        ("toString", []) if fact.ret == Ty::String => Some(Member::ToString),
         _ => None,
     }
 }
@@ -211,12 +214,13 @@ impl Body<'_> {
         }
         self.value(receiver, builder_type())?;
         let builders = &self.runtime.string_builders;
-        let (append_string, append_char, length, get, insert_string) = (
+        let (append_string, append_char, length, get, insert_string, to_string) = (
             builders.append_string,
             builders.append_char,
             builders.length,
             builders.get,
             builders.insert_string,
+            builders.to_string,
         );
         match (member, args) {
             (Member::Append(Appended::String), [value]) => {
@@ -310,6 +314,9 @@ impl Body<'_> {
             }
             (Member::Length, []) => {
                 self.code.call(length);
+            }
+            (Member::ToString, []) => {
+                self.code.call(to_string);
             }
             (Member::Get, [index]) => {
                 // `StringBuilder.get` throws for an index outside the units in use.
