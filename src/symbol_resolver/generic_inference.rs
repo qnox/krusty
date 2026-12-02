@@ -1607,7 +1607,7 @@ pub(crate) fn merge_inferred_lower_bounds_from_symbols(
     let proper = bounds
         .iter()
         .copied()
-        .filter(|bound| !bound.mentions_open_ty_param(&|_| true))
+        .filter(|bound| bound.is_ty_param() || !bound.mentions_open_ty_param(&|_| true))
         .collect::<Vec<_>>();
     let bounds = if proper.is_empty() { bounds } else { proper };
     let Some((&first, rest)) = bounds.split_first() else {
