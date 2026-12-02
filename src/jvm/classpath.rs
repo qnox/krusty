@@ -12,7 +12,9 @@
 
 mod builtin_declared_members;
 mod builtin_inventory;
+mod builtin_member_record;
 mod builtin_signatures;
+use builtin_member_record::BuiltinMember;
 use builtin_members::BuiltinPackageFunction;
 mod archive_entries;
 mod builtins_selection;
@@ -1087,30 +1089,6 @@ pub(super) struct BuiltinClassSignature {
     pub(super) formals: Vec<String>,
     pub(super) formal_bounds: Vec<Vec<Ty>>,
     pub(super) supertypes: Vec<Ty>,
-}
-
-/// A decoded `.kotlin_builtins` member's non-derivable, unerased declaration signature. It retains
-/// formals, type parameters and type arguments so returns can bind against receiver arguments; no
-/// JVM `Signature` string exists for this declaration.
-///
-/// This is not a `LibraryMember`; [`Classpath::builtin_members_name`] joins erasure and classpath facts.
-struct BuiltinMember {
-    name: String,
-    generic_sig: GenericSig,
-    is_property: bool,
-    is_var: bool,
-    is_operator: bool,
-    is_infix: bool,
-    is_abstract: bool,
-    modality: crate::metadata::semantic::KotlinModality,
-    visibility: crate::types::Visibility,
-    return_value_status: crate::types::ReturnValueStatus,
-    ret_nullable: bool,
-    annotations: Vec<crate::types::TypeName>,
-    annotation_applications: Vec<crate::metadata::semantic::AnnotationApplication>,
-    param_names: Vec<String>,
-    param_defaults: Vec<bool>,
-    vararg: Option<usize>,
 }
 
 struct BuiltinConstructor {

@@ -950,8 +950,8 @@ class Delegating(greeter: Greeter) : Greeter by greeter
     );
 }
 
-/// The annotations of a member of an interface read from a compiled library reach the forwarder too:
-/// a Kotlin library's and a Java library's alike.
+/// The annotations of a member of an interface read from a compiled Kotlin library reach the
+/// forwarder too.
 #[test]
 fn a_delegation_forwarder_carries_a_library_interface_members_annotations() {
     let library = common::compile_libs(
