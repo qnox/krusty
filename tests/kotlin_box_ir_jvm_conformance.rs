@@ -831,6 +831,33 @@ fn java_optional_of_nullable_box_is_byte_identical() {
     );
 }
 
+/// A Java SAM constructor may name the non-null form of a nullable parameter. `accept` still
+/// receives that value.
+#[test]
+fn java_sam_nullable_parameter_box_is_byte_identical() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/javaSamNullableParameter.kt");
+    let source = fs::read_to_string(&path).expect("read the owned box");
+    let source =
+        krusty::conformance::prepare_test_source(&source, krusty::conformance::TestTarget::Jvm);
+    let stem = "javaSamNullableParameter";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    let krusty_classes = compiled.qualified();
+    let reference_classes = box_byte_score::qualified_from_reference(&reference);
+    compare_qualified_class_sets(&krusty_classes, &reference_classes)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let box_class = compiled.box_class().expect("the box emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath),
+        Some("OK".to_string())
+    );
+}
+
 /// `completedFuture(null)` expected as `Future<String?>` uses that type argument. The null has no
 /// type of its own, so the call is not `CompletableFuture<Nothing?>`.
 #[test]
