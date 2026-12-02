@@ -1,7 +1,8 @@
 //! `x::javaClass` selects the stdlib `javaClass` extension property: a reference to a property of
 //! the receiver, not the receiver's Java class. kotlinc 2.5 warns about it, and reports an error
 //! once `ForbidJavaClassPropertyReferences` is on (`-progressive`); earlier releases accept it
-//! silently. Master supports only 2.4, so this pins the silent behavior and the checker is inert. A member property of the same name is another declaration and is left alone.
+//! silently. This pins the silent 2.4.21 behavior; a member property of the same name is another
+//! declaration and is left alone.
 
 use super::common;
 
