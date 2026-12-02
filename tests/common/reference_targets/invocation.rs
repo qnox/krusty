@@ -25,7 +25,13 @@ pub fn run_live(
         }
         CompilationTarget::Native => {
             let root = crate::reference_recording_support::kotlin_native_root()?;
-            let mut arguments: Vec<OsString> = Vec::new();
+            // A test-only feature in the arguments is admitted by a JVM property, which the
+            // server's argument split hands to the compiler's own JVM.
+            let mut arguments: Vec<OsString> =
+                krusty::conformance::reference_jvm_properties(args.iter().map(String::as_str))
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect();
             if program {
                 arguments.extend(
                     crate::reference_recording_support::kotlin_native_program_arguments(&root),
