@@ -625,6 +625,25 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // to anything else is a representation change, and the coercion is its whole
             // realization.
             IrTypeOp::Cast | IrTypeOp::CastNonNull => {
+                // A value class carried as its value, cast to the same class at other type
+                // arguments (`CPointer<*>?` to `CPointer<T>`), changes no value: the arguments are
+                // erased, so no runtime question about the class remains, and asking one would box
+                // the value only to read it back. Only `null` can fail, into a non-null target.
+                if let Some(source) = self.checked_type(arg) {
+                    let values = self.file.values;
+                    if values
+                        .unboxed(source)
+                        .is_some_and(|class| Some(class) == values.unboxed(type_operand))
+                    {
+                        let Some(value) = self.coerce(arg, type_operand)? else {
+                            return Ok(None);
+                        };
+                        if self.terminated || type_operand.is_nullable() || !source.is_nullable() {
+                            return Ok(Some(value));
+                        }
+                        return self.erased_non_null_cast(value, type_operand);
+                    }
+                }
                 // A cast whose TARGET is a primitive but whose SOURCE is a reference is still a
                 // question about the object: `(1 as Any) as Byte` is a `ClassCastException` in
                 // Kotlin, because a boxed `Int` is not a `Byte` — the widths are convertible and
