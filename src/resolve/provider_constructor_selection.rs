@@ -338,6 +338,8 @@ impl Checker<'_> {
                     );
                     return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
                 }
+                let explicit_bindings =
+                    crate::symbol_resolver::seeded_gsig_binds(signature, &explicit_type_arguments);
                 let mut enclosing_context_formals = crate::fx_hash::HashSet::default();
                 let actuals = args
                     .iter()
@@ -360,6 +362,36 @@ impl Checker<'_> {
                             && self.lambda_parameters_are_contextual(argument)
                             && !self.expr_types[argument.0 as usize].mentions_error()
                             && !self.expr_types[argument.0 as usize].mentions_pending();
+                        // A lambda bound to a bare type variable has no function shape to wait
+                        // for: kotlinc analyzes it as a standalone literal, and its natural
+                        // function type is the evidence for that variable.
+                        let element = if call_sig.vararg_index == Some(parameter) && !whole_array {
+                            symbolic.array_read_elem().unwrap_or(symbolic)
+                        } else {
+                            symbolic
+                        };
+                        let unshaped_lambda = matches!(expression, Expr::Lambda { .. })
+                            && !checked_lambda
+                            && !self.is_call_argument(call)
+                            && matches!(
+                                element.non_null().kind(),
+                                TyKind::TyParam(..) | TyKind::Var(..)
+                            )
+                            && super::lambda_call_shapes::unfixed_parameter(
+                                element,
+                                &explicit_bindings,
+                            )
+                            .is_some_and(|element| {
+                                self.lambda_awaits_unshaped_analysis(argument, element)
+                            });
+                        if unshaped_lambda {
+                            let natural = self.check_unshaped_argument(
+                                scope,
+                                argument,
+                                call_implicit_lambda_label(self.file, call),
+                            );
+                            return Some((source, parameter, natural, whole_array));
+                        }
                         if (matches!(expression, Expr::Lambda { .. }) && !checked_lambda)
                             || (matches!(expression, Expr::CallableRef { .. })
                                 && symbolic.non_null().is_fun())

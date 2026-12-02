@@ -3138,7 +3138,6 @@ compiler/testData/diagnostics/tests/inlineFunctionContextBug.kt
 compiler/testData/diagnostics/tests/inner/accessingToJavaNestedClass.kt
 compiler/testData/diagnostics/tests/inner/accessingToKotlinNestedClass.kt
 compiler/testData/diagnostics/tests/inner/annotationInInnerClass.kt
-compiler/testData/diagnostics/tests/inner/callingOuterGenericClassConstructorWithSelfTypesInitial.kt
 compiler/testData/diagnostics/tests/inner/classesInClassObjectHeader.kt
 compiler/testData/diagnostics/tests/inner/constructorAccess.kt
 compiler/testData/diagnostics/tests/inner/deepInnerClass.kt

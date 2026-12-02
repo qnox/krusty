@@ -199,19 +199,80 @@ impl Checker<'_> {
         self.check_unshaped_argument(scope, expression, None)
     }
 
+    /// Whether `expression` is written as an argument of a call. Such a call's result may still be
+    /// completed by the enclosing call's parameter, so a lambda that waits for its own call's
+    /// variable is left to that completion instead of fixing the variable here.
+    pub(super) fn is_call_argument(&self, expression: ExprId) -> bool {
+        self.call_argument_expressions
+            .get_or_init(|| {
+                let mut arguments = crate::fx_hash::HashSet::default();
+                for expression in &self.file.expr_arena {
+                    match expression {
+                        Expr::Call { args, .. } => {
+                            arguments.extend(args.iter().map(|argument| argument.0));
+                        }
+                        Expr::SafeCall { args, .. } => {
+                            arguments.extend(args.iter().flatten().map(|argument| argument.0));
+                        }
+                        _ => {}
+                    }
+                }
+                arguments
+            })
+            .contains(&expression.0)
+    }
+
     /// A lambda whose selected member parameter gives it no function or SAM shape (a bare callee
     /// type variable) is analysed before inference, so its natural function type infers that
     /// variable: `Holder().id { 42 }` is `T = () -> Int`, as kotlinc infers it.
     pub(super) fn unshaped_member_argument(
         &mut self,
         scope: &CheckerScope<'_>,
-        member: Option<&MemberLambdaShape>,
+        call: ExprId,
+        selected_parameters: Option<&[Option<Ty>]>,
         (index, argument): (usize, ExprId),
         implicit_label: Option<&str>,
     ) -> Option<Ty> {
-        let expected = member?.expected_types.get(index).copied().flatten()?;
+        // A call that is itself an argument may still be completed by the enclosing parameter.
+        if self.is_call_argument(call) {
+            return None;
+        }
+        let expected = selected_parameters?.get(index).copied().flatten()?;
         self.lambda_awaits_unshaped_analysis(argument, expected)
             .then(|| self.check_unshaped_argument(scope, argument, implicit_label))
+    }
+
+    /// An extension call's lambda whose selected parameter is a bare type variable that nothing
+    /// has fixed: neither an explicit type argument, the receiver, nor an instantiated callable
+    /// expectation. The parameters are the declared ones, so the shape's fixed bindings apply first.
+    pub(super) fn unshaped_extension_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+        (index, argument): (usize, ExprId),
+        implicit_label: Option<&str>,
+    ) -> Option<Ty> {
+        let shape = shape?;
+        if shape
+            .expected_types
+            .as_ref()
+            .is_some_and(|types| types.get(index).is_some_and(Option::is_some))
+        {
+            return None;
+        }
+        let selected = shape
+            .argument_parameters
+            .iter()
+            .map(|&parameter| unfixed_parameter(parameter, &shape.fixed_input_bindings))
+            .collect::<Vec<_>>();
+        self.unshaped_member_argument(
+            scope,
+            call,
+            Some(&selected),
+            (index, argument),
+            implicit_label,
+        )
     }
 
     /// An argument checked once its selected parameter is known to give it no function shape: a
@@ -434,6 +495,17 @@ impl Checker<'_> {
                 )
             })
             .collect();
+        let selected_parameters = argument_parameters
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(source_index, parameter_index)| {
+                matches!(self.file.expr(args[source_index]), Expr::Lambda { .. })
+                    .then(|| semantic.params.get(parameter_index).copied())
+                    .flatten()
+                    .and_then(|param| unfixed_parameter(param, &binds))
+            })
+            .collect();
         crate::trace_compiler!(
             "provider_lambda",
             "call={call:?} name={name} expectations={expectations:?}",
@@ -445,6 +517,7 @@ impl Checker<'_> {
         self.member_expectations_fit_written_lambdas(args, &expectations)
             .then_some(ProviderLambdaShape {
                 expectations,
+                selected_parameters,
                 accepted,
             })
     }
@@ -639,9 +712,7 @@ impl Checker<'_> {
                                 scope,
                                 argument_expr,
                                 expected,
-                                declared.is_some_and(|declared| {
-                                    ty_mentions_param(declared, &unbound_formals)
-                                }),
+                                declared.map(|declared| (declared, unbound_formals.as_slice())),
                             );
                         };
                         let Some(expected) = expected else {
@@ -741,14 +812,11 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         argument: ExprId,
         expected: Option<Ty>,
-        declared_has_unbound_formal: bool,
+        declared_with_unbound_formals: Option<(Ty, &[crate::types::TyParamName])>,
     ) -> bool {
         let Expr::CallableRef { receiver, name } = self.file.expr(argument) else {
             return true;
         };
-        if declared_has_unbound_formal {
-            return true;
-        }
         let Some(expected) =
             expected.map(|expected| self.declared_function_semantic_type(expected))
         else {
@@ -757,6 +825,30 @@ impl Checker<'_> {
         let TyKind::Fun(expected_function) = expected.non_null().kind() else {
             return true;
         };
+        // A shape that still mentions an unbound callee formal fixes no parameter or result type
+        // yet. A reference to a class constructor still decides how many values it accepts, so it
+        // is probed against the declared shape, whose open formals the shared reference mapper
+        // reads as inputs constrained only by their bounds (`::ClassA` cannot fit `(T1) -> R`).
+        // The expectation may already have erased a formal to its bound, hence the declared shape.
+        // Any other reference stays postponed until the call supplies its types.
+        let unbound = declared_with_unbound_formals.filter(|(declared, formals)| {
+            !formals.is_empty() && ty_mentions_param(*declared, formals)
+        });
+        if let Some((declared, _)) = unbound {
+            if receiver.is_some() {
+                return true;
+            }
+            let TyKind::Fun(declared_function) = self
+                .declared_function_semantic_type(declared)
+                .non_null()
+                .kind()
+            else {
+                return true;
+            };
+            return self
+                .constructor_reference_adapts_to(scope, name, declared_function)
+                .unwrap_or(true);
+        }
         if expected.mentions_ty_param() {
             return true;
         }
@@ -2150,5 +2242,216 @@ pub(super) fn seed_fixed_input_bindings(
 ) {
     for (formal, actual) in shape.iter().flat_map(|shape| &shape.fixed_input_bindings) {
         known.entry(*formal).or_insert(*actual);
+    }
+}
+
+/// `parameter` when it is not a type variable the call's bindings already fix; such a variable has
+/// a type, so a lambda passed for it takes its shape from that type, not from analysis alone.
+pub(super) fn unfixed_parameter(
+    parameter: Ty,
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Option<Ty> {
+    let fixed = parameter
+        .non_null()
+        .ty_param_name()
+        .is_some_and(|formal| bindings.get(formal).is_some());
+    (!fixed).then_some(parameter)
+}
+
+/// The shape a provider member family gives a call's functional arguments.
+pub(super) struct ProviderLambdaShape {
+    pub(super) expectations: Vec<Option<FunctionalArgumentExpectation>>,
+    /// Per source argument, the selected candidate's parameter for a lambda literal, with the
+    /// bindings already known applied. A lambda whose parameter is a bare type variable has no
+    /// expectation above: it is analysed as a standalone literal.
+    pub(super) selected_parameters: Vec<Option<Ty>>,
+    /// Whether a candidate accepts the arguments. Otherwise this is the shape of the one candidate
+    /// an inapplicable call is reported against, which counts only once every other source of the
+    /// call has declined.
+    pub(super) accepted: bool,
+}
+
+/// Every source of a lambda argument's shape for one member call, decided in ONE place.
+///
+/// These used to be consulted as separate channels at each call site, in a priority order written
+/// out again at every site: a member's expectation, a member extension's parameter types, an
+/// extension's shape, a module member's shape, and a provider member's expectations, first to
+/// answer winning. Writing the order repeatedly is how the orders came to disagree — the member
+/// channel answering first meant `{ entry -> … }` against `Map.forEach` was shaped by the
+/// two-parameter Java `BiConsumer` and the Kotlin extension never got its turn.
+///
+/// Precedence is a WHOLE-CALL decision: once a source member or an extension supplies a shape, an
+/// empty slot is never filled from a different provider's candidate, because two candidates that
+/// cannot both be selected must not contribute expectations to one call.
+pub(super) struct CallLambdaShaping {
+    /// The selected module member's shape, when a member was selected at all.
+    pub(super) module: Option<MemberLambdaShape>,
+    /// A member extension's, else an extension's.
+    pub(super) extension: Option<crate::symbol_resolver::LambdaCallShape>,
+    /// A semantic provider's, consulted only when nothing above answered.
+    pub(super) provider: Option<Vec<Option<FunctionalArgumentExpectation>>>,
+    /// The parameters the provider's applicable candidate selects for the call's lambda literals,
+    /// when no member or extension shaped the call. A lambda whose parameter is a bare type
+    /// variable has no expectation above and is analysed as a standalone literal.
+    pub(super) provider_parameters: Option<Vec<Option<Ty>>>,
+}
+
+impl Checker<'_> {
+    /// Decide, ONCE, where each lambda argument of a member call gets its shape — including the
+    /// safe-call arguments typed from the selected receiver callable.
+    ///
+    /// Every source is asked here in one order, rather than each call site repeating the order for
+    /// itself. See [`CallLambdaShaping`] for why the repetition mattered.
+    ///
+    /// `module_member` is the source member the call already selected, with its generic plan.
+    pub(super) fn call_lambda_shaping(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        (receiver, name): (Ty, &str),
+        untyped: UntypedLambdaCall<'_>,
+        result_constraint: CallResultConstraint,
+        module_member: Option<(&crate::libraries::LibraryMember, Option<&GenericMemberPlan>)>,
+    ) -> CallLambdaShaping {
+        let UntypedLambdaCall {
+            args,
+            partial,
+            arg_names,
+            trailing_lambda,
+            type_args: explicit_type_args,
+            expected: _,
+        } = untyped;
+        let method_sig = module_member.map(|(member, _)| member);
+        let generic_member = module_member.and_then(|(_, plan)| plan);
+        let module = method_sig.and_then(|member| {
+            let contextual = self.contextual_call_shape(
+                scope,
+                &member.params,
+                &member.call_sig,
+                member.context_count,
+                arg_names,
+            )?;
+            module_member_lambda_shape(
+                &self.fed_source(),
+                member,
+                generic_member,
+                &contextual,
+                self.written_call_arguments(args, arg_names, trailing_lambda),
+            )
+        });
+        // A member normally supplies the call's lambda shape. A member that needs lambda-to-SAM
+        // conversion does not suppress a conversion-free extension, because the overload selector
+        // applies that same preference before member precedence.
+        let provider_candidate = method_sig
+            .is_none()
+            .then(|| {
+                self.provider_member_lambda_expectations(
+                    scope,
+                    call,
+                    ProviderMemberFamily {
+                        result_constraint,
+                        ..self.value_member_family(receiver, name)
+                    },
+                    name,
+                    (args, partial),
+                    explicit_type_args,
+                )
+            })
+            .flatten();
+        let provider_parameters = provider_candidate
+            .as_ref()
+            .filter(|shape| shape.accepted)
+            .map(|shape| shape.selected_parameters.clone());
+        let provider_shape =
+            provider_candidate.filter(|shape| shape.expectations.iter().any(Option::is_some));
+        let (provider, reported_against) = match provider_shape {
+            Some(shape) if shape.accepted => (Some(shape.expectations), None),
+            Some(shape) => (None, Some(shape.expectations)),
+            None => (None, None),
+        };
+        let provider_needs_sam = provider
+            .as_ref()
+            .is_some_and(|expectations| expectations.iter().flatten().any(|it| it.sam_conversion));
+        // An extension is worth looking up only for a call that HAS a lambda or callable-reference
+        // argument to shape, on a receiver that typed at all — the member-call path has always
+        // guarded its extension lookups this way, and the lookup is the expensive part.
+        let shapeable = receiver != Ty::Error
+            && args.iter().any(|&argument| {
+                matches!(
+                    self.file.expr(argument),
+                    Expr::Lambda { .. } | Expr::CallableRef { .. }
+                )
+            });
+        let consider_extension =
+            shapeable && method_sig.is_none() && (provider.is_none() || provider_needs_sam);
+        let member_extension = if consider_extension {
+            self.member_extension_lambda_shape(
+                scope,
+                result_constraint,
+                MemberExtensionCall {
+                    extension_receiver: receiver,
+                    name,
+                    args,
+                    partial_arg_tys: partial,
+                    arg_names,
+                    explicit_type_args,
+                    trailing_lambda,
+                },
+            )
+        } else {
+            member_extension_selection::MemberExtensionLambdaShape::Absent
+        };
+        let member_extension_claimed = !matches!(
+            &member_extension,
+            member_extension_selection::MemberExtensionLambdaShape::Absent
+        );
+        // An ambiguous extension rung claims the call just as an ambiguous member-extension rung
+        // does: no later source may shape its lambdas.
+        let mut extension_claimed = member_extension_claimed;
+        let extension = member_extension.selected().or_else(|| {
+            if !consider_extension || extension_claimed {
+                return None;
+            }
+            let shape = self.extension_lambda_shape(scope, call, receiver, name, untyped);
+            extension_claimed = matches!(
+                shape,
+                member_extension_selection::MemberExtensionLambdaShape::Ambiguous
+            );
+            shape.selected()
+        });
+        // A call selected by the lambda's RETURN type (`recv.sumOf { … }`) has no JVM method under
+        // its source name, so every signature-driven source above misses it. It is the last source
+        // asked, and it is asked HERE rather than at the call site so that the decision stays one
+        // decision: the selector's `it` comes from the receiver's element type, at the lambda's own
+        // argument position.
+        let extension = extension.or_else(|| {
+            if !consider_extension || extension_claimed {
+                return None;
+            }
+            self.lambda_return_overload_shape(receiver, name, args)
+        });
+        // The same fitness rule, applied to the other carrier. See
+        // [`Self::shape_fits_written_lambdas`] for why the two count parameters differently.
+        let extension = extension.filter(|shape| self.shape_fits_written_lambdas(args, shape));
+        let provider = (!member_extension_claimed && (extension.is_none() || !provider_needs_sam))
+            .then_some(provider)
+            .flatten();
+        // No source accepts the call: kotlinc analyzes its functional arguments against the one
+        // member the call is then reported against. An inapplicable member must not block an
+        // extension that does accept them, so that shape counts only after every source declined.
+        let provider = provider.or_else(|| {
+            (extension.is_none() && !extension_claimed)
+                .then_some(reported_against)
+                .flatten()
+        });
+        let provider_parameters = (module.is_none() && extension.is_none() && !extension_claimed)
+            .then_some(provider_parameters)
+            .flatten();
+        CallLambdaShaping {
+            module,
+            extension,
+            provider,
+            provider_parameters,
+        }
     }
 }

@@ -57,9 +57,17 @@ impl CheckedSourceFacts for HandoffSourceFacts<'_> {
 
     fn dependency_property_getter(
         &self,
-        property: ExternalPropertyId,
-    ) -> Option<ExternalCallableId> {
-        Some(self.callables.property(property)?.getter)
+        operation: &crate::ir::IrCheckedOperation,
+    ) -> Option<crate::plugins::DependencyGetter> {
+        let access = self.callables.dependency_accessor(operation)?;
+        if access.writes() {
+            return None;
+        }
+        Some(crate::plugins::DependencyGetter {
+            getter: access.target,
+            callee: access.callee(),
+            receiver: access.receiver,
+        })
     }
 
     fn dependency_shape(&self, callable: ExternalCallableId) -> Option<DependencyCallableShape> {
