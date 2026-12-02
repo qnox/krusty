@@ -1,6 +1,7 @@
 //! Resolver-backed classifier, type, and member-extension lookups for signature solving.
 
 use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
+use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 
 impl ProductionSignatureSemantics<'_> {
@@ -114,35 +115,6 @@ impl ProductionSignatureSemantics<'_> {
             .ok_or_else(Self::failure)
     }
 
-    /// The type-use annotations written on a function type and its components, bound by Pass 1.
-    fn function_type_annotations(
-        &self,
-        scope: crate::fir::SignatureScope,
-        reference: &TypeRef,
-    ) -> Vec<crate::types::FnAnnotation> {
-        super::super::source_type_resolution::function_type_annotations(
-            reference,
-            &mut |occurrence| {
-                self.headers
-                    .type_use_annotations
-                    .at(scope.source, occurrence.span.lo)
-                    .iter()
-                    .filter_map(|&span| {
-                        let annotation = crate::ast::AnnotationRef {
-                            name: String::new(),
-                            at: span.lo,
-                            name_end: span.hi,
-                            span,
-                            property_site: None,
-                        };
-                        self.table
-                            .resolved_annotation(scope.source.raw(), &annotation)
-                    })
-                    .collect()
-            },
-        )
-    }
-
     pub(super) fn signature_type_ref_at_impl(
         &self,
         scope: crate::fir::SignatureScope,
@@ -186,7 +158,8 @@ impl ProductionSignatureSemantics<'_> {
                 );
             }
             let mut unresolved = false;
-            let annotations = self.function_type_annotations(scope, reference);
+            let annotations =
+                bound_function_type_annotations(self.headers, self.table, scope.source, reference);
             let function = super::super::typeref_leaf(
                 reference,
                 &mut |component| match self.signature_type_ref_at_with_site(
@@ -478,7 +451,8 @@ impl ProductionSignatureSemantics<'_> {
         // component recursion differs, so a component this path cannot resolve refuses the whole
         // reference instead of silently publishing `Ty::Error`.
         let mut unresolved = false;
-        let annotations = self.function_type_annotations(scope, reference);
+        let annotations =
+            bound_function_type_annotations(self.headers, self.table, scope.source, reference);
         let leaf = super::super::typeref_leaf(
             reference,
             &mut |component| match self.signature_type_ref_at_with_site(

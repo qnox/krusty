@@ -147,6 +147,32 @@ fn declared_function_annotations(reference: &TypeRef, classes: &ClassNames) -> V
     })
 }
 
+/// The type-use annotations a header-streamed function type writes, as bound by Pass 1.
+pub(crate) fn bound_function_type_annotations(
+    headers: &crate::fir::StreamedHeaderModule,
+    table: &SymbolTable,
+    source: crate::fir::SourceFileId,
+    reference: &TypeRef,
+) -> Vec<FnAnnotation> {
+    function_type_annotations(reference, &mut |occurrence| {
+        headers
+            .type_use_annotations
+            .at(source, occurrence.span.lo)
+            .iter()
+            .filter_map(|&span| {
+                let annotation = crate::ast::AnnotationRef {
+                    name: String::new(),
+                    at: span.lo,
+                    name_end: span.hi,
+                    span,
+                    property_site: None,
+                };
+                table.resolved_annotation(source.raw(), &annotation)
+            })
+            .collect()
+    })
+}
+
 /// The phase-independent leaf of a `TypeRef`, resolved identically by signature collection, the
 /// checker, and lowering: a function type, builtin scalar/`String`/`Unit`, or primitive array.
 /// Classifiers, `Array<T>`, and type parameters remain the caller's name-lookup responsibility;
