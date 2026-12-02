@@ -274,6 +274,9 @@ pub(super) struct FileClasses {
     /// The representation bridges the tables hold, each with its function and that function's
     /// type, likewise defined with the file's bodies.
     pub(super) bridges: Vec<(OverrideBridge, u32, u32)>,
+    /// The `equals`, `hashCode` and `toString` bodies an annotation class's table holds, each with
+    /// its function and that function's type, defined over the class's members.
+    pub(super) annotation_members: Vec<(ClassId, AnyMember, u32, u32)>,
     /// The checked property each realized member read or write (by expression) selected.
     properties: HashMap<u32, PropertyId>,
     /// The base no file declares that each class extends, itself or through its superclasses,
@@ -696,9 +699,8 @@ fn inherited_table(
 fn check_supported(ir: &IrFile, id: ClassId) -> Result<(), Unsupported> {
     let class = &ir.classes[id as usize];
     let name = class.fq_name();
-    // An annotation class, applied or constructed, is an ordinary layout. An annotation instance
-    // compares, hashes and prints by its members, which this object form does not provide: those
-    // three slots stay unrealized, so a use of one declines at the call.
+    // An annotation class, applied or constructed, is an ordinary layout whose instances compare,
+    // hash and print by their members (see `lower::objects::annotation_members`).
     let construct = if class.prop_ref.is_some() || class.func_ref.is_some() {
         "a callable reference"
     } else if class.lambda.is_some() || class.sam_wrapper.is_some() {
@@ -1054,6 +1056,7 @@ pub(super) fn declare(
     // own. An abstract class's entries are what a later file extending it inherits.
     let mut accessors: Vec<(Accessor, u32, u32)> = Vec::new();
     let mut bridges: Vec<(OverrideBridge, u32, u32)> = Vec::new();
+    let mut annotation_members: Vec<(ClassId, AnyMember, u32, u32)> = Vec::new();
     let mut realized = vec![[true; ANY_SLOTS as usize]; ir.classes.len()];
     let mut entries: Vec<Vec<Option<u32>>> = vec![Vec::new(); ir.classes.len()];
     let mut ancestry: Vec<Vec<u32>> = vec![Vec::new(); ir.classes.len()];
@@ -1094,6 +1097,7 @@ pub(super) fn declare(
             Synthesized {
                 accessors: &mut accessors,
                 bridges: &mut bridges,
+                annotation_members: &mut annotation_members,
             },
         );
         // A materialized value-class storage layout is not an object this target constructs
@@ -1165,6 +1169,7 @@ pub(super) fn declare(
         slot_types,
         accessors,
         bridges,
+        annotation_members,
         properties: properties
             .iter()
             .filter(|access| access.direct_member)
@@ -1188,6 +1193,7 @@ pub(super) fn declare(
 struct Synthesized<'a> {
     accessors: &'a mut Vec<(Accessor, u32, u32)>,
     bridges: &'a mut Vec<(OverrideBridge, u32, u32)>,
+    annotation_members: &'a mut Vec<(ClassId, AnyMember, u32, u32)>,
 }
 
 /// What one class's table entries are resolved against.
@@ -1222,7 +1228,11 @@ impl TableEntries<'_> {
             laid_out,
             base,
         } = *self;
-        let Synthesized { accessors, bridges } = synthesized;
+        let Synthesized {
+            accessors,
+            bridges,
+            annotation_members,
+        } = synthesized;
         let class = &ir.classes[id as usize];
         let table = tables.table(id);
         let mut resolved = Vec::with_capacity(table.vtable.len());
@@ -1274,6 +1284,13 @@ impl TableEntries<'_> {
                 },
             };
             let function = match entry {
+                // An annotation instance equals, hashes and prints by its members, which no class
+                // body declares: the table holds the body synthesized over the class's members.
+                Slot::AnyMember(member) if class.is_annotation => {
+                    let function = module.declare();
+                    annotation_members.push((id, *member, function, ty));
+                    function
+                }
                 Slot::AnyMember(member) => {
                     match inherited_any_member(ir, runtime, module, id, *member, base) {
                         Some(function) => function,
@@ -1363,9 +1380,6 @@ fn inherited_any_member(
     member: AnyMember,
     base: OwnedBase,
 ) -> Option<u32> {
-    if ir.classes[class as usize].annotation_impl_of.is_some() {
-        return None;
-    }
     Some(match (member, base) {
         (AnyMember::Equals, _) => runtime.objects.identity_equals,
         (AnyMember::HashCode, _) => runtime.identity.hash_code,
