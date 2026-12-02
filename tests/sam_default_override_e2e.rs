@@ -71,11 +71,10 @@ fun rejected() {\n\
 ";
 
 fn observed(
-    file: &str,
-    source: &str,
+    sources: &[(&str, &str)],
     classpath: &[PathBuf],
 ) -> Vec<(String, usize, usize, String)> {
-    let result = common::compiler_diagnostics(&[(file, source)], classpath);
+    let result = common::compiler_diagnostics(sources, classpath);
     let mut krusty = errors(&result.krusty_stderr);
     krusty.extend(errors(&result.krusty_stdout));
     let reference = errors(&result.reference_stderr);
@@ -104,7 +103,7 @@ fn observed(
 
 #[test]
 fn kotlin_default_override_keeps_the_remaining_abstract_method() {
-    let found = observed("DefaultOverride.kt", KOTLIN, &[]);
+    let found = observed(&[("DefaultOverride.kt", KOTLIN)], &[]);
     assert_eq!(found.len(), 1, "one diagnostic, got {found:?}");
     assert_eq!(
         found,
@@ -125,7 +124,7 @@ fn java_default_override_keeps_the_remaining_abstract_method() {
     )
     .expect("javac compiles the functional interface")
     .0;
-    let found = observed("JavaDefaultOverride.kt", JAVA_USE, &[classes]);
+    let found = observed(&[("JavaDefaultOverride.kt", JAVA_USE)], &[classes]);
     assert_eq!(found.len(), 1, "one diagnostic, got {found:?}");
     assert_eq!(
         found,
@@ -135,6 +134,38 @@ fn java_default_override_keeps_the_remaining_abstract_method() {
             33,
             "parameter type mismatch: actual type is 'Int', but 'String!' was expected."
                 .to_string()
+        )]
+    );
+}
+
+/// The unshaped-lambda diagnostic drop keys on byte offsets in a sink shared by every
+/// file. A valid constructor lambda in a later file must leave an earlier file's error
+/// in place when those offsets overlap.
+#[test]
+fn a_later_sam_constructor_keeps_an_earlier_files_error() {
+    const EARLIER: &str = "\
+fun z()=1\n\
+fun broken(): Int = \"no\"\n\
+\n\
+fun interface Base<T> {\n\
+    fun accept(value: T)\n\
+}\n\
+\n\
+fun interface Sub<T> : Base<T> {\n\
+    fun consume(value: T)\n\
+    override fun accept(value: T) = consume(value)\n\
+}\n\
+";
+    const LATER: &str = "fun accepted() = Sub<String> { value -> value }\n";
+    let found = observed(&[("Earlier.kt", EARLIER), ("Later.kt", LATER)], &[]);
+    assert_eq!(found.len(), 1, "one diagnostic, got {found:?}");
+    assert_eq!(
+        found,
+        [(
+            "Earlier.kt".to_string(),
+            2,
+            21,
+            "return type mismatch: expected 'Int', actual 'String'.".to_string()
         )]
     );
 }
