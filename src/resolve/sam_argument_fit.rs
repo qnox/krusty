@@ -206,47 +206,37 @@ impl Checker<'_> {
         let TyKind::Fun(lambda) = actual.non_null().kind() else {
             return false;
         };
+        let source = self.fed_source();
+        let views = super::sam_constructors::sam_parameter_views(&source, signature, application);
         let expected_function = Ty::fun_with_shape(
-            signature
-                .params
-                .iter()
-                .copied()
-                .map(|parameter| {
-                    super::sam_constructors::sam_comparison_parameter(
-                        signature,
-                        application,
-                        parameter,
-                    )
-                })
-                .collect(),
+            views.iter().map(|view| view.diagnostic).collect(),
             signature.ret,
             signature.context_count,
             signature.has_receiver,
             signature.suspend,
         );
-        let TyKind::Fun(expected) = expected_function.kind() else {
-            return false;
-        };
-        let mismatches =
-            expected
-                .params
-                .iter()
-                .enumerate()
-                .filter_map(|(index, expected_parameter)| {
-                    let lambda_parameter = lambda.params.get(index).copied()?;
-                    (!self.sam_parameter_accepts(*expected_parameter, lambda_parameter))
-                        .then_some((index, *expected_parameter, lambda_parameter))
-                })
-                .collect::<Vec<_>>();
+        let mismatches = views
+            .iter()
+            .enumerate()
+            .filter_map(|(index, view)| {
+                let lambda_parameter = lambda.params.get(index).copied()?;
+                (!self.sam_parameter_accepts(view.check, lambda_parameter)).then_some((
+                    index,
+                    view,
+                    lambda_parameter,
+                ))
+            })
+            .collect::<Vec<_>>();
         if mismatches.is_empty() {
             return false;
         }
-        let nullability_only =
-            mismatches
-                .iter()
-                .all(|(_, expected_parameter, lambda_parameter)| {
-                    expected_parameter.non_null() == lambda_parameter.non_null()
-                });
+        // A nullable type argument stays flexible, so only a parameter that fails the flexible
+        // check is a mismatch. When every such mismatch is nullability, the diagnostic names the
+        // whole function; a real type difference names that parameter and leaves a nullability
+        // mismatch on another parameter unreported.
+        let nullability_only = mismatches.iter().all(|(_, view, lambda_parameter)| {
+            view.diagnostic.non_null() == lambda_parameter.non_null()
+        });
         if nullability_only {
             let actual_function = Ty::fun_with_shape(
                 lambda.params.clone(),
@@ -267,7 +257,11 @@ impl Checker<'_> {
             .get(&argument.0)
             .cloned()
             .unwrap_or_default();
-        for (index, expected_parameter, lambda_parameter) in mismatches {
+        for (index, view, lambda_parameter) in mismatches {
+            if view.diagnostic.non_null() == lambda_parameter.non_null() {
+                continue;
+            }
+            let expected_parameter = view.diagnostic;
             let span = spans
                 .get(index)
                 .copied()

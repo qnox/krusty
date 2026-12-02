@@ -186,3 +186,78 @@ fn nullable_java_sam_parameter_rejects_a_non_null_lambda() {
         )]
     );
 }
+
+/// `@Nullable String` stays nullable when it is the same type as the type argument. The type
+/// parameter is flexible, so `a: String` fits `T = String?`; `b` does not, because it is declared
+/// `@Nullable String` rather than an occurrence of `T`.
+#[test]
+fn nullable_parameter_beside_a_type_parameter_is_not_flexible() {
+    const NULLABLE: &str = "package org.jetbrains.annotations;\n\
+        import java.lang.annotation.*;\n\
+        @Retention(RetentionPolicy.CLASS)\n\
+        @Target({ElementType.METHOD, ElementType.FIELD, ElementType.PARAMETER, \
+        ElementType.LOCAL_VARIABLE, ElementType.TYPE_USE})\n\
+        public @interface Nullable { String value() default \"\"; }\n";
+    const FACE: &str = "import org.jetbrains.annotations.Nullable;\n\
+        public interface J<T> {\n\
+        \x20   void accept(T a, @Nullable String b);\n\
+        }\n";
+    let Some((java_dir, _)) = common::javac_compile(
+        &[
+            (
+                "org/jetbrains/annotations/Nullable.java".to_string(),
+                NULLABLE.to_string(),
+            ),
+            ("J.java".to_string(), FACE.to_string()),
+        ],
+        &[],
+    ) else {
+        eprintln!("skipping: JDK unavailable");
+        return;
+    };
+    let source = "fun rejected(): J<String?> = J<String?> { a: String, b: String -> }\n\
+                  fun accepted(): J<String?> = J<String?> { a: String, b: String? -> }\n";
+    let result =
+        common::compiler_diagnostics(&[("MixedSam.kt", source)], std::slice::from_ref(&java_dir));
+    if let Some(root) = java_dir.parent() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    assert_ne!(
+        result.reference_code, 0,
+        "kotlinc rejects the non-null nullable parameter"
+    );
+    assert_ne!(
+        result.krusty_code, 0,
+        "krusty rejects the non-null nullable parameter"
+    );
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(krusty.len(), 1, "one diagnostic, got {krusty:?}");
+    assert_eq!(
+        reference.len(),
+        1,
+        "kotlinc emits one diagnostic: {reference:?}"
+    );
+    assert_eq!(
+        krusty, reference,
+        "krusty {krusty:?}\nkotlinc {reference:?}"
+    );
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| (
+                error.file.as_str(),
+                error.line,
+                error.column,
+                error.message.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            "MixedSam.kt",
+            1,
+            41,
+            "argument type mismatch: actual type is '(String, String) -> Unit', but '(String?, String?) -> Unit' was expected."
+        )]
+    );
+}
