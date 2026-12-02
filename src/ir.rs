@@ -330,6 +330,9 @@ impl IrCheckedSubstitution {
 pub struct IrInlineDefaultMask {
     pub mask: u32,
     pub parameters: Vec<u32>,
+    /// The value-parameter ordinals that declare a default and receive an argument: the body
+    /// stores the default into them, so a lambda passed for one is a function value, not inlined.
+    pub value_parameters: Vec<u32>,
 }
 
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
