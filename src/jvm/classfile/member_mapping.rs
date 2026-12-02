@@ -27,6 +27,9 @@ pub(super) struct MappedMembers {
     /// Descriptors of the locals the class's own code declares. kotlinc maps a local's type when
     /// it declares the variable; a local the inliner copies keeps the callee's descriptor.
     local_types: crate::fx_hash::HashSet<String>,
+    /// Signatures of the inline functions whose bodies the class's own code splices, in order, so
+    /// a rollback of scratch code forgets the ones it recorded.
+    callee_signatures: Vec<String>,
 }
 
 impl MappedMembers {
@@ -42,12 +45,15 @@ impl MappedMembers {
     /// How many references and local types the class's own code names; the mention cache is
     /// rebuilt when it grows.
     pub(super) fn mapped_count(&self) -> usize {
-        self.mapped.len() + self.local_types.len()
+        self.mapped.len() + self.local_types.len() + self.callee_signatures.len()
     }
 
     /// The local variable descriptors the class's own code declares.
     pub(super) fn local_types(&self) -> impl Iterator<Item = &str> {
-        self.local_types.iter().map(String::as_str)
+        self.local_types
+            .iter()
+            .chain(&self.callee_signatures)
+            .map(String::as_str)
     }
 
     /// Whether only copied code names the member reference at `index`.
@@ -79,7 +85,17 @@ impl ClassWriter {
     /// callee's own signature to emit the inline call, so the nested classes its parameter and
     /// return types name get `InnerClasses` rows even though no `invoke*` names the descriptor.
     pub fn map_inline_callee_signature(&mut self, descriptor: &str) {
-        self.members.local_types.insert(descriptor.to_string());
+        self.members.callee_signatures.push(descriptor.to_string());
+    }
+
+    /// How many inline callee signatures the class has recorded, for a checkpoint.
+    pub(super) fn callee_signature_count(&self) -> usize {
+        self.members.callee_signatures.len()
+    }
+
+    /// Forget the inline callee signatures recorded past the first `count`.
+    pub(super) fn truncate_callee_signatures(&mut self, count: usize) {
+        self.members.callee_signatures.truncate(count);
     }
 
     /// Declare a local of `descriptor`: kotlinc's type mapper maps it unless the declaration is
