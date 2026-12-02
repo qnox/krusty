@@ -242,19 +242,32 @@ fn equality_bound_refines_parameter_and_equal_stable_operand_in_checked_fir() {
 /// The checked FIR of `read` in a data class program under `StrictEquals`, with the generated
 /// `equals` bound to its class from the release that has strict equality for structural classes.
 fn generated_bound_read(release: crate::kotlin_version::KotlinVersion) -> Option<Ty> {
+    generated_bound_read_of(
+        release,
+        "data class Point(val x: Int)\n\
+         fun read(a: Any): Int {\n\
+             if (Point(1) != a) return 0\n\
+             return a.x\n\
+         }\n",
+        Ty::Int,
+    )
+}
+
+/// The type the property read of `read` in `declarations` (under `StrictEquals`) has as its
+/// receiver, where the read itself has type `read_type`.
+fn generated_bound_read_of(
+    release: crate::kotlin_version::KotlinVersion,
+    declarations: &str,
+    read_type: Ty,
+) -> Option<Ty> {
     let features = crate::features::LangFeatures::for_release(
         release,
         crate::language_version::LanguageVersion::V2_5,
         crate::language_version::LanguageVersion::V2_5,
     );
-    let source = "// LANGUAGE: +StrictEquals\n\
-         data class Point(val x: Int)\n\
-         fun read(a: Any): Int {\n\
-             if (Point(1) != a) return 0\n\
-             return a.x\n\
-         }\n";
+    let source = format!("// LANGUAGE: +StrictEquals\n{declarations}");
     let (body, _) = super::test_support::try_checked_function_body_rewriting(
-        source,
+        &source,
         "read",
         jvm_semantics(),
         &features,
@@ -270,7 +283,7 @@ fn generated_bound_read(release: crate::kotlin_version::KotlinVersion) -> Option
         else {
             return None;
         };
-        (expression.ty.get() == Ty::Int).then(|| body.expr(receiver.value).map(|r| r.ty.get()))?
+        (expression.ty.get() == read_type).then(|| body.expr(receiver.value).map(|r| r.ty.get()))?
     })
 }
 
@@ -280,6 +293,28 @@ fn a_generated_equals_bound_narrows_the_other_operand_from_the_release_that_bind
     assert_eq!(
         generated_bound_read(KotlinVersion::V2_5_0_RC2),
         Some(Ty::obj("Point")),
+    );
+}
+
+#[test]
+fn a_generic_generated_equals_bound_reads_as_the_class_with_star_projected_arguments() {
+    use crate::kotlin_version::KotlinVersion;
+    // kotlinc 2.5 reads the argument-less bound of `Box<T>`'s generated `equals` as `Box<*>`, so
+    // the property of the type parameter's type reads as its upper bound, `Any?`.
+    assert_eq!(
+        generated_bound_read_of(
+            KotlinVersion::V2_5_0_RC2,
+            "data class Box<T>(val t: T)\n\
+             fun read(a: Any): Any? {\n\
+                 if (Box(1) != a) return null\n\
+                 return a.t\n\
+             }\n",
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        ),
+        Some(Ty::obj_args(
+            "Box",
+            &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))]
+        )),
     );
 }
 
