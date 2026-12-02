@@ -3657,14 +3657,14 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     // A value with no `invoke` member is not an unresolved lookup; the body
                     // checker reports that the property cannot be called.
                     if spelling != "invoke"
-                        && !self
-                            .with_resolver(scope, |resolver| {
-                                Some(super::super::invoke_selection::receiver_declares_invoke_function(
+                        && !self.with_resolver(scope, |resolver| {
+                            Some(
+                                super::super::invoke_selection::receiver_declares_invoke_function(
                                     resolver,
                                     callee.get(),
-                                ))
-                            })
-                            .unwrap_or(false)
+                                ),
+                            )
+                        })?
                     {
                         return Err(Self::failure());
                     }
