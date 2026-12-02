@@ -868,6 +868,62 @@ fun box(): String = \"OK\"
 }
 
 #[test]
+fn nullable_numeric_specificity_matches_kotlinc_diagnostics() {
+    // kotlinc 2.4.21 ignores nullability in the numeric order. `Nothing` makes both parameters
+    // applicable, so the selected overload is visible in the complete diagnostic list: `Int?`
+    // over `Long` type-checks, and `Int` over `Long?` is a return-type mismatch.
+    let stdlib = common::stdlib_jar();
+    let classpath = std::slice::from_ref(&stdlib);
+    let selected = "\
+fun nullableInt(x: Int?): String = \"int?\"
+fun nullableInt(x: Long): Int = 0
+fun pick(value: Nothing): String = nullableInt(value)
+";
+    let selected = common::compiler_diagnostics(&[("NullableInt.kt", selected)], classpath);
+    assert_eq!(
+        selected.reference_code, 0,
+        "kotlinc rejected Int? over Long:\n{}",
+        selected.reference_stderr
+    );
+    assert_eq!(
+        selected.krusty_code, 0,
+        "krusty rejected Int? over Long:\n{}{}",
+        selected.krusty_stdout, selected.krusty_stderr
+    );
+    assert_eq!(common::compiler_errors(&selected.krusty_stdout), []);
+    let selected_krusty = complete_errors(&selected.krusty_stderr, true);
+    let selected_kotlinc = complete_errors(&selected.reference_stderr, true);
+    assert_eq!(
+        selected_krusty, selected_kotlinc,
+        "Int? over Long diagnostics differ.\nkrusty:\n{}\nkotlinc:\n{}",
+        selected.krusty_stderr, selected.reference_stderr
+    );
+    assert_eq!(selected_kotlinc.len(), 0, "kotlinc reported a diagnostic");
+
+    let reversed = "\
+fun f(x: Long?): String = \"long?\"
+fun f(x: Int): Int = 0
+fun pick(value: Nothing): String = f(value)
+";
+    let reversed = common::compiler_diagnostics(&[("LongNullable.kt", reversed)], classpath);
+    common::expect_identical_rejection(&reversed, "Int over Long?");
+    let reversed_krusty = complete_errors(&reversed.krusty_stderr, true);
+    let reversed_kotlinc = complete_errors(&reversed.reference_stderr, true);
+    assert_eq!(
+        reversed_krusty.len(),
+        reversed_kotlinc.len(),
+        "Int over Long? diagnostic counts differ.\nkrusty:\n{}\nkotlinc:\n{}",
+        reversed.krusty_stderr,
+        reversed.reference_stderr
+    );
+    assert_eq!(
+        reversed_krusty, reversed_kotlinc,
+        "Int over Long? diagnostics differ.\nkrusty:\n{}\nkotlinc:\n{}",
+        reversed.krusty_stderr, reversed.reference_stderr
+    );
+}
+
+#[test]
 fn shape_tie_break_and_numeric_preference_match_kotlinc() {
     let source = include_str!("box_regressions/equallySpecificShapeAndNumericPreference.kt");
     common::expect_box_same_as_kotlinc(source, "EquallySpecificShapeAndNumericPreference");

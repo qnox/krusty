@@ -1592,8 +1592,9 @@ pub(crate) fn parameter_at_least_as_specific(
 
 /// kotlinc's non-subtype numeric specificity. `specific` and `general` are parameter types.
 /// Nullability is outside the order: `Int?` is at least as specific as `Long`, and `Int` as
-/// `Long?`, when both parameters are applicable. `nullable_int_is_more_specific_than_long` pins
-/// `Int?` against `Long`.
+/// `Long?`, when both parameters are applicable.
+/// `nullable_numeric_specificity_matches_kotlinc_diagnostics` records kotlinc 2.4.21's complete
+/// diagnostic list for both directions.
 fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
     let specific = specific.non_null();
     let general = general.non_null();
