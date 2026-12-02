@@ -161,6 +161,22 @@ fun parameter(block: () -> Unit, kind: InvocationKind) {
     );
 }
 
+/// A contract whose condition names an unresolved type is a body diagnostic. The annotation
+/// class beside it still publishes its declared retention; analysis reports the unresolved
+/// type instead of aborting.
+#[test]
+fn a_declared_retention_survives_an_unpublishable_contract_type() {
+    assert_matches_kotlinc(
+        "@Retention(AnnotationRetention.BINARY)
+annotation class Mark
+
+fun check(x: Any?) {
+    contract { returns() implies (x is Missing) }
+}
+",
+    );
+}
+
 /// A same-package `contract` that accepts the builder lambda outranks the star-imported intrinsic,
 /// so it declares no contract; an import alias of the intrinsic is not spelled `contract` and is a
 /// misplaced contract.

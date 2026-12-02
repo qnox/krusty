@@ -3855,6 +3855,7 @@ pub(crate) fn finalized_streamed_signature_index(
                     failed.push(header);
                 }
             }
+            callable_headers::publish_annotation_policies(&mut index, table);
             failed.sort_by_key(|declaration| declaration.raw());
             failed.dedup();
             return StreamedSignatureIndex {
@@ -4667,6 +4668,7 @@ pub(crate) fn finalized_streamed_signature_index(
             failed.append(&mut declarations);
             failed.sort_by_key(|declaration| declaration.raw());
             failed.dedup();
+            callable_headers::publish_annotation_policies(&mut index, table);
             return StreamedSignatureIndex {
                 index,
                 failures: failed,
@@ -4676,11 +4678,7 @@ pub(crate) fn finalized_streamed_signature_index(
     for (declaration, contract) in resolved_contracts {
         index.publish_contract(declaration, contract);
     }
-    for (&classifier, &retention) in &table.annotation_retentions {
-        if index.classifier_declaration(classifier).is_some() {
-            index.publish_annotation_policy(classifier, retention);
-        }
-    }
+    callable_headers::publish_annotation_policies(&mut index, table);
     deferred_local_headers::publish_pass_one_owner_completions(headers, &mut index);
     // Every spelling fact below was selected by explicit compact resolution or by the solver.
     // Assemble the stable sidecars only after those operations and all header publication finish;
