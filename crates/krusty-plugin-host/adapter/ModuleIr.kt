@@ -235,7 +235,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             1 -> {
                 val identity = readCallable()
-                if (identity.kind != CallableKind.FUNCTION) throw Refused("$identity is not a function")
+                if (identity.kind == CallableKind.CONSTRUCTOR) throw Refused("$identity is a constructor, not a function or an accessor")
                 ({ resolveFunction(ir, identity).symbol })
             }
             else -> throw Refused("unknown callee kind $tag")
@@ -249,7 +249,16 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             if (arguments.size != parameters) {
                 throw Refused("a call to ${symbol.owner.name} passes ${arguments.size} arguments to its $parameters parameters")
             }
-            val call = IrCallImpl(start, end, type(function), symbol, typeArguments.size, null, null)
+            // kotlinc's IR marks a property access, which the plugin IR spells as the call of its
+            // getter or setter and cannot be written any other way: a read, or an assignment.
+            val property = symbol.owner.correspondingPropertySymbol?.owner
+            val origin = when {
+                property == null -> null
+                symbol.owner == property.getter -> IrStatementOrigin.GET_PROPERTY
+                symbol.owner == property.setter -> IrStatementOrigin.EQ
+                else -> null
+            }
+            val call = IrCallImpl(start, end, type(function), symbol, typeArguments.size, origin, null)
             typeArguments.forEachIndexed { index, argument -> call.typeArguments[index] = argument(function) }
             arguments.forEachIndexed { index, argument -> call.arguments[index] = argument?.expression(function, values) }
             call
