@@ -1,7 +1,6 @@
 //! Index-based arena AST (data-oriented: no `Box`/`Rc` graph, all edges are `u32` ids into
 //! parallel `Vec`s, so a file's whole AST is one bulk-freeable allocation block).
 
-mod language_policy;
 mod retained_defaults;
 mod return_labels;
 mod span_index;
@@ -26,11 +25,11 @@ pub(crate) mod definitely_evaluated;
 mod destructuring;
 mod external_modifier_targets;
 mod import_path;
+mod language_policy;
 mod operators;
 mod property_initializers;
 mod property_shape;
 mod type_refs;
-pub use language_policy::FileLanguagePolicy;
 pub use type_refs::{QualifierArgumentLists, QualifierSegmentArguments, TrFlags, TypeRef};
 mod use_site_annotations;
 mod value_class_syntax;
@@ -45,6 +44,7 @@ pub use declaration_prefixes::{
 pub use destructuring::{DestructureProperty, DestructuringSyntax};
 pub use external_modifier_targets::{ExternalModifierTarget, ExternalModifierUse};
 pub use import_path::ImportPath;
+pub use language_policy::FileLanguagePolicy;
 use operators::{binop, unop};
 pub use operators::{BinOp, UnOp};
 pub(crate) use property_shape::setter_param_or_value;
@@ -1583,8 +1583,6 @@ impl<'a> IntoIterator for &'a CallTypeArguments {
 /// One parsed source file: its package, and arenas for every node kind.
 #[derive(Default)]
 pub struct File {
-    /// The language-feature decisions the parser derives for this file.
-    pub language: FileLanguagePolicy,
     pub package: Option<String>,
     pub is_script: bool,
     /// Common-source role supplied by the source-set driver, not parsed from Kotlin syntax.
@@ -1956,6 +1954,8 @@ pub struct File {
     /// in the structural alias tables rather than `Decl`; this exact owner set lets semantic annotation
     /// resolution use file scope without guessing from names or source text.
     pub type_alias_declaration_starts: crate::fx_hash::HashSet<u32>,
+    /// The language-feature policy this file is compiled under.
+    pub language: FileLanguagePolicy,
 }
 
 impl File {

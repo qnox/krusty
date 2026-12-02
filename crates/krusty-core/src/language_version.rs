@@ -197,7 +197,7 @@ mod tests {
     fn the_default_language_version_is_the_newest_stable_release() {
         assert_eq!(
             KotlinVersion::supported().last().copied(),
-            Some(KotlinVersion::V2_4_21)
+            Some(KotlinVersion::V2_5_0_RC2)
         );
         assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
         assert_eq!(LanguageVersion::default(), LanguageVersion::V2_4);

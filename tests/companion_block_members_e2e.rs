@@ -4,7 +4,7 @@
 //! `companion fun C.f()` stays on the file facade.
 use super::common;
 
-const LANGUAGE: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n";
+const LANGUAGE: &str = "// LANGUAGE: +CompanionBlocks\n";
 
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(&format!("{LANGUAGE}{src}"), "Main")

@@ -575,7 +575,7 @@ mod tests {
     // PLATFORM-SPECIFIC: Native oracle configuration and prepared module inputs, not JVM ABI.
     #[test]
     fn every_native_module_receives_prepared_sources_and_case_language_settings() {
-        let source = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+        let source = "// LANGUAGE: +CompanionBlocks\n\
                       // JVM_TARGET: 1.8\n\
                       // MODULE: lib\n// FILE: W.kt\n\
                       OPTIONAL_JVM_INLINE_ANNOTATION\n\
@@ -591,7 +591,7 @@ mod tests {
                 depends_on: Vec::new(),
                 files: vec![(
                     "W".to_owned(),
-                    "// LANGUAGE: +CompanionBlocksAndExtensions\n// JVM_TARGET: 1.8\n\n\
+                    "// LANGUAGE: +CompanionBlocks\n// JVM_TARGET: 1.8\n\n\
                      // FILE: W.kt\n\n\
                      value class W(val value: Int) { companion { fun answer() = 1 } }\n"
                         .to_owned(),
@@ -614,12 +614,12 @@ mod tests {
             },
         ];
         assert_eq!(modules, expected);
-        let flag = krusty::features::FeatureTable::for_version(
+        let flags = krusty::features::FeatureTable::for_version(
             krusty::kotlin_version::environment_release(),
         )
         .expect("the pinned feature table")
-        .language_argument("+CompanionBlocksAndExtensions");
-        assert_eq!(arguments, vec![flag]);
+        .language_arguments("+CompanionBlocks");
+        assert_eq!(arguments, flags);
     }
 
     #[test]
