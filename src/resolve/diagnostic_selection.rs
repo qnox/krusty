@@ -78,6 +78,12 @@ impl Checker<'_> {
         name: &str,
         receiver_ty: Ty,
     ) -> crate::diag::NamedMessage {
+        if self
+            .resolver()
+            .has_zero_argument_member_function(receiver_ty, name)
+        {
+            return crate::diagnostic_wording::function_invocation_expected(name);
+        }
         let hidden_deprecated = self
             .resolver()
             .receiver_has_hidden_deprecated_property_accessor(

@@ -327,3 +327,176 @@ fn atomic_exchange_uses_the_stdlib_jvm8_static_realizations() {
         );
     }
 }
+
+fn applied(owner: &str, args: &[Ty]) -> Ty {
+    if args.is_empty() {
+        Ty::obj(owner)
+    } else {
+        Ty::obj_args(owner, args)
+    }
+}
+
+fn has_property(
+    libraries: &super::super::JvmLibraries,
+    owner: &str,
+    args: &[Ty],
+    name: &str,
+) -> bool {
+    crate::symbol_resolver::SymbolResolver::new(libraries)
+        .select_member_property(applied(owner, args), name)
+        .is_some()
+}
+
+fn declares_function(
+    libraries: &super::super::JvmLibraries,
+    owner: &str,
+    args: &[Ty],
+    name: &str,
+) -> bool {
+    !matches!(
+        crate::symbol_resolver::declared_member_callables(libraries, applied(owner, args), name),
+        crate::libraries::Callables::None | crate::libraries::Callables::Properties(_)
+    )
+}
+
+fn call_has_function(
+    libraries: &super::super::JvmLibraries,
+    owner: &str,
+    args: &[Ty],
+    name: &str,
+) -> bool {
+    crate::symbol_resolver::SymbolResolver::new(libraries)
+        .receiver_callables(applied(owner, args), name)
+        .functions()
+        .iter()
+        .any(|function| function.kind == crate::libraries::FnKind::Member)
+}
+
+/// `java.util.Collection` and `java.util.Map`, named as Java types, keep the methods that realize
+/// their own Kotlin properties. Classes that inherit those properties (`List`, `Set`, `HashMap`,
+/// `ArrayList`) and the Kotlin faces themselves still expose the properties.
+#[test]
+fn java_collection_faces_keep_their_own_realizing_methods() {
+    let (Some(stdlib), Some(jdk)) = (
+        crate::toolchain::stdlib_jar(),
+        crate::toolchain::jdk_modules(),
+    ) else {
+        return;
+    };
+    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        vec![stdlib, jdk],
+    )));
+    let string = Ty::String;
+    let pair = [string, string];
+    let one = [string];
+
+    assert!(
+        !has_property(&libraries, "java/util/Map", &pair, "size"),
+        "java.util.Map.size is a method"
+    );
+    assert!(declares_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "size"
+    ));
+    assert!(!has_property(&libraries, "java/util/Map", &pair, "keys"));
+    assert!(!has_property(&libraries, "java/util/Map", &pair, "values"));
+    assert!(declares_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "values"
+    ));
+    assert!(!has_property(&libraries, "java/util/Map", &pair, "entries"));
+    assert!(declares_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "keySet"
+    ));
+    assert!(declares_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "entrySet"
+    ));
+    assert!(call_has_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "size"
+    ));
+    assert!(call_has_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "keySet"
+    ));
+    assert!(call_has_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "entrySet"
+    ));
+    assert!(!call_has_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "keys"
+    ));
+
+    assert!(!has_property(
+        &libraries,
+        "java/util/Collection",
+        &one,
+        "size"
+    ));
+    assert!(declares_function(
+        &libraries,
+        "java/util/Collection",
+        &one,
+        "size"
+    ));
+
+    assert!(has_property(&libraries, "java/util/List", &one, "size"));
+    assert!(!declares_function(
+        &libraries,
+        "java/util/List",
+        &one,
+        "size"
+    ));
+    assert!(!call_has_function(
+        &libraries,
+        "java/util/List",
+        &one,
+        "size"
+    ));
+    assert!(!call_has_function(
+        &libraries,
+        "java/util/HashMap",
+        &pair,
+        "size"
+    ));
+    assert!(has_property(&libraries, "java/util/Set", &one, "size"));
+    assert!(has_property(
+        &libraries,
+        "java/util/ArrayList",
+        &one,
+        "size"
+    ));
+    assert!(has_property(&libraries, "java/util/HashMap", &pair, "size"));
+    assert!(has_property(&libraries, "java/util/HashMap", &pair, "keys"));
+    assert!(has_property(
+        &libraries,
+        "kotlin/collections/Map",
+        &pair,
+        "size"
+    ));
+    assert!(has_property(
+        &libraries,
+        "kotlin/collections/Collection",
+        &one,
+        "size"
+    ));
+}

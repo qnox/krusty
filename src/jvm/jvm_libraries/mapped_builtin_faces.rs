@@ -41,6 +41,15 @@ impl JvmLibraries {
                     if mapping.physical_owner != owner {
                         continue;
                     }
+                    // The Java classifier being built keeps the methods that realize its own
+                    // Kotlin properties. `java.util.Collection.size()` and `java.util.Map.size()`
+                    // / `values()` / `keySet()` / `entrySet()` stay methods; `keys` and `entries`
+                    // are not members of that Java type. The Kotlin face and every other class
+                    // (`List`, `Set`, `HashMap`, `ArrayList`) still publish the properties: this
+                    // classifier is then not the physical owner of the realizing method.
+                    if mapping.is_property() && internal == owner {
+                        continue;
+                    }
                     if !mappings.contains(&mapping) {
                         mappings.push(mapping);
                     }
@@ -51,6 +60,28 @@ impl JvmLibraries {
             }
         }
         mappings
+    }
+
+    /// Kotlin property names a Java collection interface declares itself, so a use of that Java
+    /// type does not inherit them from the Kotlin face. `java.util.Map` keeps `size()` / `values()`
+    /// / `keySet()` / `entrySet()`, and `java.util.Collection` keeps `size()`. `List`, `Set`, and
+    /// concrete classes still inherit the properties: their physical owner is the interface, not
+    /// themselves.
+    pub(super) fn java_face_hidden_kotlin_properties(&self, internal: TypeName) -> Vec<String> {
+        if !crate::jvm::jvm_class_map::is_mapped_collection_face(internal) {
+            return Vec::new();
+        }
+        let Some(kotlin) =
+            crate::jvm::jvm_class_map::jvm_collection_to_kotlin_mutable_type_name(internal)
+        else {
+            return Vec::new();
+        };
+        self.cp
+            .mapped_builtin_members_name(kotlin)
+            .into_iter()
+            .filter(|mapping| mapping.is_property() && mapping.physical_owner == internal)
+            .map(|mapping| mapping.source_name)
+            .collect()
     }
 
     /// Kotlin source renames for function members only. Property mappings are consumed separately

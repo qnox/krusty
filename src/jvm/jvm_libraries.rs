@@ -2277,12 +2277,18 @@ impl JvmLibraries {
             // A static Java declaration blocks an inherited instance property but does not itself
             // become one. Private instance declarations are normalized as private PropertyInfo
             // records, preserving both name hiding and the exact access diagnostic.
-            let hidden_member_properties = ci
+            let mut hidden_member_properties = ci
                 .fields
                 .iter()
                 .filter(|field| field.access & ACC_STATIC != 0)
                 .map(|field| field.name.clone())
-                .collect();
+                .collect::<crate::fx_hash::HashSet<_>>();
+            // The Java spelling of a collection interface does not inherit the Kotlin properties
+            // its own methods realize. Subclasses still do: the names are hidden only on the
+            // interface that declares the realizing method.
+            for name in self.java_face_hidden_kotlin_properties(internal_name) {
+                hidden_member_properties.insert(name);
+            }
             // A mapped builtin's modality is its Kotlin declaration's: `AtomicInt` is final although
             // `java.util.concurrent.atomic.AtomicInteger` is not.
             let builtin_access = self.cp.builtin_classifier_shape_name(internal_name);
@@ -5094,6 +5100,14 @@ mod tests {
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/util/List")),
             type_name("kotlin/collections/List")
+        );
+        assert_eq!(
+            libs.canonical_source_type_name(type_name("java/util/Map")),
+            type_name("java/util/Map")
+        );
+        assert_eq!(
+            libs.canonical_source_type_name(type_name("java/util/Collection")),
+            type_name("java/util/Collection")
         );
         assert_eq!(
             libs.canonical_source_type_name(type_name("kotlin/collections/MutableList")),

@@ -445,6 +445,11 @@ struct ErasureGroup {
     /// For a collection group, which Kotlin collection it maps and the index into `kotlin_names`
     /// where the mutable face's spellings begin (the read-only face's spellings come first).
     collection: Option<(CollectionKind, usize)>,
+    /// The JVM spelling keeps the methods that realize its Kotlin properties.
+    /// `java.util.Map.size()` and `java.util.Collection.size()` stay methods; the Kotlin spellings
+    /// stay properties. `List` and `Set` do not set this: their `size` is inherited, so the Java
+    /// spelling is still the Kotlin property.
+    explicit_java_member_spelling: bool,
 }
 
 impl ErasureGroup {
@@ -460,6 +465,7 @@ impl ErasureGroup {
             maps_java_source_to_kotlin: true,
             java_serializable: false,
             collection: None,
+            explicit_java_member_spelling: false,
         }
     }
 
@@ -476,7 +482,13 @@ impl ErasureGroup {
             maps_java_source_to_kotlin: true,
             java_serializable: false,
             collection: Some((kind, mutable_from)),
+            explicit_java_member_spelling: false,
         }
+    }
+
+    const fn keeps_java_member_spelling(mut self) -> Self {
+        self.explicit_java_member_spelling = true;
+        self
     }
 
     const fn erasure_only(
@@ -491,6 +503,7 @@ impl ErasureGroup {
             maps_java_source_to_kotlin: false,
             java_serializable: false,
             collection: None,
+            explicit_java_member_spelling: false,
         }
     }
 
@@ -593,7 +606,8 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
         1,
         "java/util/Collection",
         CollectionKind::Collection,
-    ),
+    )
+    .keeps_java_member_spelling(),
     ErasureGroup::collection(
         &["kotlin/collections/List", "kotlin/collections/MutableList"],
         1,
@@ -611,7 +625,8 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
         1,
         "java/util/Map",
         CollectionKind::Map,
-    ),
+    )
+    .keeps_java_member_spelling(),
     ErasureGroup::collection(
         &[
             "kotlin/collections/Map.Entry",
@@ -732,6 +747,7 @@ fn builtin_ids() -> &'static BuiltinIds {
                 maps_java_source_to_kotlin,
                 java_serializable,
                 collection,
+                explicit_java_member_spelling,
             } = mapping;
             if let Some((kind, mutable_from)) = collection {
                 for (index, kotlin_name) in kotlin_names.iter().enumerate() {
@@ -781,6 +797,9 @@ fn builtin_ids() -> &'static BuiltinIds {
             }
             if *scope == BuiltinScopeProvenance::KotlinDeclarationOnKotlinSpelling {
                 authoritative_kotlin_spellings.extend(kotlin_names.iter().map(|name| tn(name)));
+                explicit_jvm_spellings.insert(jvm_id);
+            }
+            if *explicit_java_member_spelling {
                 explicit_jvm_spellings.insert(jvm_id);
             }
             if *java_serializable {
@@ -1179,6 +1198,8 @@ mod tests {
             "java/lang/Object",
             "java/lang/String",
             "java/util/List",
+            "java/util/Map",
+            "java/util/Collection",
             "java/lang/Void",
         ]
         .map(|name| to_kotlin_source_type_name(type_name(name)));
@@ -1188,9 +1209,15 @@ mod tests {
                 "java/lang/Object",
                 "kotlin/String",
                 "kotlin/collections/List",
+                "java/util/Map",
+                "java/util/Collection",
                 "java/lang/Void"
             ]
             .map(type_name)
+        );
+        assert_eq!(
+            to_kotlin_type_name(type_name("java/util/Map")),
+            type_name("kotlin/collections/Map")
         );
         assert_eq!(
             to_kotlin_type_name(type_name("java/lang/Object")),

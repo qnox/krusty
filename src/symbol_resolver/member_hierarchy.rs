@@ -879,6 +879,27 @@ fn members_in_hierarchy_for(
 
     normalize_inherited_member_functions_with_family(source, &mut functions, intersection_parts);
     record_overridden_property_declarations(source, &mut properties, intersection_parts);
+    if view == HierarchyMemberView::CallCandidates {
+        // A Kotlin property and the JVM method that realizes it are one member. The method stays
+        // callable where the Java face hides the property (`java.util.Map.size()`). Where the
+        // property is visible (`List.size`, `HashMap.size`), a call is an attempt to invoke the
+        // property value. Java-bean properties such as `isEmpty` stay callable as well.
+        let root_hides_property = receiver
+            .non_null()
+            .kotlin_class_internal()
+            .and_then(|internal| source.classifier(internal))
+            .is_some_and(|classifier| classifier.hidden_member_properties.contains(name));
+        if !root_hides_property {
+            functions.overloads.retain(|function| {
+                !properties.overloads.iter().any(|property| {
+                    property.kind == PropKind::Member
+                        && property.producer == crate::libraries::PropertyProducer::KotlinAccessor
+                        && function.callable.physical_name() == property.getter.physical_name()
+                        && function.callable.descriptor == property.getter.descriptor
+                })
+            });
+        }
+    }
     if intersection_parts.is_some() {
         // Component order is not a hierarchy distance. A member inherited by the earliest
         // component and a member declared on a later component are one slot; flattening the
