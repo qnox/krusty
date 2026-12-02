@@ -1486,6 +1486,17 @@ impl JvmLibraries {
                         pass_receiver: dispatch_parameter,
                     };
                 }
+                // A compiler plugin may append parameters to a declaration's compiled entry, as
+                // Compose gives a `@Composable` member the composer and `$changed`: they are a
+                // synthetic tail, so the physical parameters are the declaration's own, as for a
+                // top-level function.
+                if declaration.is_some() {
+                    member.physical_params.truncate(
+                        usize::from(dispatch_parameter || constructor_enclosing_prefix > 0)
+                            + member.params.len()
+                            + usize::from(continuation_parameter),
+                    );
+                }
                 parameter_plans::member(
                     &mut member,
                     dispatch_parameter || constructor_enclosing_prefix > 0,

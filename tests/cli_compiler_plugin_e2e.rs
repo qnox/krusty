@@ -885,8 +885,9 @@ fn the_compose_pass_compiles_a_read_of_a_composable_property() {
     );
 }
 
-/// A read of a composable member property calls its getter with the receiver, which the pass does
-/// not pass a library composable yet, so it hands the module to kotlinc with its own refusal.
+/// A read of a composable member property calls its getter on the receiver, here a top-level
+/// property's value, which is no constant or parameter the callee compares yet, so the pass hands
+/// the module to kotlinc with its own refusal.
 #[test]
 fn the_compose_pass_refuses_a_read_of_a_composable_member_property() {
     assert_compose_rejects(
@@ -894,25 +895,22 @@ fn the_compose_pass_refuses_a_read_of_a_composable_member_property() {
         "val LocalName = androidx.compose.runtime.compositionLocalOf { \"a\" }\n\
          @Composable fun Greeting() {\nval name = LocalName.current\nprintln(name)\n}\n",
         &[],
-        "5:12: error: krusty's Compose compiler plugin does not support a call to a library \
-         composable function with a receiver yet",
+        "5:12: error: krusty's Compose compiler plugin does not support a composable call \
+         argument that is not a constant, a parameter, or computed from a parameter yet",
         17,
     );
 }
 
-/// A read of a composable extension property calls its getter with the receiver as an argument,
-/// here the `WindowInsets` companion, which is no constant or parameter the callee compares yet.
+/// The getter of a composable extension property takes its receiver, here the `WindowInsets`
+/// companion object, as its first argument: a value the callee need not compare.
 #[test]
-fn the_compose_pass_refuses_a_read_of_a_composable_extension_property() {
-    assert_compose_rejects(
+fn the_compose_pass_compiles_a_read_of_a_composable_extension_property() {
+    assert_compose_classes_match_kotlinc(
         "compose-extension-property-read",
-        "import androidx.compose.foundation.layout.WindowInsets\n\
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         import androidx.compose.foundation.layout.WindowInsets\n\
          import androidx.compose.foundation.layout.safeDrawing\n\
          @Composable fun Insets() {\nval insets: WindowInsets = WindowInsets.safeDrawing\nprintln(insets)\n}\n",
-        &[],
-        "6:28: error: krusty's Compose compiler plugin does not support a composable call \
-         argument that is not a constant, a parameter, or computed from a parameter yet",
-        24,
     );
 }
 

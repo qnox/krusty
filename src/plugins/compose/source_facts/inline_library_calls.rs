@@ -382,7 +382,7 @@ impl BodyScope<'_> {
         };
         if shape.context_parameters
             || extension_receiver_parameter.is_some()
-            || dispatch_receiver.is_some() != shape.extension
+            || (shape.extension && dispatch_receiver.is_none())
         {
             Some("a call to a library composable function with a receiver")
         } else if !(shape.inline && has_result(ir, call))
