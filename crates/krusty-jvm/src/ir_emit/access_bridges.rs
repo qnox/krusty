@@ -888,11 +888,11 @@ pub(super) fn cross_owner_member_calls(
                     }
                 }
             }
-            if !protected.contains_key(&expression) {
+            if let std::collections::hash_map::Entry::Vacant(vacant) = protected.entry(expression) {
                 if let Some(bridge) =
                     exported_source_property_bridge(ir, realizations, expression, caller, exports)
                 {
-                    protected.insert(expression, bridge);
+                    vacant.insert(bridge);
                 }
             }
             if let std::collections::hash_map::Entry::Vacant(e) = protected.entry(expression) {
