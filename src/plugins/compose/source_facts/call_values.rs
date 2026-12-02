@@ -131,8 +131,7 @@ pub(super) fn argument_state(
         argument = arg;
     }
     match ir.exprs[argument as usize] {
-        // An object is one value for the whole run, which no recomposition changes.
-        IrExpr::Const(_) | IrExpr::SingletonValue { .. } => Some(ArgumentState::Static),
+        _ if is_static_value(ir, argument) => Some(ArgumentState::Static),
         // A captured value is not a parameter: its callee compares it itself.
         IrExpr::GetValue(index)
             if matches!(values, CallValues::Captures(kinds, _)
@@ -147,6 +146,15 @@ pub(super) fn argument_state(
         ),
         _ => reads_parameter(ir, argument, values.count()).then_some(ArgumentState::Uncertain),
     }
+}
+
+/// kotlinc's `isStatic` for a value that is not an operation: a constant, or an object, which is
+/// one value for the whole run and which no recomposition changes.
+pub(super) fn is_static_value(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(
+        ir.exprs[expression as usize],
+        IrExpr::Const(_) | IrExpr::SingletonValue { .. }
+    )
 }
 
 /// Whether `expression` is an operation over a value parameter. `isStatic` asks every operand of

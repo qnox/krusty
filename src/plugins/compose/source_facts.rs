@@ -2603,9 +2603,10 @@ pub(super) struct DefaultArgument {
 /// The kind of the default `expression` of a function whose frame has `frame` values, or `None`
 /// when the pass does not yet know kotlinc's answer for it.
 pub(super) fn default_kind(ir: &IrFile, expression: ExprId, frame: u32) -> Option<DefaultKind> {
-    match ir.exprs[expression as usize] {
-        IrExpr::Const(_) | IrExpr::SingletonValue { .. } => Some(DefaultKind::Static),
-        _ => call_values::reads_parameter(ir, expression, frame).then_some(DefaultKind::Computed),
+    if call_values::is_static_value(ir, expression) {
+        Some(DefaultKind::Static)
+    } else {
+        call_values::reads_parameter(ir, expression, frame).then_some(DefaultKind::Computed)
     }
 }
 

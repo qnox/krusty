@@ -3,7 +3,9 @@
 // WITH_COMPOSE
 // A default argument computed from another parameter is not static: the group evaluates it in a
 // defaults group, which a recomposition that keeps the defaults skips, and the parameter's state
-// is decided at run time.
+// is decided at run time. An object default is static, beside a computed one.
+// PLATFORM-SPECIFIC: JVM bytes are compared with kotlinc's, and a `java.lang.reflect.Proxy`
+// composer observes the group.
 // FILE: computedDefaults.kt
 package screens
 
@@ -22,6 +24,13 @@ fun Screen(label: String, count: Int = label.length) {
 @Composable
 fun Mixed(label: String, tag: String = "x", count: Int = label.length + 1) {
     Show(label + tag, count)
+}
+
+object Marker
+
+@Composable
+fun Both(label: String, marker: Marker = Marker, count: Int = label.length) {
+    Show(label, count)
 }
 
 // What a default reads counts as read, whether or not the body reads anything.
