@@ -180,9 +180,18 @@ impl ReprCtx<'_> {
     }
 }
 
+/// Whether `expression` reads a reference slot whose erased type holds a value class as its box,
+/// whatever its carrier: a generic property (`val boxed: T?`) or a reference-array element.
+pub(super) fn is_erased_reference_slot_read(expression: &IrExpr) -> bool {
+    matches!(
+        expression,
+        IrExpr::PropertyRead { ty, .. } if ty.non_null().is_ty_param()
+    ) || is_reference_array_element_read(expression)
+}
+
 /// Whether `expression` reads an element of a reference array. The slot holds a reference, so a
 /// value class stored in it is its box even when its carrier is a primitive.
-pub(super) fn is_reference_array_element_read(expression: &IrExpr) -> bool {
+fn is_reference_array_element_read(expression: &IrExpr) -> bool {
     matches!(
         expression,
         IrExpr::Call { callee, .. } if matches!(
