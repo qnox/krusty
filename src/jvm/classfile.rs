@@ -36,6 +36,7 @@ mod method_parameters;
 mod method_rewrite;
 mod pool_layout;
 mod pool_noting;
+mod record_attribute;
 mod source_map_annotation;
 mod stack_maps;
 mod type_annotations;
@@ -475,8 +476,14 @@ impl MetadataStamp {
     }
 }
 
+/// One `LocalVariableTable` row declared ahead of emission: name, descriptor, slot.
+pub type LocalRow = (String, String, u16);
+
 pub struct ClassWriter {
     cp: ConstPool,
+    /// Local-variable rows of methods whose table is attached after the method is added, by name
+    /// and descriptor (see [`ClassWriter::expect_method_locals`]).
+    expected_method_locals: HashMap<(String, String), Vec<LocalRow>>,
     /// Every internal class name mentioned in class-type position by a field/method descriptor, a
     /// pool descriptor, or a generic signature, with the sizes it was computed from.
     ///
@@ -540,6 +547,8 @@ pub struct ClassWriter {
     annotation_class_refs: crate::fx_hash::HashSet<String>,
     /// Entries for the `PermittedSubclasses` attribute.
     permitted_subclasses: Vec<String>,
+    /// Components of the `Record` attribute, in declaration order.
+    record_components: Vec<record_attribute::RecordComponentInfo>,
     /// Class-file version to emit (default v52, no preview marking; set via
     /// [`ClassWriter::set_major`] and [`ClassWriter::set_preview`]).
     version: ClassFileVersion,
@@ -578,6 +587,7 @@ impl ClassWriter {
         let super_class = cp.class(super_internal);
         ClassWriter {
             cp,
+            expected_method_locals: HashMap::default(),
             mentioned_names: std::cell::RefCell::new(None),
             members: member_mapping::MappedMembers::default(),
             computed_bodies: stack_maps::ComputedBodies::default(),
@@ -609,6 +619,7 @@ impl ClassWriter {
             ),
             annotation_class_refs: crate::fx_hash::HashSet::default(),
             permitted_subclasses: Vec::new(),
+            record_components: Vec::new(),
             version: ClassFileVersion::default(),
             source_file: None,
             source_map: crate::jvm::source_map::SourceMap::default(),
@@ -1170,6 +1181,12 @@ impl ClassWriter {
         let d = self.cp.utf8(desc);
         let sig = signature.map(|s| self.cp.utf8(s));
         self.intern_local_table(code);
+        if let Some(locals) = self
+            .expected_method_locals
+            .remove(&(name.to_string(), desc.to_string()))
+        {
+            self.reserve_method_lvt(&locals);
+        }
         // The table the instructions imply: its classes intern now, where kotlinc's writer interns
         // them, and `finish` writes it computed over the final body. A non-empty emitted body must
         // be understood by the one authoritative frame computation.
@@ -1661,6 +1678,9 @@ impl ClassWriter {
             }
             (name, body)
         });
+        // The Record attribute's name and component strings are constant-pool entries. Intern them
+        // before the pool is serialized; a later intern is absent from the pool the class file writes.
+        let record_attr = self.record_attribute();
         let mut out = Vec::new();
         u4(&mut out, 0xCAFEBABE);
         u2(&mut out, self.version.minor());
@@ -1872,22 +1892,11 @@ impl ClassWriter {
                 }
             }
         }
-        // Assemble the class attribute table in kotlinc's fixed order (ASM's: `BootstrapMethods`
-        // precedes `PermittedSubclasses`). `self.class_attributes` is empty
-        // in practice (nothing pushes to it outside `finish`); it is prepended to preserve the API.
-        let mut ordered: Vec<(u16, Vec<u8>)> = std::mem::take(&mut self.class_attributes);
-        // `InnerClasses`, then `EnclosingMethod`, then `Signature` — kotlinc's order for a generic
-        // class, an enum and a generated local class alike (verified against each). Writing the
-        // signature first left them transposed on every class with a nested member and a generic
-        // supertype.
-        ordered.extend(inner_classes_attr);
-        ordered.extend(enclosing_method_attr);
-        if let Some(sig) = self.class_signature {
-            let mut body = Vec::new();
-            u2(&mut body, sig);
-            ordered.push((signature_attr_name.unwrap(), body));
-        }
-        ordered.extend(
+        let ordered = record_attribute::assemble_ordered_attributes(
+            &mut self,
+            inner_classes_attr,
+            enclosing_method_attr,
+            signature_attr_name,
             [
                 sourcefile_attr,
                 smap_attr,
@@ -1896,9 +1905,8 @@ impl ClassWriter {
                 ria_attr,
                 bootstrap_attr,
                 permitted_attr,
-            ]
-            .into_iter()
-            .flatten(),
+            ],
+            record_attr,
         );
         u2(&mut out, ordered.len() as u16);
         for (name, bytes) in &ordered {

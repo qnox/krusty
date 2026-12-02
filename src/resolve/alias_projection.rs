@@ -121,16 +121,13 @@ fn alias_target_star_bounds(
             }
             Ty::obj_args_name(owner, &resolved)
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| alias_target_star_bounds(*parameter, classifier))
                 .collect::<Vec<_>>(),
             alias_target_star_bounds(signature.ret, classifier),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Intersection(parts) => Ty::intersection(
             &parts

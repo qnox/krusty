@@ -286,83 +286,92 @@ pub(super) fn attach_synth_debug_tables(
         }
     }
     // A `@JvmInline value class`'s synthesized members: the static `-impl` family (taking the erased
-    // underlying) and their instance delegators. kotlinc gives each a LocalVariableTable but no
-    // LineNumberTable; the static impls name their parameter positionally (`arg0`/`v`/`p1`/`p2`) except
-    // `constructor-impl`, which keeps the property name.
-    if c.is_value {
-        if let Some(f0) = c.fields.first() {
-            let u = desc(f0.ty);
-            let obj = "Ljava/lang/Object;".to_string();
-            let w = slot_size(f0.ty);
-            let one = |n: &str, d: &String, slot: u16| vec![(n.to_string(), d.clone(), slot)];
-            let vc_methods: Vec<VcDebugMethod> = vec![
-                (
-                    "toString-impl".into(),
-                    format!("({u})Ljava/lang/String;"),
-                    one("arg0", &u, 0),
-                ),
-                (
-                    "toString".into(),
-                    "()Ljava/lang/String;".into(),
-                    one("this", &this_desc, 0),
-                ),
-                (
-                    "hashCode-impl".into(),
-                    format!("({u})I"),
-                    one("arg0", &u, 0),
-                ),
-                ("hashCode".into(), "()I".into(), one("this", &this_desc, 0)),
-                (
-                    "equals-impl".into(),
-                    format!("({u}Ljava/lang/Object;)Z"),
-                    vec![
-                        ("arg0".to_string(), u.clone(), 0),
-                        ("other".to_string(), obj.clone(), w),
-                    ],
-                ),
-                (
-                    "equals".into(),
-                    "(Ljava/lang/Object;)Z".into(),
-                    vec![
-                        ("this".to_string(), this_desc.clone(), 0),
-                        ("other".to_string(), obj.clone(), 1),
-                    ],
-                ),
-                (
-                    "constructor-impl".into(),
-                    format!("({u}){u}"),
-                    one(&f0.name, &u, 0),
-                ),
-                (
-                    "box-impl".into(),
-                    format!("({u}){this_desc}"),
-                    one("v", &u, 0),
-                ),
-                (
-                    "unbox-impl".into(),
-                    format!("(){u}"),
-                    one("this", &this_desc, 0),
-                ),
-                (
-                    "equals-impl0".into(),
-                    format!("({u}{u})Z"),
-                    vec![
-                        (
-                            crate::parameter_names::value_class_equals_operand(1).to_string(),
-                            u.clone(),
-                            0,
-                        ),
-                        (
-                            crate::parameter_names::value_class_equals_operand(2).to_string(),
-                            u.clone(),
-                            w,
-                        ),
-                    ],
-                ),
-            ];
-            for (name, d, locals) in &vc_methods {
-                cw.set_method_debug(name, d, None, locals);
-            }
-        }
+    // underlying) and their instance delegators.
+    for (name, d, locals) in &value_class_member_debug(c) {
+        cw.set_method_debug(name, d, None, locals);
     }
+}
+
+/// The `LocalVariableTable` rows of a `@JvmInline value class`'s synthesized members, as `(name,
+/// descriptor, locals)`: kotlinc gives each a LocalVariableTable but no LineNumberTable. The static
+/// impls name their parameter positionally (`arg0`/`v`/`p1`/`p2`) except `constructor-impl`, which
+/// keeps the property name.
+pub(super) fn value_class_member_debug(c: &krusty::ir::IrClass) -> Vec<VcDebugMethod> {
+    let this_desc = format!("L{};", c.fq_name());
+    let Some(f0) = c.fields.first().filter(|_| c.is_value) else {
+        return Vec::new();
+    };
+    let u = krusty::jvm::names::type_descriptor(f0.ty);
+    let obj = "Ljava/lang/Object;".to_string();
+    let w: u16 = if matches!(u.as_str(), "J" | "D") {
+        2
+    } else {
+        1
+    };
+    let one = |n: &str, d: &String, slot: u16| vec![(n.to_string(), d.clone(), slot)];
+    vec![
+        (
+            "toString-impl".into(),
+            format!("({u})Ljava/lang/String;"),
+            one("arg0", &u, 0),
+        ),
+        (
+            "toString".into(),
+            "()Ljava/lang/String;".into(),
+            one("this", &this_desc, 0),
+        ),
+        (
+            "hashCode-impl".into(),
+            format!("({u})I"),
+            one("arg0", &u, 0),
+        ),
+        ("hashCode".into(), "()I".into(), one("this", &this_desc, 0)),
+        (
+            "equals-impl".into(),
+            format!("({u}Ljava/lang/Object;)Z"),
+            vec![
+                ("arg0".to_string(), u.clone(), 0),
+                ("other".to_string(), obj.clone(), w),
+            ],
+        ),
+        (
+            "equals".into(),
+            "(Ljava/lang/Object;)Z".into(),
+            vec![
+                ("this".to_string(), this_desc.clone(), 0),
+                ("other".to_string(), obj.clone(), 1),
+            ],
+        ),
+        (
+            "constructor-impl".into(),
+            format!("({u}){u}"),
+            one(&f0.name, &u, 0),
+        ),
+        (
+            "box-impl".into(),
+            format!("({u}){this_desc}"),
+            one("v", &u, 0),
+        ),
+        (
+            "unbox-impl".into(),
+            format!("(){u}"),
+            one("this", &this_desc, 0),
+        ),
+        (
+            "equals-impl0".into(),
+            format!("({u}{u})Z"),
+            vec![
+                (
+                    crate::parameter_names::value_class_equals_operand(1).to_string(),
+                    u.clone(),
+                    0,
+                ),
+                (
+                    crate::parameter_names::value_class_equals_operand(2).to_string(),
+                    u.clone(),
+                    w,
+                ),
+            ],
+        ),
+    ]
 }

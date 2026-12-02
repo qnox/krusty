@@ -4,8 +4,10 @@
 fn values<'a>(source: &'a str, directive: &'a str) -> impl Iterator<Item = &'a str> {
     source
         .lines()
-        .filter_map(move |line| {
-            line.trim()
+        .enumerate()
+        .filter_map(move |(index, line)| {
+            super::directive_line(index, line)
+                .trim()
                 .strip_prefix("//")?
                 .trim_start()
                 .strip_prefix(directive)?
@@ -41,9 +43,10 @@ pub fn native_def_contents_supported(source: &str, is_apple: bool) -> bool {
 fn native_def_files_supported(source: &str) -> bool {
     let mut definition = String::new();
     let mut in_def = false;
-    for line in source.lines() {
-        let file = super::directive_payload(line, "FILE");
-        if file.is_some() || super::directive_payload(line, "MODULE").is_some() {
+    for (index, line) in source.lines().enumerate() {
+        let scanned = super::directive_line(index, line);
+        let file = super::directive_payload(scanned, "FILE");
+        if file.is_some() || super::directive_payload(scanned, "MODULE").is_some() {
             if in_def && !native_def_contents_supported(&definition, false) {
                 return false;
             }
@@ -78,8 +81,8 @@ fn native_target_property(property: &str) -> Option<&'static str> {
 }
 
 fn native_target_directive(source: &str, directive: &str) -> bool {
-    source.lines().any(|line| {
-        let Some(tail) = line
+    source.lines().enumerate().any(|(index, line)| {
+        let Some(tail) = super::directive_line(index, line)
             .trim()
             .strip_prefix("//")
             .map(str::trim_start)

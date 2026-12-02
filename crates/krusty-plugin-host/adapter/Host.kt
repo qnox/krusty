@@ -34,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 7
+const val PROTOCOL = 8
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -53,6 +53,8 @@ private const val GENERATE = 13
 private const val GENERATED = 14
 private const val SCRIPT_DEFINITION = 15
 internal const val SCRIPT_DEFINED = 16
+private const val FIR_STATUS = 17
+private const val FIR_STATUSES = 18
 
 /**
  * Serves requests until krusty asks it to stop or closes stdin. Either way the JVM exits at once:
@@ -130,6 +132,12 @@ private fun serve() {
                 val reply = answer { Generated(generate(request, current?.irGenerationExtensions ?: emptyList())) }
                 send(frames) { reply.write(this) }
             }
+            FIR_STATUS -> {
+                val reply = answer {
+                    FirStatuses(firStatuses(request.readClassHeaders(), current?.firRegistrars ?: emptyList()))
+                }
+                send(frames) { reply.write(this) }
+            }
             SCRIPT_DEFINITION -> {
                 val classpath = request.readList { readString() }
                 val template = request.readString()
@@ -186,6 +194,14 @@ private class Generated(val module: ByteArray) : Reply {
     override fun write(out: DataOutputStream) {
         out.writeByte(GENERATED)
         out.write(module)
+    }
+}
+
+/** The statuses the plugins' FIR status transformers left, framed by [firStatuses]. */
+private class FirStatuses(val statuses: ByteArray) : Reply {
+    override fun write(out: DataOutputStream) {
+        out.writeByte(FIR_STATUSES)
+        out.write(statuses)
     }
 }
 
@@ -248,6 +264,9 @@ private class PluginSet(private val loader: URLClassLoader, private val resource
     /** The IR generation extensions the registrars registered, in registration order. */
     var irGenerationExtensions: List<IrGenerationExtension> = emptyList()
 
+    /** The FIR registrars the plugins registered, in registration order. */
+    var firRegistrars: List<FirExtensionRegistrar> = emptyList()
+
     /** Disposes the registrars' resources the way kotlinc's `Disposer` does, then closes the jars. */
     fun close() {
         try {
@@ -307,6 +326,8 @@ private fun load(entries: List<String>, options: List<String>): Reply {
         own(resources, shared)
         set.irGenerationExtensions =
             shared.registeredExtensions[IrGenerationExtension].orEmpty().map { it as IrGenerationExtension }
+        set.firRegistrars = shared.registeredExtensions[FirExtensionRegistrarAdapter].orEmpty()
+            .filterIsInstance<FirExtensionRegistrar>()
         current = set
         return Loaded(plugins)
     } catch (error: Throwable) {

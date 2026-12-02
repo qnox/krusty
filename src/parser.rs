@@ -1251,8 +1251,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 _ => {
-                    self.diags
-                        .error(self.tok().span, "expected a top-level declaration");
+                    self.report_top_level_declaration_expected();
                     self.recover_to_decl_boundary();
                 }
             }
@@ -1738,7 +1737,7 @@ impl<'a> Parser<'a> {
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
-            self.diags.error(
+            self.diags.syntax_error(
                 self.tok().span,
                 "expected '=' or '{' for a property getter".to_string(),
             );
@@ -1825,7 +1824,7 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags.error(
+                        self.diags.syntax_error(
                             self.tok().span,
                             "expected a companion-object member declaration",
                         );
@@ -2003,7 +2002,7 @@ impl<'a> Parser<'a> {
             self.skip_semicolons();
             if !self.at(TokenKind::RBrace) {
                 self.diags
-                    .error(self.tok().span, "expected an enum member declaration");
+                    .syntax_error(self.tok().span, "expected an enum member declaration");
                 while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
                     self.bump();
                 }
@@ -2644,8 +2643,7 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags
-                            .error(self.tok().span, "expected a class member declaration");
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -3001,8 +2999,7 @@ impl<'a> Parser<'a> {
                         self.parse_classifier_companion(&name, &imods, &mut companions);
                     }
                     _ => {
-                        self.diags
-                            .error(self.tok().span, "expected an interface member declaration");
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -3109,8 +3106,7 @@ impl<'a> Parser<'a> {
                     type_aliases.push(self.parse_type_alias_syntax());
                 }
                 _ => {
-                    self.diags
-                        .error(self.tok().span, "expected an object member declaration");
+                    self.report_member_declaration_expected();
                     self.bump();
                 }
             }
@@ -3258,8 +3254,7 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags
-                            .error(self.tok().span, "expected an object member declaration");
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -3462,14 +3457,14 @@ impl<'a> Parser<'a> {
                 if self.at_extension_function_type_tail() {
                     self.parse_extension_function_type(inner, context_types, fun_suspend, span)
                 } else if fun_suspend || !context_types.is_empty() {
-                    self.diags.error(span, "expected '->' for function type");
+                    self.report_function_type_arrow_expected(span);
                     Self::error_type_ref(span)
                 } else {
                     inner
                 }
             } else {
                 // Parenthesized multi-element type (a tuple) — krusty doesn't support tuple types.
-                self.diags.error(span, "expected '->' for function type");
+                self.report_function_type_arrow_expected(span);
                 Self::error_type_ref(span)
             }
         } else if self.at(TokenKind::Ident) {
@@ -3556,7 +3551,7 @@ impl<'a> Parser<'a> {
             }
             base
         } else {
-            self.diags.error(span, "expected a type");
+            self.diags.syntax_error(span, "expected a type");
             Self::error_type_ref(span)
         }
     }
@@ -5147,7 +5142,7 @@ fun value() = "OK"
 
         assert!(derived.supertypes.is_empty());
         assert!(diagnostics.diags.iter().any(|diagnostic| {
-            diagnostic.msg == "expected a top-level declaration"
+            diagnostic.msg == "Syntax error: Expecting a top level declaration."
                 && &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize] == ":"
         }));
     }
@@ -6255,7 +6250,7 @@ typealias Box<@Marker T> = List<T>
         let tokens = lex(source, &mut diagnostics);
         let _ = parse(source, &tokens, &mut diagnostics);
         assert_eq!(diagnostics.diags.len(), 1);
-        assert_eq!(diagnostics.diags[0].msg, "syntax error: Expecting '='.");
+        assert_eq!(diagnostics.diags[0].msg, "Syntax error: Expecting '='.");
         assert_eq!(
             &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
             "List"
