@@ -1676,6 +1676,50 @@ fn equal_signatures_link_to_the_first_library_except_for_inline_functions() {
     }
 }
 
+/// An inline declaration keeps its own reference when other libraries serialize the same signature
+/// as a non-inline function: the non-inline ones link to the first of them, the inline one expands
+/// where it is declared.
+#[test]
+fn an_inline_declaration_among_non_inline_ones_is_not_redirected() {
+    let (fact, _) = coerce_fixture(|parts, arena| parts.stdlib_body(arena));
+    let identity = fact
+        .dependency_callable
+        .clone()
+        .expect("the named fixture has a module-qualified identity");
+    let callable = |module: &str| KlibDependencyCallable {
+        module: module.to_owned(),
+        declaration: identity.declaration.clone(),
+    };
+    let bodies = KlibDeclarationBodies::from_libraries(vec![
+        (
+            "first".to_owned(),
+            function_named_with_flags(&identity.declaration, "firstBody", 0),
+        ),
+        (
+            "second".to_owned(),
+            function_named_with_flags(&identity.declaration, "secondBody", 0),
+        ),
+        (
+            "inlined".to_owned(),
+            function_named_with_flags(
+                &identity.declaration,
+                "inlinedBody",
+                crate::metadata::function_flags::IS_INLINE,
+            ),
+        ),
+    ])
+    .expect("equal signatures in distinct modules are legal")
+    .linked_by(crate::klib_libraries::KlibSignatureLink::FirstLibraryExceptInline);
+    for module in ["first", "second"] {
+        assert_eq!(
+            bodies.linked(callable(module)),
+            callable("first"),
+            "{module}"
+        );
+    }
+    assert_eq!(bodies.linked(callable("inlined")), callable("inlined"));
+}
+
 /// Linked as kotlinc-native links a program, both modules' identities reach the one declaration of
 /// the last library declaring the signature, and so does every serialized call of it.
 #[test]
