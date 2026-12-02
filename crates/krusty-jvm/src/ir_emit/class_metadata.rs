@@ -141,6 +141,7 @@ pub(super) fn build_class_metadata_with_facts(
     let approximate_intersection = |ty| signature_formatter.declaration_approximation(ty);
     let classifier_application =
         |classifier| signature_formatter.classifier_application(classifier);
+    let declaration_names = |key| signature_symbols.classifier_declaration_name(key);
     // The JVM lists the primary constructor's annotations in its classfile order: the runtime-
     // visible ones first.
     let primary_ctor_annotations = krusty::metadata::MetadataAnnotations::with_records(
@@ -173,6 +174,7 @@ pub(super) fn build_class_metadata_with_facts(
             intersection: Some(&approximate_intersection),
             classifier_applications: &classifier_application,
             primary_ctor_annotations: Some(&primary_ctor_annotations),
+            declaration_names: Some(&declaration_names),
         },
         &secondary_ctors,
         &nested,

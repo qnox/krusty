@@ -27,6 +27,22 @@ fn published_declaration_spellings(
     }
     let mut spellings = declared.cloned().unwrap_or_default();
     if let Some(inferred) = inferred {
+        // An explicit return keeps the alias it wrote. An inferred return records the abbreviation
+        // of the value it returns; flexible and enhancement marks stay a separate merge.
+        if spellings.ret.alias.is_none() {
+            spellings.ret.alias = inferred.alias;
+            spellings.ret.alias_args = inferred.alias_args.clone();
+            spellings.ret.alias_absorbs_nullability = inferred.alias_absorbs_nullability;
+            if spellings.ret.args.is_empty() {
+                spellings.ret.args = inferred.args.clone();
+            }
+            if spellings.ret.expansion_annotations.is_empty() {
+                spellings
+                    .ret
+                    .expansion_annotations
+                    .clone_from(&inferred.expansion_annotations);
+            }
+        }
         spellings.ret.merge_inferred_publication(inferred);
     }
     Some(spellings)

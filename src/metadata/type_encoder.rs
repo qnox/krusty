@@ -94,7 +94,17 @@ pub struct StringTable<'a> {
     /// `@Metadata` annotation: the two carry the same declaration schema but name classes and
     /// place types differently (see [`KlibTables`]).
     klib: Option<KlibTables>,
+    /// Declaration names of the classifiers and type aliases this metadata abbreviates. A nested
+    /// alias's semantic identity is a `/` child; its metadata class id joins the owner's segments
+    /// with `$`, which only the declaration name can say.
+    pub(crate) declaration_names: Option<DeclarationNameLookup<'a>>,
 }
+
+/// Own name evidence for a classifier or type alias already bound in this compilation.
+pub type DeclarationNameLookup<'a> =
+    &'a dyn Fn(
+        crate::libraries::ClassifierDeclarationKey,
+    ) -> Option<Option<crate::types::ClassifierDeclarationName>>;
 
 /// What a KLIB fragment records beside its plain strings, and how it differs from the JVM carrier.
 ///
@@ -192,6 +202,7 @@ impl Default for StringTable<'_> {
             intersection_approximation: None,
             classifier_applications: &direct_classifier_application,
             klib: None,
+            declaration_names: None,
         }
     }
 }
@@ -480,6 +491,22 @@ impl<'a> StringTable<'a> {
             );
         }
         self.class_literal(encoded.literal, false)
+    }
+
+    /// The class id of a type alias. A nested alias keeps a `/` semantic identity, while metadata
+    /// names it as a nested declaration (`LOwner$Alias;`) once its declaration name is known.
+    pub fn alias_class_id(&mut self, classifier: TypeName) -> u32 {
+        let Some(names) = self.declaration_names else {
+            return self.class_id(classifier);
+        };
+        let Ok(resolved) = crate::metadata::class_id::ResolvedClassId::resolve(
+            crate::libraries::ClassifierDeclarationKey::TypeAlias(classifier),
+            &|key| names(key),
+        ) else {
+            return self.class_id(classifier);
+        };
+        self.declaration_class_id(&resolved)
+            .unwrap_or_else(|_| self.class_id(classifier))
     }
 
     fn anonymous_class_id(&mut self, classifier: TypeName) -> u32 {
@@ -1358,7 +1385,7 @@ pub(crate) fn encode_alias_reference(
     };
     // Like every other `Type`, the classifier reference interns BEFORE its arguments — the rule
     // that keeps `d2` in kotlinc's order.
-    let alias_id = strings.class_id(alias);
+    let alias_id = strings.alias_class_id(alias);
     let mut message = Pb::new();
     for (ty, argument_spelling) in &spelled.alias_args {
         if ty.is_star_projection() {

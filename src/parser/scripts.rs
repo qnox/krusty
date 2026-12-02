@@ -3,6 +3,7 @@
 //! primary constructor, and the class extends the script definition's template. The parser builds
 //! that class directly, so every later phase sees an ordinary classifier.
 
+use super::declaration_modifiers::visibility_of;
 use super::*;
 use crate::ast::{AccessorLines, ClassInit, Decl, Expr, Param, PropDecl, PropParam, Stmt};
 use crate::script_definitions::{ScriptDefinition, ScriptParameter};
@@ -90,7 +91,7 @@ impl Parser<'_> {
                         init_order.push(ClassInit::PropInit(body_props.len()));
                         body_props.push(property);
                     }
-                    _ => type_aliases.push(self.parse_type_alias_syntax()),
+                    _ => type_aliases.push(self.parse_type_alias_syntax(visibility_of(&modifiers))),
                 }
                 continue;
             }

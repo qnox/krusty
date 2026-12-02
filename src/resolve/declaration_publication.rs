@@ -1298,6 +1298,52 @@ impl Checker<'_> {
             .insert(declaration, result);
     }
 
+    /// An expression body that names a parameter publishes that parameter's typealias abbreviation
+    /// as the inferred return. The parameter spelling is the declaration's; the return wrote none.
+    pub(super) fn publish_inferred_parameter_abbreviation(
+        &mut self,
+        declaration: crate::fir::DeclarationId,
+        function: &crate::ast::FunDecl,
+        body: crate::ast::ExprId,
+    ) {
+        let crate::ast::Expr::Name(name) = self.file.expr(body) else {
+            return;
+        };
+        let Some(index) = function
+            .params
+            .iter()
+            .position(|parameter| parameter.name == *name)
+        else {
+            return;
+        };
+        let spelling = self
+            .finalized_declaration_spellings(Some(declaration))
+            .params
+            .get(index)
+            .filter(|spelling| spelling.alias.is_some())
+            .cloned();
+        let Some(spelling) = spelling else {
+            return;
+        };
+        let result = self
+            .inferred_declaration_publications
+            .results
+            .entry(declaration)
+            .or_default();
+        if result.alias.is_some() {
+            return;
+        }
+        result.alias = spelling.alias;
+        result.alias_args = spelling.alias_args;
+        result.alias_absorbs_nullability = spelling.alias_absorbs_nullability;
+        if result.args.is_empty() {
+            result.args = spelling.args;
+        }
+        if result.expansion_annotations.is_empty() {
+            result.expansion_annotations = spelling.expansion_annotations;
+        }
+    }
+
     /// A property inferred from an enhanced Java value also commits that unchecked value to its
     /// published declaration type, so it needs the ordinary declaration-boundary guard.
     pub(super) fn record_inferred_property_publication(

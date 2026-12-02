@@ -5,7 +5,7 @@
 use super::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
     spelling_contains_definitely_non_null_type, VersionRequirementTable, DEFINITELY_NON_NULL_TYPE,
-    INLINE_PARAMETER_NULL_CHECK,
+    INLINE_PARAMETER_NULL_CHECK, NESTED_TYPE_ALIAS,
 };
 use crate::metadata::local_properties::{
     local_property_pb, LocalPropertyMeta, LOCAL_VARIABLE_FIELD,
@@ -898,6 +898,8 @@ pub struct TypeAliasMeta {
     /// package-member strings in SOURCE DECLARATION order across kinds, so a `typealias` declared
     /// above a function interns before it even though `Package.type_alias` (f5) is written last.
     pub decl_order: usize,
+    /// Declared in a classifier. Nested aliases are a language 2.3 metadata shape.
+    pub nested: bool,
 }
 
 /// A declaration's visibility as the flag words' bits 1-3 hold it (before the shift).
@@ -961,6 +963,9 @@ pub(crate) fn type_alias_pb(
     st.put_type(&mut p, 6, 7, &expanded); // TypeAlias.expanded_type(_id) = 6 / 7
     if spelling_contains_definitely_non_null_type(&alias.expansion_spelling) {
         p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
+    }
+    if alias.nested {
+        p.field_varint(31, requirements.index(NESTED_TYPE_ALIAS));
     }
     p
 }
