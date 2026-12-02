@@ -1019,3 +1019,102 @@ fn ordinary_function_bodies_are_written_into_the_library() {
     };
     assert_eq!(returned, ["int 42", "parameter"]);
 }
+
+/// The members of each class `source` writes as ordinary IR, read back through the KLIB IR
+/// decoder, as `Class: kind name(parameters)` lines in declaration order. `None` when this build
+/// has no stdlib to analyze against.
+fn written_class_ir(source: &str) -> Option<Vec<String>> {
+    use krusty::metadata::klib_ir::read_declaration_trees;
+    use krusty::metadata::klib_ir::tree::KlibIrMember;
+
+    let mut diags = DiagSink::new();
+    let (analysis, stems) =
+        common::native_analysis(&[("Classes", source)], None, "lib", &mut diags)?;
+    let backend = KlibBackend::new(
+        KlibPlatform::Native,
+        common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
+    );
+    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert_eq!(
+        diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic.msg.as_str())
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new()
+    );
+    let root = common::scratch_dir().expect("allocate an independent written KLIB directory");
+    for (entry, bytes) in &entries {
+        let path = root.join(entry);
+        std::fs::create_dir_all(path.parent().expect("an entry has a directory"))
+            .expect("create the entry's directory");
+        std::fs::write(&path, bytes).expect("write the entry");
+    }
+    let archive = KlibArchive::open(&root).expect("open the written library");
+    let mut lines = Vec::new();
+    if entries
+        .iter()
+        .any(|(entry, _)| entry.starts_with("default/ir/"))
+    {
+        let trees = read_declaration_trees(&archive).expect("decode the ordinary IR");
+        for tree in trees.trees() {
+            let arena = &tree.arena;
+            let KlibIrMember::Class(id) = tree.declaration else {
+                continue;
+            };
+            let class = arena.class(id);
+            for member in &class.members {
+                lines.push(match member {
+                    KlibIrMember::Function(function) => {
+                        let function = arena.function(*function);
+                        format!(
+                            "{}: {} {}({})",
+                            class.name,
+                            if function.constructor {
+                                "constructor"
+                            } else {
+                                "fun"
+                            },
+                            function.name,
+                            function
+                                .regular_parameters
+                                .iter()
+                                .map(|parameter| parameter.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                    KlibIrMember::Property(property) => {
+                        format!("{}: property {}", class.name, property.name)
+                    }
+                    KlibIrMember::AnonymousInitializer { .. } => {
+                        format!("{}: init", class.name)
+                    }
+                    _ => format!("{}: other", class.name),
+                });
+            }
+        }
+    }
+    std::fs::remove_dir_all(&root).expect("remove the library");
+    Some(lines)
+}
+
+#[test]
+fn a_value_class_is_written_with_the_members_kotlinc_generates() {
+    let Some(written) = written_class_ir(
+        "package p\nvalue class Meters(val amount: Int) {\n    fun doubled(): Meters = Meters(amount * 2)\n}\n",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        written,
+        [
+            "Meters: constructor <init>(amount)",
+            "Meters: property amount",
+            "Meters: fun doubled()",
+            "Meters: fun toString()",
+            "Meters: fun hashCode()",
+            "Meters: fun equals(other)",
+        ]
+    );
+}

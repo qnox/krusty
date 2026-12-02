@@ -186,6 +186,21 @@ pub(super) fn default_property(
 }
 
 impl PreparedProperty {
+    /// The identity of the property, which its backing field's reads name.
+    pub(super) fn signature(&self) -> &KlibPublicIdSignature {
+        &self.signature
+    }
+
+    /// The property's name.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The property's type.
+    pub(super) fn ty(&self) -> Ty {
+        self.ty
+    }
+
     /// The property's place among its file's or its class's declarations.
     pub(super) fn source_order(&self) -> u32 {
         self.source_order

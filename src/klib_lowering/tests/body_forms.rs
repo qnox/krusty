@@ -631,6 +631,16 @@ fn equality_built_ins_lower_as_the_source_operators_do() {
 }
 
 #[test]
+fn a_serialized_eqeq_over_floating_operands_is_structural_equality() {
+    // kotlinc's generated value-class `equals` compares its `Double` fields with `EQEQ`: the
+    // total-order `Double.equals`, never the IEEE comparison a source `==` serializes as.
+    let doubles = binary(&[T::Double, T::Double], |body, a, b| {
+        body.builtin(eqeq(), vec![a, b], Some("EQEQ"))
+    });
+    assert_eq!(lowered_f(&doubles), "scope {scope {return@Some(0) Eq.Structural(v0!: Double, v1!: Double): Boolean: Nothing}: Nothing}");
+}
+
+#[test]
 fn negation_lowers_as_the_source_operator_does() {
     let demo = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
         let a = body.param(0);
@@ -651,14 +661,6 @@ fn negation_lowers_as_the_source_operator_does() {
 
 #[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
-    let doubles = binary(&[T::Double, T::Double], |body, a, b| {
-        body.builtin(eqeq(), vec![a, b], Some("EQEQ"))
-    });
-    assert_eq!(
-        doubles.declined("f", &[]),
-        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: \
-         `EQEQ` compares two operands of one floating-point type)"
-    );
     let ints = binary(&[T::Int, T::Int], |body, a, b| {
         body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"))
     });
