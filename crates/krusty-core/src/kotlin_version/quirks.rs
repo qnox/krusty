@@ -522,6 +522,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// A call `name { ... }` or `receiver.name { ... }` whose callee is a property reached through
+    /// the invoke convention does not report two equally specific extension properties of that
+    /// name as ambiguous: it binds the first of them in import order and takes the lambda's
+    /// parameter types from it. Reading the property alone, or calling `name.invoke { ... }`,
+    /// reports the ambiguity. No KT issue tracks it yet.
+    InvokeCallTakesFirstOfAmbiguousExtensionProperties {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
 }
 
 const _: () = assert!(Quirk::ALL.len() <= u64::BITS as usize);
