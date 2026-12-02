@@ -3,7 +3,10 @@
 
 use super::common;
 
-const NESTED: &str = include_str!("box_regressions/NestedAnnotationInstanceToString.kt");
+// PLATFORM-SPECIFIC: this compares the JVM annotation implementation class's bytes with kotlinc's;
+// Native and Wasm realize annotation instances without such a class, and their own rendering of a
+// nested annotation's name is a separate gap in those backends.
+const NESTED: &str = "class Outer {\n    annotation class Inner(val v: Int)\n}\nannotation class Plain\nfun box(): String {\n    if (Outer.Inner(1).toString() != \"@Outer.Inner(v=1)\") return Outer.Inner(1).toString()\n    if (Plain().toString() != \"@Plain()\") return Plain().toString()\n    return \"OK\"\n}\n";
 
 #[test]
 fn a_nested_annotation_instance_renders_its_kotlin_qualified_name() {
