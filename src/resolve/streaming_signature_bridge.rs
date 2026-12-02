@@ -1676,41 +1676,17 @@ impl ProductionSignatureSemantics<'_> {
         generic_signature: Option<&crate::libraries::GenericSig>,
         result: Ty,
     ) -> Ty {
-        let Some((_, applied, _)) = self
-            .table
-            .applied_type_hierarchy(receiver.non_null())
-            .into_iter()
-            .find(|(candidate, _, _)| *candidate == owner)
-        else {
-            return result;
-        };
-        let Some(class) = self.table.class_by_type_name(owner) else {
-            return result;
-        };
-        let mut bindings = class.type_parameter_bindings(applied);
-        if let Some(signature) = generic_signature {
-            for formal in &signature.formals {
-                bindings.remove(formal.as_str());
-            }
-        }
-        // The member's result slot is read, so the shared slot walk decides what a projected or
-        // captured receiver argument becomes inside it (`List<T>` through `Holder<in String>` is
-        // `List<Any?>`, the covariant formal's own bound).
         let module = crate::module_symbols::ModuleSymbols::new(self.table);
-        let source = self.source_over(&module);
-        let specialized = crate::symbol_resolver::instantiate_slot(
-            &source,
-            generic_signature,
+        super::dispatch_owner_result::apply(
+            self.table,
+            &self.source_over(&module),
+            super::dispatch_owner_result::Dispatch {
+                receiver,
+                owner,
+                generic_signature,
+            },
             result,
-            &bindings,
-            crate::symbol_resolver::TypePosition::Out,
-            crate::symbol_resolver::UnboundSpecialization::Preserve,
-        );
-        crate::trace_compiler!(
-            "signature",
-            "apply dispatch receiver={receiver:?} owner={owner:?} applied={applied:?} result={result:?} bindings={bindings:?} specialized={specialized:?}",
-        );
-        specialized
+        )
     }
 
     fn apply_demanded_source_property(

@@ -377,6 +377,7 @@ mod qualifiers;
 pub(crate) mod receiver_capture_identity;
 use receiver_capture_identity::{LambdaReceiverSlot, ReceiverDeclarationRole, ReceiverLabel};
 mod captured_call_results;
+mod dispatch_owner_result;
 mod receiver_capture;
 mod receiver_flow;
 use receiver_flow::CompletedFlow;
