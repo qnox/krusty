@@ -35,6 +35,11 @@ pub struct ResolvedInterfaceDelegation {
     /// Exact forwarding declaration order selected in Pass 1. Function/property interleaving is a
     /// declaration fact and cannot be reconstructed from separate lowering loops.
     pub members: Box<[ResolvedDelegatedMember]>,
+    /// Members this delegation implements whose signatures mention an error type. No forwarder is
+    /// published for them: a [`ResolvedTy`] cannot carry an error. Abstract-obligation checking
+    /// still treats each declaration as implemented. The unresolved type is already reported on
+    /// the member, so a concrete subclass is not also told that it fails to implement it.
+    pub error_signature_declarations: Box<[DeclarationId]>,
 }
 
 /// Stable identity of one already-selected delegated accessor/function invocation.
@@ -255,7 +260,8 @@ fn type_parameters_payload_bytes(parameters: &[ResolvedDelegatedTypeParameter]) 
 
 impl ResolvedInterfaceDelegation {
     pub(super) fn storage_payload_bytes(&self) -> usize {
-        self.members.len() * std::mem::size_of::<ResolvedDelegatedMember>()
+        self.error_signature_declarations.len() * std::mem::size_of::<DeclarationId>()
+            + self.members.len() * std::mem::size_of::<ResolvedDelegatedMember>()
             + self
                 .members
                 .iter()
