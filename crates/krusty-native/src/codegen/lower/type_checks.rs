@@ -1196,16 +1196,34 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     /// `e.message` and `e.cause` — the two fields a `Throwable` carries, read by the runtime
     /// rather than by an offset here, because the class is the runtime's and so is its layout.
+    ///
+    /// A read through the receiver's own table answers what a class overriding the accessor says;
+    /// `nonvirtual`, a `super` read of the base's own accessor, reads the runtime's storage.
     pub(super) fn throwable_field_read(
         &mut self,
         symbol: &str,
+        nonvirtual: bool,
         receiver: u32,
     ) -> Result<Option<Value>, Unsupported> {
         let value = self.reference(receiver)?;
         if self.terminated {
             return Ok(None);
         }
-        self.runtime_call(symbol, &[any()], any(), &[value])
+        if nonvirtual {
+            return self.runtime_call(symbol, &[any()], any(), &[value]);
+        }
+        let member = if symbol == "kt_throwable_cause" {
+            krusty::backend::class_tables::ThrowableMember::Cause
+        } else {
+            krusty::backend::class_tables::ThrowableMember::Message
+        };
+        self.dispatch_through(
+            value,
+            super::model::Dispatch::Class(member.slot()),
+            &[],
+            any(),
+            &[],
+        )
     }
 }
 

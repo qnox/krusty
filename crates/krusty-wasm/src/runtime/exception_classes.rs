@@ -8,6 +8,7 @@
 
 use super::*;
 use krusty::backend::class_names::{member_class_names, published_classifier};
+use krusty::backend::class_tables::ThrowableMember;
 use krusty::backend::BackendClassifierSource;
 use krusty::types::TypeName;
 
@@ -39,9 +40,15 @@ impl Runtime {
             self.class_tokens
                 .register_struct_test(module, info, structure);
             init.ref_null(HeapType::Concrete(self.objects.itable))
-                .global_get(info)
-                .struct_new(self.objects.any_table);
-            let table = module.constant_global(ValType::reference(self.objects.any_table), init);
+                .global_get(info);
+            for member in ThrowableMember::ALL {
+                let reader = self.exceptions.reader(member);
+                module.reference_function(reader);
+                init.ref_func(reader);
+            }
+            init.struct_new(self.objects.exception_table);
+            let table =
+                module.constant_global(ValType::reference(self.objects.exception_table), init);
             self.exceptions.publish_table(structure, table);
         }
         Ok(structure)

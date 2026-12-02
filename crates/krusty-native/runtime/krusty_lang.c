@@ -419,15 +419,21 @@ static const uint32_t kt_throwable_offsets[] = {offsetof(KThrowable, message),
 KRef kt_throwable_to_string(KRef self) {
     const KType *type = self->header.type;
     KRef name = kt_string_utf8(type->name, (kt_int)type->name_length);
-    KRef message = ((KThrowable *)self)->message;
+    /* `message` is read through the object's own table, so a class overriding it is rendered with
+       what it answers, as Kotlin's `Throwable.toString` reads the property. */
+    KRef message = ((KRef(*)(KRef))type->vtable[KT_SLOT_THROWABLE_MESSAGE])(self);
     if (message == NULL) {
         return name;
     }
     return kt_string_plus(kt_string_plus(name, kt_string_utf8(": ", 2)), message);
 }
 
+/* `kotlin.Any`'s three slots, then `Throwable.message` and `Throwable.cause`: a class of the
+   program overriding either replaces its slot, and a read through a `Throwable` dispatches. */
 static const kt_fn kt_throwable_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_hash_code,
-                                            (kt_fn)kt_throwable_to_string};
+                                            (kt_fn)kt_throwable_to_string,
+                                            (kt_fn)kt_throwable_message,
+                                            (kt_fn)kt_throwable_cause};
 
 /* The hierarchy a `catch` clause names. Each link is the one Kotlin declares, so
    `catch (e: Exception)` takes an `IllegalStateException` and does not take a bare `Throwable`. */
@@ -442,7 +448,7 @@ static const kt_fn kt_throwable_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_
         .reference_offsets = kt_throwable_offsets,                                                 \
         .super = base,                                                                             \
         .vtable = kt_throwable_vtable,                                                             \
-        .vtable_length = 3};
+        .vtable_length = 5};
 
 KT_THROWABLE_TYPE(kt_type_throwable, "kotlin.", "Throwable", &kt_type_any)
 KT_THROWABLE_TYPE(kt_type_error, "kotlin.", "Error", &kt_type_throwable)

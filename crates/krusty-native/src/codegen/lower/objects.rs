@@ -120,6 +120,9 @@ pub(super) fn any_member(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
         // `Throwable.toString()`, which every class declared under one of the runtime's exception
         // types inherits — the qualified name, and `: message` after it when there is one.
         "kt_throwable_to_string" => (vec![any()], any()),
+        // `Throwable.message` and `Throwable.cause`, the two accessors that follow `Any`'s three in
+        // the table of every runtime exception class.
+        "kt_throwable_message" | "kt_throwable_cause" => (vec![any()], any()),
         _ => return None,
     })
 }

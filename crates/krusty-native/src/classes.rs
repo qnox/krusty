@@ -336,6 +336,10 @@ impl Slot {
                     slot: member.slot(),
                 },
             },
+            class_tables::Slot::ThrowableMember(member) => Self::Runtime(match member {
+                class_tables::ThrowableMember::Message => "kt_throwable_message",
+                class_tables::ThrowableMember::Cause => "kt_throwable_cause",
+            }),
             class_tables::Slot::Function(function) => Self::Function(function),
             class_tables::Slot::Abstract => Self::Abstract,
             class_tables::Slot::FieldGetter { class, field } => Self::FieldGetter { class, field },
@@ -440,7 +444,10 @@ pub(super) fn module_plan(
 ) -> ModuleSlotPlan {
     ModuleSlotPlan::build_with_published_slots(
         classes,
-        &NativeRepresentation(values),
+        &NativeRepresentation {
+            values,
+            callables: declarations,
+        },
         declarations,
         &|name| {
             let Some(identity) = classifiers
@@ -457,15 +464,37 @@ pub(super) fn module_plan(
 }
 
 /// How Native carries values, as the shared tables ask it.
-struct NativeRepresentation<'v>(&'v ValueClassInventory);
+struct NativeRepresentation<'v> {
+    values: &'v ValueClassInventory,
+    callables: &'v krusty::backend::CheckedBackendCallables,
+}
 
 impl Representation for NativeRepresentation<'_> {
     fn same(&self, a: Ty, b: Ty) -> bool {
-        representation(self.0, a) == representation(self.0, b)
+        representation(self.values, a) == representation(self.values, b)
     }
 
     fn owns_base(&self, superclass: TypeName) -> bool {
         superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
+    }
+
+    fn runtime_exception_base(&self, superclass: TypeName) -> bool {
+        super::intrinsics::throwable_descriptor(superclass).is_some()
+    }
+
+    fn throwable_member(
+        &self,
+        getter: krusty::fir::ExternalCallableId,
+    ) -> Option<class_tables::ThrowableMember> {
+        match self.callables.callable(getter)?.compiler_operation()? {
+            krusty::backend::BackendCompilerIntrinsic::ThrowableMessage => {
+                Some(class_tables::ThrowableMember::Message)
+            }
+            krusty::backend::BackendCompilerIntrinsic::ThrowableCause => {
+                Some(class_tables::ThrowableMember::Cause)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -617,12 +646,13 @@ pub(super) fn build(
     plan: &ModuleSlotPlan,
     extended: &mut class_tables::module_interfaces::ExtendedNumbers,
     laid_out: &LaidOutClasses,
+    callables: &krusty::backend::CheckedBackendCallables,
 ) -> Result<ClassModel, Unsupported> {
     for class in &ir.classes {
         check_supported(class)?;
     }
     let numbered = class_tables::build_numbered(
-        &NativeRepresentation(values),
+        &NativeRepresentation { values, callables },
         ir,
         plan,
         extended,
@@ -816,6 +846,7 @@ mod tests {
             &ModuleSlotPlan::empty(),
             &mut Default::default(),
             &LaidOutClasses::default(),
+            &krusty::backend::CheckedBackendCallables::default(),
         )
     }
 
@@ -1261,6 +1292,7 @@ mod tests {
             &ModuleSlotPlan::empty(),
             &mut Default::default(),
             &LaidOutClasses::default(),
+            &krusty::backend::CheckedBackendCallables::default(),
         )
         .expect("layout");
         let foo_slot = model.slot(b, &SlotKey::Function(foo)).expect("foo's slot");

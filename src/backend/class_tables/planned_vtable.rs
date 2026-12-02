@@ -111,6 +111,7 @@ pub(super) fn planned_class_table(
     for (slot, entry) in planned.entries.iter().enumerate() {
         vtable.push(match *entry {
             PlannedSlot::Any(member) => Slot::AnyMember(member),
+            PlannedSlot::ThrowableMember(member) => Slot::ThrowableMember(member),
             PlannedSlot::Inherited { slot } if elsewhere(slot as usize) => Slot::Inherited { slot },
             PlannedSlot::Inherited { .. } => {
                 return Err("an opaque producer slot without its laid-out superclass".into())

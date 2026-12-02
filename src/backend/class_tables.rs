@@ -80,6 +80,42 @@ pub trait Representation {
     /// Whether a class may extend `superclass` although no class of the file declares it: a base
     /// whose storage and `kotlin.Any` members the target's runtime owns.
     fn owns_base(&self, superclass: TypeName) -> bool;
+    /// Whether `superclass`, a base [`Self::owns_base`] says the runtime owns, is a runtime
+    /// exception class: one whose tables begin with `kotlin.Any`'s slots followed by
+    /// [`ThrowableMember`]'s, so a program class can override `message` and `cause` and a read
+    /// through a `Throwable` dispatches to the override.
+    fn runtime_exception_base(&self, _superclass: TypeName) -> bool {
+        false
+    }
+    /// Which `kotlin.Throwable` member the dependency getter `getter` is, by its authenticated
+    /// declaration rather than its spelling.
+    fn throwable_member(&self, _getter: crate::fir::ExternalCallableId) -> Option<ThrowableMember> {
+        None
+    }
+}
+
+/// The two open members of `kotlin.Throwable` a runtime exception class's table holds after
+/// `kotlin.Any`'s three, at slots every such table shares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThrowableMember {
+    /// The getter of `message`.
+    Message,
+    /// The getter of `cause`.
+    Cause,
+}
+
+impl ThrowableMember {
+    /// The two, in slot order.
+    pub const ALL: [Self; 2] = [Self::Message, Self::Cause];
+
+    /// The slot every runtime exception table holds this member in.
+    pub fn slot(self) -> u32 {
+        ANY_SLOTS
+            + match self {
+                Self::Message => 0,
+                Self::Cause => 1,
+            }
+    }
 }
 
 pub use crate::types::any_member::{AnyMember, ANY_SLOTS};
@@ -127,6 +163,9 @@ pub enum Slot {
     /// `kotlin.Any`'s own member, which no class of the hierarchy overrides. The target decides
     /// what realizes it: the base the root class extends may own a rendering of its own.
     AnyMember(AnyMember),
+    /// `kotlin.Throwable`'s own member, which no class of the hierarchy overrides. The runtime
+    /// realizes it by reading the storage it owns.
+    ThrowableMember(ThrowableMember),
     /// A method of the file.
     Function(FunId),
     /// An abstract member: a loud failure if reached, never a jump through nothing.
@@ -291,6 +330,18 @@ pub struct FunctionInvoke {
     pub operands: usize,
     /// The slot of the [`Slot::FunctionBridge`] answering a call with that many operands.
     pub slot: u32,
+}
+
+/// How many slots a runtime exception class's table has before any member of the program's own:
+/// `kotlin.Any`'s, then [`ThrowableMember`]'s.
+pub const THROWABLE_SLOTS: u32 = ANY_SLOTS + 2;
+
+/// The table of a runtime exception class, the prefix of every class extending one: `kotlin.Any`'s
+/// slots, then `message` and `cause`.
+fn throwable_vtable() -> (Vec<Slot>, HashMap<SlotKey, u32>) {
+    let (mut vtable, slots) = any_vtable();
+    vtable.extend(ThrowableMember::ALL.map(Slot::ThrowableMember));
+    (vtable, slots)
 }
 
 /// `kotlin.Any`'s table, the prefix of every class's.
