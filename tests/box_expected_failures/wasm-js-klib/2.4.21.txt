@@ -6,11 +6,9 @@
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationFromStdlib.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
-annotations/instances/annotationsUnsignedTypes.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/multifileEqHc.kt
 annotations/instances/multimoduleTypeParams.kt
-annotations/instances/unsignedAndBooleanArrays.kt
 arrays/forInUnsignedArray/forInUnsignedArrayReversed.kt
 arrays/kt47483.kt
 associatedObjects/associatedObjectNested.kt
