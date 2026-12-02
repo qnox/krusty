@@ -67,7 +67,7 @@ pub(super) struct ConstantEvaluation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ConstantText {
     /// Whether a `Float` or `Double` constant is rendered (see
-    /// [`crate::compilation_target::CompilationTarget::folds_floating_point_text`]).
+    /// [`crate::ir::IrFile::floating_point_text_at_run_time`]).
     pub(super) floating_point: bool,
 }
 
