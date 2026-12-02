@@ -439,9 +439,6 @@ impl Body<'_> {
         if target.requires_object_dispatch {
             return Err("a functional interface whose method is a `kotlin.Any` member".into());
         }
-        if target.method_target == krusty::ir::IrSamMethod::FunctionTypeInvoke {
-            return Err("a functional interface implementing a function type's `invoke`".into());
-        }
         if !target
             .dispatch_methods
             .iter()
@@ -476,11 +473,10 @@ impl Body<'_> {
                     // Function-value construction already installed this checked family's erased
                     // invocation protocol. It is not a nominal interface member needing a new
                     // thunk.
-                    let protocol = self
-                        .runtime
-                        .objects
-                        .interfaces
-                        .function_invoke(self.module, frame.parameters.len());
+                    let protocol = self.runtime.objects.interfaces.function_invoke(
+                        self.module,
+                        frame.parameters.len() + usize::from(target.suspend),
+                    );
                     if !self.runtime.objects.interfaces.implements(record, protocol) {
                         return Err("a SAM function frame without its invocation protocol".into());
                     }
