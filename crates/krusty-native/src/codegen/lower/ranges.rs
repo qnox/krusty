@@ -86,19 +86,6 @@ fn closed_range_element(ty: Ty) -> Option<Ty> {
     }
 }
 
-/// A `ClosedRange<T>` over a scalar `T` the runtime builds no range of (`Double`, `Float`): only a
-/// library or program class wears it, so its members dispatch like any dependency interface's.
-pub(super) fn is_library_scalar_range(ty: Ty) -> bool {
-    let TyKind::Obj(internal, arguments) = ty.non_null().kind() else {
-        return false;
-    };
-    super::classifier_shapes::is_closed_range(internal)
-        && arguments
-            .first()
-            .is_some_and(|argument| argument.non_null().is_jvm_scalar())
-        && closed_range_element(ty).is_none()
-}
-
 /// Whether this names text the runtime walks by UTF-16 unit.
 ///
 /// Every `CharSequence` this target can produce IS a string — `subSequence` answers one and
