@@ -192,3 +192,39 @@ fn a_type_use_annotation_on_a_function_type_does_not_distinguish_overloads() {
         &[],
     );
 }
+
+const LIBRARY_DSL: &str = "package lib\n\
+    @DslMarker\n\
+    @Target(AnnotationTarget.TYPE)\n\
+    annotation class TypeDsl\n\
+    class A { fun a() {} }\n\
+    class B { fun b() {} }\n\
+    fun withA(block: (@TypeDsl A).() -> Unit) {}\n\
+    fun withB(block: (@TypeDsl B).() -> Unit) {}\n\
+    fun withWholeA(block: @TypeDsl A.() -> Unit) {}\n\
+    fun withWholeB(block: @TypeDsl B.() -> Unit) {}\n";
+
+/// A library's function type carries its type-use annotations in `@Metadata`, so a consumer's
+/// nested lambdas hide the outer receiver exactly as when the functions are declared in source.
+#[test]
+fn a_library_function_type_annotation_hides_the_outer_receiver() {
+    let library = common::kotlinc_library(LIBRARY_DSL).expect("reference toolchain");
+    let consumer = "import lib.*\n\
+        fun test() {\n\
+        \x20   withA {\n\
+        \x20       a()\n\
+        \x20       withB {\n\
+        \x20           a()\n\
+        \x20           this@withA.a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        \x20   withWholeA {\n\
+        \x20       withWholeB {\n\
+        \x20           a()\n\
+        \x20           b()\n\
+        \x20       }\n\
+        \x20   }\n\
+        }\n";
+    common::assert_error_blocks_match_kotlinc_against(&[("test.kt", consumer)], &library);
+}

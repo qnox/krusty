@@ -976,7 +976,7 @@ struct SemanticValueParameter {
     has_default: bool,
     inline_modifier: crate::types::InlineParameterModifier,
     is_vararg: bool,
-    /// `ValueParameter.equality_bound_type`: the type an `equals` argument is refined to.
+    /// `@EqualityBound`: the type an `equals` proves its argument has when it returns `true`.
     equality_bound: Option<metadata::KotlinType>,
 }
 
@@ -1008,17 +1008,17 @@ fn semantic_value_parameter(
             "vararg element type",
         )?;
     }
-    let equality_bound =
-        if parameter.equality_bound_body.is_some() || parameter.equality_bound_id.is_some() {
-            Some(tables.type_ref(
-                parameter.equality_bound_body.as_deref(),
-                parameter.equality_bound_id,
-                type_parameters,
-                "value-parameter equality bound",
-            )?)
-        } else {
-            None
-        };
+    let equality_bound = (parameter.equality_bound_body.is_some()
+        || parameter.equality_bound_id.is_some())
+    .then(|| {
+        tables.type_ref(
+            parameter.equality_bound_body.as_deref(),
+            parameter.equality_bound_id,
+            type_parameters,
+            "value-parameter equality bound",
+        )
+    })
+    .transpose()?;
     let declared = crate::metadata::DeclaredValueParameter::of_flags(parameter.flags);
     Ok(SemanticValueParameter {
         ty,
@@ -1374,12 +1374,10 @@ fn semantic_function(
     for value in value_bodies {
         let parameter =
             semantic_value_parameter(value, tables, &type_parameters, "function parameter")?;
+        equality_bound = equality_bound.or(parameter.equality_bound);
         let top_index = top_params.len();
         if parameter.is_vararg {
             vararg = Some(top_index);
-        }
-        if equality_bound.is_none() {
-            equality_bound = parameter.equality_bound;
         }
         member_params.push(parameter.ty.clone());
         top_params.push(parameter.ty);
@@ -1453,7 +1451,6 @@ fn semantic_function(
         param_defaults,
         inline_modifiers,
         vararg,
-        equality_bound,
         visibility: function.visibility,
         modality: function.modality,
         is_inline: function.is_inline,
@@ -1474,6 +1471,7 @@ fn semantic_function(
         annotation_applications,
         return_value_status: function.return_value_status,
         contract,
+        equality_bound,
     };
     Ok((member, declaration))
 }

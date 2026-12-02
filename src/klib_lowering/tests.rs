@@ -534,6 +534,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             update,
             post_test,
             label,
+            inline_return_frame: _,
         } => format!(
             "{}{}({}) {}{}",
             if *post_test { "do-while" } else { "while" },
@@ -701,7 +702,6 @@ fn coerce_declaration() -> KotlinFunction {
         param_defaults: vec![false],
         inline_modifiers: vec![crate::types::InlineParameterModifier::None],
         vararg: None,
-        equality_bound: None,
         visibility: Visibility::Public,
         modality: crate::metadata::semantic::KotlinModality::Final,
         is_inline: false,
@@ -719,6 +719,7 @@ fn coerce_declaration() -> KotlinFunction {
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 

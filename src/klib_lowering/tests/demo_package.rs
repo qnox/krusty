@@ -363,7 +363,6 @@ pub(super) fn declaration((name, params, ret): Shape) -> KotlinFunction {
         param_defaults: vec![false; params.len()],
         inline_modifiers: vec![crate::types::InlineParameterModifier::None; params.len()],
         vararg: None,
-        equality_bound: None,
         visibility: Visibility::Public,
         modality: crate::metadata::semantic::KotlinModality::Final,
         is_inline: false,
@@ -381,6 +380,7 @@ pub(super) fn declaration((name, params, ret): Shape) -> KotlinFunction {
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 

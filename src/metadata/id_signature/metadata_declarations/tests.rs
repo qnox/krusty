@@ -71,7 +71,6 @@ fn function(
         ret: class("kotlin/Unit", Vec::new()),
         formals,
         vararg: None,
-        equality_bound: None,
         visibility: Visibility::Public,
         modality: crate::metadata::semantic::KotlinModality::Final,
         is_inline: false,
@@ -89,6 +88,7 @@ fn function(
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 

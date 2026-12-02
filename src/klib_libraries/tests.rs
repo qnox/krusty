@@ -35,7 +35,6 @@ fn function(name: &str, receiver: Option<KotlinType>, params: Vec<KotlinType>) -
         ret: class("kotlin/Unit", false),
         formals: Vec::new(),
         vararg: None,
-        equality_bound: None,
         visibility: Visibility::Public,
         modality: crate::metadata::semantic::KotlinModality::Final,
         is_inline: false,
@@ -53,6 +52,7 @@ fn function(name: &str, receiver: Option<KotlinType>, params: Vec<KotlinType>) -
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 

@@ -265,7 +265,6 @@ mod tests {
             ret: class("kotlin/Unit"),
             formals: Vec::new(),
             vararg: None,
-            equality_bound: None,
             visibility: Visibility::Public,
             modality: KotlinModality::Final,
             is_inline: false,
@@ -283,6 +282,7 @@ mod tests {
             annotation_applications: Vec::new(),
             return_value_status: Default::default(),
             contract: None,
+            equality_bound: None,
         }
     }
 

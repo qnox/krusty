@@ -6,7 +6,7 @@
 
 use super::parameter_identities::{FunctionParameterIdentities, PropertyParameterIdentities};
 use super::type_signatures::{
-    declared_function_generic_sig, declared_property_generic_sig,
+    declared_function_equality_bound, declared_function_generic_sig, declared_property_generic_sig,
     only_input_type_formals_with_identities, reified_type_parameter_ordinals, EnclosingBounds,
 };
 use super::TypeParameterIdentities;
@@ -14,7 +14,6 @@ use crate::libraries::{
     CallSig, FnFlags, FnKind, FunctionInfo, InlineKind, LibraryCallable, LibraryConst, PropKind,
     PropertyInfo, PropertyProducer, PropertyReadStability,
 };
-use crate::metadata::semantic::{semantic_bounds_with_identities, semantic_ty_with_identities};
 use crate::metadata::semantic::{KotlinFunction, KotlinModality, KotlinProperty};
 use crate::types::{stored_value_ty, SemanticCallableOwner, Ty, TypeName};
 
@@ -161,15 +160,12 @@ pub(crate) fn declared_function(
     callable.inline_modifiers = function.inline_modifiers.clone().into_boxed_slice();
     callable.context_count = function.context_count;
     callable.annotations = function.annotations.clone();
-    callable.equality_bound = function.equality_bound.as_ref().map(|bound| {
-        let bounds =
-            semantic_bounds_with_identities(&function.formals, enclosing, type_parameters.by_id());
-        semantic_ty_with_identities(bound, &bounds, type_parameters.by_id())
-    });
     callable.contract = function
         .contract
         .as_ref()
         .map(|contract| type_parameters.normalize_contract(contract));
+    callable.equality_bound =
+        declared_function_equality_bound(function, enclosing, type_parameters);
 
     let mut normalized = FunctionInfo::plain(kind, generic_sig.receiver, callable);
     (
@@ -217,6 +213,7 @@ pub(crate) fn declared_function(
         inherited_by_delegation: false,
         signature_polymorphic: false,
         return_value_status: Some(function.return_value_status),
+        realizes_kotlin_property: false,
     };
     normalized
 }

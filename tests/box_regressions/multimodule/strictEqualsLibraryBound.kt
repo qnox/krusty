@@ -1,32 +1,42 @@
 // KOTLINC_VERSION: [2.5.0,)
-// kotlinc 2.4 has no StrictEquals bound to inherit.
+// kotlinc 2.4 rejects @EqualityBound.
 // LANGUAGE: +StrictEquals
 // MODULE: lib
 // FILE: Library.kt
 package fixture
 
-open class Base(val n: Int) {
-    override fun equals(@EqualityBound(Base::class) other: Any?): Boolean = n == other.n
+open class Named(val key: String) {
+    override fun equals(@EqualityBound(Named::class) other: Any?): Boolean = key == other.key
+    override fun hashCode(): Int = key.hashCode()
 }
 
-// MODULE: box(lib)
-// FILE: Box.kt
-import fixture.Base
+open class Keyed(val id: Int) {
+    override fun equals(
+        @EqualityBound(Keyed::class) other: Any?
+    ): Boolean {
+        return id == other.id
+    }
 
-class Child(n: Int) : Base(n)
-
-class ChildOverriding(n: Int) : Base(n) {
-    override fun equals(other: Any?): Boolean = n == other.n
+    override fun hashCode(): Int = id
 }
 
-fun bar(b: Base, x: Any?): Boolean = b == x
+// MODULE: main(lib)
+// FILE: Main.kt
+import fixture.*
+
+class Tagged(key: String, val tag: Int) : Named(key) {
+    override fun equals(other: Any?): Boolean = key == other.key && (other !is Tagged || tag == other.tag)
+}
+
+fun sameKey(keyed: Named, other: Any?): Boolean = keyed == other
 
 fun box(): String {
-    if (Base(1) != Base(1)) return "FAIL 1"
-    if (!bar(Base(42), Base(42))) return "FAIL 2"
-    if (bar(Base(42), Base(1))) return "FAIL 3"
-    if (Child(1) != Base(1)) return "FAIL 4"
-    if (ChildOverriding(1) != Base(1)) return "FAIL 5"
-    if (ChildOverriding(1) == ChildOverriding(2)) return "FAIL 6"
+    if (Named("a") != Named("a")) return "Named"
+    if (Tagged("a", 1) != Named("a")) return "Tagged against Named"
+    if (Tagged("a", 1) == Tagged("a", 2)) return "different tags"
+    if (!sameKey(Tagged("b", 1), Named("b"))) return "sameKey"
+    if (sameKey(Named("b"), "b")) return "a String reached Named.equals"
+    if (Keyed(1) != Keyed(1)) return "Keyed"
+    if (Keyed(1) == Keyed(2)) return "different ids"
     return "OK"
 }

@@ -847,7 +847,6 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
         param_defaults: vec![false],
         inline_modifiers: vec![krusty::types::InlineParameterModifier::None],
         vararg: None,
-        equality_bound: None,
         visibility: krusty::types::Visibility::Public,
         modality: krusty::metadata::semantic::KotlinModality::Final,
         is_inline: false,
@@ -865,6 +864,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     };
     let provider = krusty::klib_libraries::KlibLibraries::from_packages(vec![(
         vec!["kotlin".to_string(), "io".to_string()],
