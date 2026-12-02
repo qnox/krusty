@@ -6,6 +6,12 @@ use std::process::Command;
 use super::common;
 
 fn assert_rendered_like_kotlinc(tag: &str, source: &str) {
+    assert_syntax_errors_like_kotlinc(tag, source, false);
+}
+
+/// With `only_syntax`, compare just the `[SYNTAX]` errors: kotlinc goes on to report semantic
+/// errors in a file with a syntax error, which krusty does not report yet.
+fn assert_syntax_errors_like_kotlinc(tag: &str, source: &str, only_syntax: bool) {
     // Recorded kotlinc diagnostics retain the source path, so keep it stable across processes.
     let dir = std::path::PathBuf::from("target/test-sources/syntax-diagnostic-names").join(tag);
     let _ = std::fs::remove_dir_all(&dir);
@@ -22,7 +28,10 @@ fn assert_rendered_like_kotlinc(tag: &str, source: &str) {
     let (_code, reference_stderr) = common::byte_dump::with_recorded_diagnostics(|| {
         common::kotlinc_compile(&flags).expect("reference compiler unavailable")
     });
-    let reference = common::compiler_errors(&reference_stderr);
+    let mut reference = common::compiler_errors(&reference_stderr);
+    if only_syntax {
+        reference.retain(|error| error.message.starts_with("[SYNTAX] "));
+    }
     assert!(!reference.is_empty(), "{tag}: kotlinc reported no error");
     assert!(
         reference
@@ -37,7 +46,10 @@ fn assert_rendered_like_kotlinc(tag: &str, source: &str) {
         .arg(&path)
         .output()
         .expect("run krusty");
-    let krusty = common::compiler_errors(&String::from_utf8_lossy(&output.stderr));
+    let mut krusty = common::compiler_errors(&String::from_utf8_lossy(&output.stderr));
+    if only_syntax {
+        krusty.retain(|error| error.message.starts_with("[SYNTAX] "));
+    }
     assert_eq!(krusty, reference, "{tag}");
 }
 
@@ -61,4 +73,9 @@ fn a_misplaced_member_is_syntax() {
 #[test]
 fn a_misplaced_top_level_token_is_syntax() {
     assert_rendered_like_kotlinc("top-level", "1\n");
+}
+
+#[test]
+fn a_missing_expression_is_syntax() {
+    assert_syntax_errors_like_kotlinc("missing-expression", "val x = if (true) 1 else\n", true);
 }

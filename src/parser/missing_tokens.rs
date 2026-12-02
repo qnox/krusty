@@ -15,6 +15,26 @@ impl Parser<'_> {
             .syntax_error(at, format!("Syntax error: Expecting {what}."));
     }
 
+    /// A token that starts no member of the classifier body being parsed.
+    pub(super) fn report_member_declaration_expected(&mut self) {
+        let at = self.tok().span;
+        self.diags
+            .syntax_error(at, "Syntax error: Expecting member declaration.");
+    }
+
+    /// A token that starts no top-level declaration.
+    pub(super) fn report_top_level_declaration_expected(&mut self) {
+        let at = self.tok().span;
+        self.diags
+            .syntax_error(at, "Syntax error: Expecting a top level declaration.");
+    }
+
+    /// A parenthesized type list that is neither a function type nor a single parenthesized type.
+    pub(super) fn report_function_type_arrow_expected(&mut self, span: Span) {
+        self.diags
+            .syntax_error(span, "expected '->' for function type");
+    }
+
     /// The span a failed expectation is reported at.
     fn missing_token_span(&self) -> Span {
         match self.kind() {

@@ -1251,10 +1251,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 _ => {
-                    self.diags.syntax_error(
-                        self.tok().span,
-                        "Syntax error: Expecting a top level declaration.",
-                    );
+                    self.report_top_level_declaration_expected();
                     self.recover_to_decl_boundary();
                 }
             }
@@ -2646,10 +2643,7 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags.syntax_error(
-                            self.tok().span,
-                            "Syntax error: Expecting member declaration.",
-                        );
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -3005,10 +2999,7 @@ impl<'a> Parser<'a> {
                         self.parse_classifier_companion(&name, &imods, &mut companions);
                     }
                     _ => {
-                        self.diags.syntax_error(
-                            self.tok().span,
-                            "Syntax error: Expecting member declaration.",
-                        );
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -3115,10 +3106,7 @@ impl<'a> Parser<'a> {
                     type_aliases.push(self.parse_type_alias_syntax());
                 }
                 _ => {
-                    self.diags.syntax_error(
-                        self.tok().span,
-                        "Syntax error: Expecting member declaration.",
-                    );
+                    self.report_member_declaration_expected();
                     self.bump();
                 }
             }
@@ -3266,10 +3254,7 @@ impl<'a> Parser<'a> {
                         type_aliases.push(self.parse_type_alias_syntax());
                     }
                     _ => {
-                        self.diags.syntax_error(
-                            self.tok().span,
-                            "Syntax error: Expecting member declaration.",
-                        );
+                        self.report_member_declaration_expected();
                         self.bump();
                     }
                 }
@@ -3472,16 +3457,14 @@ impl<'a> Parser<'a> {
                 if self.at_extension_function_type_tail() {
                     self.parse_extension_function_type(inner, context_types, fun_suspend, span)
                 } else if fun_suspend || !context_types.is_empty() {
-                    self.diags
-                        .syntax_error(span, "expected '->' for function type");
+                    self.report_function_type_arrow_expected(span);
                     Self::error_type_ref(span)
                 } else {
                     inner
                 }
             } else {
                 // Parenthesized multi-element type (a tuple) — krusty doesn't support tuple types.
-                self.diags
-                    .syntax_error(span, "expected '->' for function type");
+                self.report_function_type_arrow_expected(span);
                 Self::error_type_ref(span)
             }
         } else if self.at(TokenKind::Ident) {
