@@ -504,10 +504,7 @@ mod tests {
     fn a_modeled_line_adds_a_release_without_supporting_it() {
         let manifest = "# comment\n2.4.21 -\n#modeled 2.5.0 because its tables are vendored\n";
         assert_eq!(manifest_versions(manifest), [KotlinVersion::V2_4_21]);
-        assert_eq!(
-            manifest_modeled_versions(manifest),
-            [KotlinVersion::V2_5_0]
-        );
+        assert_eq!(manifest_modeled_versions(manifest), [KotlinVersion::V2_5_0]);
         assert!(manifest_modeled_versions("2.4.21 -\n# modeled 2.5.0\n").is_empty());
         assert_eq!(
             KotlinVersion::modeled(),
