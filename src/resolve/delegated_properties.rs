@@ -1603,7 +1603,13 @@ impl Checker<'_> {
                 "fir",
                 "refine delegate from getValue result delegate={delegate:?} ret={ret:?} expected={expected:?} bindings={bindings:?} receiver={delegate_ty:?} refined={refined:?}",
             );
-            if refined != delegate_ty && receiver_expectation != Some(refined) {
+            // `getValue`'s result only has to be a subtype of the property's type. A read-only
+            // delegate whose result already is one keeps the type its own call fixed: equating its
+            // type arguments with the property type would contradict an invariant argument
+            // (`val p: String? by argument().help("..")` over a `String` delegate).
+            let result_is_subtype = !site.is_var && self.receiver_is_assignable(ret, expected);
+            if !result_is_subtype && refined != delegate_ty && receiver_expectation != Some(refined)
+            {
                 return DelegateGetValueAttempt::RetryWithReceiver(refined);
             }
         }
