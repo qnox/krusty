@@ -1973,9 +1973,7 @@ regressions/inlineDefaultStubRun.kt
 regressions/inlineJvmStaticDefaultStub.kt
 regressions/inlineLibraryFunctionReference.kt
 regressions/inlineObjectCopySuperArguments.kt
-regressions/inlineObjectLiftedLambdaBesideConstructorCapture.kt
 regressions/inlineObjectOwnStoredProperty.kt
-regressions/inlineObjectSplicedLambdaFrame.kt
 regressions/inlinePropertyReferenceIdentity.kt
 regressions/inlinedLibraryErrorInsideTry.kt
 regressions/integerLiteralNullableExpected.kt

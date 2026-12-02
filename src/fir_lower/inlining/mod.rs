@@ -10,7 +10,8 @@ use crate::types::{stored_value_ty, ty_subst_keep_unbound, Ty};
 
 use super::BodyLowering;
 use crate::inline_expansion::{
-    mark_subtree, produce_sole_tail_return, rebase_values, specialize_inline_copy, InlineReturn,
+    mark_subtree, produce_sole_tail_return, rebase_values, record_returned_result_end,
+    specialize_inline_copy, InlineReturn,
 };
 
 mod caller_sites;
@@ -1133,7 +1134,43 @@ impl BodyLowering<'_> {
             nested: false,
         }] = returns[..]
         {
+            // An expression body that constructs an anonymous object has no closing brace. The
+            // inlined body returns that object as the callee's declared result: kotlinc narrows it
+            // to that type before the frame ends, so the coercion belongs to the returned value
+            // rather than to the call site that follows the frame, and the expansion ends on a
+            // `nop` at the object's last line. A block body's `return` keeps both after the frame.
+            let constructed = |ir: &crate::ir::IrFile, value: ExprId| {
+                close_line.is_none() && matches!(ir.expr(value), IrExpr::New { .. })
+            };
+            let constructs_object = value.is_some_and(|returned| constructed(self.ir, returned));
+            let value = value.map(|returned| {
+                if constructed(self.ir, returned)
+                    && self.ir.logical_type(returned).is_some_and(|actual| {
+                        actual != result_ty && actual.is_reference() && result_ty.is_reference()
+                    })
+                {
+                    let coerced = self.ir.add_expr(IrExpr::type_op(
+                        crate::ir::IrTypeOp::ImplicitCoercion,
+                        returned,
+                        result_ty,
+                    ));
+                    self.ir.set_logical_type(coerced, result_ty);
+                    if let Some(line) = self.ir.source_line(returned) {
+                        self.ir.set_source_line(coerced, line);
+                    }
+                    if let Some(line) = self.ir.end_line(returned) {
+                        self.ir.set_end_line(coerced, line);
+                    }
+                    self.ir.copy_inline_copy_mark(returned, coerced);
+                    coerced
+                } else {
+                    returned
+                }
+            });
             if produce_sole_tail_return(self.ir, cloned_root, tail, value, result_ty, close_line) {
+                if let Some(result) = value.filter(|_| constructs_object) {
+                    record_returned_result_end(self.ir, result);
+                }
                 let mut statements = operand_declarations;
                 statements.push(cloned_root);
                 let value = statements.pop();
