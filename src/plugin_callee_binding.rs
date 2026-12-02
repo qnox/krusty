@@ -16,6 +16,7 @@ use krusty_plugin_api::ir::{
     FunctionIr, StatementIr, TypeArgument, TypeIdentity, TypeParameterOwner,
 };
 
+use crate::klib_lowering::ExternalCallees;
 use crate::metadata::id_signature::{
     constructor_signature, member_property_accessor_signature, member_signature,
     metadata_class_signature, package_function_signature, package_property_accessor_signature,
@@ -216,64 +217,49 @@ fn error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// The symbol and kind each external callee of a plugin function is bound to.
-#[derive(Debug, Default)]
-pub struct ExternalCallees(Vec<(CallableIdentity, KlibIrSymbol)>);
-
-impl ExternalCallees {
-    /// The table of a function that calls nothing outside the module.
-    pub fn none() -> Self {
-        Self::default()
-    }
-
-    /// Bind every external callee `function` calls, or refuse the first identity that names no
-    /// declaration or several.
-    pub fn bind(function: &FunctionIr, packages: &dyn ClasspathPackages) -> Result<Self, String> {
-        let mut table = Self::default();
-        for statement in &function.body.statements {
-            match statement {
-                StatementIr::Variable(variable) => {
-                    if let Some(initializer) = &variable.initializer {
-                        table.bind_expression(initializer, packages)?;
-                    }
+/// Bind every external callee `function` calls, or refuse the first identity that names no
+/// declaration or several.
+pub fn bind_external_callees(
+    function: &FunctionIr,
+    packages: &dyn ClasspathPackages,
+) -> Result<ExternalCallees, String> {
+    let mut table = ExternalCallees::none();
+    for statement in &function.body.statements {
+        match statement {
+            StatementIr::Variable(variable) => {
+                if let Some(initializer) = &variable.initializer {
+                    bind_expression(&mut table, initializer, packages)?;
                 }
-                StatementIr::Expression(expression) => {
-                    table.bind_expression(expression, packages)?;
-                }
+            }
+            StatementIr::Expression(expression) => {
+                bind_expression(&mut table, expression, packages)?;
             }
         }
-        Ok(table)
     }
+    Ok(table)
+}
 
-    /// The symbol `callee` was bound to.
-    pub(crate) fn symbol(&self, callee: &CallableIdentity) -> Option<&KlibIrSymbol> {
-        self.0
-            .iter()
-            .find_map(|(bound, symbol)| (bound == callee).then_some(symbol))
-    }
-
-    fn bind_expression(
-        &mut self,
-        expression: &ExpressionIr,
-        packages: &dyn ClasspathPackages,
-    ) -> Result<(), String> {
-        match &expression.kind {
-            ExpressionKind::Constant(_) | ExpressionKind::GetValue(_) => Ok(()),
-            ExpressionKind::SetValue { to: inner, .. } | ExpressionKind::Return(inner) => {
-                self.bind_expression(inner, packages)
-            }
-            ExpressionKind::Call(call) => {
-                if let Callee::External(callee) = &call.callee {
-                    if self.symbol(callee).is_none() {
-                        let symbol = link_callee(callee, packages)?;
-                        self.0.push(((**callee).clone(), symbol));
-                    }
+fn bind_expression(
+    table: &mut ExternalCallees,
+    expression: &ExpressionIr,
+    packages: &dyn ClasspathPackages,
+) -> Result<(), String> {
+    match &expression.kind {
+        ExpressionKind::Constant(_) | ExpressionKind::GetValue(_) => Ok(()),
+        ExpressionKind::SetValue { to: inner, .. } | ExpressionKind::Return(inner) => {
+            bind_expression(table, inner, packages)
+        }
+        ExpressionKind::Call(call) => {
+            if let Callee::External(callee) = &call.callee {
+                if table.symbol(callee).is_none() {
+                    let symbol = link_callee(callee, packages)?;
+                    table.insert((**callee).clone(), symbol);
                 }
-                call.arguments
-                    .iter()
-                    .flatten()
-                    .try_for_each(|argument| self.bind_expression(argument, packages))
             }
+            call.arguments
+                .iter()
+                .flatten()
+                .try_for_each(|argument| bind_expression(table, argument, packages))
         }
     }
 }

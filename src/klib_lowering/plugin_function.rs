@@ -6,8 +6,8 @@
 //! never approximated.
 
 use krusty_plugin_api::ir::{
-    CallIr, Callee, ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr,
-    TypeIdentity, ValueId,
+    CallIr, CallableIdentity, Callee, ClassName, Classifier, Constant, ExpressionIr,
+    ExpressionKind, FunctionIr, TypeIdentity, ValueId,
 };
 
 use crate::metadata::id_signature::KlibPublicIdSignature;
@@ -20,7 +20,30 @@ use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, Kl
 use crate::types::type_name;
 
 use super::local_values::IS_VAR;
-use crate::plugin_ir::callee_binding::ExternalCallees;
+
+/// The symbol each external callee of a plugin function was bound to before lowering. Lowering
+/// only reads it; the binding runs at the plugin boundary.
+#[derive(Debug, Default)]
+pub struct ExternalCallees(Vec<(CallableIdentity, KlibIrSymbol)>);
+
+impl ExternalCallees {
+    /// The table of a function that calls nothing outside the module.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Record the symbol `callee` is bound to.
+    pub fn insert(&mut self, callee: CallableIdentity, symbol: KlibIrSymbol) {
+        self.0.push((callee, symbol));
+    }
+
+    /// The symbol `callee` was bound to.
+    pub fn symbol(&self, callee: &CallableIdentity) -> Option<&KlibIrSymbol> {
+        self.0
+            .iter()
+            .find_map(|(bound, symbol)| (bound == callee).then_some(symbol))
+    }
+}
 
 /// A function and the arena that holds its types, values and expressions.
 pub struct KlibFunction {
@@ -357,8 +380,8 @@ mod tests {
         KlibIrArguments, KlibIrBody, KlibIrExprKind, KlibIrStatement,
     };
     use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
-    use crate::plugin_ir::callee_binding::fixture::Fixture;
-    use crate::plugin_ir::callee_binding::{ClasspathPackages, PackageFragment};
+    use crate::plugin_callee_binding::fixture::Fixture;
+    use crate::plugin_callee_binding::{bind_external_callees, ClasspathPackages, PackageFragment};
     use krusty_plugin_api::ir::{
         BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName, Classifier, Constant,
         ExpressionIr, ExpressionKind, FunctionIr, ParameterIr, Span, StatementIr, TypeIdentity,
@@ -374,7 +397,7 @@ mod tests {
     }
 
     fn bound(call: &FunctionIr) -> ExternalCallees {
-        ExternalCallees::bind(call, &Fixture::open()).unwrap()
+        bind_external_callees(call, &Fixture::open()).unwrap()
     }
 
     fn kotlin(name: &str) -> TypeIdentity {
@@ -656,7 +679,7 @@ mod tests {
     #[test]
     fn a_call_to_a_classpath_function_no_metadata_declares_is_refused_when_it_is_bound() {
         let call = caller(bounded(), Vec::new());
-        let error = ExternalCallees::bind(&call, &NoClasspath).unwrap_err();
+        let error = bind_external_callees(&call, &NoClasspath).unwrap_err();
         assert_eq!(
             error,
             "a call to a classpath declaration `fixture.signatures.bounded` that no metadata declares"
