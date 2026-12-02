@@ -274,7 +274,6 @@ compiler/testData/diagnostics/tests/annotations/parameters/expressions/strings.k
 compiler/testData/diagnostics/tests/annotations/parameters/short.kt
 compiler/testData/diagnostics/tests/annotations/qualifiedNestedClassAsIsAsAnnotationParameter.kt
 compiler/testData/diagnostics/tests/annotations/referenceOfAnnotatedFunctionInAnnotation.kt
-compiler/testData/diagnostics/tests/annotations/rendering/cannotOverrideInvisibleMember.kt
 compiler/testData/diagnostics/tests/annotations/rendering/conflictingOverloads.kt
 compiler/testData/diagnostics/tests/annotations/rendering/differentNamesForParameter.kt
 compiler/testData/diagnostics/tests/annotations/rendering/memberProjectedOut.kt
@@ -1093,7 +1092,6 @@ compiler/testData/diagnostics/tests/contextParameters/overrides/baseOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/genericPropertyOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/intersectionOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/intersectionOverrideWithContextTypeAndJava.kt
-compiler/testData/diagnostics/tests/contextParameters/overrides/kjkContextParameterOverridesValueParameter.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/nameCanBeChangedInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/orderAndTypeOfContextsInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/receiverShadowed2.kt
@@ -1594,7 +1592,6 @@ compiler/testData/diagnostics/tests/declarationChecks/unambiguousObjectExpressio
 compiler/testData/diagnostics/tests/declarationChecks/valVarFunctionParameter.kt
 compiler/testData/diagnostics/tests/defaultArguments/inheritedDefaultValue.kt
 compiler/testData/diagnostics/tests/defaultArguments/inheritedDefaultValueWithIntersectionOverride.kt
-compiler/testData/diagnostics/tests/defaultArguments/kt5232.kt
 compiler/testData/diagnostics/tests/defaultArguments/overrideWithoutDefaultButBaseWithDefaultAndKMP.kt
 compiler/testData/diagnostics/tests/defaultArguments/superCall.kt
 compiler/testData/diagnostics/tests/defaultArguments/superCallWithDelegation.kt
@@ -3707,7 +3704,6 @@ compiler/testData/diagnostics/tests/multimodule/duplicateMethod/incompleteCodeNo
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/simpleWithInheritance.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/sinceKotlin.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/substitutedGenericInParams.kt
-compiler/testData/diagnostics/tests/multimodule/duplicateSuper/sameSuperTraitDifferentBounds.kt
 compiler/testData/diagnostics/tests/multimodule/friendModulePrivate.kt
 compiler/testData/diagnostics/tests/multimodule/hiddenClass/deprecatedHiddenImportPriority.kt
 compiler/testData/diagnostics/tests/multimodule/hiddenClass/deprecatedHiddenMultipleClasses.kt
@@ -4261,7 +4257,6 @@ compiler/testData/diagnostics/tests/override/kt53408.kt
 compiler/testData/diagnostics/tests/override/kt880.kt
 compiler/testData/diagnostics/tests/override/manyImplFromOneKotlinInterfaceWithDelegation.kt
 compiler/testData/diagnostics/tests/override/nothingToOverrideMessage.kt
-compiler/testData/diagnostics/tests/override/nothingToOverrideMessageWithJava.kt
 compiler/testData/diagnostics/tests/override/overrideMemberFromFinalClass.kt
 compiler/testData/diagnostics/tests/override/overrideOfBadSuperType.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox.kt
@@ -4279,7 +4274,6 @@ compiler/testData/diagnostics/tests/override/parameterNames/differentNamesInSupe
 compiler/testData/diagnostics/tests/override/parameterNames/invokeInFunctionClass.kt
 compiler/testData/diagnostics/tests/override/parameterNames/kjkHierarchy.kt
 compiler/testData/diagnostics/tests/override/parameterNames/kotlinInheritsBothJavaAndKotlin.kt
-compiler/testData/diagnostics/tests/override/typeParameters/differentSetsOfBounds.kt
 compiler/testData/diagnostics/tests/override/varImplementedByInheritedVal.kt
 compiler/testData/diagnostics/tests/override/varImplementedByInheritedValError.kt
 compiler/testData/diagnostics/tests/overrides/protobufExt.kt
@@ -4370,7 +4364,6 @@ compiler/testData/diagnostics/tests/platformTypes/samAdapterInConstructor.kt
 compiler/testData/diagnostics/tests/platformTypes/starProjectionToFlexibleVariable.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/buildFlexibleEnhancement.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/overriddenExtensions.kt
-compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/saveAnnotationAfterSubstitution.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/supertypeDifferentParameterNullability.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/supertypeDifferentReturnNullability.kt
 compiler/testData/diagnostics/tests/primaryVsSecondaryConstructorAfter.kt
@@ -4459,7 +4452,6 @@ compiler/testData/diagnostics/tests/properties/inferenceFromGetters/objectExpres
 compiler/testData/diagnostics/tests/properties/inferenceFromGetters/primaryConstructorParameter.kt
 compiler/testData/diagnostics/tests/properties/inferenceFromGetters/recursiveGetter.kt
 compiler/testData/diagnostics/tests/properties/inferenceFromGetters/vars.kt
-compiler/testData/diagnostics/tests/properties/javaAccessorsComplex.kt
 compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndCompanionProperty.kt
 compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndKotlinInvisibleProperty.kt
 compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndKotlinInvisiblePropertyViaTypeParameter.kt
