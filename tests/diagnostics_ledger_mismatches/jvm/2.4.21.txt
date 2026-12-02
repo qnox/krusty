@@ -5149,10 +5149,8 @@ compiler/testData/diagnostics/tests/smartCasts/smartcastToStarProjectedType.kt
 compiler/testData/diagnostics/tests/smartCasts/smartcastsFromEquals_differentModule.kt
 compiler/testData/diagnostics/tests/smartCasts/smartcastsFromEquals_sameModule.kt
 compiler/testData/diagnostics/tests/smartCasts/stabilityOnReceiverWithDifferentModality.kt
-compiler/testData/diagnostics/tests/smartCasts/threeImplicitReceivers.kt
 compiler/testData/diagnostics/tests/smartCasts/throwInTry.kt
 compiler/testData/diagnostics/tests/smartCasts/toInvisible.kt
-compiler/testData/diagnostics/tests/smartCasts/twoImplicitReceivers.kt
 compiler/testData/diagnostics/tests/smartCasts/typeInComparison.kt
 compiler/testData/diagnostics/tests/smartCasts/typeParameterWithBounds.kt
 compiler/testData/diagnostics/tests/smartCasts/unstableSmartCastOnInvokeReceiver.kt

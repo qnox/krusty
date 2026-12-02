@@ -133,7 +133,7 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
-        let Some(selection) = self.select_property_read(scope, receiver, name)? else {
+        let Some(selection) = self.invoke_callee_property_read(scope, receiver, name)? else {
             return Ok(None);
         };
         Ok(self
@@ -472,7 +472,9 @@ impl Checker<'_> {
         {
             return None;
         }
-        let property = self.select_property_read(scope, receiver, name).ok()??;
+        let property = self
+            .invoke_callee_property_read(scope, receiver, name)
+            .ok()??;
         let value = self.declared_function_semantic_type(property.ty());
         if value.non_null().is_fun() {
             return None;

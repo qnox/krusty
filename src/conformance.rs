@@ -99,14 +99,25 @@ fn mentions_backend(payload: &str, names: &[&str]) -> bool {
         .any(|token| token.trim() == "ANY" || names.contains(&token.trim()))
 }
 
+/// A file-leading U+FEFF is not a column. Directive scans read the first line after it, and leave a
+/// mark on any later line alone: kotlinc ignores only the one at the start of the file.
+pub(crate) fn directive_line(index: usize, line: &str) -> &str {
+    if index == 0 {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    }
+}
+
 /// Whether the corpus explicitly declines the selected exact backend.
 ///
 /// This fact can select a backend/applicability path, but it is not itself evidence that the source
 /// is invalid for the JVM frontend. The frontend census asks the reference JVM compiler for that
 /// verdict when krusty rejects such a case.
 pub fn dont_targets_exact_backend(src: &str, names: &[&str]) -> bool {
-    src.lines().any(|line| {
-        line.trim_start()
+    src.lines().enumerate().any(|(index, line)| {
+        directive_line(index, line)
+            .trim_start()
             .strip_prefix("// DONT_TARGET_EXACT_BACKEND:")
             .is_some_and(|payload| mentions_backend(payload.trim(), names))
     })
@@ -115,10 +126,11 @@ pub fn dont_targets_exact_backend(src: &str, names: &[&str]) -> bool {
 /// Whether the source declares the line directive `// <name>` (e.g. `WITH_REFLECT`). Matches the first
 /// `//`-comment whose first token (split on space/colon) is exactly `name`.
 pub fn directive(src: &str, name: &str) -> bool {
-    src.lines().any(|l| {
-        let l = l.trim();
-        l.starts_with("//")
-            && l.trim_start_matches('/')
+    src.lines().enumerate().any(|(index, line)| {
+        let line = directive_line(index, line).trim();
+        line.starts_with("//")
+            && line
+                .trim_start_matches('/')
                 .trim_start()
                 .split([' ', ':'])
                 .next()
@@ -136,14 +148,15 @@ pub fn directive_payload<'a>(line: &'a str, name: &str) -> Option<&'a str> {
 /// Whether any line declares `// <name>:`.
 pub fn contains_directive(src: &str, name: &str) -> bool {
     src.lines()
-        .any(|line| directive_payload(line, name).is_some())
+        .enumerate()
+        .any(|(index, line)| directive_payload(directive_line(index, line), name).is_some())
 }
 
 /// The case-wide directive region before the first `// MODULE:` header.
 pub fn case_directive_region(src: &str) -> &str {
     let mut offset = 0;
-    for line in src.split_inclusive('\n') {
-        if directive_payload(line, "MODULE").is_some() {
+    for (index, line) in src.split_inclusive('\n').enumerate() {
+        if directive_payload(directive_line(index, line), "MODULE").is_some() {
             return &src[..offset];
         }
         offset += line.len();
@@ -354,9 +367,10 @@ pub fn prepare_test_source(src: &str, target: TestTarget) -> String {
 pub fn target_backend_applicable(src: &str, names: &[&str]) -> bool {
     if let Some(line) = src
         .lines()
-        .find(|line| line.starts_with("// TARGET_BACKEND:"))
+        .enumerate()
+        .find_map(|(index, line)| directive_line(index, line).strip_prefix("// TARGET_BACKEND:"))
     {
-        if !mentions_backend(line.trim_start_matches("// TARGET_BACKEND:").trim(), names) {
+        if !mentions_backend(line.trim(), names) {
             return false;
         }
     }
@@ -378,19 +392,17 @@ fn frontend_target_applicable(src: &str, names: &[&str]) -> bool {
     };
     if let Some(line) = src
         .lines()
-        .find(|line| line.starts_with("// TARGET_BACKEND:"))
+        .enumerate()
+        .find_map(|(index, line)| directive_line(index, line).strip_prefix("// TARGET_BACKEND:"))
     {
-        if !mentions_backend(line.trim_start_matches("// TARGET_BACKEND:").trim()) {
+        if !mentions_backend(line.trim()) {
             return false;
         }
     }
-    if let Some(line) = src
-        .lines()
-        .find(|line| line.starts_with("// METADATA_TARGET_PLATFORMS:"))
-    {
-        let payload = line
-            .trim_start_matches("// METADATA_TARGET_PLATFORMS:")
-            .trim();
+    if let Some(line) = src.lines().enumerate().find_map(|(index, line)| {
+        directive_line(index, line).strip_prefix("// METADATA_TARGET_PLATFORMS:")
+    }) {
+        let payload = line.trim();
         if !payload
             .split(',')
             .any(|token| matches!(token.trim().to_ascii_uppercase().as_str(), "JVM" | "JVM_IR"))
@@ -415,8 +427,9 @@ pub fn frontend_applicable(src: &str, names: &[&str]) -> bool {
     // `-Xheader-mode` is not an acceptance oracle for them: it omits ordinary bodies and therefore
     // misses precisely the PCLA/type contradictions those fixtures exercise. Their rejection and
     // exact diagnostics belong to the diagnostic-conformance lane.
-    if src.lines().any(|line| {
-        line.trim_start()
+    if src.lines().enumerate().any(|(index, line)| {
+        directive_line(index, line)
+            .trim_start()
             .strip_prefix("// REASON:")
             .is_some_and(|reason| reason.trim_start().starts_with("red code"))
     }) {
@@ -427,8 +440,9 @@ pub fn frontend_applicable(src: &str, names: &[&str]) -> bool {
             .any(|token| token.trim() == "ANY" || names.contains(&token.trim()))
     };
     let ignored = |prefix: &str| {
-        src.lines().any(|line| {
-            line.strip_prefix(prefix)
+        src.lines().enumerate().any(|(index, line)| {
+            directive_line(index, line)
+                .strip_prefix(prefix)
                 .is_some_and(|targets| mentions(targets.trim()))
         })
     };
@@ -451,8 +465,8 @@ fn k2_language_configuration_applicable(src: &str) -> bool {
             .strip_prefix('-')
             .is_some_and(|feature| NON_DISABLEABLE_FEATURES.contains(&feature))
     };
-    !src.lines().any(|line| {
-        let line = line.trim_start();
+    !src.lines().enumerate().any(|(index, line)| {
+        let line = directive_line(index, line).trim_start();
         if let Some(payload) = line.strip_prefix("// LANGUAGE:") {
             return payload
                 .split([' ', ',', '\t'])
@@ -488,8 +502,12 @@ fn mentions(line: &str, names: &[&str]) -> bool {
 /// JDK. Its mute query likewise names only `NATIVE`: a JVM mute may describe a JVM representation
 /// defect and is not evidence that Native should skip the shared frontend program.
 pub fn backend_targeted(src: &str, names: &[&str]) -> bool {
-    match src.lines().find(|l| l.starts_with("// TARGET_BACKEND:")) {
-        Some(line) => mentions(line.trim_start_matches("// TARGET_BACKEND:").trim(), names),
+    match src
+        .lines()
+        .enumerate()
+        .find_map(|(index, line)| directive_line(index, line).strip_prefix("// TARGET_BACKEND:"))
+    {
+        Some(line) => mentions(line.trim(), names),
         None => true,
     }
 }
@@ -508,14 +526,21 @@ const K2_MUTE_DIRECTIVES: &[&str] = &[
 /// Whether any mute directive names one of `names`.
 pub fn backend_muted(src: &str, names: &[&str]) -> bool {
     src.lines()
-        .filter(|l| {
-            l.starts_with("// IGNORE_BACKEND:")
+        .enumerate()
+        .map(|(index, line)| directive_line(index, line))
+        .filter(|line| {
+            line.starts_with("// IGNORE_BACKEND:")
                 || K2_MUTE_DIRECTIVES
                     .iter()
-                    .any(|prefix| l.starts_with(prefix))
-                || l.starts_with("// DONT_TARGET_EXACT_BACKEND:")
+                    .any(|prefix| line.starts_with(prefix))
+                || line.starts_with("// DONT_TARGET_EXACT_BACKEND:")
         })
-        .any(|l| mentions(l.split_once(':').map(|x| x.1).unwrap_or("").trim(), names))
+        .any(|line| {
+            mentions(
+                line.split_once(':').map(|x| x.1).unwrap_or("").trim(),
+                names,
+            )
+        })
 }
 
 /// Whether the test applies to krusty's backend (the common case of [`backend_applicable`]).
@@ -542,8 +567,10 @@ pub fn needs_unmodeled_compiler_flag(src: &str) -> bool {
 
     fn line_contains_any(src: &str, prefix: &str, needles: &[&str]) -> bool {
         src.lines()
-            .filter(|l| l.starts_with(prefix))
-            .any(|l| needles.iter().any(|needle| l.contains(needle)))
+            .enumerate()
+            .map(|(index, line)| directive_line(index, line))
+            .filter(|line| line.starts_with(prefix))
+            .any(|line| needles.iter().any(|needle| line.contains(needle)))
     }
 
     line_contains_any(src, "// FREE_COMPILER_ARGS:", UNMODELED_FREE_ARGS)
@@ -562,11 +589,16 @@ pub fn needs_unmodeled_compiler_flag(src: &str) -> bool {
 /// kotlinc's own default (`enable`).
 pub fn jvm_default_mode(src: &str) -> Option<crate::jvm::emit_modes::JvmDefaultMode> {
     src.lines()
-        .filter_map(|l| l.trim().strip_prefix("// JVM_DEFAULT_MODE:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// JVM_DEFAULT_MODE:")
+        })
         .filter_map(|mode| {
             crate::jvm::emit_modes::JvmDefaultMode::parse(mode.split_whitespace().next()?)
         })
-        .next_back()
+        .last()
 }
 
 /// `// SAM_CONVERSIONS:` — the `-Xsam-conversions` strategy a source pins, if it pins one; the
@@ -574,7 +606,12 @@ pub fn jvm_default_mode(src: &str) -> Option<crate::jvm::emit_modes::JvmDefaultM
 /// (`indy`). The corpus writes the value in uppercase.
 pub fn sam_conversion_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMode> {
     src.lines()
-        .filter_map(|line| line.trim().strip_prefix("// SAM_CONVERSIONS:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// SAM_CONVERSIONS:")
+        })
         .filter_map(|mode| match mode.split_whitespace().next() {
             Some(value) if value.eq_ignore_ascii_case("class") => {
                 Some(crate::jvm::emit_modes::LambdaMode::Class)
@@ -584,7 +621,7 @@ pub fn sam_conversion_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMo
             }
             _ => None,
         })
-        .next_back()
+        .last()
 }
 
 /// `// LAMBDAS:` — the `-Xlambdas` strategy a source pins, if it pins one; the last recognized
@@ -592,7 +629,12 @@ pub fn sam_conversion_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMo
 /// corpus writes the value in uppercase.
 pub fn lambda_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMode> {
     src.lines()
-        .filter_map(|line| line.trim().strip_prefix("// LAMBDAS:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// LAMBDAS:")
+        })
         .filter_map(|mode| match mode.split_whitespace().next() {
             Some(value) if value.eq_ignore_ascii_case("class") => {
                 Some(crate::jvm::emit_modes::LambdaMode::Class)
@@ -602,14 +644,19 @@ pub fn lambda_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMode> {
             }
             _ => None,
         })
-        .next_back()
+        .last()
 }
 
 /// `// LAMBDAS:` values krusty does not model. `class` and `indy` are emitted; a missing or
 /// unknown value is unsupported.
 pub fn needs_unmodeled_lambda_mode(src: &str) -> bool {
     src.lines()
-        .filter_map(|line| line.trim().strip_prefix("// LAMBDAS:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// LAMBDAS:")
+        })
         .any(|mode| {
             !matches!(
                 mode.split_whitespace().next(),
@@ -623,7 +670,12 @@ pub fn needs_unmodeled_lambda_mode(src: &str) -> bool {
 /// or unknown value is unsupported.
 pub fn needs_unmodeled_sam_conversion_mode(src: &str) -> bool {
     src.lines()
-        .filter_map(|line| line.trim().strip_prefix("// SAM_CONVERSIONS:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// SAM_CONVERSIONS:")
+        })
         .any(|mode| {
             !matches!(
                 mode.split_whitespace().next(),
@@ -637,7 +689,12 @@ pub fn needs_unmodeled_sam_conversion_mode(src: &str) -> bool {
 /// consumed across module boundaries; only a missing or unknown value is unsupported.
 pub fn needs_unmodeled_jvm_default_mode(src: &str) -> bool {
     src.lines()
-        .filter_map(|l| l.trim().strip_prefix("// JVM_DEFAULT_MODE:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// JVM_DEFAULT_MODE:")
+        })
         .any(|mode| {
             !matches!(
                 mode.split_whitespace().next(),
@@ -717,8 +774,9 @@ pub fn source_modules(src: &str) -> Option<Vec<ModuleBlock>> {
     };
 
     for (index, line) in src.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = directive_payload(line, "MODULE") {
+        let scanned = directive_line(index, line);
+        let trimmed = scanned.trim_start();
+        if let Some(rest) = directive_payload(scanned, "MODULE") {
             flush(&mut modules, &mut current_file, &mut current);
             if !modules.is_empty() {
                 preamble = "\n".repeat(index);
@@ -755,7 +813,7 @@ pub fn source_modules(src: &str) -> Option<Vec<ModuleBlock>> {
                 files: Vec::new(),
                 java_files: Vec::new(),
             });
-        } else if let Some(rest) = directive_payload(line, "FILE") {
+        } else if let Some(rest) = directive_payload(scanned, "FILE") {
             flush(&mut modules, &mut current_file, &mut current);
             current = FileText::open(&mut saw_file, &preamble, index);
             current.push(line);
@@ -870,8 +928,9 @@ pub fn kotlin_source_blocks(
         };
 
         for (index, line) in src.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if let Some(header) = directive_payload(line, "MODULE") {
+            let scanned = directive_line(index, line);
+            let trimmed = scanned.trim_start();
+            if let Some(header) = directive_payload(scanned, "MODULE") {
                 flush(&mut blocks, &module, &mut file_name, &mut body);
                 if module.is_some() {
                     preamble = "\n".repeat(index);
@@ -882,7 +941,7 @@ pub fn kotlin_source_blocks(
                 let name_end = header.find('(').unwrap_or(header.len());
                 module = Some(header[..name_end].trim().to_string());
                 ignore_non_kotlin_file = false;
-            } else if let Some(path) = directive_payload(line, "FILE") {
+            } else if let Some(path) = directive_payload(scanned, "FILE") {
                 flush(&mut blocks, &module, &mut file_name, &mut body);
                 body = FileText::open(&mut saw_file, &preamble, index);
                 body.push(line);
@@ -957,7 +1016,8 @@ pub fn split_files_with_preamble(
     };
 
     for (index, line) in src.lines().enumerate() {
-        if let Some(rest) = directive_payload(line, "FILE") {
+        let scanned = directive_line(index, line);
+        if let Some(rest) = directive_payload(scanned, "FILE") {
             flush(&mut kotlin, &mut java, &mut current_name, &mut current);
             let kind = explicit_file_kind(rest.trim());
             if matches!(kind, ExplicitFileKind::Companion) {

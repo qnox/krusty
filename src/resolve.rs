@@ -227,6 +227,7 @@ mod declaration_rules;
 mod declaration_usage;
 mod dependency_platform;
 mod deprecation_phase;
+mod java_class_property_reference;
 use deprecation_phase::DeprecationNames;
 mod classifier_access_diagnostics;
 mod critical_section_suspension;
@@ -28071,7 +28072,7 @@ impl<'a> Checker<'a> {
     /// provider-backed inheritance can make the declaration owner differ from the receiver's concrete
     /// type.
     fn mark_implicit_receiver_selection(&mut self, expression: ExprId, receiver: ImplicitReceiver) {
-        if receiver.current && receiver.ty != receiver.declared_ty {
+        if receiver.ty != receiver.declared_ty {
             if let Some(owner) = receiver.ty.non_null().obj_internal() {
                 self.narrowed_this_member.insert(expression, owner);
             }
