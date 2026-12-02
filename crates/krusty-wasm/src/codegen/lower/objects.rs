@@ -1073,7 +1073,9 @@ impl Body<'_> {
         } else {
             return None;
         };
-        let member = AnyMember::of_declaration(self.callables.callable(target)?)?;
+        let member = krusty::backend::class_tables::any_member_of_declaration(
+            self.callables.callable(target)?,
+        )?;
         Some(RuntimeBaseMember { member, throwable })
     }
 

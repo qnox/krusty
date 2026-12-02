@@ -1550,17 +1550,16 @@ impl<'s> CallLinker for Linker<'_, 's> {
     }
 
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
-        let model = super::same_library_class::MaterializedClassModel {
-            classes: self.local_classes,
-            public: self.sources.callees.class_type_oracle(),
-        };
-        model
-            .materialized_parameter_bounds(owner, index)
-            .unwrap_or_else(|| {
-                self.sources
-                    .callees
-                    .classifier_parameter_bounds(owner, index)
-            })
+        // A class this library keeps private is known to its materialization alone, as it is to
+        // `is_subtype`; every other classifier is the calling compilation's.
+        crate::assignable::TypeOracle::type_param_upper_bounds(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
     }
 
     fn link_constructor(
