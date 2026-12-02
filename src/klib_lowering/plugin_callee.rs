@@ -15,6 +15,7 @@ use crate::metadata::id_signature::{
     callable_signature, CallableShape, ClassScope, DeclarationContainer, KlibPublicIdSignature,
     ManglingError, Placement, SignatureType, TypeView,
 };
+use crate::types::{type_name, type_name_child, type_name_nested_child, Ty};
 
 /// A plugin type, in the form the signature mangler reads.
 enum MangledType {
@@ -50,29 +51,19 @@ impl SignatureType for MangledType {
     }
 }
 
-/// Whether `identity` is one of Kotlin's array classes.
+/// Whether `identity` is one of Kotlin's array classes, by the shared array-ness predicate.
 fn is_array(identity: &TypeIdentity) -> bool {
-    const ARRAYS: [&str; 13] = [
-        "Array",
-        "BooleanArray",
-        "ByteArray",
-        "CharArray",
-        "ShortArray",
-        "IntArray",
-        "LongArray",
-        "FloatArray",
-        "DoubleArray",
-        "UByteArray",
-        "UShortArray",
-        "UIntArray",
-        "ULongArray",
-    ];
-    matches!(
-        &identity.classifier,
-        Classifier::Class { class, .. }
-            if class.package == "kotlin"
-                && matches!(class.classes.as_slice(), [name] if ARRAYS.contains(&name.as_str()))
-    )
+    let Classifier::Class { class, .. } = &identity.classifier else {
+        return false;
+    };
+    let ([top, nested @ ..], false) = (class.classes.as_slice(), class.package.is_empty()) else {
+        return false;
+    };
+    let top = type_name_child(type_name(&class.package.replace('.', "/")), top);
+    let name = nested
+        .iter()
+        .fold(top, |owner, segment| type_name_nested_child(owner, segment));
+    Ty::obj_name(name).is_array()
 }
 
 fn mangled_type(identity: &TypeIdentity) -> Result<MangledType, String> {
