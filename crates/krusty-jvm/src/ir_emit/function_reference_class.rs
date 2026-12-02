@@ -60,10 +60,13 @@ pub(super) fn emit_func_ref_class(
         c.superclass()
     };
     // The carrier's generic header: its runtime base class, then the Kotlin function type it
-    // implements (and the suspend marker interface), written as a supertype, without wildcards.
+    // implements (and the suspend marker interface), written as a supertype, without wildcards. A
+    // function type that reduces to its raw class carries no type arguments to record, so the
+    // class has no `Signature`, as in kotlinc.
     let suspend = fr.is_suspend;
     let signature = JvmSignatureFormatter::new(ir, env)
         .ty_at(&fr.function_type, Wildcards::Supertype)
+        .filter(|function| function.contains('<'))
         .map(|function| {
             let marker = if suspend {
                 "Lkotlin/coroutines/jvm/internal/SuspendFunction;"
