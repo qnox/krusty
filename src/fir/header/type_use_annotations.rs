@@ -14,7 +14,7 @@ use crate::diag::Span;
 type AnnotatedOccurrence = (u32, Box<[Span]>);
 
 #[derive(Default)]
-pub(super) struct HeaderTypeUseAnnotationArena {
+pub(crate) struct HeaderTypeUseAnnotationArena {
     occurrences: crate::fx_hash::HashMap<SourceFileId, Vec<AnnotatedOccurrence>>,
     /// Per source, each named function-type parameter's type start offset and name.
     parameter_names: crate::fx_hash::HashMap<SourceFileId, Vec<(u32, Box<str>)>>,
@@ -33,6 +33,8 @@ impl HeaderTypeUseAnnotationArena {
                 (occurrence, annotations)
             })
             .collect::<Vec<_>>();
+        let mut occurrences = occurrences;
+        occurrences.sort_by_key(|(occurrence, _)| *occurrence);
         if !occurrences.is_empty() {
             self.occurrences.insert(source, occurrences);
         }
@@ -57,6 +59,16 @@ impl HeaderTypeUseAnnotationArena {
             .into_iter()
             .flatten()
             .map(|(occurrence, annotations)| (*occurrence, &annotations[..]))
+    }
+
+    /// The annotations of the type occurrence of `source` starting at `occurrence`, in source order.
+    pub(crate) fn at(&self, source: SourceFileId, occurrence: u32) -> &[Span] {
+        let Some(occurrences) = self.occurrences.get(&source) else {
+            return &[];
+        };
+        occurrences
+            .binary_search_by_key(&occurrence, |(start, _)| *start)
+            .map_or(&[], |index| &occurrences[index].1[..])
     }
 
     /// Each named function-type parameter of `source`: its type's start offset and its name.

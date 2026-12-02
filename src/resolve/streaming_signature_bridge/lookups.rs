@@ -1,6 +1,7 @@
 //! Resolver-backed classifier, type, and member-extension lookups for signature solving.
 
 use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
+use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 
 impl ProductionSignatureSemantics<'_> {
@@ -157,20 +158,25 @@ impl ProductionSignatureSemantics<'_> {
                 );
             }
             let mut unresolved = false;
-            let function = super::super::typeref_leaf(reference, &mut |component| match self
-                .signature_type_ref_at_with_site(
+            let annotations =
+                bound_function_type_annotations(self.headers, self.table, scope.source, reference);
+            let function = super::super::typeref_leaf(
+                reference,
+                &mut |component| match self.signature_type_ref_at_with_site(
                     scope,
                     lexical,
                     component,
                     include_scope_owner_body,
                     self.selected_type_child(selected_site, reference, component),
                 ) {
-                Some(ty) => ty,
-                None => {
-                    unresolved = true;
-                    Ty::Error
-                }
-            });
+                    Some(ty) => ty,
+                    None => {
+                        unresolved = true;
+                        Ty::Error
+                    }
+                },
+                annotations,
+            );
             let function = function.filter(|_| !unresolved)?;
             return Some(if reference.nullable() {
                 Ty::nullable(function)
@@ -445,20 +451,25 @@ impl ProductionSignatureSemantics<'_> {
         // component recursion differs, so a component this path cannot resolve refuses the whole
         // reference instead of silently publishing `Ty::Error`.
         let mut unresolved = false;
-        let leaf = super::super::typeref_leaf(reference, &mut |component| match self
-            .signature_type_ref_at_with_site(
+        let annotations =
+            bound_function_type_annotations(self.headers, self.table, scope.source, reference);
+        let leaf = super::super::typeref_leaf(
+            reference,
+            &mut |component| match self.signature_type_ref_at_with_site(
                 scope,
                 lexical,
                 component,
                 include_scope_owner_body,
                 self.selected_type_child(selected_site, reference, component),
             ) {
-            Some(ty) => ty,
-            None => {
-                unresolved = true;
-                Ty::Error
-            }
-        });
+                Some(ty) => ty,
+                None => {
+                    unresolved = true;
+                    Ty::Error
+                }
+            },
+            annotations,
+        );
         let leaf = leaf.filter(|_| !unresolved)?;
         Some(if reference.nullable() {
             Ty::nullable(leaf)
