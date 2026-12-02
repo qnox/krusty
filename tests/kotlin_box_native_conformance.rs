@@ -1417,6 +1417,14 @@ fn native_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_kli
 }
 
 #[test]
+fn native_links_a_library_class_whose_constructor_parameters_are_not_properties_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryClassConstructorParameters.kt"),
+        "nativeLibraryClassConstructorParameters",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_inline_function_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt"),
