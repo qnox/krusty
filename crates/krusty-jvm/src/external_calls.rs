@@ -1642,6 +1642,7 @@ fn realize_expressions(
             false,
             declared_params,
         );
+        let inline_modifiers = value_defaulted_parameters(ir, expression, inline_modifiers);
         publish_inline_modifiers(
             ir,
             expression,
@@ -2030,6 +2031,26 @@ fn publish_declared_call_params(
         ir.call_declared_params
             .insert(expression, declared.into_boxed_slice());
     }
+}
+
+/// The modifiers of an inline call whose callee tests its own default mask: a parameter the call
+/// supplies and the callee's body stores its default into is no inline parameter. kotlinc passes a
+/// lambda for it as a function value, which the body invokes.
+fn value_defaulted_parameters(
+    ir: &IrFile,
+    expression: krusty::ir::ExprId,
+    roles: Box<[InlineParameterModifier]>,
+) -> Box<[InlineParameterModifier]> {
+    let Some(fact) = ir.inline_default_masks.get(&expression) else {
+        return roles;
+    };
+    let mut roles = roles.into_vec();
+    for &ordinal in &fact.value_parameters {
+        if let Some(role) = roles.get_mut(ordinal as usize) {
+            *role = InlineParameterModifier::Noinline;
+        }
+    }
+    roles.into_boxed_slice()
 }
 
 /// Align the provider-published `crossinline`/`noinline` modifiers with the realized call operands.

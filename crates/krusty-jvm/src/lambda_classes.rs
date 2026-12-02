@@ -808,6 +808,7 @@ pub(super) fn realize(
                 context_count: target.context_count as usize,
                 has_receiver: target.has_receiver,
                 suspend: false,
+                annotations: Vec::new(),
             };
             let lambda_origin = if modes.sam_conversions == crate::ir_emit::LambdaMode::Class {
                 ir.lambda_origins.get(&fid).cloned()

@@ -72,6 +72,7 @@ mod declaration_types;
 mod declared_nullability;
 mod declared_property_access;
 mod declared_property_accessor;
+mod field_table;
 use declared_property_accessor::accessor_jvm_names;
 mod default_impls;
 mod default_masks;
@@ -2015,18 +2016,7 @@ fn emit_class(
     );
     // (The class `Signature` and interface refs came with the writer and header, pre-seeding.)
     static_fields::declare_leading(ir, c, &fq_name, &signature_formatter, &mut cw);
-    // A class with a `companion object`: its `public static final Companion` field LEADS the field
-    // table (kotlinc's order), before the instance fields and any hoisted statics — but its pool
-    // entries intern LATE (the `<clinit>` body's `putstatic` introduces them; the field visit dedups).
-    if let Some(companion) = c.companion_class {
-        let desc = format!("L{};", companion.render());
-        let field = (
-            companion_field_access(ir, c, companion),
-            crate::companion_storage::field_name(c.fq_name, companion),
-            desc.as_str(),
-        );
-        cw.add_field_late_leading(field, None, Some("Lorg/jetbrains/annotations/NotNull;"));
-    }
+    let mut field_table = field_table::FieldTable::begin(ir, c, &fq_name, &mut cw);
     // `$$delegatedProperties` follows it; a singleton's follows its INSTANCE, below.
     if !static_storage(ir, c) {
         delegated_property_array::declare(env, c.fq_name, &mut cw);
@@ -2059,6 +2049,7 @@ fn emit_class(
     }
     transformed_suspensions::add_spill_fields(&mut cw, transformed.as_ref());
     for (field_index, field) in field_order {
+        field_table.before_instance_field(ir, c, field, &signature_formatter, &mut cw);
         let name = &field.name;
         let ty = &field.ty;
         let acc = if is_continuation {
@@ -2161,7 +2152,16 @@ fn emit_class(
             version: metadata.v,
         });
     }
-    static_fields::declare(ir, env.run, c, &fq_name, &signature_formatter, &mut cw);
+    let companion_statics = field_table.finish(ir, c, &signature_formatter, &mut cw);
+    static_fields::declare(
+        ir,
+        env.run,
+        c,
+        &fq_name,
+        companion_statics,
+        &signature_formatter,
+        &mut cw,
+    );
     // Constructor: super(); store each ctor *parameter* into its field; then run `init_body`
     // (body-property initializers + `init {}` blocks). Fields past `ctor_param_count` are body
     // properties — not parameters — so the descriptor covers only the leading parameter fields.

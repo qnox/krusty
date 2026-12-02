@@ -3,8 +3,8 @@
 use crate::fx_hash::HashMap;
 
 use super::{BodyLowering, FirLoweringFailure};
-use crate::fir::{FirAnonymousObject, ResolvedInterfaceDelegateSource};
-use crate::ir::{ExprId, IrCtorArg, IrExpr};
+use crate::fir::{FirAnonymousObject, FirExprId, FirExprKind, ResolvedInterfaceDelegateSource};
+use crate::ir::{ExprId, IrCapturedReceiver, IrConstructorCapture, IrCtorArg, IrExpr};
 use crate::types::ContextParameterKind;
 
 impl BodyLowering<'_> {
@@ -101,10 +101,15 @@ impl BodyLowering<'_> {
                 ty,
             ));
         }
+        // A real expression is evaluated once into an unnamed temporary, then read as
+        // `$super_call_param$N`. A bare enclosing `this` is already the dispatch receiver:
+        // kotlinc passes that local straight through and names the constructor parameter
+        // `$receiver`, with no extra store.
         let mut prelude = Vec::new();
-        let mut temporaries = HashMap::default();
+        let mut forwarded_values = HashMap::default();
+        let mut receiver_captures = HashMap::default();
         for argument in &object.super_arguments {
-            if temporaries.contains_key(&argument.slot) {
+            if forwarded_values.contains_key(&argument.slot) {
                 continue;
             }
             let Some((_, _, value, ty)) = forwards
@@ -113,6 +118,11 @@ impl BodyLowering<'_> {
             else {
                 continue;
             };
+            if let Some(capture) = self.enclosing_receiver_forward(argument.value, *value) {
+                forwarded_values.insert(argument.slot, *value);
+                receiver_captures.insert(argument.slot, capture);
+                continue;
+            }
             let temporary = self.allocate_temporary();
             prelude.push(self.ir.add_expr(IrExpr::Variable {
                 index: temporary,
@@ -120,7 +130,7 @@ impl BodyLowering<'_> {
                 init: Some(*value),
                 named: false,
             }));
-            temporaries.insert(argument.slot, temporary);
+            forwarded_values.insert(argument.slot, self.ir.add_expr(IrExpr::GetValue(temporary)));
         }
         forwards.sort_by_key(|(slot, _, _, _)| *slot);
         if !forwards.is_empty() {
@@ -150,7 +160,7 @@ impl BodyLowering<'_> {
                     type_param: None,
                     check: None,
                     anonymous_super_forward: Some(ordinal),
-                    capture: None,
+                    capture: receiver_captures.remove(slot),
                     provenance: crate::ir::IrCtorParameterProvenance::Value,
                     capture_identity: None,
                 });
@@ -171,7 +181,7 @@ impl BodyLowering<'_> {
             parameter_types.push(ty);
         }
         for (slot, _, _, ty) in &forwards {
-            lowered_arguments.push(self.ir.add_expr(IrExpr::GetValue(temporaries[slot])));
+            lowered_arguments.push(forwarded_values[slot]);
             parameter_types.push(*ty);
         }
         let construction = self.ir.add_expr(IrExpr::New {
@@ -192,5 +202,47 @@ impl BodyLowering<'_> {
                 value: Some(construction),
             })
         })
+    }
+
+    /// A forwarded super argument that is the enclosing dispatch receiver, named `$receiver`.
+    ///
+    /// The lowered value must already be that receiver local. A lexical read, or a conversion that
+    /// still emits a value of its own, keeps the ordinary temporary.
+    fn enclosing_receiver_forward(
+        &self,
+        value: FirExprId,
+        lowered: ExprId,
+    ) -> Option<IrConstructorCapture> {
+        if !matches!(self.ir.expr(lowered), IrExpr::GetValue(_)) {
+            return None;
+        }
+        if self.ir.binding_read_stability.get(&lowered)
+            != Some(&crate::ir::IrBindingStability::Stable)
+        {
+            return None;
+        }
+        let classifier = implicit_receiver_classifier(self.body, value)?;
+        Some(IrConstructorCapture {
+            source_name: "this".into(),
+            receiver: Some(IrCapturedReceiver::Enclosing {
+                classifier,
+                owner: None,
+            }),
+            crossinline_parameter: None,
+            inlined: false,
+        })
+    }
+}
+
+/// The classifier of a bare implicit receiver, through a conversion that lowered away.
+fn implicit_receiver_classifier(
+    body: &crate::fir::FirBody,
+    value: FirExprId,
+) -> Option<crate::types::TypeName> {
+    let expression = body.expr(value)?;
+    match &expression.kind {
+        FirExprKind::ImplicitReceiver { .. } => expression.ty.get().non_null().obj_internal(),
+        FirExprKind::ImplicitConversion { value, .. } => implicit_receiver_classifier(body, *value),
+        _ => None,
     }
 }

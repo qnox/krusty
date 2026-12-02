@@ -252,6 +252,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// A class's `Companion` field leads its field table, before the instance fields, and the
+    /// statics hoisted from its companion object follow the instance fields. From 2.5 kotlinc
+    /// writes the field table in program order: the `Companion` field and the companion's hoisted
+    /// statics stand where the `companion object` is declared among the class's properties.
+    CompanionFieldLeadsFieldTable {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// A not-null operator (`!!`, the left of `?:`, the receiver of `?.`) applied to a nullable
     /// intersection fixed below an upper type (`pick(a, b)!!` with `S : Base`) narrows it to a new
     /// intersection that publishes `Any`. From 2.5 kotlinc keeps the upper type, so the result still

@@ -2104,6 +2104,14 @@ fn wasm_library_abstract_members_dispatch_to_their_overrides() {
 }
 
 #[test]
+fn wasm_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
+        "wasmLibraryKeepsItsOwnInlineCalls",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_class_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
