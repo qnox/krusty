@@ -21,6 +21,15 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("ContextSensitiveResolutionUsingExpectedType");
     file.language.protected_super_companion_fields_exposed =
         features.has("AllowAccessToProtectedFieldFromSuperCompanion");
+    file.language
+        .enforce_missing_named_arguments_on_java_annotation =
+        features.has("EnforceMissingNamedArgumentsOnJavaAnnotation");
+    file.language
+        .positional_java_annotation_call_argument_warning = features
+        .labelled_deprecation_warning_message(
+            "EnforceMissingNamedArgumentsOnJavaAnnotation",
+            "only named arguments are available for Java annotations.",
+        );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
     file.language
         .forbid_array_of_nothing_in_lhs_of_class_literal =
@@ -255,6 +264,56 @@ mod tests {
         assert_eq!(
             policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_6),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn a_nested_positional_java_annotation_argument_warns_until_its_feature_is_enforced() {
+        let warning = "only named arguments are available for Java annotations. This will \
+                       become an error in language version 2.6. See: \
+                       https://youtrack.jetbrains.com/issue/KTLC-418";
+        for (language, enforced) in [
+            (LanguageVersion::V2_5, false),
+            (LanguageVersion::V2_6, true),
+        ] {
+            let mut file = File::default();
+            apply_file_features(
+                &mut file,
+                &LangFeatures::for_release(KotlinVersion::V2_5_0_RC2, language, language),
+            );
+            assert_eq!(
+                file.language
+                    .enforce_missing_named_arguments_on_java_annotation,
+                enforced,
+                "{language}"
+            );
+            assert_eq!(
+                file.language
+                    .positional_java_annotation_call_argument_warning
+                    .as_deref(),
+                Some(warning),
+                "{language}"
+            );
+        }
+        let mut older = File::default();
+        apply_file_features(
+            &mut older,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(
+            !older
+                .language
+                .enforce_missing_named_arguments_on_java_annotation
+        );
+        assert_eq!(
+            older
+                .language
+                .positional_java_annotation_call_argument_warning,
+            None
         );
     }
 

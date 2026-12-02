@@ -98,3 +98,20 @@ fn a_positional_argument_of_a_top_level_java_annotation_is_an_error_without_the_
     assert_eq!(krusty_warnings, kotlinc_warnings);
     assert_eq!(kotlinc_warnings, Vec::<String>::new());
 }
+
+/// A release that does not know `EnforceMissingNamedArgumentsOnJavaAnnotation` leaves the nested
+/// argument alone even when the feature is enabled by name.
+#[test]
+fn enabling_the_unknown_feature_leaves_a_nested_positional_argument_alone() {
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Use.kt", NESTED)],
+        &[library()],
+        &[
+            "-no-reflect".to_string(),
+            "-XXLanguage:+EnforceMissingNamedArgumentsOnJavaAnnotation".to_string(),
+        ],
+    );
+    let [(krusty_errors, kotlinc_errors), (krusty_warnings, kotlinc_warnings)] = reports(&result);
+    assert_eq!(krusty_errors, kotlinc_errors);
+    assert_eq!(krusty_warnings, kotlinc_warnings);
+}
