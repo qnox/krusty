@@ -1767,7 +1767,6 @@ regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
 regressions/kt6153.kt
-regressions/kt6434.kt
 regressions/kt789.kt
 regressions/lambdaTailGuardIntersectionPublishesAny.kt
 regressions/lambdaTailSmartCastPublishedType.kt
