@@ -442,3 +442,38 @@ fn a_comparator_lambda_subtracts_its_enhanced_parameters_as_ints() {
         );
     }
 }
+
+/// A Kotlin `fun interface` comparator, the shape the Wasm stdlib publishes, checks its lambda
+/// against the applied argument. `Cmp<in Int>` gives both parameters `Int`, so `b - a` is that
+/// subtraction. Completing the unbound formal to its upper bound while the constructor is still
+/// postponed would reject the body as `Any? - Any?` before the enclosing call selects `Int`.
+#[test]
+fn a_kotlin_comparator_lambda_subtracts_its_applied_arguments() {
+    let (body, _) = checked_function_body(
+        "fun interface Cmp<in T> { fun compare(a: T, b: T): Int }\n\
+         class Items<T>\n\
+         fun <T> Items<T>.order(comparator: Cmp<in T>): Int = 0\n\
+         fun test(items: Items<Int>): Int = items.order(Cmp { a, b -> b - a })\n",
+        "test",
+    );
+    let lambda = (0..body.expression_count())
+        .find_map(|raw| {
+            let expression = body.expr(FirExprId::from_raw(raw as u32))?;
+            let FirExprKind::Lambda { body: lambda, .. } = &expression.kind else {
+                return None;
+            };
+            lambda.parameters().len().eq(&2).then_some(lambda.as_ref())
+        })
+        .expect("the comparator lambda");
+    for parameter in lambda.parameters() {
+        assert_eq!(
+            parameter.ty.get(),
+            Ty::Int,
+            "parameter {:?}",
+            parameter.ty.get()
+        );
+    }
+    let (lhs, rhs) = binary(lambda, FirBinaryOperation::Subtract);
+    assert_eq!(ty(lambda, lhs), Ty::Int);
+    assert_eq!(ty(lambda, rhs), Ty::Int);
+}

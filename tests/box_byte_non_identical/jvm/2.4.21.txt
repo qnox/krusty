@@ -686,7 +686,6 @@ delegatedProperty/kt9712.kt
 delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
 delegatedProperty/local/kt23117.kt
-delegatedProperty/local/kt78073.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
 delegatedProperty/optimizedDelegatedProperties/inSeparateModule.kt

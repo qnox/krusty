@@ -123,7 +123,11 @@ impl Checker<'_> {
         // applied method does not own the parameter types: the body is checked and lowered
         // against the selected method, on every backend.
         let lambda = matches!(self.file.expr(*argument), Expr::Lambda { .. });
-        if lambda && !same_lambda_inputs(actual, specialized_callable) {
+        // A postponed lambda has not been checked. Inference then completes unbound formals
+        // to their upper bounds, which is not the method the enclosing call will select.
+        // Checking the body against that completion reports members of the bound (`Any?`)
+        // and the diagnostic survives the later check against the selected application.
+        if lambda && !postpone_lambda_body && !same_lambda_inputs(actual, specialized_callable) {
             actual = crate::types::ty_declared_at_call(
                 self.check_argument_expected(
                     scope,

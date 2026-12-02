@@ -1463,6 +1463,22 @@ fn wasm_suspend_function_values_are_function_values() {
     expect_wasm_box(src, "suspendFunctionValue");
 }
 
+/// `sortWith(Comparator { a, b -> b - a })` is the corpus case
+/// `sam/constructors/comparator.kt`. The Kotlin comparator the Wasm stdlib publishes types the
+/// lambda at the list's `Int`, and the subtraction runs.
+#[test]
+fn wasm_stdlib_comparator_lambda_sorts_its_ints() {
+    let src = "\
+fun box(): String {\n\
+    val list = mutableListOf(3, 2, 4, 8, 1, 5)\n\
+    val expected = listOf(8, 5, 4, 3, 2, 1)\n\
+    list.sortWith(Comparator { a, b -> b - a })\n\
+    return if (list == expected) \"OK\" else list.toString()\n\
+}\n";
+    expect_reference_box(src, "stdlibComparatorSort");
+    expect_wasm_box(src, "stdlibComparatorSort");
+}
+
 /// The shared receiver-reuse program, including its non-suspending suspend lambda.
 #[test]
 fn wasm_apply_receiver_single_store_runs() {
