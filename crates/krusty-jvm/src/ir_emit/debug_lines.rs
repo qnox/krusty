@@ -18,9 +18,6 @@ pub(super) struct OperandLines {
     /// The variable being emitted binds an operand of a library inline expansion, before the
     /// expansion's lambda frame opens.
     pub(super) binds_external_operand: bool,
-    /// The `Unit` that closes a `when` branch after its effect (`coerce_result`). kotlinc builds it
-    /// without a source position, so it marks no line even where an inline call forgot the line.
-    pub(super) synthesized_branch_unit: Option<ExprId>,
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
