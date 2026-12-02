@@ -847,6 +847,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
         param_defaults: vec![false],
         inline_modifiers: vec![krusty::types::InlineParameterModifier::None],
         vararg: None,
+        equality_bound: None,
         visibility: krusty::types::Visibility::Public,
         modality: krusty::metadata::semantic::KotlinModality::Final,
         is_inline: false,
