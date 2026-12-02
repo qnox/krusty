@@ -309,6 +309,17 @@ impl Split<'_> {
                 let first = self.next_label;
                 let count = self.count(ir, body)?;
                 let inner = self.stmt_or_plain(ir, body)?;
+                // A suspend call that throws instead of returning has stored its label and never
+                // reached the reset after the call, so a handler starts from the forward label.
+                let mut catches = catches;
+                for catch in &mut catches {
+                    let zero = int_const(ir, 0);
+                    let reset = self.storage.write_label(ir, zero);
+                    catch.body = ir.add_expr(IrExpr::Block {
+                        stmts: vec![reset, catch.body],
+                        value: None,
+                    });
+                }
                 let logical = ir.checked_type(stmt);
                 let attempt = ir.add_expr(IrExpr::Try {
                     body: inner,
