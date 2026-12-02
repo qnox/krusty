@@ -586,7 +586,7 @@ pub(crate) fn generic_bound_failures_wait_on(
             if admits(actual, bound) {
                 continue;
             }
-            if !bound_failure_depends_on(actual, bound, enclosing, &mut admits) {
+            if !enclosing_bound_is_satisfiable(actual, bound, enclosing, &mut admits) {
                 return false;
             }
             deferred = true;
@@ -597,11 +597,11 @@ pub(crate) fn generic_bound_failures_wait_on(
 
 /// Whether some instantiation of `enclosing` makes `actual <: bound` hold.
 ///
-/// A nullable actual against a bound that cannot accept null is a failure no instantiation
-/// repairs: the `?` is outside the variable. A classifier mismatch is the same when every
-/// candidate instantiation, including the variable's upper bound and the type the bound's
-/// arguments demand, still fails `admits`.
-fn bound_failure_depends_on(
+/// Selection and commitment both ask this. A nullable actual against a bound that cannot
+/// accept null is a failure no instantiation repairs: the `?` is outside the variable. A
+/// classifier mismatch is the same when every candidate instantiation, including the
+/// variable's upper bound and the type the bound's arguments demand, still fails `admits`.
+pub(crate) fn enclosing_bound_is_satisfiable(
     actual: Ty,
     bound: Ty,
     enclosing: &[crate::types::TyParamName],

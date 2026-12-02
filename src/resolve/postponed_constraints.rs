@@ -1124,6 +1124,137 @@ impl Checker<'_> {
             .any(|constraints| constraints.mentions_formal(ty))
     }
 
+    /// Remember `ty` while it still names an enclosing postponed variable. A closed recheck
+    /// substitutes the solution, but a relation no instantiation can meet is reported against
+    /// this open type.
+    pub(super) fn note_open_postponed_type(&mut self, expression: ExprId, ty: Ty) {
+        if !self.postponed_call_mentions(ty) {
+            return;
+        }
+        let owners = self.open_postponed_owners(ty);
+        self.postponed_diagnostics
+            .record_open_type(expression, ty, owners);
+    }
+
+    /// The open type of `argument` when `closed` instantiates it and no instantiation meets
+    /// `expected`.
+    pub(super) fn unsatisfiable_open_type(
+        &self,
+        argument: ExprId,
+        closed: Ty,
+        expected: Ty,
+    ) -> Option<(Ty, Vec<(&'static str, String)>)> {
+        let open = self.postponed_diagnostics.open_type(argument)?;
+        if !substitution_matches(open.ty, closed) {
+            return None;
+        }
+        let mut names = Vec::new();
+        super::type_parameter_owners::ty_param_names_into(open.ty, &mut names);
+        let enclosing = names
+            .into_iter()
+            .filter(|name| {
+                crate::types::call_site_variable(crate::types::TyParamName::new(*name)).is_some()
+            })
+            .map(crate::types::TyParamName::new)
+            .collect::<Vec<_>>();
+        if enclosing.is_empty()
+            || self.enclosing_relation_is_satisfiable(open.ty, expected, &enclosing)
+        {
+            return None;
+        }
+        Some((open.ty, open.owners.clone()))
+    }
+
+    fn open_postponed_owners(&self, ty: Ty) -> Vec<(&'static str, String)> {
+        let mut names = Vec::new();
+        super::type_parameter_owners::ty_param_names_into(ty, &mut names);
+        let mut owners = Vec::new();
+        for name in names {
+            if owners.iter().any(|(identity, _)| *identity == name) {
+                continue;
+            }
+            let Some(variable) =
+                crate::types::call_site_variable(crate::types::TyParamName::new(name))
+            else {
+                continue;
+            };
+            let Some(owner) = self.postponed_call_owner(variable.site, ty) else {
+                continue;
+            };
+            owners.push((name, owner));
+        }
+        owners
+    }
+
+    fn postponed_call_owner(&self, site: crate::types::CallSiteIdentity, ty: Ty) -> Option<String> {
+        let name = simple_callee_name(self, ExprId(site.call))?;
+        let frame = self.postponed_call_constraints.iter().rev().find(|frame| {
+            frame.formals.iter().any(|formal| {
+                crate::types::call_site_variable(*formal)
+                    .is_some_and(|variable| variable.site == site)
+            })
+        })?;
+        let formals = frame
+            .formals
+            .iter()
+            .filter(|formal| {
+                crate::types::call_site_variable(**formal)
+                    .is_some_and(|variable| variable.site == site)
+            })
+            .map(|formal| {
+                let source = crate::types::type_parameter_source_name(formal.as_str());
+                match variable_bound(ty, formal.as_str()) {
+                    Some(bound) if bound != Ty::nullable(Ty::obj("kotlin/Any")) => {
+                        format!("{source} : {}", bound.source_name())
+                    }
+                    _ => source.to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!("fun <{formals}> {name}"))
+    }
+
+    /// Formals owned by the postponed calls that enclose the expression being checked.
+    pub(super) fn postponed_enclosing_formals(&self) -> Vec<crate::types::TyParamName> {
+        let mut enclosing = Vec::new();
+        for frame in &self.postponed_call_constraints {
+            for formal in &frame.formals {
+                if !enclosing.contains(formal) {
+                    enclosing.push(*formal);
+                }
+            }
+        }
+        enclosing
+    }
+
+    /// The one satisfiability rule for a declaration bound that names an enclosing postponed
+    /// variable. Selection asks it through [`crate::symbol_resolver::generic_bound_failures_wait_on`];
+    /// commitment asks it here. An empty enclosing list never defers.
+    pub(super) fn postponed_bound_is_satisfiable(&self, actual: Ty, bound: Ty) -> bool {
+        self.enclosing_relation_is_satisfiable(actual, bound, &self.postponed_enclosing_formals())
+    }
+
+    pub(super) fn enclosing_relation_is_satisfiable(
+        &self,
+        actual: Ty,
+        bound: Ty,
+        enclosing: &[crate::types::TyParamName],
+    ) -> bool {
+        if enclosing.is_empty() {
+            return false;
+        }
+        crate::symbol_resolver::enclosing_bound_is_satisfiable(
+            actual,
+            bound,
+            enclosing,
+            &mut |actual, bound| {
+                self.receiver_is_assignable(actual, bound)
+                    || self.nominal_function_bound_admits(actual, bound)
+            },
+        )
+    }
+
     /// Re-enter `call`'s postponed frame and return the call-site function type a lambda argument
     /// must be checked against. Selection publishes parameters over the declaration's formals, so
     /// a builder lambda would otherwise be rechecked as `MutableSet<E>.() -> Unit` after its frame
@@ -1349,6 +1480,59 @@ impl Checker<'_> {
             && !self.postponed_call_mentions(actual)
             && Self::type_is_lexically_fixed(scope, actual)
             && !self.receiver_is_assignable(actual, expected)
+    }
+}
+
+fn simple_callee_name(checker: &Checker<'_>, call: ExprId) -> Option<String> {
+    let Expr::Call { callee, .. } = checker.file.expr(call) else {
+        return None;
+    };
+    match checker.file.expr(*callee) {
+        Expr::Name(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+fn variable_bound(ty: Ty, identity: &str) -> Option<Ty> {
+    match ty.kind() {
+        TyKind::Var(name, bound) if name.as_str() == identity => Some(bound),
+        TyKind::Nullable(inner)
+        | TyKind::PlatformNullable(inner)
+        | TyKind::MutabilityFlexible(inner)
+        | TyKind::InProjection(inner)
+        | TyKind::OutProjection(inner)
+        | TyKind::DefinitelyNotNull(inner) => variable_bound(inner, identity),
+        TyKind::Obj(_, arguments) => arguments
+            .iter()
+            .find_map(|argument| variable_bound(*argument, identity)),
+        TyKind::Fun(signature) => signature
+            .params
+            .iter()
+            .chain(std::iter::once(&signature.ret))
+            .find_map(|part| variable_bound(*part, identity)),
+        _ => None,
+    }
+}
+
+/// Whether `closed` is `open` with each inference variable replaced by a ground type.
+fn substitution_matches(open: Ty, closed: Ty) -> bool {
+    match (open.kind(), closed.kind()) {
+        (TyKind::Var(name, _), TyKind::Var(other, _)) if name == other => true,
+        (TyKind::Var(..), _) => closed != Ty::Error && !closed.mentions_ty_param(),
+        (TyKind::Obj(left, left_arguments), TyKind::Obj(right, right_arguments)) => {
+            left == right
+                && left_arguments.len() == right_arguments.len()
+                && left_arguments
+                    .iter()
+                    .zip(right_arguments.iter())
+                    .all(|(left, right)| substitution_matches(*left, *right))
+        }
+        (TyKind::Nullable(left), TyKind::Nullable(right))
+        | (TyKind::PlatformNullable(left), TyKind::PlatformNullable(right))
+        | (TyKind::MutabilityFlexible(left), TyKind::MutabilityFlexible(right)) => {
+            substitution_matches(left, right)
+        }
+        _ => open == closed,
     }
 }
 

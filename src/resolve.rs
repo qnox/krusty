@@ -28199,6 +28199,7 @@ impl<'a> Checker<'a> {
             );
         }
         self.expr_types[e.0 as usize] = t;
+        self.note_open_postponed_type(e, t);
         t
     }
     fn span(&self, e: ExprId) -> Span {
@@ -37708,15 +37709,12 @@ impl<'a> Checker<'a> {
             })
     }
 
-    /// A bound containing an outer postponed-call variable is a constraint on that variable, not a
-    /// reason to discard the inner candidate. Candidate selection defers it; the authoritative
-    /// commit walk feeds the same `(bound, actual)` pair through `expect_assignable`, which records
-    /// the constraint in the active postponed frame before the outer call is finalized.
+    /// A bound holds, or an enclosing postponed variable can still be instantiated so that it
+    /// holds. Mentioning that variable is not enough: `MutableSet<E> : Number` fails for every `E`.
     fn generic_bound_admits(&self, actual: Ty, bound: Ty) -> bool {
         self.receiver_is_assignable(actual, bound)
             || self.nominal_function_bound_admits(actual, bound)
-            || self.postponed_call_mentions(actual)
-            || self.postponed_call_mentions(bound)
+            || self.postponed_bound_is_satisfiable(actual, bound)
     }
 
     /// Candidate-local bound admission for a flow-intersection witness. Each declared upper bound

@@ -267,6 +267,35 @@ impl Checker<'_> {
         reported
     }
 
+    fn unit_tail_hides_result_formal(
+        &self,
+        call: ExprId,
+        formal: &crate::types::TyParamName,
+        signature: &crate::libraries::GenericSig,
+    ) -> bool {
+        if !self.lambda_returns.unit_coerced_tails.contains(&call) {
+            return false;
+        }
+        if signature.ret.non_null().ty_param_name() != Some(formal.as_str()) {
+            return false;
+        }
+        let bound = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate == formal)
+            .and_then(|index| signature.formal_bounds.get(index))
+            .and_then(|bounds| bounds.first())
+            .copied()
+            .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return false;
+        };
+        args.iter().any(|argument| {
+            self.unsatisfiable_open_type(*argument, self.expr_types[argument.0 as usize], bound)
+                .is_some()
+        })
+    }
+
     fn report_call_open_formals(&mut self, scope: &CheckerScope<'_>, call: ExprId) -> bool {
         let Some(signature) = self
             .unbound_call_result_signature(call)
@@ -330,6 +359,12 @@ impl Checker<'_> {
             .iter()
             .enumerate()
             .filter(|(index, formal)| {
+                // A unit-coerced tail whose return type is this formal stays quiet when an
+                // argument is an enclosing variable that cannot meet the formal's bound.
+                // `buildSet { add("a"); onlyNumber(this) }` reports the mismatch only.
+                if self.unit_tail_hides_result_formal(call, formal, &signature) {
+                    return false;
+                }
                 // A recorded argument that is only a lambda result's open nested-call variable
                 // (`R := T` of `Mono.empty()`) leaves this formal uninferred along with it.
                 let open_dependency = resolved

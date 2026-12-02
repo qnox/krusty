@@ -44,6 +44,41 @@ fun reject() {
 }
 "#;
 
+/// `add("a")` infers the builder element. `onlyNumber(this)` still cannot meet `C : Number`,
+/// and both compilers report that mismatch against the open builder variable.
+const INFERRED_BUILDER_NUMBER_BOUND: &str = r#"fun <C : Number> onlyNumber(value: C): C = value
+
+fun reject() {
+    buildSet {
+        add("a")
+        onlyNumber(this)
+    }
+}
+"#;
+
+#[test]
+fn inferred_builder_number_bound_matches_kotlinc_2_4_21() {
+    assert_eq!(
+        krusty::kotlin_version::environment_release(),
+        krusty::kotlin_version::KotlinVersion::V2_4_21,
+        "this differential is pinned to kotlinc 2.4.21"
+    );
+    let result = common::compiler_diagnostics(
+        &[("inferOpenBuilderBound.kt", INFERRED_BUILDER_NUMBER_BOUND)],
+        &[common::stdlib_jar()],
+    );
+    let krusty = complete_diagnostics(&result.krusty_stdout, &result.krusty_stderr);
+    let kotlinc = complete_diagnostics("", &result.reference_stderr);
+    assert_eq!(
+        (result.krusty_code, krusty.len(), krusty),
+        (result.reference_code, kotlinc.len(), kotlinc),
+        "krusty stdout:\n{}\nkrusty stderr:\n{}\nkotlinc stderr:\n{}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+}
+
 #[test]
 fn open_builder_number_bound_matches_kotlinc_2_4_21() {
     assert_eq!(
