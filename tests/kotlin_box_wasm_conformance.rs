@@ -2131,6 +2131,14 @@ fn wasm_links_a_library_s_nested_classes_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_s_annotation_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClasses.kt"),
+        "wasmLibraryAnnotationClasses",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_class_bodies_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryClassBodies.kt"),
@@ -2195,12 +2203,17 @@ fn wasm_keeps_a_generic_call_s_caller_out_of_its_klib_s_bodies() {
 /// Every Wasm target runs `source`'s main module linked against the KLIB krusty writes for its
 /// library module, after the exact Kotlin compiler runs the whole program.
 fn expect_wasm_klib_route(source: &str, stem: &str) {
-    super::box_reference_classes::checked_box(source, stem)
+    // The reference compiler runs the program as the JVM lane prepares it, krusty as each Wasm
+    // lane does.
+    let reference = krusty::conformance::prepare_test_source(source, TestTarget::Jvm);
+    super::box_reference_classes::checked_box(&reference, stem)
         .expect("the exact Kotlin compiler must run the whole library-bodies program");
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
+        let source = krusty::conformance::prepare_test_source(source, lane.test_target());
+        let source = source.as_str();
+        let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+        let units = krusty::conformance::module_units(&modules);
         assert!(focused_wasm_lane_available(&lane, stem));
         assert_eq!(
             lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
