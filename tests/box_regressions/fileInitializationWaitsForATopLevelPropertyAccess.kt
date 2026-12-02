@@ -1,5 +1,5 @@
 // FIX_KOTLINC_DEFECTS: WasmLambdaRunInitializesItsFile
-// kotlinc-wasm before 2.5 also initializes a file when a lambda declared in it runs (KT-91167); the
+// kotlinc-wasm also initializes a file when a lambda declared in it runs (still in 2.5.0-RC2); the
 // quirk is the `WasmLambdaRunInitializesItsFile` entry of tests/kotlinc_defects_e2e.rs. The JVM and
 // kotlinc-native initialize a file only on top-level access.
 // FILE: log.kt

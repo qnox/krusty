@@ -586,17 +586,18 @@ impl ProductionSignatureSemantics<'_> {
                         .overloads
                         .retain(|candidate| candidate.flags.operator);
                     let callables = crate::libraries::Callables::from_parts(functions, properties);
-                    let (kinds, slots) =
-                        Self::probe_call_arguments(callables.functions(), arguments, false)?;
-                    resolver
-                        .select_receiver_function_with_params(
-                            callee.get(),
-                            "invoke",
-                            &kinds,
-                            &[],
-                            &callables,
-                        )
-                        .map(|(_, parameters)| (parameters, slots))
+                    self.receiver_family_postponed_parameters(
+                        resolver,
+                        callables,
+                        super::postponed_calls::PostponedReceiverCall {
+                            scope,
+                            receiver: callee.get(),
+                            spelling: "invoke",
+                            arguments,
+                            type_arguments: &[],
+                            trailing_lambda: arguments.last().is_some_and(|a| a.trailing_lambda()),
+                        },
+                    )
                 })?;
                 return Ok(Self::postponed_expectations(
                     arguments,
@@ -1386,14 +1387,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     return result.ty.ok_or_else(Self::failure);
                 }
             }
-            let argument_names = arguments
-                .iter()
-                .map(|argument| argument.name.map(str::to_owned))
-                .collect::<Vec<_>>();
-            let argument_names = argument_names
-                .iter()
-                .any(Option::is_some)
-                .then_some(argument_names.as_slice());
+            let argument_names = Self::written_argument_names(arguments);
             for dispatch_receiver in self.signature_dispatch_receivers(scope) {
                 let selected = self.signature_member_extension_call(
                     scope,
@@ -1402,7 +1396,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     spelling,
                     super::lookups::SignatureMemberExtensionArguments {
                         arguments: &argument_kinds,
-                        names: argument_names,
+                        names: argument_names.as_deref(),
                         explicit_type_arguments: &resolved_type_arguments,
                         trailing_lambda,
                     },
@@ -3660,6 +3654,20 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     // function type or a `fun interface`. Run that convention through this same
                     // member selector so candidate collection, generic inference, argument
                     // mapping, and source-signature demand stay shared with ordinary calls.
+                    // A value with no `invoke` member is not an unresolved lookup; the body
+                    // checker reports that the property cannot be called.
+                    if spelling != "invoke"
+                        && !self.with_resolver(scope, |resolver| {
+                            Some(
+                                super::super::invoke_selection::receiver_declares_invoke_function(
+                                    resolver,
+                                    callee.get(),
+                                ),
+                            )
+                        })?
+                    {
+                        return Err(Self::failure());
+                    }
                     if spelling != "invoke" {
                         return self.select_member_call(
                             scope,
@@ -3674,14 +3682,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         );
                     }
                 }
-                let argument_names = arguments
-                    .iter()
-                    .map(|argument| argument.name.map(str::to_owned))
-                    .collect::<Vec<_>>();
-                let argument_names = argument_names
-                    .iter()
-                    .any(Option::is_some)
-                    .then_some(argument_names.as_slice());
+                let argument_names = Self::written_argument_names(arguments);
                 let argument_kinds = arguments
                     .iter()
                     .map(Self::call_argument_kind)
@@ -3694,7 +3695,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         spelling,
                         super::lookups::SignatureMemberExtensionArguments {
                             arguments: &argument_kinds,
-                            names: argument_names,
+                            names: argument_names.as_deref(),
                             explicit_type_arguments: &type_arguments,
                             trailing_lambda,
                         },

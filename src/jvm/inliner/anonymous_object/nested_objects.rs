@@ -90,6 +90,7 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
             return Ok(RegeneratedObject {
                 name: class.to_string(),
                 constructor_desc: self.own_constructor.to_string(),
+                lambda_order: (0..lambdas.len()).collect(),
                 reified_parameters_remain: false,
             });
         }
@@ -114,6 +115,7 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
             return Ok(RegeneratedObject {
                 name,
                 constructor_desc: constructor_desc.to_string(),
+                lambda_order: (0..lambdas.len()).collect(),
                 reified_parameters_remain: false,
             });
         }
@@ -153,6 +155,7 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
         Ok(RegeneratedObject {
             name: new_class,
             constructor_desc: regenerated.constructor_desc,
+            lambda_order: regenerated.lambda_order,
             reified_parameters_remain: regenerated.reified_parameters_remain,
         })
     }

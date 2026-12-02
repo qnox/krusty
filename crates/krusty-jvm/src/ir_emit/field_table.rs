@@ -63,22 +63,32 @@ impl<'ir> FieldTable<'ir> {
         }
     }
 
-    /// Declare what follows the last instance field, and say what is left for the class's other
-    /// statics.
-    pub(super) fn finish(
-        &mut self,
+    /// Declare what follows the last instance field, then the class's other statics.
+    pub(super) fn declare_statics(
+        mut self,
         ir: &IrFile,
+        run: &EmitRun,
         c: &IrClass,
+        fq_name: &str,
         signature_formatter: &JvmSignatureFormatter<'_>,
         cw: &mut ClassWriter,
-    ) -> CompanionStatics {
-        match self.0.as_mut() {
+    ) {
+        let companion_statics = match self.0.as_mut() {
             None => CompanionStatics::AfterInstanceFields,
             Some(statics) => {
                 statics.declare_before(ir, c, None, signature_formatter, cw);
                 CompanionStatics::InProgramOrder
             }
-        }
+        };
+        static_fields::declare(
+            ir,
+            run,
+            c,
+            fq_name,
+            companion_statics,
+            signature_formatter,
+            cw,
+        );
     }
 }
 

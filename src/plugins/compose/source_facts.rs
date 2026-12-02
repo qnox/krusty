@@ -16,6 +16,7 @@ use super::class_stability::ParameterStability;
 use super::durable_keys::KeyPath;
 use super::restart_groups::SLOTS_PER_INT;
 use super::runtime::ComposeRuntime;
+use super::singleton_lambdas::SingletonCreation;
 use super::{ComposeOptions, COMPOSABLE};
 
 mod call_values;
@@ -36,7 +37,17 @@ pub struct ComposeFileFacts {
     pub(super) lambdas: Vec<ComposableLambda>,
     /// The class holding those that capture nothing: the file's `ComposableSingletons$<File>Kt`.
     pub(super) singletons: TypeName,
+    /// Where the singletons are created.
+    pub(super) singleton_creation: SingletonCreation,
     pub(super) runtime: ComposeRuntime,
+}
+
+/// How the plugin is configured for one compilation: its options and the release facts of the
+/// plugin it reproduces.
+#[derive(Clone, Copy)]
+pub(super) struct Settings<'a> {
+    pub(super) options: &'a ComposeOptions,
+    pub(super) singleton_creation: SingletonCreation,
 }
 
 /// A function that is not composable and takes composable function values: for each such
@@ -224,9 +235,13 @@ pub(super) fn record(
     ir: &mut IrFile,
     source: &PluginSourceView<'_>,
     runtime: &mut dyn PluginRuntime,
-    options: &ComposeOptions,
+    settings: Settings<'_>,
     rejections: &mut Vec<PluginRejection>,
 ) {
+    let Settings {
+        options,
+        singleton_creation,
+    } = settings;
     let composable = crate::types::type_name(COMPOSABLE);
     let composable_functions = ir
         .function_annotations
@@ -289,6 +304,7 @@ pub(super) fn record(
         source,
         file_reference: &file_reference,
         singletons: &singletons_name,
+        singleton_creation,
         runtime: &*runtime,
     };
     let mut functions = Vec::new();
@@ -401,15 +417,18 @@ pub(super) fn record(
             },
             _ => None,
         };
-        let direct = body
-            .statements
-            .iter()
-            .copied()
-            .filter_map(|statement| {
-                let call = initializing_call(ir, statement, &calls);
-                (calls.contains_key(&call) || invoked(call).is_some()).then_some(call)
-            })
-            .collect::<Vec<_>>();
+        let mut direct = Vec::new();
+        for &statement in &body.statements {
+            let call = initializing_call(ir, statement, &calls);
+            if calls.contains_key(&call) {
+                value_calls(ir, call, &calls, &mut direct);
+            } else if invoked(call).is_some() {
+                crate::ir::for_each_child(&ir.exprs, call, &mut |child| {
+                    value_calls(ir, child, &calls, &mut direct);
+                });
+                direct.push(call);
+            }
+        }
         direct_calls.extend(direct.iter().copied());
         // The calls that may pass a composable lambda: the composable ones and those of functions
         // that are not composable but take one, in order, among which kotlinc counts a callee's
@@ -1061,6 +1080,7 @@ refusal: true,
                 lambda_takers,
                 lambdas: composable_lambdas,
                 singletons,
+                singleton_creation,
                 runtime,
             }));
         }
@@ -1904,6 +1924,8 @@ struct BodyScope<'a> {
     file_reference: &'a str,
     /// The source name of the file's `ComposableSingletons` class.
     singletons: &'a str,
+    /// Where the singletons are created, which names the declaration their lambdas are lifted from.
+    singleton_creation: SingletonCreation,
     /// The runtime, which decides the stability of the types a lambda is called with.
     runtime: &'a dyn PluginRuntime,
 }
@@ -2068,6 +2090,12 @@ impl BodyScope<'_> {
                 // A captured local's state is its declaration's, which a lambda's body cannot see.
                 if values.reads_captured_local(ir, argument) {
                     return None;
+                }
+                // The result of a composable call is computed in the body, never a static value.
+                let mut computed = Vec::new();
+                value_calls(ir, argument, self.calls, &mut computed);
+                if !computed.is_empty() {
+                    return Some(ArgumentState::Uncertain);
                 }
                 argument_state(ir, argument, values)
             }))
@@ -2363,7 +2391,11 @@ impl BodyScope<'_> {
         let positions = self.positions;
         // kotlinc names a singleton after its property, and a remembered lambda after its caller.
         let owner = match memoization {
-            Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
+            Memoization::Singleton => format!(
+                "{}.{}",
+                self.singletons,
+                self.singleton_creation.holder_name(key)
+            ),
             Memoization::Remembered { .. }
             | Memoization::Instance { .. }
             | Memoization::Inline { .. } => qualified_caller.to_string(),
@@ -2501,6 +2533,36 @@ fn initializing_call(
             init: Some(init), ..
         } if calls.contains_key(&init) => init,
         _ => statement,
+    }
+}
+
+/// The composable calls in the value `expression` computes, in evaluation order: an operand is
+/// evaluated before the operation it feeds, so a call that is an argument of another comes first.
+/// Only the operations that compute a value from their operands are entered; a branch, a loop or
+/// a lambda runs its calls in a group of its own.
+fn value_calls(
+    ir: &IrFile,
+    expression: ExprId,
+    calls: &HashMap<ExprId, ComposableCall>,
+    out: &mut Vec<ExprId>,
+) {
+    if matches!(
+        ir.exprs[expression as usize],
+        IrExpr::Call { .. }
+            | IrExpr::MethodCall { .. }
+            | IrExpr::PrimitiveBinOp { .. }
+            | IrExpr::PrimitiveNeg { .. }
+            | IrExpr::Equality { .. }
+            | IrExpr::StringConcat(..)
+            | IrExpr::TypeOp { .. }
+            | IrExpr::NotNullAssert { .. }
+    ) {
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            value_calls(ir, child, calls, out);
+        });
+    }
+    if calls.contains_key(&expression) {
+        out.push(expression);
     }
 }
 

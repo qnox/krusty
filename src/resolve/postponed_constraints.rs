@@ -406,7 +406,7 @@ impl PostponedCallConstraints {
             .filter(|(formal, _)| !self.formals.iter().any(|allowed| allowed == *formal))
             .map(|(formal, actual)| (*formal, *actual))
             .collect();
-        let expectation = Ty::fun_with_shape(
+        let expectation = function.with_components(
             function
                 .params
                 .iter()
@@ -415,9 +415,6 @@ impl PostponedCallConstraints {
                 })
                 .collect(),
             crate::symbol_resolver::ty_subst_keep_unbound(function.ret, &fixed_result_bindings),
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
         );
         declared.rewrap_nullability(expectation)
     }

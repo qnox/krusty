@@ -15,16 +15,13 @@ pub(super) fn projected_function_shape(function: Ty) -> Ty {
     let TyKind::Fun(signature) = function.kind() else {
         return function;
     };
-    Ty::fun_with_shape(
+    signature.with_components(
         signature
             .params
             .iter()
             .map(|parameter| parameter.projection_write_ty())
             .collect(),
         signature.ret.projection_read_ty(),
-        signature.context_count,
-        signature.has_receiver,
-        signature.suspend,
     )
 }
 
@@ -34,13 +31,7 @@ pub(super) fn projected_function_shape(function: Ty) -> Ty {
 pub(super) fn projected_lambda_signature(
     signature: &'static crate::types::FnSig,
 ) -> &'static crate::types::FnSig {
-    let function = Ty::fun_with_shape(
-        signature.params.clone(),
-        signature.ret,
-        signature.context_count,
-        signature.has_receiver,
-        signature.suspend,
-    );
+    let function = signature.with_components(signature.params.clone(), signature.ret);
     match projected_function_shape(function).kind() {
         TyKind::Fun(projected) => projected,
         _ => signature,
@@ -861,7 +852,12 @@ impl Checker<'_> {
             return true;
         }
         receiver.map_or_else(
-            || self.callable_reference_adapts_to(scope, argument, expected),
+            || {
+                self.callable_reference_adapts_to(scope, argument, expected)
+                    || self
+                        .constructor_reference_adapts_to(scope, name, expected_function)
+                        .unwrap_or(false)
+            },
             |receiver| {
                 self.receiver_qualified_callable_reference_adapts_to(
                     scope,
@@ -1135,7 +1131,7 @@ impl Checker<'_> {
                         // `Int`, not the declaration's still-symbolic `T`). A covariant receiver may
                         // leave the callable RESULT widenable, so substitute that position only from
                         // the bindings proven fixed above (`(() -> Nothing).recover { "OK" }`).
-                        let callable = Ty::fun_with_shape(
+                        let callable = function.with_components(
                             function
                                 .params
                                 .iter()
@@ -1149,9 +1145,6 @@ impl Checker<'_> {
                                 function.ret,
                                 &expectation_binds,
                             ),
-                            function.context_count,
-                            function.has_receiver,
-                            function.suspend,
                         );
                         wrapper.map_or(callable, |wrap| wrap(callable))
                     })

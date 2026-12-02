@@ -40,4 +40,4 @@
 # Call selection without a shared applicability ranking.
 173	fns	select_
 # The temporary signature bridge, which must disappear.
-31227	lines	src/resolve/streaming_signature_bridge*
+31203	lines	src/resolve/streaming_signature_bridge*
