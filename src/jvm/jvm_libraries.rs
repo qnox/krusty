@@ -245,6 +245,7 @@ impl JvmLibraries {
             TyKind::OutProjection(inner) => Ty::out_projection(self.semanticize_jvm_type(inner)),
             TyKind::StarProjection(inner) => Ty::star_projection(self.semanticize_jvm_type(inner)),
             TyKind::TyParam(name, bound) => Ty::ty_param(&name, self.semanticize_jvm_type(bound)),
+            TyKind::DefinitelyNotNull(inner) => self.semanticize_definitely_not_null(inner),
             _ => ty,
         }
     }
@@ -1578,17 +1579,16 @@ impl JvmLibraries {
                     } else {
                         Visibility::PackagePrivate
                     };
-                    // `<init>` is the classfile constructor. Its signature returns void and omits
-                    // the class type parameters; publication turns those into the result.
                     member.generic_sig = self.publish_java_member_generic_signature(
                         m.signature.as_deref(),
                         &class_bounds,
                         m.parameter_nullability_after(constructor_enclosing_prefix),
                         m.return_nullability,
                         &m.type_argument_nullability_after(constructor_enclosing_prefix),
-                        (uses_java_type_semantics && m.name == "<init>").then_some((
+                        uses_java_type_semantics.then_some((
                             ci.signature.as_deref(),
                             internal_name,
+                            m.name.as_str(),
                             m.descriptor.as_str(),
                         )),
                     );
@@ -1657,8 +1657,7 @@ impl JvmLibraries {
                 }
                 if let Some(java_nullable) = platform_nullable_params {
                     member.call_sig.platform_nullable_params = java_nullable.into();
-                    member.call_sig.result_enhancement =
-                        java_result_enhancement(internal_name, m.return_nullability);
+                    member.call_sig.result_enhancement = java_result_enhancement(internal_name, m);
                 }
                 let is_constructor = constructor_declaration.is_some()
                     || (!has_kotlin_metadata && m.name == "<init>");

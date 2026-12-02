@@ -1001,7 +1001,8 @@ fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal
         }
         TyKind::Nullable(declared)
         | TyKind::PlatformNullable(declared)
-        | TyKind::MutabilityFlexible(declared) => {
+        | TyKind::MutabilityFlexible(declared)
+        | TyKind::DefinitelyNotNull(declared) => {
             formal_has_unprojected_expected_occurrence(declared, expected.non_null(), formal)
         }
         TyKind::InProjection(declared) | TyKind::OutProjection(declared) => {
@@ -1188,8 +1189,12 @@ pub(crate) fn formal_variance_in_type(
         }
     }
 
-    // Nullability is orthogonal to variance: `R?` has the same occurrence variance as `R`.
-    // Inspect the normalized shape here as well as in the recursive object/function branches.
+    // Nullability is orthogonal to variance: `R?` and `R & Any` have the same occurrence
+    // variance as `R`. Inspect the normalized shape here as well as in the recursive
+    // object/function branches.
+    if let TyKind::DefinitelyNotNull(inner) = shape.kind() {
+        return formal_variance_in_type(source, inner, formal);
+    }
     if matches!(shape.non_null().kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal)
     {
         return Some(TypeVariance::Out);
@@ -1468,6 +1473,11 @@ pub(super) fn unify_inferred_ty_impl(
                 .map(|source| choose_platform_lower_face(source, inner, actual))
                 .unwrap_or(inner);
             unify_inferred_ty_impl(source, inner, actual, binds);
+        }
+        // `Optional<T & Any>` expected as `Optional<String>` fixes `T` to `String`. The
+        // intersection does not hide the variable from the expected result.
+        TyKind::DefinitelyNotNull(inner) => {
+            unify_inferred_ty_impl(source, inner, actual.non_null(), binds);
         }
         _ => {}
     }

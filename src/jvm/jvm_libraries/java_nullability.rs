@@ -261,9 +261,15 @@ fn rigid_type_variable_arguments(template: Ty) -> Ty {
 /// gives it that declaration's result without marking it enhanced.
 pub(super) fn java_result_enhancement(
     owner: TypeName,
-    nullability: Option<JavaNullability>,
+    method: &super::super::classreader::MethodSig,
 ) -> ResultEnhancement {
-    if nullability == Some(JavaNullability::NotNull) {
+    if method.return_nullability == Some(JavaNullability::NotNull)
+        || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
+            owner,
+            &method.name,
+            &method.descriptor,
+        )
+    {
         ResultEnhancement::NotNull
     } else if super::super::jvm_class_map::maps_to_distinct_jvm_internal(owner) {
         ResultEnhancement::MappedRealization

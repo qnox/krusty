@@ -1,10 +1,11 @@
 # Kotlin's org.jetbrains.kotlin.load.java.typeEnhancement.PREDEFINED_FUNCTION_ENHANCEMENT_INFO_BY_SIGNATURE
 # (predefinedEnhancementInfo.kt, Kotlin 2.4.21): the nullability kotlinc's Java signature enhancement
-# gives each position of a JDK method that carries no nullability annotations of its own. Only the
-# entries of the JDK methods a read-only collection face realizes as stubs (mutable_jdk_methods_2_4.tsv)
-# are ported; `List.sort` and `Map.remove(Object, Object)` have no entry, so every position of theirs
-# stays flexible. The `addFirst`/`removeFirst` family reports errors since language version 2.1, so
-# its enhancement applies to Kotlin 2.4 unconditionally.
+# gives each position of a JDK method that carries no nullability annotations of its own. The
+# entries a read-only collection face realizes as stubs (mutable_jdk_methods_2_4.tsv) are ported,
+# and `java.util.Optional.ofNullable` is ported onto the JDK class. `List.sort` and
+# `Map.remove(Object, Object)` have no entry, so every position of theirs stays flexible. The
+# `addFirst`/`removeFirst` family reports errors since language version 2.1, so its enhancement
+# applies to Kotlin 2.4 unconditionally.
 # This is checked-in policy data; it is not generated during the build.
 #
 # physical JVM owner<TAB>physical method name<TAB>descriptor<TAB>result<TAB>parameter...
@@ -25,3 +26,4 @@ java/util/Map	compute	(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/l
 java/util/Map	computeIfAbsent	(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;	not-platform	not-platform	not-platform,not-platform,not-platform
 java/util/Map	computeIfPresent	(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;	nullable	not-platform	not-platform,not-platform,not-null,nullable
 java/util/Map	merge	(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;	nullable	not-platform	not-null	not-platform,not-null,not-null,nullable
+java/util/Optional	ofNullable	(Ljava/lang/Object;)Ljava/util/Optional;	not-platform,not-null	nullable

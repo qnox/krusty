@@ -98,12 +98,63 @@ pub fn enhance_jdk_signature(
     parameters: &[Ty],
     result: Ty,
 ) -> (Vec<Ty>, Ty) {
-    let enhancement = predefined_enhancements().iter().find(|enhancement| {
+    let enhancement = listed_enhancement(jvm_owner, physical_name, descriptor);
+    apply_enhancement(enhancement, parameters, result)
+}
+
+/// `java.util.Optional.ofNullable` as the JDK class publishes it: the value parameter is nullable
+/// and the result is `Optional<T & Any>`. Collection-face rows stay with the stub that realizes
+/// them; loading `java.util.Map` does not consult this path.
+pub fn enhance_classpath_jdk_signature(
+    jvm_owner: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+    parameters: &[Ty],
+    result: Ty,
+) -> Option<(Vec<Ty>, Ty)> {
+    if jvm_owner != type_name("java/util/Optional") {
+        return None;
+    }
+    let enhancement = listed_enhancement(jvm_owner, physical_name, descriptor)?;
+    Some(apply_enhancement(Some(enhancement), parameters, result))
+}
+
+/// Whether the classpath JDK method's result is enhanced to a not-null type. Java never checked
+/// that result, so a use whose declared type rejects null is guarded.
+pub fn classpath_jdk_result_is_not_null(
+    jvm_owner: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+) -> bool {
+    if jvm_owner != type_name("java/util/Optional") {
+        return false;
+    }
+    listed_enhancement(jvm_owner, physical_name, descriptor).is_some_and(|enhancement| {
+        matches!(
+            enhancement.result.first(),
+            Some(Some(Qualifier::NotPlatform))
+        )
+    })
+}
+
+fn listed_enhancement(
+    jvm_owner: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+) -> Option<&'static PredefinedEnhancement> {
+    predefined_enhancements().iter().find(|enhancement| {
         enhancement.jvm_owner == jvm_owner
             && enhancement.physical_name == physical_name
             && enhancement.descriptor == descriptor
-    });
-    fn qualifiers(position: Option<&'static PositionQualifiers>) -> &'static [Option<Qualifier>] {
+    })
+}
+
+fn apply_enhancement(
+    enhancement: Option<&PredefinedEnhancement>,
+    parameters: &[Ty],
+    result: Ty,
+) -> (Vec<Ty>, Ty) {
+    fn qualifiers(position: Option<&PositionQualifiers>) -> &[Option<Qualifier>] {
         position.map_or(&[], |qualifiers| qualifiers)
     }
     let parameters = parameters
