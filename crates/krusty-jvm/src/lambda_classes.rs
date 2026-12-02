@@ -37,7 +37,7 @@
 mod constructor_prefix_tests;
 
 mod factory_adaptation;
-pub(crate) mod inline_scope;
+mod inline_scope;
 
 /// The declaration implementation at the root of a chain of call-site specializations.
 pub(super) fn specialization_source(ir: &IrFile, mut function: FunId) -> FunId {
@@ -817,10 +817,13 @@ pub(super) fn realize(
             // A SAM conversion is a class exactly where `LambdaMetafactory` cannot adapt the
             // lambda to the interface method. Lambdas an inline function or a delegate owns keep
             // their own realization.
+            // A fused conversion in an inline function is that function's class, which its
+            // inlined copies share.
+            let fused_in_inline = inline_scoped && fun_interface_delegates.contains_key(&fid);
             if !reified_class
                 && (delegate_source.is_some()
                     || inline_default.is_some()
-                    || inline_scoped
+                    || (inline_scoped && !fused_in_inline)
                     || runtime_reified
                     || inline_anonymous
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
@@ -849,7 +852,7 @@ pub(super) fn realize(
                 fid,
                 every_emitted_root,
                 inline_scope
-                    .filter(|_| reified_class)
+                    .filter(|_| reified_class || fused_in_inline)
                     .map(|scope| scope.node),
                 reified_class,
                 None,
@@ -867,7 +870,7 @@ pub(super) fn realize(
                         lambda_origin,
                         sam_reference,
                         sam: Some(target),
-                        scope: inline_scope.filter(|_| reified_class),
+                        scope: inline_scope.filter(|_| reified_class || fused_in_inline),
                         ..ClassRole::default()
                     },
                 ),

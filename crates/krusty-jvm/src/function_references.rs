@@ -1410,7 +1410,6 @@ pub(super) type FunInterfaceDelegates = krusty::fx_hash::HashMap<krusty::ir::Fun
 /// no receiver qualifies, and a property or constructor reference is a different carrier.
 fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
     let mut fused = krusty::fx_hash::HashMap::default();
-    let inline_scopes = crate::lambda_classes::inline_scope::InlineScopes::new(ir);
     for (conversion, expression) in ir.exprs.iter().enumerate() {
         let IrExpr::Lambda {
             captures,
@@ -1445,12 +1444,6 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && candidate.bound_contexts == 0
             && !candidate.declaration_suspend
             && ir.callable_reference_inline_template(*reference).is_some()
-            // A conversion written in an `inline` declaration is that declaration's class, which
-            // class realization leaves to the call sites that regenerate it.
-            && !ir
-                .callable_reference_enclosures
-                .get(reference)
-                .is_some_and(|scope| inline_scopes.written_in_inline(ir, *scope))
         {
             fused.insert(*reference as usize, conversion);
         }

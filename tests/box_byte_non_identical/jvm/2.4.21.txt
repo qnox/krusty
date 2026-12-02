@@ -1790,7 +1790,6 @@ regressions/finallyOnEveryExit.kt
 regressions/finallyValueAndKotlinThrow.kt
 regressions/floatingSign.kt
 regressions/floatingToString.kt
-regressions/funInterfaceReferenceInInlineFunction.kt
 regressions/functionClassInvokeProtocol.kt
 regressions/functionLiteralAsLastExpressionInBlock.kt
 regressions/functionTypeMemberInvoke.kt
