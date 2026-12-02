@@ -101,6 +101,12 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "ForbidUselessTypeArgumentsIn25",
         "Object access cannot have explicit type arguments.",
     );
+    file.language.forbid_java_class_property_references =
+        features.has("ForbidJavaClassPropertyReferences");
+    file.language.java_class_property_reference_warning = features.labelled_deprecation_warning_message(
+        "ForbidJavaClassPropertyReferences",
+        "'::javaClass' returns a property reference and is error-prone. Use '.javaClass' or '::class.java' to access the Java class of the receiver.",
+    );
     file.language.error_about_data_class_copy_visibility_change =
         features.has("ErrorAboutDataClassCopyVisibilityChange");
     file.language.data_class_copy_visibility_change_warning = features.deprecation_warning_message(
@@ -249,5 +255,53 @@ mod tests {
             policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_6),
             Some(true)
         );
+    }
+
+    #[test]
+    fn a_javaclass_property_reference_warns_until_its_feature_is_forbidden() {
+        let warning = "'::javaClass' returns a property reference and is error-prone. Use \
+                       '.javaClass' or '::class.java' to access the Java class of the receiver. \
+                       This will become an error in language version 2.6. See: \
+                       https://youtrack.jetbrains.com/issue/KTLC-375";
+        let mut before = File::default();
+        apply_file_features(
+            &mut before,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_5,
+                LanguageVersion::V2_5,
+            ),
+        );
+        assert!(!before.language.forbid_java_class_property_references);
+        assert_eq!(
+            before
+                .language
+                .java_class_property_reference_warning
+                .as_deref(),
+            Some(warning)
+        );
+
+        let mut at_since = File::default();
+        apply_file_features(
+            &mut at_since,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_6,
+                LanguageVersion::V2_6,
+            ),
+        );
+        assert!(at_since.language.forbid_java_class_property_references);
+
+        let mut older = File::default();
+        apply_file_features(
+            &mut older,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(!older.language.forbid_java_class_property_references);
+        assert_eq!(older.language.java_class_property_reference_warning, None);
     }
 }
