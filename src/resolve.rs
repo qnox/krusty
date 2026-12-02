@@ -5052,7 +5052,7 @@ impl<'a> Checker<'a> {
         // followed by the ordinary `invoke` convention. The classifier-value fast path must not
         // stop after function candidates: inherited properties on an object/companion participate
         // exactly as they do for any other value receiver (`Host.Companion.fn()`).
-        let property = match self.select_property_read(scope, receiver_ty, name) {
+        let property = match self.callee_property(scope, receiver_ty, name) {
             Ok(property) => property,
             Err(_) => {
                 self.diags.error(
@@ -5062,7 +5062,7 @@ impl<'a> Checker<'a> {
                 return ClassifierValueCall::Checked(Ty::Error);
             }
         };
-        if let Some(selection) = property {
+        if let Some((property_ty, selection)) = property {
             if let Some((visibility, owner)) = selection.access() {
                 if visibility != Visibility::Public
                     && !self.callable_accessible(visibility, owner, selection.callable_identity())
@@ -5077,9 +5077,8 @@ impl<'a> Checker<'a> {
                     return ClassifierValueCall::Checked(Ty::Error);
                 }
             }
-            let property_ty = selection.ty();
             if self.value_type_claims_call(scope, property_ty) {
-                let value_ty = self.record_property_read(scope, Some(callee), selection);
+                let value_ty = self.record_callee_property(scope, callee, selection);
                 if let Some(ret) = self.record_invoke_or_report(
                     scope,
                     CallArgs {
@@ -9123,8 +9122,8 @@ impl<'a> Checker<'a> {
                 // invoke convention. A callable value (`obj.func(args)`) flows through that shared
                 // selection. A non-callable value is FUNCTION_EXPECTED: unlike a bare `func(args)`,
                 // the member selection has already resolved the callee expression to this property.
-                let property_value = match self.select_property_read(scope, rt, &name) {
-                    Ok(Some(selection)) => {
+                let property_value = match self.callee_property(scope, rt, &name) {
+                    Ok(Some((property_ty, selection))) => {
                         if let Some((visibility, owner)) = selection.access() {
                             if visibility != Visibility::Public
                                 && self.reject_callable_if_inaccessible(
@@ -9138,7 +9137,7 @@ impl<'a> Checker<'a> {
                                 return Ty::Error;
                             }
                         }
-                        Some((selection.ty(), selection))
+                        Some((property_ty, selection))
                     }
                     Err(_) => {
                         self.diags.error(
@@ -9151,7 +9150,7 @@ impl<'a> Checker<'a> {
                 };
                 if let Some((property_ty, selection)) = property_value {
                     if self.value_type_claims_call(scope, property_ty) {
-                        let value_ty = self.record_property_read(scope, Some(callee), selection);
+                        let value_ty = self.record_callee_property(scope, callee, selection);
                         let invoke_arg_tys =
                             self.invoke_operator_arg_tys(scope, call, value_ty, args);
                         if let Some(ret) = self.record_invoke_or_report(
