@@ -402,14 +402,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
-    /// Kotlin/Wasm before 2.5 initializes a file when a lambda declared in it runs, as well as on
-    /// the first access to one of its top-level properties or functions (KT-91167): a program that
-    /// only constructs the file's classes and calls a lambda of one of them runs the file's
-    /// top-level initializers at that call. Kotlin 2.5 and the JVM and Native initialize a file only
-    /// on top-level access. A backend quirk, which only the Wasm backend tests.
+    /// Kotlin/Wasm initializes a file when a lambda declared in it runs, as well as on the first
+    /// access to one of its top-level properties or functions: a program that only constructs the
+    /// file's classes and calls a lambda of one of them runs the file's top-level initializers at
+    /// that call. KT-91167 tracks the suspend-lambda case, fixed in 2.5.0-RC; an ordinary lambda
+    /// still does it in 2.5.0-RC2. The JVM and Native initialize a file only on top-level access.
+    /// A backend quirk, which only the Wasm backend tests.
     WasmLambdaRunInitializesItsFile {
         since: None,
-        fixed_in: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
@@ -691,6 +692,16 @@ mod tests {
             "no supported release has {stale:?} anymore: delete the quirk and the branches that \
              test it"
         );
+    }
+
+    #[test]
+    fn an_ordinary_lambdas_run_initializes_its_file_on_wasm_through_2_5_0_rc2() {
+        for release in [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2] {
+            assert!(
+                Quirks::of_release(release).has(Quirk::WasmLambdaRunInitializesItsFile),
+                "{release}"
+            );
+        }
     }
 
     #[test]
