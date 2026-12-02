@@ -352,10 +352,12 @@ impl FormattingTokenBuilder<'_> {
 }
 
 fn lexer<'a>(src: &'a str, diags: &'a mut DiagSink) -> Lexer<'a> {
+    let origin = usize::from(src.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     Lexer {
         s: src,
         b: src.as_bytes(),
-        i: 0,
+        origin,
+        i: origin,
         out: Vec::new(),
         diags,
         pending: std::collections::VecDeque::new(),
@@ -377,6 +379,8 @@ struct Lexer<'a> {
     /// Valid UTF-8 view used for identifier slices.
     s: &'a str,
     b: &'a [u8],
+    /// First source byte. A leading U+FEFF is not source text, so this starts after it.
+    origin: usize,
     i: usize,
     out: Vec<Token>,
     diags: &'a mut DiagSink,
@@ -629,8 +633,9 @@ impl<'a> Lexer<'a> {
                     self.i += 1;
                     self.retain(RetainedKind::Whitespace, start, self.i);
                 }
-                // Kotlin's grammar starts a file with an optional shebang line.
-                b'#' if self.i == 0 && self.peek2() == b'!' => {
+                // Kotlin's grammar starts a file with an optional shebang line. A leading
+                // byte-order mark is not source text, so the shebang may begin after it.
+                b'#' if self.i == self.origin && self.peek2() == b'!' => {
                     self.i += 2;
                     while self.i < self.b.len() && !matches!(self.b[self.i], b'\r' | b'\n') {
                         self.i += 1;
@@ -1498,6 +1503,21 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_skipped_only_at_the_start() {
+        let mut diagnostics = DiagSink::new();
+        let tokens = lex("\u{feff}val value = 1", &mut diagnostics);
+        assert!(!diagnostics.has_errors());
+        assert_eq!(
+            tokens.first().map(|token| token.kind),
+            Some(TokenKind::KwVal)
+        );
+
+        let mut diagnostics = DiagSink::new();
+        let _tokens = lex("val value = 1\n\u{feff}", &mut diagnostics);
+        assert!(diagnostics.has_errors());
     }
 
     #[test]

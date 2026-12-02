@@ -92,7 +92,7 @@ object Registry {
 /// fragment decoded in the archive's order. `None` when this build has no stdlib to analyze against.
 fn written_packages(sources: &[(&str, &str)]) -> Option<(Vec<String>, Vec<KotlinPackage>)> {
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(sources, "lib", &mut diags)?;
+    let (analysis, stems) = common::native_analysis(sources, None, "lib", &mut diags)?;
     let (messages, fragments) = written_fragments(analysis, &stems, diags);
     let packages = fragments
         .iter()
@@ -956,7 +956,8 @@ fn written_ordinary_ir_constants() -> Option<Vec<String>> {
 
     let source = "package bodies\nfun answer(): Int { return 42 }\nfun keep(value: String): String { return value }\n";
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(&[("Bodies", source)], "lib", &mut diags)?;
+    let (analysis, stems) =
+        common::native_analysis(&[("Bodies", source)], None, "lib", &mut diags)?;
     let backend = KlibBackend::new(
         KlibPlatform::Native,
         common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
@@ -1027,7 +1028,8 @@ fn written_class_ir(source: &str) -> Option<Vec<String>> {
     use krusty::metadata::klib_ir::tree::KlibIrMember;
 
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(&[("Classes", source)], "lib", &mut diags)?;
+    let (analysis, stems) =
+        common::native_analysis(&[("Classes", source)], None, "lib", &mut diags)?;
     let backend = KlibBackend::new(
         KlibPlatform::Native,
         common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),

@@ -213,6 +213,10 @@ pub(super) fn lower_file(
     }
     let instance_entries = callable_registry.link_instances(dependency_exports, module)?;
     let indices = callable_registry.declare_file(ir, module, &instance_entries)?;
+    // The file's exports are published before its calls resolve: a call common lowering adds to
+    // a declaration the file itself emits (a suspend body's resume check calling the stdlib's
+    // `throwOnFailure` in the unit that emits it) resolves to that function.
+    callable_registry.publish(ir, dependency_exports, &indices)?;
     let reference_file =
         runtime
             .callable_references
@@ -445,7 +449,6 @@ pub(super) fn lower_file(
             laid_out_classes.insert(name, record);
         }
     }
-    callable_registry.publish(ir, dependency_exports, &indices)?;
     let mut reach = reach.into_inner();
     if let Some(classes) = &classes {
         for class in 0..ir.classes.len() {
@@ -1319,6 +1322,7 @@ impl<'a> Body<'a> {
                 update,
                 post_test,
                 label,
+                inline_return_frame: _,
             } => self.while_(cond, body, update, post_test, label)?,
             IrExpr::Break { label } => {
                 let target = self.find_loop(label.as_deref())?.exit;
