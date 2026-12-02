@@ -17665,6 +17665,7 @@ fun box(): String {
                     | "JavaState"
             ) {
                 return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                    companion_extensions: crate::libraries::Callables::None,
                     builtin_classifier: false,
                     classifier_name: None,
                     classifier_declaration: None,
@@ -17708,6 +17709,7 @@ fun box(): String {
                     info
                 };
                 return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                    companion_extensions: crate::libraries::Callables::None,
                     builtin_classifier: false,
                     classifier_name: None,
                     classifier_declaration: None,
@@ -17879,6 +17881,7 @@ fun box(): String {
                 ..Default::default()
             };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: None,
                 classifier_declaration: None,

@@ -98,6 +98,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
             .table()
             .get("StrictEqualsForStructuralClasses")
             .is_some();
+    file.language.companion_extensions =
+        features.has("CompanionExtensions") || features.has("CompanionBlocksAndExtensions");
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");

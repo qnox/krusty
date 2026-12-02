@@ -131,6 +131,10 @@ pub struct FileLanguagePolicy {
     /// `equals` of a data or value class is bound to its own class, so an equality that holds
     /// proves the other operand has that class.
     pub structural_equality_bound: bool,
+    /// `+CompanionExtensions` (or the combined `+CompanionBlocksAndExtensions`): a written
+    /// `companion fun/val C.name` is named through `C`. A file that turned the feature off cannot
+    /// name one, whichever file or dependency declared it.
+    pub companion_extensions: bool,
     /// `+CustomEqualsInValueClasses`: permit the typed `equals(Self)` convention in a value class
     /// whose selected representation is inline rather than full/boxed.
     pub custom_equals_in_value_classes: bool,
