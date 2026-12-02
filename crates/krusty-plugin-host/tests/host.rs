@@ -718,9 +718,62 @@ fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
     service.annotations = vec![mark];
     let headers = [
         header("Open", ClassKind::Annotation, &[], &[], &[]),
+        header("Outer", ClassKind::Class, &[], &[], &[]),
         nested,
         service,
     ];
     let statuses = host.fir_statuses(&headers).unwrap();
-    assert_eq!(statuses[2].modality, Some(Modality::Open));
+    assert_eq!(statuses[3].modality, Some(Modality::Open));
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_gets_the_outer_class_of_a_nested_class_as_its_containing_class() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &["run"]);
+    inner.name = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Inner".into()],
+    };
+    let headers = [
+        header("Open", ClassKind::Annotation, &[], &[], &[]),
+        header("Outer", ClassKind::Class, &[], &[], &[]),
+        inner,
+    ];
+    let open = Some(Modality::Open);
+    let statuses = host.fir_statuses(&headers).unwrap();
+    assert_eq!(statuses[2].modality, open);
+    assert_eq!(statuses[2].functions, vec![open]);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &[]);
+    inner.name = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Inner".into()],
+    };
+    let headers = [header("Open", ClassKind::Annotation, &[], &[], &[]), inner];
+    assert_eq!(
+        host.fir_statuses(&headers).unwrap_err(),
+        HostError::Plugin {
+            message:
+                "the class demo/Outer.Inner is nested in demo/Outer, which krusty did not send"
+                    .into()
+        }
+    );
 }

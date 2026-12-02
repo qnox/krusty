@@ -192,7 +192,10 @@ private class KrustyPredicateProvider(private val headers: Map<ClassId, ClassHea
     override fun fileHasPluginAnnotations(file: FirFile): Boolean = false
 
     override fun matches(predicate: AbstractPredicate<*>, declaration: FirDeclaration): Boolean {
-        val own = (declaration as? FirRegularClass)?.let { headers[it.symbol.classId]?.annotations } ?: return false
+        if (declaration !is FirRegularClass) {
+            throw Refused("the plugin matched a predicate against ${declaration::class.simpleName}; krusty sends annotations for classes only")
+        }
+        val own = headers[declaration.symbol.classId]?.annotations ?: return false
         return evaluate(predicate, own)
     }
 
@@ -202,7 +205,8 @@ private class KrustyPredicateProvider(private val headers: Map<ClassId, ClassHea
         is AbstractPredicate.And<*> -> evaluate(predicate.a, annotations) && evaluate(predicate.b, annotations)
         is AbstractPredicate.AnnotatedWith<*> -> annotations.any { it.asSingleFqName() in predicate.annotations }
         is AbstractPredicate.MetaAnnotatedWith<*> -> annotations.any { annotation ->
-            headers[annotation]?.annotations?.any { it.asSingleFqName() in predicate.metaAnnotations } == true
+            (predicate.includeItself && annotation.asSingleFqName() in predicate.metaAnnotations) ||
+                headers[annotation]?.annotations?.any { it.asSingleFqName() in predicate.metaAnnotations } == true
         }
         else -> throw Refused("the host does not evaluate the ${predicate::class.simpleName} predicate yet")
     }
@@ -250,7 +254,7 @@ private fun firClass(header: ClassHeader, module: FirModuleData): FirRegularClas
             moduleData = module
             origin = FirDeclarationOrigin.Source
             source = krustySource(0, 0)
-                    resolvePhase = FirResolvePhase.BODY_RESOLVE
+            resolvePhase = FirResolvePhase.BODY_RESOLVE
             status = FirDeclarationStatusImpl(Visibilities.Public, function.modality)
             name = function.name
             isLocal = false
@@ -295,9 +299,13 @@ internal fun firStatuses(headers: List<ClassHeader>, registrars: List<FirExtensi
         writeInt(headers.size)
         for (header in headers) {
             val declaration = classes.getValue(header.id)
+            // kotlinc passes the enclosing class's symbol, and null for a top-level class.
+            val outer = header.id.outerClassId?.let {
+                classes[it]?.symbol ?: throw Refused("the class ${header.id} is nested in $it, which krusty did not send")
+            }
             val status = transformers.filter { it.needTransformStatus(declaration) }
                 .fold(declaration.status) { status, transformer ->
-                    transformer.transformStatus(status, declaration, declaration.symbol, false)
+                    transformer.transformStatus(status, declaration, outer, false)
                 }
             writeModality(status.modality)
             val functions = declaration.declarations.filterIsInstance<org.jetbrains.kotlin.fir.declarations.FirNamedFunction>()
