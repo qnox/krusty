@@ -280,9 +280,11 @@ fn a_library_generated_equals_bound_narrows_in_the_consumer() {
     );
 }
 
-/// The generated `equals` of a generic data class is bound to the class with its own type
-/// parameters, so an equality with a receiver of `Box<String>` proves the other operand is a
-/// `Box<String>`; the argument reads as `String`, not as an erased `Box`.
+/// The generated `equals` of a generic data class is bound to the class without type arguments,
+/// which kotlinc reads as the class with every argument star-projected: an equality proves the
+/// other operand is a `Box<*>`, so its property of the type parameter's type reads as the upper
+/// bound `Any?` whatever the receiver's own arguments are (the checked-FIR test at 2.5.0-RC2
+/// pins that type; this one compares the accepted and rejected programs with kotlinc).
 const GENERIC_DATA_CLASS_BOUND: &str = "\
 // LANGUAGE: +StrictEquals
 data class Box<T>(val t: T)
