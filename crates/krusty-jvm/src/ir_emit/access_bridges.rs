@@ -291,9 +291,9 @@ fn protected_bridge_owner(
 fn exported_protected_bridge_owner(
     ir: &IrFile,
     caller: Option<krusty::ir::ClassId>,
-    export_private: bool,
+    body_exports: bool,
 ) -> Option<krusty::types::TypeName> {
-    let caller = caller.filter(|_| export_private)?;
+    let caller = caller.filter(|_| body_exports)?;
     Some(ir.classes.get(caller as usize)?.fq_name)
 }
 
@@ -513,6 +513,10 @@ pub(super) fn cross_owner_member_calls(
                     export_private: bool| {
         let mut seen = krusty::fx_hash::HashSet::default();
         let mut crossinline = crate::inline_parameters::CrossinlineBodies::default();
+        // A protected member is bridged for the callee's own inline body, which is copied into
+        // classes of other packages. A `crossinline` literal in an ordinary function moves into an
+        // object of the function's own package, which reaches a package-visible member directly.
+        let body_exports = export_private;
         let mut stack = vec![(root, export_private)];
         while let Some((expression, export_private)) = stack.pop() {
             if !seen.insert(expression) {
@@ -619,7 +623,7 @@ pub(super) fn cross_owner_member_calls(
                             !bridge_owner.matches(owner)
                                 && bridge_owner.namespace() != target_class.fq_name_id().namespace()
                         })
-                        .or_else(|| exported_protected_bridge_owner(ir, caller, export_private));
+                        .or_else(|| exported_protected_bridge_owner(ir, caller, body_exports));
                     if let Some(bridge_owner) = bridge_owner {
                         let function = &ir.functions[target as usize];
                         let target_parameters = jvm_function_params(ir, target);
@@ -713,7 +717,7 @@ pub(super) fn cross_owner_member_calls(
                         if let Some(bridge_owner) =
                             protected_bridge_owner(ir, expression, receiver, owner, target_owner)
                                 .or_else(|| {
-                                    exported_protected_bridge_owner(ir, caller, export_private)
+                                    exported_protected_bridge_owner(ir, caller, body_exports)
                                 })
                         {
                             krusty::trace_compiler!(
@@ -790,7 +794,7 @@ pub(super) fn cross_owner_member_calls(
                     };
                     if let Some(bridge_owner) =
                         protected_bridge_owner(ir, expression, receiver, owner, target_owner)
-                            .or_else(|| exported_protected_bridge_owner(ir, caller, export_private))
+                            .or_else(|| exported_protected_bridge_owner(ir, caller, body_exports))
                     {
                         let mut target_parameters = property.context_parameters.clone();
                         if let Some(extension) = property.extension_receiver {
@@ -831,7 +835,7 @@ pub(super) fn cross_owner_member_calls(
                     }
                 }
             }
-            if export_private && !protected.contains_key(&expression) {
+            if body_exports && !protected.contains_key(&expression) {
                 if let Some(bridge) =
                     exported_source_property_bridge(ir, realizations, expression, caller)
                 {

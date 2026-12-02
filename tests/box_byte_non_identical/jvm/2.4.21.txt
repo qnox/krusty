@@ -219,7 +219,6 @@ casts/asToNothing.kt
 casts/asUnit.kt
 casts/castToDefinitelyNotNullType.kt
 casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
-casts/functions/asFunKBig.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/functions/reifiedSafeAsFunKBig.kt
 casts/functions/reifiedSafeAsFunKSmall.kt
