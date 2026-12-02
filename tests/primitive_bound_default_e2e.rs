@@ -3,6 +3,8 @@
 //! `test$nested$default(Test, Character, int, Object)` with `Character.valueOf`, and the stub
 //! unboxes with `charValue` before the real `char` method. The same boundary holds for a member.
 //! Only a parameter with a default is the wrapper on the stub; one without stays the primitive.
+//! A type parameter bounded by a value class over a primitive is likewise the value class's box on
+//! the stub, while a value class over a reference stays that reference.
 
 use super::common;
 
@@ -203,6 +205,79 @@ fn only_defaulted_primitive_bound_parameters_are_boxed_and_run() {
         common::kotlinc_box_files_result(&sources, "mixedbounds.UseKt"),
         "OK",
         "kotlinc reference for defaulted and plain primitive bounds",
+    );
+}
+
+const VALUE_CLASS_LIBRARY: &str = "package vcbounds\n\
+@JvmInline value class IW(val v: Int)\n\
+@JvmInline value class LW(val v: Long)\n\
+@JvmInline value class SW(val v: String)\n\
+@Suppress(\"UNCHECKED_CAST\")\n\
+fun <T : IW> intBound(fixed: T, other: T = IW(2) as T): Int = fixed.v + other.v\n\
+@Suppress(\"UNCHECKED_CAST\")\n\
+fun <T : LW> longBound(other: T = LW(3L) as T): Long = other.v\n\
+@Suppress(\"UNCHECKED_CAST\")\n\
+fun <T : SW> referenceBound(other: T = SW(\"r\") as T): String = other.v\n\
+class Host<T : IW>(private val fallback: T) {\n\
+    fun member(given: T = fallback, n: Int = 1): Int = given.v + n\n\
+}\n";
+
+const VALUE_CLASS_USE: &str = "package vcbounds\n\
+fun box(): String {\n\
+    val joined = \"\" + intBound(IW(1)) + intBound(IW(1), IW(5)) + longBound<LW>() +\n\
+        longBound(LW(4L)) + referenceBound<SW>() + referenceBound(SW(\"s\")) +\n\
+        Host(IW(10)).member() + Host(IW(10)).member(IW(20), 2)\n\
+    return if (joined == \"3634rs1122\") \"OK\" else joined\n\
+}\n";
+
+#[test]
+fn a_defaulted_value_class_bound_parameter_is_its_box_on_the_stub_like_kotlinc() {
+    let sources = [
+        ("Library.kt", VALUE_CLASS_LIBRARY),
+        ("Use.kt", VALUE_CLASS_USE),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let members: [(&str, &[&str]); 3] = [
+        (
+            "vcbounds/Host",
+            &["int member-KYBhEoQ$default(vcbounds.Host, vcbounds.IW, int, int, java.lang.Object);"],
+        ),
+        (
+            "vcbounds/LibraryKt",
+            &[
+                "int intBound-YVxC690$default(int, vcbounds.IW, int, java.lang.Object);",
+                "long longBound-xplqLTs$default(vcbounds.LW, int, java.lang.Object);",
+                "java.lang.String referenceBound-hd5ttT0$default(java.lang.String, int, java.lang.Object);",
+            ],
+        ),
+        ("vcbounds/UseKt", &["java.lang.String box();"]),
+    ];
+    for (class, markers) in members {
+        let reference = disassemble(&classes.reference, class);
+        let emitted = disassemble(&classes.krusty, class);
+        for marker in markers {
+            let expected = common::method_instructions(&reference, marker);
+            assert!(!expected.is_empty(), "kotlinc emits {class}.{marker}");
+            assert_eq!(
+                common::method_instructions(&emitted, marker),
+                expected,
+                "{class}.{marker}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_defaulted_value_class_bound_parameter_runs_across_files() {
+    let sources = [
+        ("Library.kt", VALUE_CLASS_LIBRARY),
+        ("Use.kt", VALUE_CLASS_USE),
+    ];
+    common::expect_box_ok_files_with_stdlib(&sources, "defaulted value-class bounds");
+    assert_eq!(
+        common::kotlinc_box_files_result(&sources, "vcbounds.UseKt"),
+        "OK",
+        "kotlinc reference for defaulted value-class bounds",
     );
 }
 

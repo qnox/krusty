@@ -868,6 +868,10 @@ pub(crate) fn lower_value_classes(
                     .and_then(|i| defaults?.get(i)?.as_ref());
                 if defaulted.is_some() && vc_underlying_nullable(p, &under) {
                     default_boxed.push((fid as u32, idx, *p));
+                } else if defaulted.is_some() {
+                    if let Some(bound) = primitive_carried_bound(p, &under) {
+                        default_boxed.push((fid as u32, idx, bound));
+                    }
                 }
                 *p = erase(p, &under);
             }
@@ -3751,6 +3755,20 @@ impl ReprCtx<'_> {
 /// Whether a NON-NULL value-class type's unboxed underlying can hold null (so a `checkNotNullParameter`
 /// on it would wrongly reject a legal value). True when the value class's field type erases to a
 /// nullable reference (`X(val v: Int?)` → `Integer`; `X(val v: String?)` → `String?`).
+/// The value class a non-null type-parameter occurrence is bounded by, when its carrier is a JVM
+/// primitive: its `$default` stub takes that class's box where the real method takes the carrier.
+fn primitive_carried_bound(t: &Ty, under: &Under) -> Option<Ty> {
+    if !t.is_ty_param() || t.is_nullable() {
+        return None;
+    }
+    let bound = member_names::value_class_bound_occurrence(*t, under);
+    if bound.is_nullable() || bound.obj_internal().is_none() {
+        return None;
+    }
+    let carrier = representation::erase(&bound, under);
+    (!is_ref(&carrier)).then_some(bound)
+}
+
 fn vc_underlying_nullable(t: &Ty, under: &Under) -> bool {
     if let TyKind::Obj(fq_name, _) = t.kind() {
         if let Some(u) = under.get(&fq_name) {

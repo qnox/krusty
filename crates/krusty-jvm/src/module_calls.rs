@@ -315,6 +315,44 @@ fn realize_declared_function_names(ir: &mut IrFile) -> Result<(), ModuleRealizat
 /// carries only supplied arguments plus omitted parameter ordinals; mask words, zero placeholders,
 /// and the marker are exclusively JVM ABI. `parameters` are the real method's; `stub_boxed` names
 /// each one the `$default` stub takes boxed instead.
+/// The value class and primitive carrier of a `$default` stub parameter taken as the value
+/// class's box where the real method takes the carrier.
+fn stub_value_class_box(
+    ir: &IrFile,
+    stub_boxed: &[(usize, krusty::types::Ty)],
+    parameter: usize,
+) -> Option<(TypeName, krusty::types::Ty)> {
+    let (_, boxed) = stub_boxed.iter().find(|(index, _)| *index == parameter)?;
+    let classifier = boxed.non_null().obj_internal()?;
+    let carrier = crate::value_classes::boxed_value_class_carrier(ir, classifier)?;
+    (!carrier.is_nullable() && carrier.is_jvm_scalar()).then_some((classifier, carrier))
+}
+
+/// `value_class.box-impl(operand)`: the box a `$default` stub takes in the carrier's place.
+fn box_carrier(
+    ir: &mut IrFile,
+    operand: ExprId,
+    value_class: TypeName,
+    carrier: krusty::types::Ty,
+) -> ExprId {
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Static {
+            owner: value_class,
+            name: "box-impl".to_string(),
+            descriptor: format!(
+                "({})L{};",
+                krusty::jvm::names::type_descriptor(carrier),
+                value_class.render()
+            ),
+            inline: krusty::libraries::InlineKind::None,
+        }),
+        dispatch_receiver: None,
+        args: vec![operand],
+    });
+    ir.set_physical_type(call, krusty::types::Ty::obj_name(value_class));
+    call
+}
+
 pub(super) fn realize_default_arguments(
     ir: &mut IrFile,
     mut parameters: Vec<krusty::types::Ty>,
@@ -362,16 +400,32 @@ pub(super) fn realize_default_arguments(
             let produced = primitive_bounds[parameter as usize]
                 .map(|(primitive, _)| primitive)
                 .unwrap_or(ty);
-            let placeholder = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(
-                produced,
-            )));
+            let stub_box = stub_value_class_box(ir, stub_boxed, parameter as usize);
+            let placeholder = match stub_box {
+                // A value-class-bounded parameter is the carrier on the real method and the box on
+                // `$default`: the omitted slot is the box of the carrier's zero.
+                Some((value_class, carrier)) => {
+                    let zero = ir.add_expr(IrExpr::Const(
+                        krusty::ir::IrConst::zero_for_value_type(carrier),
+                    ));
+                    box_carrier(ir, zero, value_class, carrier)
+                }
+                None => ir.add_expr(IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(
+                    produced,
+                ))),
+            };
             physical.push(placeholder);
             plan.push(DefaultCallOperand::synthesized_default(
                 placeholder,
                 logical,
             ));
         } else {
-            let argument = supplied.next()?;
+            let mut argument = supplied.next()?;
+            if let Some((value_class, carrier)) =
+                stub_value_class_box(ir, stub_boxed, parameter as usize)
+            {
+                argument = box_carrier(ir, argument, value_class, carrier);
+            }
             physical.push(argument);
             plan.push(match logical {
                 Some(parameter) => DefaultCallOperand::supplied_parameter(argument, parameter),
@@ -532,6 +586,13 @@ pub(super) fn realize_default_calls(
                     let declared = *provider.parameters.get(parameter)?;
                     super::default_parameter_representation::default_stub_takes_box(ir, declared)
                         .then_some((parameter, declared))
+                }));
+                stub_boxed.extend(provider.default_parameters.iter().filter_map(|&parameter| {
+                    let declared = *provider.parameters.get(parameter)?;
+                    super::default_parameter_representation::primitive_carried_value_class_bound(
+                        ir, declared,
+                    )
+                    .map(|bound| (parameter, bound))
                 }));
                 let (mut params, mut args, mut plan) = realize_default_arguments(
                     ir,
