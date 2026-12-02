@@ -73,6 +73,7 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
             references: bodies.references(),
             source: self.platform.as_ref(),
             dependency_facts: &checked,
+            compiler_implemented: &|callee| self.compiler_implemented(callee),
         };
         // An inline function expands from its prepared-inline copy, and a constructor, which is
         // never inline, from its declaration.
