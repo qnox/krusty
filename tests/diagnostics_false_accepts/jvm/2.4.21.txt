@@ -335,7 +335,6 @@ compiler/testData/diagnostics/tests/deprecated/deprecatedSinceKotlin/hidden.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/callableReferencesWithDeprecatedCompanion.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenCallableReferenceLHS.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenTypealiasedUsedAsQualifier.kt
-compiler/testData/diagnostics/tests/deprecated/kt82555/resolveToSinceKotlinHiddenCompanion.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationArgumentKClassLiteralTypeError.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationArgumentRegex.kt
 compiler/testData/diagnostics/tests/diagnostics/classInSupertypeForEnum.kt
@@ -1028,14 +1027,9 @@ compiler/testData/diagnostics/tests/smartCasts/variables/capturedWithControlJump
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/classDelegationError.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/leakingLambdaInCalledInPlace.kt
 compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/annotations.kt
-compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/classesAndConstructors.kt
 compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/overriddenMembers.kt
 compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/propertyAccessors.kt
 compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/simpleMembers.kt
-compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/typealiasesAsCompanionObjects.kt
-compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/typealiasesAsConstructors.kt
-compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/typealiasesAsObjects.kt
-compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/typealiasesAsTypes.kt
 compiler/testData/diagnostics/tests/sourceCompatibility/apiVersion/typealiasesOnImport.kt
 compiler/testData/diagnostics/tests/strictEquals/disabled/apiVersionLess25.kt
 compiler/testData/diagnostics/tests/strictEquals/disabled/disabledFeature.kt

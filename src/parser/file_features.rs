@@ -131,6 +131,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         nullable_nothing: features.has("NullableNothingInReifiedPosition"),
     };
     file.language.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
+    file.language.api_version = features.api_version();
     file.language.opted_in_markers = features.opted_in().map(str::to_string).collect();
 }
 

@@ -145,6 +145,8 @@ pub struct LangFeatures {
     /// defaults, and whether it keeps that release's defects.
     reference: ReferenceProfile,
     language_version: LanguageVersion,
+    /// `-api-version`: declarations whose `@SinceKotlin` is newer cannot be used.
+    api_version: LanguageVersion,
     enabled: HashSet<String>,
     /// The explicitly set features and their states, in kotlinc's `specificFeatures` sense. These
     /// decide whether the output is pre-release ([`Self::is_pre_release`]).
@@ -207,6 +209,7 @@ impl LangFeatures {
         Self {
             reference: ReferenceProfile::of_release(release),
             language_version,
+            api_version,
             enabled,
             specific: BTreeMap::new(),
             opted_in: BTreeSet::new(),
@@ -330,6 +333,11 @@ impl LangFeatures {
         self.table().get(name).is_some_and(|feature| {
             feature.is_enabled_by_default(self.language_version, api_version)
         })
+    }
+
+    /// `-api-version`: the newest `@SinceKotlin` level a declaration may require.
+    pub const fn api_version(&self) -> LanguageVersion {
+        self.api_version
     }
 
     /// The public source-language level from which this feature baseline was derived.
