@@ -75,11 +75,7 @@ KT_MARKER_TYPE(kt_type_appendable, "kotlin.text.", "Appendable")
    (`IntRange`, `LongRange`, ...) points at it, so a cast or `is` against the interface asks the
    one marker, as it does of a class of the program that implements the interface. */
 KT_MARKER_TYPE(kt_type_closed_range, "kotlin.ranges.", "ClosedRange")
-KT_MARKER_TYPE(kt_type_closed_floating_point_range, "kotlin.ranges.", "ClosedFloatingPointRange")
-/* Flattened, as `KType.interfaces` requires: a `ClosedFloatingPointRange` is a `ClosedRange` too. */
 static const KType *const kt_range_interfaces[] = {&kt_type_closed_range};
-static const KType *const kt_floating_range_interfaces[] = {&kt_type_closed_range,
-                                                            &kt_type_closed_floating_point_range};
 
 /* `kotlin.Function` and each arity of it. A function value is an object of a type of its own —
    the generator emits one per lambda and per callable reference — so an `is` against a function
