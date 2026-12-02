@@ -728,12 +728,6 @@ fn read_class(
     walk_declared_instances(platform, bodies, facts, class, state)
 }
 
-/// Walk the initialization of the object `class` once: the object is materialized with every
-/// member dispatch reaches, and the declarations its members override are named.
-/// The materialized class declaring `identity`, a private member called from a member of `caller`.
-/// Kotlin makes a private member visible anywhere inside its declaring class, and a private member
-/// of a companion object anywhere inside the class containing that companion, so the caller may be
-/// the declaring class, a class nested in it, or the class whose companion declares the member.
 /// The class contract of the class that declares the synthetic accessor `identity`.
 fn synthetic_accessor_owner(
     platform: &dyn SemanticPlatform,
@@ -751,6 +745,10 @@ fn synthetic_accessor_owner(
     platform.klib_body_class_contract(crate::klib_lowering::object_classifier(signature)?)
 }
 
+/// The materialized class declaring `identity`, a private member called from a member of `caller`.
+/// Kotlin makes a private member visible anywhere inside its declaring class, and a private member
+/// of a companion object anywhere inside the class containing that companion, so the caller may be
+/// the declaring class, a class nested in it, or the class whose companion declares the member.
 fn private_member_class(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
