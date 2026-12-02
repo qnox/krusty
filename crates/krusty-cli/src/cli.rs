@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use krusty::features::CompilationTarget;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::compilation_inputs::{JdkApi, JdkReleaseError, JvmCompilationInputInventory};
 use krusty::kotlin_version::KotlinVersion;
@@ -78,6 +79,9 @@ impl ArgumentProblem {
 }
 
 pub struct Options {
+    /// The platform whose rules the language arguments were read under: a language feature only
+    /// other platforms consult is inert for it.
+    pub compilation_target: CompilationTarget,
     /// Output directory or `.jar` (kotlinc `-d`).
     pub dest: PathBuf,
     /// Classpath entries (dirs/jars).
@@ -118,6 +122,11 @@ pub struct Options {
     /// kotlinc's `info:` lines about the libraries a common fragment is compiled against, in its
     /// words.
     pub fragment_library_notes: Vec<String>,
+    /// The libraries a native compilation's common fragments name with `-Xfragment-dependency` and
+    /// `-Xfragment-friend-dependency` when it compiles one session per fragment
+    /// (`-Xseparate-kmp-compilation` and `-Xmulti-platform`), as written; read only by
+    /// [`parse_native`], since a JVM compilation loads them as [`Self::classpath`].
+    pub separate_fragment_libraries: Vec<PathBuf>,
     /// Named CLI warnings and their configured severity. These are evaluated before compilation;
     /// an `error` level fails the invocation and `disabled` removes the diagnostic entirely.
     pub warning_policy: WarningPolicy,
@@ -219,6 +228,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            compilation_target: CompilationTarget::Jvm,
             dest: PathBuf::from("krusty-out"),
             classpath: Vec::new(),
             friend_paths: Vec::new(),
@@ -241,6 +251,7 @@ impl Default for Options {
             language_feature_problems: Vec::new(),
             configuration_errors: Vec::new(),
             fragment_library_notes: Vec::new(),
+            separate_fragment_libraries: Vec::new(),
             warning_policy: WarningPolicy::default(),
             diagnostic_names: krusty::diag::DiagnosticNames::Hidden,
             warnings: Vec::new(),
@@ -321,7 +332,14 @@ pub fn jvm_target_to_major(v: &str, release: KotlinVersion) -> Result<u16, Strin
 /// inline, the reference release's argument table decides what each token is, and krusty then
 /// applies the arguments it implements.
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Options {
-    read(argv, Reading::Compilation)
+    read(argv, Reading::Compilation, CompilationTarget::Jvm)
+}
+
+/// [`parse`] for a Kotlin/Native compilation: the libraries a common fragment names are KLIBs the
+/// native compiler reads, not a JVM classpath, so they are kept in
+/// [`Options::separate_fragment_libraries`] instead of being loaded as one.
+pub fn parse_native(argv: impl IntoIterator<Item = String>) -> Options {
+    read(argv, Reading::NativeCompilation, CompilationTarget::Native)
 }
 
 /// The language settings a kotlinc command line selects, and the errors that make them unusable.
@@ -337,7 +355,7 @@ pub struct LanguageArguments {
 /// no source discovery and no plugin resolution. Arguments that do not concern the language are
 /// read and otherwise ignored.
 pub fn language_settings(argv: impl IntoIterator<Item = String>) -> LanguageArguments {
-    let opts = read(argv, Reading::LanguageOnly);
+    let opts = read(argv, Reading::LanguageOnly, CompilationTarget::Jvm);
     let mut errors = opts.errors;
     errors.extend(
         opts.language_feature_problems
@@ -413,11 +431,19 @@ fn occupancy(spec: &kotlinc_arguments::ArgumentSpec, argument: &str) -> Language
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
     Compilation,
+    NativeCompilation,
     LanguageOnly,
 }
 
-fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
-    let mut opts = Options::default();
+fn read(
+    argv: impl IntoIterator<Item = String>,
+    reading: Reading,
+    target: CompilationTarget,
+) -> Options {
+    let mut opts = Options {
+        compilation_target: target,
+        ..Options::default()
+    };
     let mut argfile_problems = Vec::new();
     let expanded = kotlinc_arguments::argfile::expand(argv, &mut argfile_problems);
     let arguments = take_reference_version(expanded, &mut opts);
@@ -448,14 +474,21 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
             Some(Disposition::Unsupported) | None => {
                 // A refused argument that changes language features is a language error too;
                 // any other is the compilation's concern alone.
-                if reading == Reading::Compilation || occurrence.spec.changes_language_features() {
+                if reading != Reading::LanguageOnly || occurrence.spec.changes_language_features() {
                     opts.refuse(unsupported(occurrence));
                 }
             }
         }
     }
     if reading == Reading::LanguageOnly {
-        finish_language_settings(&mut opts, parsed, catalog, &tokenized.explicit, Vec::new());
+        finish_language_settings(
+            &mut opts,
+            parsed,
+            catalog,
+            &tokenized.explicit,
+            Vec::new(),
+            target,
+        );
         return opts;
     }
     let fragments = fragments::check(&parsed.fragments, &tokenized.free);
@@ -490,22 +523,30 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
     }
     opts.configuration_errors
         .extend(fragments.configuration_errors);
-    let libraries = fragment_libraries::load(
-        &fragments.libraries,
-        &fragments.common_sessions,
-        reference_version,
-    );
-    for library in libraries.classpath {
-        if !opts.classpath.contains(&library) {
-            opts.classpath.push(library.clone());
+    if reading == Reading::NativeCompilation {
+        opts.separate_fragment_libraries = fragments
+            .libraries
+            .iter()
+            .map(|library| PathBuf::from(&library.path))
+            .collect();
+    } else {
+        let libraries = fragment_libraries::load(
+            &fragments.libraries,
+            &fragments.common_sessions,
+            reference_version,
+        );
+        for library in libraries.classpath {
+            if !opts.classpath.contains(&library) {
+                opts.classpath.push(library.clone());
+            }
+            if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
+                opts.friend_paths.push(library);
+            }
         }
-        if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
-            opts.friend_paths.push(library);
+        opts.fragment_library_notes = libraries.notes;
+        for refusal in libraries.refusals {
+            opts.refuse(refusal);
         }
-    }
-    opts.fragment_library_notes = libraries.notes;
-    for refusal in libraries.refusals {
-        opts.refuse(refusal);
     }
     opts.plugins.finish();
     opts.errors.append(&mut opts.plugins.errors);
@@ -521,14 +562,50 @@ fn read(argv: impl IntoIterator<Item = String>, reading: Reading) -> Options {
         })
         .collect();
     finish_warning_policy(&mut opts, &parsed);
-    finish_jvm_target(&mut opts, &parsed, reference_version);
-    finish_language_settings(&mut opts, parsed, catalog, &tokenized.explicit, lifecycle);
+    finish_jvm_target(&mut opts, &parsed);
+    finish_language_settings(
+        &mut opts,
+        parsed,
+        catalog,
+        &tokenized.explicit,
+        lifecycle,
+        target,
+    );
     // kotlinc reports a repeated source root after the configuration warnings.
     opts.warnings.append(&mut duplicate_roots);
     opts
 }
 
 impl Options {
+    /// Whether kotlinc fails this command line too: some error is not one of krusty's own
+    /// refusals. kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any
+    /// error, so such a command line exits 1 here too; one whose every error is a refusal exits 2.
+    pub fn fails_kotlinc_too(&self) -> bool {
+        self.errors
+            .iter()
+            .any(|error| !self.refusals.contains(error))
+    }
+
+    /// The exit status for a command line whose `errors` are reported: 1 where kotlinc fails it
+    /// too, 2 where only krusty's own refusals remain.
+    pub fn error_exit_status(&self) -> i32 {
+        if self.fails_kotlinc_too() {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// The exit status of a command line the driver refuses before compiling: a malformed
+    /// argument ends with 1, any other reported error with [`Self::error_exit_status`].
+    pub fn refusal_exit_status(&self) -> i32 {
+        if self.argument_errors.is_empty() {
+            self.error_exit_status()
+        } else {
+            1
+        }
+    }
+
     /// Report something kotlinc compiles that krusty does not implement.
     fn refuse(&mut self, refusal: String) {
         self.refusals.push(refusal.clone());
@@ -862,6 +939,17 @@ mod tests {
 
     fn parse_args(args: &[&str]) -> Options {
         parse(args.iter().map(|s| s.to_string()))
+    }
+
+    /// Each entry point reads its arguments under its own platform's rules.
+    #[test]
+    fn each_parser_reads_under_its_own_compilation_target() {
+        let argv = || ["a.kt".to_string()];
+        assert_eq!(parse(argv()).compilation_target, CompilationTarget::Jvm);
+        assert_eq!(
+            parse_native(argv()).compilation_target,
+            CompilationTarget::Native
+        );
     }
 
     /// A caller's options are read in the argument table of the release its driver chose, for

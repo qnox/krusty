@@ -3,10 +3,10 @@
 use super::{
     infer_generic_call_bindings_from_symbols, merge_call_argument_bindings,
     merge_specialized_return, seed_undeclared_return_bindings, seeded_gsig_binds, ty_subst,
-    ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind, GSigBinds,
+    ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind, CallSig, GSigBinds,
 };
 use crate::libraries::{
-    GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,
+    FunctionInfo, GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,
     InlineIterationTraversal, LibraryCallable, LibraryMember, PropertyInfo,
 };
 use crate::symbol_source::SymbolSource;
@@ -321,7 +321,7 @@ fn specialize_member_type_with_unbound(
                 _ => adjusted(binding),
             }
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
@@ -344,9 +344,6 @@ fn specialize_member_type_with_unbound(
                 policy,
                 &mut None,
             ),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Nullable(inner) => Ty::nullable(specialize_member_type_with_unbound(
             source,
@@ -458,6 +455,11 @@ pub(crate) enum BoundTypeParameters {
     /// A result slot: substituting the caller's `T` for the flexible variable gives `T!`
     /// (`Arrays.asList(t)` is a `List<T!>`), as any other substituted type.
     Flexible,
+    /// A parameter slot: as [`Flexible`](Self::Flexible), and a variable bound to a nullable type
+    /// `N` is `(N & Any)..N`, so the parameter admits the not-null argument as well
+    /// (`Class<T>` with `T = Matcher?` takes a `Class<Matcher>`). A result keeps the nullable
+    /// element it was given (`singletonList(x)` for `x: String?` is a `List<String?>`).
+    FlexibleInput,
 }
 
 /// `specialized` with each classifier argument that the declaration wrote as a Java type variable
@@ -523,10 +525,24 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
                 && specialized.is_reference()
                 && !specialized.is_nullable()
                 && !specialized.is_platform_nullable()
-                && (type_parameters == BoundTypeParameters::Flexible
-                    || !specialized.is_ty_param()) =>
+                && match type_parameters {
+                    BoundTypeParameters::Rigid => !specialized.is_ty_param(),
+                    BoundTypeParameters::Flexible => true,
+                    // A parameter keeps a not-null argument as written; only a nullable one
+                    // gains the not-null face.
+                    BoundTypeParameters::FlexibleInput => false,
+                } =>
         {
             Ty::platform_nullable(specialized)
+        }
+        // A Java type variable binds to a nullable type as `(N & Any)..N`, so `Class<T>` with
+        // `T = Matcher?` admits `Class<Matcher>` as well as `Class<Matcher?>`.
+        (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), TyKind::Nullable(inner))
+            if bound.is_platform_nullable()
+                && type_parameters == BoundTypeParameters::FlexibleInput
+                && inner.is_reference() =>
+        {
+            Ty::platform_nullable(inner)
         }
         _ => retain_flexible_type_arguments(declared, specialized, type_parameters),
     }
@@ -592,9 +608,10 @@ pub(crate) fn instantiate_input_slot(
     (ty, projection)
 }
 
-/// A result slot keeps the Java flexibility of a type variable its declaration wrote as a type
-/// argument: `<E> List<E> of(E)` instantiated with `E = String` returns `(Mutable)List<String!>!`,
-/// so the elements admit `null`. [`retain_flexible_type_arguments`] is the one walker for that rule,
+/// A result or parameter slot keeps the Java flexibility of a type variable its declaration wrote
+/// as a type argument: `<E> List<E> of(E)` instantiated with `E = String` returns
+/// `(Mutable)List<String!>!`, so the elements admit `null`, and `Class<T>` with `T = String?`
+/// takes a `Class<String>`. [`retain_flexible_type_arguments`] is the one walker for that rule,
 /// shared with the override slot.
 fn instantiate_slot_with_input_projection(
     source: &dyn SymbolSource,
@@ -617,6 +634,9 @@ fn instantiate_slot_with_input_projection(
     match (signature, position) {
         (Some(_), TypePosition::Out) => {
             retain_flexible_type_arguments(ty, instantiated, BoundTypeParameters::Flexible)
+        }
+        (Some(_), TypePosition::In) => {
+            retain_flexible_type_arguments(ty, instantiated, BoundTypeParameters::FlexibleInput)
         }
         _ => instantiated,
     }
@@ -1067,6 +1087,79 @@ pub(super) fn specialize_call_sig(
         *receiver =
             receiver.map(|ty| specialize_member_type(source, ty, bindings, TypePosition::Out));
     }
+}
+
+/// Specialize the selected member's lambda-parameter slots from concrete argument evidence.
+///
+/// This is shared by Java SAM and Kotlin function-type expectations; naming it after either
+/// origin would encourage the checker to grow parallel specialization paths for semantically
+/// identical lambda arguments.
+pub(crate) fn specialized_member_params(
+    member: &LibraryMember,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    specialized_params(
+        &member.params,
+        member.generic_sig.as_ref(),
+        Some(&member.call_sig),
+        args,
+        type_args,
+    )
+}
+
+/// Specialize a function candidate while leaving unresolved lambda-owned variables unbound. A
+/// materialized lambda's concrete type is ordinary evidence, matching overload selection; graph
+/// evaluation invokes this only after selection, without publishing its temporary `Error` probe.
+pub(crate) fn specialized_function_params(
+    function: &FunctionInfo,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    let parameters = function.applied_params();
+    specialized_params(
+        parameters.as_ref(),
+        function.generic_sig.as_ref(),
+        Some(&function.call_sig),
+        args,
+        type_args,
+    )
+}
+
+fn specialized_params(
+    params: &[Ty],
+    generic_sig: Option<&GenericSig>,
+    call_sig: Option<&CallSig>,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    let Some(gsig) = generic_sig.filter(|sig| sig.params.len() == params.len()) else {
+        return params.to_vec();
+    };
+    // Explicit call type arguments bind the formals before argument inference. `CallArgKind`
+    // deliberately owns the syntactic lambda/literal provenance, so this generic specialization
+    // never has to keep parallel boolean slices aligned with the argument types.
+    let mut binds = seeded_gsig_binds(gsig, type_args);
+    for (index, (&param, arg)) in gsig.params.iter().zip(args).enumerate() {
+        if call_sig.is_some_and(|call_sig| !call_sig.parameter_contributes_to_inference(index)) {
+            continue;
+        }
+        if !arg.is_omitted_default()
+            && (!arg.is_lambda_literal() || arg.contributes_type_to_inference())
+        {
+            super::unify_inferred_ty(param, arg.type_for(param), &mut binds);
+        }
+    }
+    let mut specialized = params.to_vec();
+    for (index, parameter) in specialized.iter_mut().enumerate() {
+        if args
+            .get(index)
+            .is_some_and(|argument| argument.is_lambda_literal())
+        {
+            *parameter = ty_subst_keep_unbound(gsig.params[index], &binds);
+        }
+    }
+    specialized
 }
 
 #[cfg(test)]

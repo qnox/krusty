@@ -19,6 +19,7 @@ impl JvmLibraries {
         method: &MethodSig,
         enclosing_prefix: usize,
     ) {
+        member.call_sig.non_stable_parameter_names = true;
         let names = method
             .parameter_names
             .iter()

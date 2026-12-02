@@ -1,17 +1,32 @@
 //! The language-feature policy a parsed file carries into later phases.
 //!
 //! Each field is projected once from the compilation's language features (see
-//! `parser::file_features`), so parsing, checking and lowering read the same decision.
+//! `parser::file_features`), so parsing, checking and lowering read the same decision. A file
+//! carries every feature decision here, in one value, rather than as fields of its own: a phase
+//! that needs a new feature reads it from the policy it already holds.
 
 /// One file's language-feature decisions.
 #[derive(Default)]
 pub struct FileLanguagePolicy {
-    /// `+ExplicitContextArguments`: named context parameters may be supplied at a call site instead
-    /// of being selected from the implicit receiver and lexical scope.
-    pub explicit_context_arguments: bool,
+    /// What this file's compilation reproduces of kotlinc: its reference release and the quirks of
+    /// it the compilation fixes.
+    pub reference: crate::kotlin_version::ReferenceProfile,
     /// `+CallableReferencesToContextual`: a reference to a declaration with context parameters
     /// selects those arguments from the reference site and exposes only the value parameters.
     pub callable_references_to_contextual: bool,
+    /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
+    /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
+    pub references_to_synthetic_java_properties: bool,
+    /// `+ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty`: an access that
+    /// resolves to a Java field behind a hiding Kotlin property is accepted. Without it (every
+    /// released language version) kotlinc reports it as `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY`.
+    pub proper_field_access_behind_kotlin_property: bool,
+    /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
+    /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
+    pub assertions: Option<crate::types::AssertionCompilation>,
+    /// `+ExplicitContextArguments`: named context parameters may be supplied at a call site instead
+    /// of being selected from the implicit receiver and lexical scope.
+    pub explicit_context_arguments: bool,
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
@@ -43,9 +58,6 @@ pub struct FileLanguagePolicy {
     pub data_copy_respects_ctor_visibility: bool,
     /// Configured property-parameter annotation defaulting, projected once from language features.
     pub property_annotation_default_target_mode: crate::types::PropertyAnnotationDefaultTargetMode,
-    /// What this file's compilation reproduces of kotlinc, projected from its language features so
-    /// every later phase reads it from the file instead of a process setting.
-    pub reference: crate::kotlin_version::ReferenceProfile,
     /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
     /// non-`Unit` may be converted to a function type returning `Unit`.
     pub unit_conversions_on_arbitrary_expressions: bool,
@@ -55,6 +67,11 @@ pub struct FileLanguagePolicy {
     /// `+AllowEagerSupertypeAccessibilityChecks`: a missing supertype found at a constructor call
     /// (or behind a dispatch receiver already reported) is an error rather than a warning.
     pub allow_eager_supertype_accessibility_checks: bool,
+    /// `ForbidSamConstructorCallsWithMissingDependencySupertype` when the reference release has
+    /// it. `None` on a release without the check. `Some(false)` warns at a SAM constructor or
+    /// SAM conversion whose interface is missing a dependency supertype; `Some(true)` makes that
+    /// an error.
+    pub sam_constructor_missing_dependency: Option<bool>,
     /// Before Kotlin language level 2.4, a lambda implementation keeps the body's inferred result
     /// separately from the caller-facing function result. The checked FIR boundary records that
     /// semantic choice so a backend never needs its own language-version switch.
@@ -62,8 +79,6 @@ pub struct FileLanguagePolicy {
     /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
     /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
-    /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
-    pub explicit_inline_value_classes: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
     /// another module is a stable smart-cast subject.
     pub smart_cast_value_class_components: bool,
@@ -96,10 +111,6 @@ pub struct FileLanguagePolicy {
     /// `+ReturnValueCheckerIsStable`: the ignorability annotations are accepted whatever the
     /// checker mode, as the checker is no longer experimental.
     pub return_value_checker_is_stable: bool,
-    /// `+StrictEquals` on a release with strict equality for structural classes: the generated
-    /// `equals` of a data or value class is bound to its own class, so an equality that holds
-    /// proves the other operand has that class.
-    pub structural_equality_bound: bool,
     /// The release declares `CompanionBlocks` apart from `CompanionExtensions`: a `companion { … }`
     /// block member of an interface is a static of that interface, so an initialized `private`
     /// block property is an ordinary private static. A release that only has the combined
@@ -148,10 +159,4 @@ pub struct FileLanguagePolicy {
     pub recursive_type_of: bool,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.
     pub opted_in_markers: Vec<String>,
-    /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
-    /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
-    pub references_to_synthetic_java_properties: bool,
-    /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
-    /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
-    pub assertions: Option<crate::types::AssertionCompilation>,
 }

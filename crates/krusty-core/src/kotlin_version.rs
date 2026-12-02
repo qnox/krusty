@@ -110,6 +110,20 @@ impl KotlinVersion {
         versions
     }
 
+    /// Every release krusty holds recorded data for: the manifest's supported releases and the
+    /// releases it lists as modeled. A modeled release has vendored tables ahead of the claim that
+    /// krusty validates it; it is reachable through `LangFeatures::for_release` and the like, never
+    /// through a flag, the environment or [`Self::supported`], so no compilation selects it by
+    /// accident. Only the manifest says which releases these are.
+    pub fn modeled() -> Vec<Self> {
+        let manifest = include_str!("../../../kotlin-versions");
+        let mut versions = manifest_versions(manifest);
+        versions.extend(manifest_modeled_versions(manifest));
+        versions.sort();
+        versions.dedup();
+        versions
+    }
+
     /// The newest stable reference version the manifest lists: krusty's headline version, and the
     /// reference a compilation uses when nothing pins one.
     ///
@@ -172,6 +186,20 @@ fn manifest_versions(manifest: &str) -> Vec<KotlinVersion> {
         .collect()
 }
 
+/// The releases a manifest lists as modeled: a `#modeled <version>` line. Every other reader of the
+/// manifest skips a `#` line, so a modeled release is never mistaken for a supported one.
+fn manifest_modeled_versions(manifest: &str) -> Vec<KotlinVersion> {
+    manifest
+        .lines()
+        .filter_map(|line| line.strip_prefix("#modeled")?.split_whitespace().next())
+        .map(|version| {
+            KotlinVersion::parse(version).unwrap_or_else(|| {
+                panic!("invalid modeled reference version {version:?} in kotlin-versions")
+            })
+        })
+        .collect()
+}
+
 /// Data recorded from kotlinc releases (an argument table, a feature table), kept only where it
 /// changes. Each record applies from its own release up to the next record, so a supported release
 /// with nothing new reads its predecessor's record and adding a release to the manifest needs no
@@ -190,7 +218,7 @@ impl<T> ReleaseRecords<T> {
     /// The record a supported release reads; `None` for a release the manifest does not list.
     pub fn get(&self, version: KotlinVersion) -> Option<&'static T> {
         let records = self.records;
-        if !KotlinVersion::supported().contains(&version) {
+        if !KotlinVersion::modeled().contains(&version) {
             return None;
         }
         records
@@ -218,7 +246,7 @@ impl<T> ReleaseRecords<T> {
     /// Every supported release reads a record, and every record belongs to a supported release, in
     /// ascending order.
     pub fn check(&self) -> Result<(), String> {
-        let supported = KotlinVersion::supported();
+        let supported = KotlinVersion::modeled();
         if self.records.first().map(|&(release, _)| release) != supported.first().copied() {
             return Err(format!(
                 "the first record must be the oldest supported release {}",
@@ -462,12 +490,35 @@ mod tests {
     }
 
     #[test]
+    fn a_modeled_line_adds_a_release_without_supporting_it() {
+        let manifest = "# comment\n2.4.21 -\n#modeled 2.5.0-RC2 because its tables are vendored\n";
+        assert_eq!(manifest_versions(manifest), [KotlinVersion::V2_4_21]);
+        assert_eq!(
+            manifest_modeled_versions(manifest),
+            [KotlinVersion::V2_5_0_RC2]
+        );
+        assert!(manifest_modeled_versions("2.4.21 -\n# modeled 2.5.0-RC2\n").is_empty());
+        assert_eq!(
+            KotlinVersion::modeled(),
+            [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid modeled reference version")]
+    fn a_modeled_line_names_a_release_identity() {
+        manifest_modeled_versions("#modeled 2.5.0-SNAPSHOT\n");
+    }
+
+    #[test]
     fn the_manifest_is_the_supported_set() {
         let supported = KotlinVersion::supported();
         assert!(supported.contains(&KotlinVersion::V2_4_21));
-        assert!(supported.contains(&KotlinVersion::V2_5_0_RC2));
+        // RC2 is modeled (its tables and gated behaviour are in the tree) but not yet claimed.
+        assert!(!supported.contains(&KotlinVersion::V2_5_0_RC2));
+        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0_RC2));
         assert!(!supported.contains(&KotlinVersion::parse("2.5.0-Beta2").unwrap()));
-        assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_5_0_RC2));
+        assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_4_21));
         assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
         assert_eq!(
             manifest_versions("# c\n2.4.0 a\n\n2.4.10 b # note\n"),
@@ -512,10 +563,7 @@ mod tests {
         );
         assert_eq!(target_from(None), Ok(KotlinVersion::V2_4_21));
         assert_eq!(target_from(None), Ok(KotlinVersion::newest()));
-        assert_eq!(
-            target_from(Some("2.5.0-RC2".into())),
-            Ok(KotlinVersion::V2_5_0_RC2)
-        );
+        assert!(target_from(Some("2.5.0-RC2".into())).is_err());
         assert!(target_from(Some(String::new())).is_err());
         assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());

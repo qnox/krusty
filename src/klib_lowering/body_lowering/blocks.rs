@@ -12,7 +12,7 @@ use crate::ir::{ExprId, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
 };
-use crate::metadata::klib_ir::KlibIrConstant;
+use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbol};
 use crate::types::Ty;
 
 use super::super::decline::KlibBodyDeclineReason;
@@ -33,6 +33,50 @@ impl BodyLowering<'_> {
         {
             return Err(KlibBodyDeclineReason::MissingReturn);
         }
+        let body = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![source],
+            value: None,
+        });
+        self.ir.callable_scopes.insert(source);
+        self.ir.callable_scopes.insert(body);
+        Ok(body)
+    }
+
+    /// The body of a constructor template: the instance the constructor's delegation builds, then
+    /// the constructor's own statements run on it, then the instance as the result. The instance
+    /// is a local named by the class's own `this` symbol, which the statements read.
+    pub(in super::super) fn constructor_template_body(
+        mut self,
+        this: &KlibIrSymbol,
+        statements: &[KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
+            return Err(mismatch("a secondary constructor does not delegate"));
+        };
+        let KlibIrExprKind::DelegatingConstructorCall(access) = &self.arena.expr(*delegate).kind
+        else {
+            return Err(mismatch(
+                "a secondary constructor does not delegate before its own statements",
+            ));
+        };
+        let instance_type = self.header.result();
+        let construction = self.constructor_call(access, 0, instance_type)?;
+        let local = self.locals.temporary(this, instance_type, false)?;
+        let instance = self.ir.add_expr(IrExpr::Variable {
+            index: local.index,
+            ty: instance_type,
+            init: Some(construction),
+            named: false,
+        });
+        let run = self.block_with_prefix(vec![instance], rest)?;
+        let read = self.read(this)?;
+        let returned = self.ir.add_expr(IrExpr::Return(Some(read)));
+        self.ir.checked_return_depths.insert(returned, 0);
+        let source = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![run, returned],
+            value: None,
+        });
+        self.ir.set_logical_type(source, Ty::Nothing);
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: vec![source],
             value: None,

@@ -77,7 +77,7 @@ where
                     bound.non_null()
                 }
             }),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
@@ -86,9 +86,6 @@ where
                 })
                 .collect(),
             substitute_type_parameters(signature.ret, lookup, preserve_unbound, narrowing),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         // An unbound-preserving walk is identity-only and keeps the provenance wrapper. A real
         // binding consumes the occurrence: concrete nullable types become non-null, while a
@@ -199,22 +196,21 @@ pub fn ty_subst<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {
 /// Apply a typealias template to its use-site arguments.
 ///
 /// A projection belongs to the alias argument. When that formal occurs directly as a structural
-/// function parameter/result, the function component consumes the projection and keeps its
-/// underlying semantic type (`typealias F<T> = () -> T; F<*>` returns the star's `Any?` bound).
-/// Projections below a classifier remain written generic arguments and must survive.
+/// function parameter/result, the function component consumes a variance projection and keeps its
+/// underlying semantic type. A star stays, exactly as a written `Function0<*>` keeps it
+/// (`typealias F<T> = () -> T; F<*>` is `Function0<*>`, whose result reads as the star's `Any?`
+/// bound and whose generic signature writes `*`). Projections below a classifier remain written
+/// generic arguments and must survive.
 pub fn ty_subst_alias_expansion<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {
     fn normalize(ty: Ty) -> Ty {
         match ty.kind() {
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| function_component(normalize(*parameter)))
                     .collect(),
                 function_component(normalize(signature.ret)),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(normalize(inner)),
             TyKind::PlatformNullable(inner) => Ty::platform_nullable(normalize(inner)),
@@ -246,9 +242,10 @@ pub fn ty_subst_alias_expansion<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>
 
     fn function_component(ty: Ty) -> Ty {
         match ty.kind() {
+            // A star stays as written, as it does in a declared `Function1<*, *>`: the function
+            // shape reads it as `Nothing` for an input and its bound for a result.
             TyKind::InProjection(inner)
             | TyKind::OutProjection(inner)
-            | TyKind::StarProjection(inner)
             | TyKind::RawProjection(inner) => function_component(inner),
             TyKind::Nullable(inner) => Ty::nullable(function_component(inner)),
             TyKind::PlatformNullable(inner) => Ty::platform_nullable(function_component(inner)),
@@ -292,16 +289,13 @@ pub fn ty_with_param_bounds<K: TyParamKey>(ty: Ty, bounds: &HashMap<K, Ty>) -> T
         TyKind::TyParam(name, current) | TyKind::Var(name, current) => {
             ty.with_symbol_bound(bounds.get(name.as_str()).copied().unwrap_or(current))
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| ty_with_param_bounds(*parameter, bounds))
                 .collect(),
             ty_with_param_bounds(signature.ret, bounds),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(
             ty_with_param_bounds(inner, bounds),
@@ -358,16 +352,13 @@ pub fn ty_with_transitive_param_bounds<K: TyParamKey>(ty: Ty, bounds: &HashMap<K
                 visiting.pop();
                 ty.with_symbol_bound(hydrated)
             }
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| hydrate(*parameter, bounds, visiting))
                     .collect(),
                 hydrate(signature.ret, bounds, visiting),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::DefinitelyNotNull(inner) => {
                 Ty::from(TyKind::DefinitelyNotNull(hydrate(inner, bounds, visiting)))
@@ -425,22 +416,52 @@ pub fn ty_rename_params(ty: Ty, identities: &HashMap<&str, &'static str>) -> Ty 
     })
 }
 
+/// `ty` without the type-use annotations of any function type inside it. Annotations never change
+/// which type a declaration names, so an exact signature comparison across declarations ignores them.
+pub fn ty_without_type_use_annotations(ty: Ty) -> Ty {
+    let strip = ty_without_type_use_annotations;
+    match ty.kind() {
+        TyKind::Fun(signature) => Ty::fun_with_shape(
+            signature
+                .params
+                .iter()
+                .map(|parameter| strip(*parameter))
+                .collect(),
+            strip(signature.ret),
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+        ),
+        TyKind::Nullable(inner) => Ty::nullable(strip(inner)),
+        TyKind::PlatformNullable(inner) => Ty::platform_nullable(strip(inner)),
+        TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(strip(inner)),
+        TyKind::InProjection(inner) => Ty::in_projection(strip(inner)),
+        TyKind::OutProjection(inner) => Ty::out_projection(strip(inner)),
+        TyKind::StarProjection(inner) => Ty::star_projection(strip(inner)),
+        TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
+            name,
+            &arguments
+                .iter()
+                .map(|argument| strip(*argument))
+                .collect::<Vec<_>>(),
+        ),
+        _ => ty,
+    }
+}
+
 /// Rebuild every type-parameter and inference-variable occurrence of `ty`, innermost bound first:
 /// `rebuild` receives the original occurrence and its already-mapped bound.
 pub fn ty_map_symbols(ty: Ty, rebuild: &dyn Fn(Ty, Ty) -> Ty) -> Ty {
     let map = |ty: Ty| ty_map_symbols(ty, rebuild);
     match ty.kind() {
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => rebuild(ty, map(bound)),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| map(*parameter))
                 .collect(),
             map(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(map(inner))),
         TyKind::Nullable(inner) => Ty::nullable(map(inner)),
@@ -516,7 +537,7 @@ pub fn ty_replace_formals_along(
         (TyKind::Fun(declared), TyKind::Fun(signature))
             if declared.params.len() == signature.params.len() =>
         {
-            Ty::fun_with_shape(
+            signature.with_components(
                 declared
                     .params
                     .iter()
@@ -524,9 +545,6 @@ pub fn ty_replace_formals_along(
                     .map(|(declared, specialized)| along(*declared, *specialized))
                     .collect(),
                 along(declared.ret, signature.ret),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             )
         }
         _ => specialized,
@@ -756,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn alias_substitution_consumes_projections_at_function_boundaries_only() {
+    fn alias_substitution_keeps_a_star_at_function_boundaries() {
         let formal = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
         let template = Ty::fun(vec![formal, Ty::obj_args("sample/Box", &[formal])], formal);
         let bindings = HashMap::from_iter([(
@@ -764,18 +782,10 @@ mod tests {
             Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
         )]);
 
+        let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
         assert_eq!(
             ty_subst_alias_expansion(template, &bindings),
-            Ty::fun(
-                vec![
-                    Ty::nullable(Ty::obj("kotlin/Any")),
-                    Ty::obj_args(
-                        "sample/Box",
-                        &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
-                    ),
-                ],
-                Ty::nullable(Ty::obj("kotlin/Any")),
-            )
+            Ty::fun(vec![star, Ty::obj_args("sample/Box", &[star])], star)
         );
     }
 

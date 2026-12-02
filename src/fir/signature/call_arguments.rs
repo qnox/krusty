@@ -24,6 +24,9 @@ pub struct SigCallArgument {
     /// Whether this argument is a lambda literal. Overload resolution applies lambda-specific rules
     /// to one, most visibly coercion of its result to an expected `Unit`.
     pub lambda: bool,
+    /// Whether this argument was written as a trailing lambda outside the call's parentheses. It
+    /// fills the last value parameter, past any defaulted parameters before it.
+    pub trailing_lambda: bool,
 }
 
 /// A call argument after its compact expression has been evaluated. Names borrow the temporary
@@ -36,6 +39,7 @@ pub struct ResolvedSigCallArgument<'a> {
     pub spread: bool,
     pub integer_literal: Option<crate::integer_constant::IntegerConstant>,
     pub lambda: bool,
+    pub trailing_lambda: bool,
     /// This provisional argument is itself a call whose generic result can be rebound by the
     /// enclosing callable's selected parameter. It is set only while probing the compact graph;
     /// materialization immediately re-evaluates the call with that expectation.
@@ -53,6 +57,7 @@ pub enum SigCallArgumentProbe<'a> {
         implicit_it: bool,
         name: Option<&'a str>,
         spread: bool,
+        trailing_lambda: bool,
     },
     PostponedCallableReference {
         name: Option<&'a str>,
@@ -67,6 +72,17 @@ impl<'a> SigCallArgumentProbe<'a> {
             SigCallArgumentProbe::Typed(argument) => argument.name,
             SigCallArgumentProbe::PostponedLambda { name, .. }
             | SigCallArgumentProbe::PostponedCallableReference { name, .. } => *name,
+        }
+    }
+
+    /// Whether this argument was written as a trailing lambda.
+    pub fn trailing_lambda(&self) -> bool {
+        match self {
+            SigCallArgumentProbe::Typed(argument) => argument.trailing_lambda,
+            SigCallArgumentProbe::PostponedLambda {
+                trailing_lambda, ..
+            } => *trailing_lambda,
+            SigCallArgumentProbe::PostponedCallableReference { .. } => false,
         }
     }
 

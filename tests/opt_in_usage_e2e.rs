@@ -184,6 +184,25 @@ fun onlyTheAnnotatedStatement() = call {
 }
 
 #[test]
+fn an_opt_in_on_a_bare_branch_value_covers_that_value() {
+    let src = source(
+        "@A fun a() = 1
+@A class Exp { fun m() = 2 }
+
+fun whenBranch(kind: String) = when (kind) {
+    \"covered\" -> @OptIn(A::class) a()
+    \"member\" -> @OptIn(A::class) Exp().m()
+    \"uncovered\" -> a()
+    else -> 0
+}
+
+fun ifBranch(flag: Boolean) = if (flag) @OptIn(A::class) a() else a()
+",
+    );
+    common::assert_errors_match_kotlinc(&[("main.kt", &src)], &[]);
+}
+
+#[test]
 fn enclosing_opt_in_reaches_members_of_an_anonymous_object() {
     let src = source(
         "@A fun experimental(): Int = 1

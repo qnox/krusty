@@ -93,8 +93,14 @@ impl Checker<'_> {
         } else {
             argument_mapping
         };
-        let argument_mapping =
-            (!Self::adapted_ref_plan_is_identity(&argument_mapping)).then_some(argument_mapping);
+        let unadapted = callable_reference_selection::reference_is_unadapted(
+            &argument_mapping,
+            0,
+            expected,
+            function.callable.ret,
+            function.callable.suspend,
+        );
+        let argument_mapping = (!unadapted).then_some(argument_mapping);
         self.replace_call_type_arguments(
             expression,
             type_arguments.into_iter().map(Some).collect(),
@@ -268,7 +274,14 @@ impl Checker<'_> {
                     &constructor.call_sig,
                     parameters,
                 )?;
-                Self::adapted_ref_plan_is_identity(&plan).then_some((constructor, None))
+                callable_reference_selection::reference_is_unadapted(
+                    &plan,
+                    0,
+                    None,
+                    constructor.ret,
+                    false,
+                )
+                .then_some((constructor, None))
             });
             let mut ambiguous = Vec::new();
             let selected = direct.or_else(|| {
@@ -456,13 +469,7 @@ impl Checker<'_> {
                         *parameter = natural_outer;
                     }
                 }
-                Ty::fun_with_shape(
-                    parameters,
-                    result,
-                    expected.context_count,
-                    expected.has_receiver,
-                    expected.suspend,
-                )
+                expected.with_components(parameters, result)
             }
             None => {
                 let mut parameters = if outer_is_bound {

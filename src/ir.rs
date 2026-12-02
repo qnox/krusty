@@ -88,7 +88,9 @@ pub use generic_signature::{
 };
 mod coroutine_runtime;
 mod inline_copies;
+mod range_runtime;
 pub use coroutine_runtime::IrCoroutineRuntime;
+pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
 mod intrinsic;
@@ -168,7 +170,7 @@ pub use bridges::{
     Bridge, BridgeAccessorRole, BridgeKind, BridgeParameter, BridgePropertyImplementation,
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
-pub use callee::{Callee, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
+pub use callee::{Callee, IrCallOperator, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};
@@ -234,6 +236,19 @@ pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
 
+/// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInterfaceDelegationOrigin {
+    /// The delegated interface, as the class declares it.
+    pub interface: TypeName,
+    /// The class's delegations in declaration order.
+    pub delegation: u32,
+    /// The interface itself declares the forwarded member; otherwise a supertype does.
+    pub declared_by_interface: bool,
+    /// How the forwarded member is realized on its platform.
+    pub platform: crate::fir::PlatformMember,
+}
+
 /// What checking decided about a context argument's evaluation, recorded with the argument so a copy
 /// of the call keeps it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -292,6 +307,32 @@ pub struct IrCheckedSubstitution {
     /// [`crate::fir::FirTypeSubstitution::reified_runtime`].
     pub reified_runtime: Ty,
     pub additional_bounds: Vec<Ty>,
+}
+
+impl IrCheckedSubstitution {
+    /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
+    /// parameter of a dependency function: a call rewritten to another generic dependency function
+    /// that declares its parameters in the same order.
+    pub fn rebound_to(mut self, callable: ExternalCallableId) -> Self {
+        if let crate::fir::FirTypeParameterRef::External { ordinal, .. } = self.parameter {
+            self.parameter = crate::fir::FirTypeParameterRef::External { callable, ordinal };
+        }
+        self
+    }
+}
+
+/// How a call passes the omission mask of an inline declaration that fills its own defaults: the
+/// mask is the call operand at `mask`, an integer constant whose set bits name the omitted
+/// parameters, and the declaration's body tests it. `parameters` gives the operand each source
+/// parameter's ordinal names, so a target that inlines the body resolves the tests with the call's
+/// own mask and enters each omitted parameter without a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrInlineDefaultMask {
+    pub mask: u32,
+    pub parameters: Vec<u32>,
+    /// The value-parameter ordinals that declare a default and receive an argument: the body
+    /// stores the default into them, so a lambda passed for one is a function value, not inlined.
+    pub value_parameters: Vec<u32>,
 }
 
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal
@@ -785,6 +826,10 @@ pub enum IrExpr {
     /// kotlin/Unit.INSTANCE:Lkotlin/Unit;` — what a `Unit`-returning lambda body yields so its
     /// `FunctionN.invoke` returns an `Object`. Another backend realizes the unit value differently.
     UnitInstance,
+    /// The result of a callable whose body ends without producing one: a lambda whose last
+    /// expression reads a `Nothing` value, which kotlinc drops. The backend completes it with its
+    /// own default result for the callable's physical return.
+    NoResult,
     /// The enclosing suspend function's own `Continuation` — the receiver bound to the lambda parameter
     /// of `suspendCoroutineUninterceptedOrReturn { c -> … }`. Common lowering emits this placeholder;
     /// the CPS pass rewrites it to the real continuation value once the trailing `Continuation`
@@ -2297,11 +2342,17 @@ pub struct IrFile {
     /// for a file that declares a suspend function. `None` when the file has none or the
     /// compilation's classpath does not declare them.
     pub coroutine_runtime: Option<IrCoroutineRuntime>,
+    /// The stdlib declarations range realization calls on its own, selected by the handoff.
+    pub range_runtime: IrRangeRuntime,
     /// Functions that exist only to forward an interface member to its delegate (`: I by d`).
     /// A suspend forwarder threads its own continuation into that one call. It is not a user tail
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier
     /// after returning `COROUTINE_SUSPENDED` unchanged.
     pub interface_delegation_forwarders: crate::fx_hash::HashSet<u32>,
+    /// For each interface-delegation forwarder (a property's accessors included), the delegation
+    /// that generated it. A backend that orders a delegation's members by a platform fact reads
+    /// it; no other phase does.
+    pub interface_delegation_origins: crate::fx_hash::HashMap<u32, IrInterfaceDelegationOrigin>,
     /// `FunId`s the source declared `tailrec` that KOTLIN loops and the checked lowering does not.
     /// The declaration promises constant stack and the body still recurses, so a backend that
     /// cannot supply the guarantee itself must decline the function rather than emit a program that
@@ -2592,6 +2643,9 @@ pub struct IrFile {
     /// Realized static call `ExprId` → the operand index its extension receiver was placed at. A
     /// JVM inliner reads an extension receiver differently from the parameters after it.
     pub static_extension_receivers: crate::fx_hash::HashMap<u32, u32>,
+    /// Call `ExprId` → how the inline declaration it calls takes the mask of the defaults the call
+    /// omits: as an ordinary parameter its own body tests, with no `$default` bridge.
+    pub inline_default_masks: crate::fx_hash::HashMap<ExprId, IrInlineDefaultMask>,
     /// Realized inline-call `ExprId` → each call operand's parameter `crossinline`/`noinline`
     /// modifier, published after the physical receiver operands are inserted.
     pub call_inline_modifiers:
@@ -2913,7 +2967,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrCheckedOperation, IrModulePropertyReference};
+pub use checked_operation::IrCheckedOperation;
 mod construction_entries;
 mod exported_entries;
 mod function_parameters;
@@ -2927,7 +2981,7 @@ pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
     clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
-    clone_function_implementation, clone_with_operands, relocate_with_operands,
+    clone_function_implementation, relocate_with_operands,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

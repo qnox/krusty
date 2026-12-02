@@ -212,6 +212,7 @@ pub(crate) fn protected_companion_accessor_access(
         return access;
     }
     PropertyAccess::Accessor {
+        is_private: false,
         owner: outer.fq_name,
         name: name.clone(),
         descriptor: descriptor.clone(),

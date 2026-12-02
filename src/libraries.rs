@@ -66,7 +66,7 @@ pub use call_realization::{
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::required_arity;
+pub use call_sig::{map_call_sig_args, required_arity};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::KlibClassIdentity;
 pub(crate) use classifier_application::{
@@ -1166,14 +1166,17 @@ pub struct CallSig {
     /// True if a logical param is `vararg` (callers pack values into its array).
     pub vararg: bool,
     pub vararg_index: Option<usize>,
+    /// A callable-reference specialization's note that the result is the callable's own type parameter.
+    pub result_is_own_type_parameter: bool,
     /// A callable-reference specialization's reading of the vararg, never published by a provider:
-    /// kotlinc mapped the reference's last input onto the vararg as its whole array, and then bound
-    /// the vararg's element type to that input
-    /// ([`Quirk::VarargReferenceTakesTypeVariableInputAsElement`], KT-90169). The adapter still
+    /// kotlinc mapped the last input onto the vararg as its whole array, then bound the element type
+    /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
     /// collects the input as one element, but the reference reports no vararg conversion.
-    ///
-    /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
     pub vararg_element_mapped_whole: bool,
+    /// The declaration's parameter names are not stable, so a call cannot pass an argument by
+    /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers
+    /// publish it at their boundary; consumers never ask where a callable came from.
+    pub non_stable_parameter_names: bool,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -1328,7 +1331,14 @@ pub fn map_call_args<T: Copy>(
         }
     }
 
+    // kotlinc names every unfilled required parameter beside an unknown argument name. Other
+    // structural rejections leave the call's parameters unmatched, so they report nothing more.
+    let unknown_names_only = !errors.is_empty()
+        && errors
+            .iter()
+            .all(|error| matches!(error, CallArgMappingError::NoParameterNamed { .. }));
     if errors.is_empty()
+        || unknown_names_only
         || (recovery_argument.is_some()
             && errors
                 .iter()
@@ -1595,13 +1605,7 @@ impl FunctionInfo {
                         .collect::<Vec<_>>();
                     let ret = merge_method_arguments(function.ret, selected_function.ret, formals);
                     if params.as_slice() != function.params || ret != function.ret {
-                        Ty::fun_with_shape(
-                            params,
-                            ret,
-                            function.context_count,
-                            function.has_receiver,
-                            function.suspend,
-                        )
+                        function.with_components(params, ret)
                     } else {
                         declared
                     }
@@ -2064,6 +2068,9 @@ pub struct PropertyInfo {
     pub producer: PropertyProducer,
     /// Semantic repeat-read stability, normalized by the declaration provider.
     pub read_stability: PropertyReadStability,
+    /// Whether the declaration stores a backing field of its own. A Java field a Kotlin property
+    /// shadows clashes with it only then (KT-56386). Providers normalize this from the declaration.
+    pub stores_backing_field: bool,
     /// See [`LibraryMember::return_value_status`]; `None` for a Java or current-module property.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
 }

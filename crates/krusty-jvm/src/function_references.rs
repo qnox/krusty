@@ -93,7 +93,8 @@ pub(super) fn reference_class_name(
 
 /// What a carrier reflects for a dependency target: kotlinc names the declaration's physical
 /// owner and JVM signature, except that a member is owned by the classifier it was referenced on.
-/// A top-level or extension function is flagged top-level, as its owner is a file facade. A package
+/// A top-level or extension function is flagged top-level, as its owner is a file facade; a static
+/// function a classifier declares, such as a Java static method, is not. A package
 /// builtin the compiler implements has no facade: kotlinc reflects it on `Intrinsics.Kotlin`, not
 /// top-level, with the JVM signature its declaration maps to.
 fn external_reflection(
@@ -152,9 +153,15 @@ fn external_reflection(
                 false,
             )
         }
-        ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => {
-            (Some(callable.physical_owner), physical_name.as_str(), true)
-        }
+        // A Java static method is owned by its class, not by a file facade.
+        ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => (
+            Some(callable.physical_owner),
+            physical_name.as_str(),
+            !matches!(
+                callable.declaration_owner,
+                Some(krusty::types::SemanticCallableOwner::Classifier(_))
+            ),
+        ),
         ExternalCallableKind::Member => (
             receiver.and_then(Ty::kotlin_class_internal),
             krusty::jvm::names::mapped_builtin_virtual_name(
@@ -909,6 +916,7 @@ fn realize_own_invoke(
             name: "boundContextArguments".to_string(),
             ty: array_ty,
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
@@ -930,6 +938,7 @@ fn realize_own_invoke(
             name,
             ty,
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
@@ -942,6 +951,7 @@ fn realize_own_invoke(
             name: "receiver".to_string(),
             ty: Ty::nullable(Ty::obj("kotlin/Any")),
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),

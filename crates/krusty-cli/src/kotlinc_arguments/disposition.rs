@@ -83,6 +83,9 @@ pub const APPLIED: &[&str] = &[
 
 /// The arguments krusty accepts without acting on them, by canonical name.
 pub const INERT: &[&str] = &[
+    // This flag only lifts kotlinc's check that the JVM it runs on is at least 17. krusty does not
+    // run that check, so it already compiles as kotlinc does under the flag.
+    "-Xallow-pre-17-runtime-jdk",
     // krusty does not reserve the `kotlin` package, so it already compiles declarations there as
     // kotlinc does once this argument lifts the reservation.
     "-Xallow-kotlin-package",
@@ -259,7 +262,7 @@ mod tests {
     #[test]
     fn every_kotlinc_argument_has_one_disposition() {
         let mut known = std::collections::BTreeSet::new();
-        for version in KotlinVersion::supported() {
+        for version in KotlinVersion::modeled() {
             let catalog = Catalog::for_version(version).unwrap();
             for argument in catalog.arguments() {
                 if argument.origin == Origin::Removed {

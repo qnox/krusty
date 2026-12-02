@@ -16,6 +16,7 @@ use super::common;
 
 const PORTABLE: &str = include_str!("box_regressions/varargReferenceTypeVariableInput.kt");
 const BEFORE_25: &str = include_str!("box_regressions/varargReferenceTypeVariableInputBefore25.kt");
+const NULLABLE: &str = include_str!("box_regressions/varargReferenceNullableTypeVariableInput.kt");
 
 /// The shared program with its `box()` renamed `portableBox()`, and a `box()` that answers
 /// `portableBox()`'s result followed by `describe()`.
@@ -75,6 +76,20 @@ fn the_original_nullable_and_nonnullable_inputs_keep_the_reference_binding_toget
         return;
     }
     assert_reference_binding(BEFORE_25, true);
+}
+
+/// Where the reference release binds the whole array, the nullable input has no applicable
+/// binding: kotlinc rejects the program, and krusty reports the same error at the same place.
+#[test]
+fn a_nullable_input_is_rejected_where_the_vararg_takes_the_whole_array() {
+    let element = krusty::kotlin_version::ReferenceProfile::of_release(
+        krusty::kotlin_version::environment_release(),
+    )
+    .has(Quirk::VarargReferenceTakesTypeVariableInputAsElement);
+    if element {
+        return;
+    }
+    common::assert_error_blocks_match_kotlinc(&[("Nullable.kt", NULLABLE)], &[]);
 }
 
 fn assert_reference_binding(program: &str, nullable: bool) {

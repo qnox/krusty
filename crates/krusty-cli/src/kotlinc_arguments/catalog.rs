@@ -252,7 +252,7 @@ impl Catalog {
         static CATALOGS: OnceLock<BTreeMap<KotlinVersion, Catalog>> = OnceLock::new();
         CATALOGS
             .get_or_init(|| {
-                KotlinVersion::supported()
+                KotlinVersion::modeled()
                     .into_iter()
                     .filter_map(|version| {
                         let table = RELEASES.get(version)?;

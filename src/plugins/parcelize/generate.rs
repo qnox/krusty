@@ -253,6 +253,9 @@ fn creator(
         .expect("every parcelized class has a reserved CREATOR slot")
         .creator;
     ir.statics[slot as usize].init = Some(init);
+    // kotlinc 2.5's `ParcelizeIrTransformer` inserts `CREATOR` before every declaration of the
+    // class; earlier releases append it. The IR applies the release's placement.
+    ir.place_static_before_owner_declarations(slot);
 }
 
 /// `createFromParcel(parcel)`: the primary constructor called with each property read back.
