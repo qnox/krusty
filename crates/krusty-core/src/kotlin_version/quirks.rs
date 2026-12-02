@@ -250,6 +250,16 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A copy of an inline function's anonymous object declares its fields before the objects its
+    /// constructor and methods create are regenerated, so a field whose type is such an object
+    /// keeps the original class's type while the code stores the regenerated copy: reading the
+    /// object throws `NoSuchFieldError`.
+    InlineObjectFieldKeepsOriginalNestedType {
+        since: None,
+        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A class's `Companion` field leads its field table, before the instance fields, and the
     /// statics hoisted from its companion object follow the instance fields. From 2.5 kotlinc
     /// writes the field table in program order: the `Companion` field and the companion's hoisted
