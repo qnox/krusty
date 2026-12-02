@@ -40,11 +40,8 @@ fun bad(s: Scope): PyResult<Int, Int> = null!!
 ",
         ),
     ];
-    let result = common::compiler_diagnostics_with_shared_args(
-        &sources,
-        &[common::stdlib_jar()],
-        &[],
-    );
+    let result =
+        common::compiler_diagnostics_with_shared_args(&sources, &[common::stdlib_jar()], &[]);
     let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
     let krusty_errors = common::compiler_errors(&krusty_output);
     let kotlinc_errors = common::compiler_errors(&result.reference_stderr);
