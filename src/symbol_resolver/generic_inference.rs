@@ -996,6 +996,17 @@ pub(crate) fn expected_constrained_result_formals(
         .collect()
 }
 
+/// The expected type a nested declared shape is compared against: a use-site `in`/`out` projection
+/// only bounds the argument, so the shape inside it (`out List<String>` for `List<T>`) still
+/// constrains the formals it mentions. A star states nothing about the shape and stays as is.
+fn nested_expected(expected: Ty) -> Ty {
+    let expected = expected.non_null();
+    match expected.kind() {
+        TyKind::InProjection(inner) | TyKind::OutProjection(inner) => inner.non_null(),
+        _ => expected,
+    }
+}
+
 /// Whether at least one occurrence of `formal` in the declared result is paired with an expected
 /// type that `accepts`.
 fn formal_has_expected_occurrence(
@@ -1006,7 +1017,7 @@ fn formal_has_expected_occurrence(
 ) -> bool {
     match declared.kind() {
         TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal => accepts(expected),
-        TyKind::Obj(declared_name, declared_args) => match expected.non_null().kind() {
+        TyKind::Obj(declared_name, declared_args) => match nested_expected(expected).kind() {
             TyKind::Obj(expected_name, expected_args)
                 if declared_name == expected_name && declared_args.len() == expected_args.len() =>
             {
@@ -1020,7 +1031,7 @@ fn formal_has_expected_occurrence(
             _ => false,
         },
         TyKind::Fun(declared) => {
-            match expected.non_null().kind() {
+            match nested_expected(expected).kind() {
                 TyKind::Fun(expected)
                     if declared.params.len() == expected.params.len()
                         && declared.context_count == expected.context_count
