@@ -12,13 +12,15 @@
 //! updaters are present lowers through those. Wasm lowers the value field with plain reads and
 //! writes, matching the wasm atomicfu runtime. Native lowers that field with atomic instructions.
 //! A JVM compilation without the updater classes, and the JavaScript target, are rejected with a
-//! diagnostic. [`field_updaters`] rewrites the JVM backend's IR; [`direct_fields`] rewrites the
-//! others at the handoff. The class's Kotlin metadata is recorded before either runs, so it keeps
-//! the declared atomic property, as kotlinc's does.
+//! diagnostic. [`field_updaters`] rewrites the JVM backend's IR, with [`update_functions`] for
+//! atomicfu's `loop` and `update` functions; [`direct_fields`] rewrites the others at the
+//! handoff. The class's Kotlin metadata is recorded before either runs, so it keeps the declared
+//! atomic property, as kotlinc's does.
 
 mod direct_fields;
 mod field_updaters;
 mod source_facts;
+mod update_functions;
 mod updater_extensions;
 
 pub use source_facts::AtomicfuFileFacts;
