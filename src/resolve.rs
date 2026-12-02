@@ -25026,9 +25026,6 @@ struct CtorDelegationSite<'a> {
     argument_names: &'a [Option<Span>],
     /// The delegating class's name, which a `this(...)` delegation's target constructors belong to.
     class_name: &'a str,
-    /// Every constructor `this(...)` can name, including the delegating one, when a failure is
-    /// reported; empty for a delegation whose selection candidates are all of them.
-    reporting_candidates: Vec<CtorDelegationCandidate>,
     label: &'a str,
 }
 
@@ -30073,7 +30070,6 @@ impl<'a> Checker<'a> {
             keyword,
             argument_names,
             class_name,
-            reporting_candidates,
             label,
         } = site;
         if self.note_supertype_initialization_without_primary(class) {
@@ -30117,11 +30113,7 @@ impl<'a> Checker<'a> {
                         class_name,
                         arguments,
                         argument_names,
-                        if reporting_candidates.is_empty() {
-                            &candidates
-                        } else {
-                            &reporting_candidates
-                        },
+                        &candidates,
                     )
                 {
                     self.diags.error(
@@ -34399,7 +34391,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "this",
                             },
                             delegation,
@@ -34419,7 +34410,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             delegation,
@@ -34441,7 +34431,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             current_owner,
