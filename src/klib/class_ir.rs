@@ -9,8 +9,9 @@
 
 use super::body_encoding::BodyEncoder;
 use super::body_tree::{
-    constructor_body, expression_body, function_body, property_accessor, supported_type, BodyScope,
-    CallTarget, FunctionBody, ModuleFunctions,
+    constructor_body, enum_constructor_body, enum_entry_initializer, expression_body,
+    function_body, property_accessor, supported_type, BodyExprId, BodyScope, CallTarget,
+    FunctionBody, ModuleFunctions,
 };
 use super::inline_ir::{
     prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, ParameterDefault,
@@ -55,6 +56,16 @@ enum PreparedMember {
     Initializer(FunctionBody),
     /// A class declared in this class's body, written among its declarations.
     Class(Box<PreparedClass>),
+    /// A constant of an enum class.
+    EnumEntry(PreparedEnumEntry),
+}
+
+/// A constant of an enum class: its name and its call of the enum's constructor.
+struct PreparedEnumEntry {
+    classifier: crate::types::TypeName,
+    name: String,
+    initializer: FunctionBody,
+    call: BodyExprId,
 }
 
 struct PreparedConstructor {
@@ -160,7 +171,12 @@ fn prepared_class(
             return None;
         }
     } else {
-        let super_target = superclass_constructor(&scope, class)?;
+        // An enum's constructor delegates to `kotlin.Enum`'s, which names the enum itself.
+        let body_target = if class.is_enum {
+            CallTarget::Public(enum_constructor())
+        } else {
+            superclass_constructor(&scope, class)?
+        };
         // An object's constructor is private, so no other module names it; it is nullary.
         let signature = if class.is_object {
             nullary_constructor(&signature)
@@ -182,16 +198,56 @@ fn prepared_class(
             )?,
             parameters: primary_parameters.clone(),
             primary: true,
-            body: constructor_body(
-                &scope,
-                super_target,
-                superclass_arguments(class, class_parameters)?,
-                &class.super_args,
-                Some(class.fq_name),
-            )?,
+            body: if class.is_enum {
+                enum_constructor_body(body_target, self_type, class.fq_name)
+            } else {
+                constructor_body(
+                    &scope,
+                    body_target,
+                    superclass_arguments(class, class_parameters)?,
+                    &class.super_args,
+                    Some(class.fq_name),
+                )?
+            },
         }));
     }
     let mut body_members = Vec::new();
+    if class.is_enum {
+        let primary = public(super::body_tree::constructor_target(
+            &scope,
+            class.fq_name,
+            crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+        )?)?;
+        // A constant's arguments see no `this` and no parameter.
+        let entry_scope = body_scope(ir, declarations, facts, &[], class_parameters);
+        for entry in &class.enum_entries {
+            // A constant with a body of its own, one that leaves a parameter to its default, or
+            // one that evaluates something before the call is written by no case yet.
+            if entry.subclass.is_some()
+                || !entry.default_parameters.is_empty()
+                || !entry.argument_prelude.is_empty()
+                || entry.args.len() != primary_parameters.len()
+            {
+                return None;
+            }
+            let (initializer, call) = enum_entry_initializer(
+                &entry_scope,
+                CallTarget::Public(primary.clone()),
+                self_type,
+                &entry.args,
+            )?;
+            body_members.push((
+                Some(entry.source_order),
+                None,
+                PreparedMember::EnumEntry(PreparedEnumEntry {
+                    classifier: class.fq_name_id(),
+                    name: entry.name.clone(),
+                    initializer,
+                    call,
+                }),
+            ));
+        }
+    }
     for (index, property) in class.properties.iter().enumerate() {
         let prepared = prepared_property(ir, file_name, class, index, property, &scope, facts)?;
         let parameter = prepared.initializing_parameter();
@@ -371,7 +427,7 @@ fn body_scope<'a>(
 }
 
 /// A source class, top-level or a member of another class, with no applied annotations and no
-/// enum, data, value, inner, sealed or other special kind.
+/// enum-entry body, data, value, inner or other special kind.
 fn ordinary_class(class: &IrClass) -> bool {
     class.is_source_declared
         && !class.is_compiler_generated
@@ -382,8 +438,7 @@ fn ordinary_class(class: &IrClass) -> bool {
                     | crate::ir::IrClassDeclarationContext::Member
             )
         )
-        && !(class.is_enum
-            || class.is_enum_entry
+        && !(class.is_enum_entry
             || class.is_data
             || class.is_value
             || class.is_full_value
@@ -541,9 +596,31 @@ fn any_constructor() -> KlibPublicIdSignature {
     nullary_constructor(&KlibPublicIdSignature::classifier("kotlin/Any".into()))
 }
 
+/// The constructor of `kotlin.Enum`, whose `name` and `ordinal` an enum's constants leave to the
+/// target.
+fn enum_constructor() -> KlibPublicIdSignature {
+    use crate::metadata::semantic::KotlinType;
+    constructor_signature(
+        &KlibPublicIdSignature::classifier(crate::types::wk::kotlin_enum()),
+        &[
+            KotlinType::class("kotlin/String"),
+            KotlinType::class("kotlin/Int"),
+        ],
+    )
+}
+
 /// The nullary constructor of the non-generic class `class`, whose enclosing classes are
 /// non-generic too.
 fn nullary_constructor(class: &KlibPublicIdSignature) -> KlibPublicIdSignature {
+    constructor_signature(class, &[])
+}
+
+/// The constructor of the class `class` taking `parameters`, whose enclosing classes are
+/// non-generic, and which is not generic itself.
+fn constructor_signature(
+    class: &KlibPublicIdSignature,
+    parameters: &[crate::metadata::semantic::KotlinType],
+) -> KlibPublicIdSignature {
     use crate::metadata::id_signature::{
         callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
     };
@@ -569,14 +646,14 @@ fn nullary_constructor(class: &KlibPublicIdSignature) -> KlibPublicIdSignature {
             name: "<init>",
             contexts: Vec::new(),
             receiver: None,
-            params: Vec::new(),
+            params: parameters.iter().collect(),
             vararg: None,
             type_parameters: Vec::new(),
             expect: false,
             placement: Placement::Ordinary,
         },
     )
-    .expect("a nullary constructor of a non-generic class is signable")
+    .expect("a constructor of a non-generic class is signable")
 }
 
 fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
@@ -787,6 +864,7 @@ impl PreparedClass {
             PreparedMember::Function(function) => function.links(module),
             PreparedMember::Initializer(body) => body.links(module),
             PreparedMember::Class(nested) => nested.links(module),
+            PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
         })
     }
 }
@@ -860,6 +938,7 @@ impl<'w> ClassWriter<'w> {
                 PreparedMember::Initializer(body) => {
                     self.initializer(body, this_symbol, &primary_parameters)
                 }
+                PreparedMember::EnumEntry(entry) => self.enum_entry(entry),
                 PreparedMember::Class(nested) => {
                     // The nested class sets its own member scope and clears it; this class's
                     // resumes for the members after it.
@@ -941,6 +1020,26 @@ impl<'w> ClassWriter<'w> {
         encoded.field_message(1, &function_base);
         let mut declaration = Pb::new();
         declaration.field_message(3, &encoded);
+        declaration.canonical().into_bytes()
+    }
+
+    /// A constant of an enum class as an `IrEnumEntry`, initialized by its call of the enum's
+    /// constructor.
+    fn enum_entry(&mut self, entry: &PreparedEnumEntry) -> Vec<u8> {
+        let tables = &mut self.writer.tables;
+        let declared = tables.enum_entry_symbol(entry.classifier, &entry.name);
+        let mut base = Pb::new();
+        base.field_varint(1, declared);
+        base.field_varint(2, u64::from(tables.string("DEFINED")));
+        let name = tables.string(&entry.name);
+        let initializer = BodyEncoder::new(tables, declared, &[], &[])
+            .expression_body(&entry.initializer, entry.call);
+        let mut encoded = Pb::new();
+        encoded.field_message(1, &base);
+        encoded.field_varint(2, u64::from(name));
+        encoded.field_varint(3, u64::from(initializer));
+        let mut declaration = Pb::new();
+        declaration.field_message(4, &encoded);
         declaration.canonical().into_bytes()
     }
 
