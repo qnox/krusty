@@ -2821,7 +2821,6 @@ compiler/testData/diagnostics/tests/inference/pcla/forceLambdaCompletionFromRetu
 compiler/testData/diagnostics/tests/inference/pcla/forceLambdaCompletionFromReturnStatement/multiLambdas20.kt
 compiler/testData/diagnostics/tests/inference/pcla/forceLambdaCompletionFromReturnStatement/noPostponedAtomForNestedLambda.kt
 compiler/testData/diagnostics/tests/inference/pcla/forceLambdaCompletionFromReturnStatement/noPostponedAtomForNestedLambda20.kt
-compiler/testData/diagnostics/tests/inference/pcla/innerTvFixationFromLowerConstraints.kt
 compiler/testData/diagnostics/tests/inference/pcla/invokeExtensionReceiverWithNotFixedVariables.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt43710b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt47986Default.kt
