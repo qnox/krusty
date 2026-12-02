@@ -697,3 +697,30 @@ fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
         ]
     );
 }
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mark = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Mark".into()],
+    };
+    let mut nested = header("Mark", ClassKind::Annotation, &["Open"], &[], &[]);
+    nested.name = mark.clone();
+    let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
+    service.annotations = vec![mark];
+    let headers = [
+        header("Open", ClassKind::Annotation, &[], &[], &[]),
+        nested,
+        service,
+    ];
+    let statuses = host.fir_statuses(&headers).unwrap();
+    assert_eq!(statuses[2].modality, Some(Modality::Open));
+}

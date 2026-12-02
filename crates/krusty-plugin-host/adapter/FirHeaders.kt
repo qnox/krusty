@@ -193,15 +193,16 @@ private class KrustyPredicateProvider(private val headers: Map<ClassId, ClassHea
 
     override fun matches(predicate: AbstractPredicate<*>, declaration: FirDeclaration): Boolean {
         val own = (declaration as? FirRegularClass)?.let { headers[it.symbol.classId]?.annotations } ?: return false
-        return evaluate(predicate, own.map { it.asSingleFqName() }.toSet())
+        return evaluate(predicate, own)
     }
 
-    private fun evaluate(predicate: AbstractPredicate<*>, annotations: Set<FqName>): Boolean = when (predicate) {
+    /** Annotation classes are kept as the resolved [ClassId]s sent; only a predicate's names are fq names. */
+    private fun evaluate(predicate: AbstractPredicate<*>, annotations: List<ClassId>): Boolean = when (predicate) {
         is AbstractPredicate.Or<*> -> evaluate(predicate.a, annotations) || evaluate(predicate.b, annotations)
         is AbstractPredicate.And<*> -> evaluate(predicate.a, annotations) && evaluate(predicate.b, annotations)
-        is AbstractPredicate.AnnotatedWith<*> -> predicate.annotations.any { it in annotations }
+        is AbstractPredicate.AnnotatedWith<*> -> annotations.any { it.asSingleFqName() in predicate.annotations }
         is AbstractPredicate.MetaAnnotatedWith<*> -> annotations.any { annotation ->
-            headers[ClassId.topLevel(annotation)]?.annotations?.any { it.asSingleFqName() in predicate.metaAnnotations } == true
+            headers[annotation]?.annotations?.any { it.asSingleFqName() in predicate.metaAnnotations } == true
         }
         else -> throw Refused("the host does not evaluate the ${predicate::class.simpleName} predicate yet")
     }
@@ -294,14 +295,18 @@ internal fun firStatuses(headers: List<ClassHeader>, registrars: List<FirExtensi
         writeInt(headers.size)
         for (header in headers) {
             val declaration = classes.getValue(header.id)
-            val transformer = transformers.firstOrNull { it.needTransformStatus(declaration) }
-            val status = transformer?.transformStatus(declaration.status, declaration, declaration.symbol, false) ?: declaration.status
+            val status = transformers.filter { it.needTransformStatus(declaration) }
+                .fold(declaration.status) { status, transformer ->
+                    transformer.transformStatus(status, declaration, declaration.symbol, false)
+                }
             writeModality(status.modality)
             val functions = declaration.declarations.filterIsInstance<org.jetbrains.kotlin.fir.declarations.FirNamedFunction>()
             writeInt(functions.size)
             for (function in functions) {
-                val functionTransformer = transformers.firstOrNull { it.needTransformStatus(function) }
-                val functionStatus = functionTransformer?.transformStatus(function.status, function, declaration.symbol, false) ?: function.status
+                val functionStatus = transformers.filter { it.needTransformStatus(function) }
+                    .fold(function.status) { status, transformer ->
+                        transformer.transformStatus(status, function, declaration.symbol, false)
+                    }
                 writeModality(functionStatus.modality)
             }
         }
