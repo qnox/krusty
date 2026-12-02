@@ -1,5 +1,5 @@
 //! Secondary-constructor delegation cycles: a `this(...)` chain that returns to a constructor it
-//! started from is reported at the first constructor of each cycle.
+//! started from is reported at every `this` in the chain.
 
 use super::*;
 
@@ -23,12 +23,7 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         for cycle in constructor_delegation_cycles(&edges) {
-            if let Some(&index) = cycle.first() {
-                self.diags.error(
-                    declaration.secondary_ctors[index].span,
-                    "constructor delegation cycle".to_string(),
-                );
-            }
+            self.report_constructor_delegation_cycle(declaration, &cycle);
             for index in cycle {
                 self.resolved_ctor_delegations.remove(&(class, index));
             }
