@@ -92,10 +92,19 @@ fn own_storage_element(storage: TypeName) -> Option<Ty> {
         .map(|(_, _, element)| element)
 }
 
+/// Whether `result` is the `WasmCharArray` a `String` keeps its UTF-16 code units in, and `name`
+/// the `String` property declaring it.
+fn is_string_chars_property(owner: TypeName, name: &str, result: Ty) -> bool {
+    name == "chars"
+        && owner == type_name("kotlin/String")
+        && result == Ty::obj_name(type_name("kotlin/wasm/internal/WasmCharArray"))
+}
+
 /// Whether this target answers a library body's read of `getter` itself.
 pub(in crate::codegen) fn realizes_storage_getter(getter: DependencyGetterSignature<'_>) -> bool {
     getter.parameters.is_empty()
-        && storage_property_element(getter.owner, getter.name, getter.result).is_some()
+        && (storage_property_element(getter.owner, getter.name, getter.result).is_some()
+            || is_string_chars_property(getter.owner, getter.name, getter.result))
 }
 
 impl Body<'_> {
@@ -107,6 +116,13 @@ impl Body<'_> {
     ) -> Option<Ty> {
         let property = self.callables.property(target)?;
         storage_property_element(property.owner, &property.name, property.result)
+    }
+
+    /// Whether `target` is `String.chars`, the array of UTF-16 code units a string keeps.
+    pub(super) fn is_string_chars_property(&self, target: krusty::fir::ExternalPropertyId) -> bool {
+        self.callables.property(target).is_some_and(|property| {
+            is_string_chars_property(property.owner, &property.name, property.result)
+        })
     }
 
     /// `array.storage`: the receiver array object's storage array.
@@ -307,6 +323,31 @@ mod tests {
             result: Ty::nullable(Ty::obj(int_storage)),
             ..getter("kotlin/IntArray", "storage", int_storage)
         }));
+    }
+
+    #[test]
+    fn only_a_strings_own_chars_property_is_realized() {
+        let chars = "kotlin/wasm/internal/WasmCharArray";
+        assert!(realizes_storage_getter(getter(
+            "kotlin/String",
+            "chars",
+            chars
+        )));
+        assert!(!realizes_storage_getter(getter(
+            "spoof/String",
+            "chars",
+            chars
+        )));
+        assert!(!realizes_storage_getter(getter(
+            "kotlin/String",
+            "length",
+            chars
+        )));
+        assert!(!realizes_storage_getter(getter(
+            "kotlin/String",
+            "chars",
+            "kotlin/wasm/internal/WasmIntArray"
+        )));
     }
 
     #[test]
