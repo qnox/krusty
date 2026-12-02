@@ -754,6 +754,8 @@ fn members_in_hierarchy_for(
     };
     let mut functions = FunctionSet::default();
     let mut properties = PropertySet::default();
+    let root_internal = receiver.non_null().kotlin_class_internal();
+    let mut root_hides_property = false;
     let mut queue = std::collections::VecDeque::from([(receiver, 0)]);
     let mut seen = crate::fx_hash::HashSet::default();
     while let Some((current, depth)) = queue.pop_front() {
@@ -773,6 +775,11 @@ fn members_in_hierarchy_for(
         let Some(classifier) = source.classifier(internal) else {
             continue;
         };
+        // This is the classifier the walk just loaded. Whether the root hides `name` is read
+        // from it here, so the call-candidate filter does not look that classifier up again.
+        if depth == 0 && Some(internal) == root_internal {
+            root_hides_property = classifier.hidden_member_properties.contains(name);
+        }
         let (mut current_functions, mut current_properties) =
             declared_callables(source, &classifier, current, name).into_parts();
         current_functions.overloads.retain(|function| {
@@ -885,11 +892,6 @@ fn members_in_hierarchy_for(
         // (`java.util.Map.size()`). Where that property is visible (`List.size`, `HashMap.size`),
         // a call is an attempt to invoke the property value. Java-bean properties such as
         // `isEmpty` are not this relationship, so they stay callable.
-        let root_hides_property = receiver
-            .non_null()
-            .kotlin_class_internal()
-            .and_then(|internal| source.classifier(internal))
-            .is_some_and(|classifier| classifier.hidden_member_properties.contains(name));
         let kotlin_property_visible = properties.overloads.iter().any(|property| {
             property.kind == PropKind::Member
                 && property.producer == crate::libraries::PropertyProducer::KotlinAccessor
