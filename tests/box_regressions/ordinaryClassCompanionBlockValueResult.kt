@@ -1,5 +1,5 @@
 // FILE: C.kt
-// LANGUAGE: +CompanionBlocks
+// LANGUAGE: +CompanionBlocksAndExtensions
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class W(val value: Int)
 class C {
@@ -8,5 +8,5 @@ class C {
     }
 }
 // FILE: Main.kt
-// LANGUAGE: +CompanionBlocks
+// LANGUAGE: +CompanionBlocksAndExtensions
 fun box(): String = if (C.makes().value == 1) "OK" else "fail"
