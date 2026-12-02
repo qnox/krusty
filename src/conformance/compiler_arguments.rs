@@ -283,8 +283,9 @@ fn return_value_checker_argument(src: &str) -> Result<Option<String>, String> {
 
 /// The trimmed payload of every `// <name>:` directive line, in source order.
 fn values<'a>(src: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-    src.lines().filter_map(move |line| {
-        line.trim_start()
+    src.lines().enumerate().filter_map(move |(index, line)| {
+        super::directive_line(index, line)
+            .trim_start()
             .strip_prefix("// ")?
             .strip_prefix(name)?
             .strip_prefix(':')
@@ -331,8 +332,9 @@ fn exact_version(
 /// Whether any source file declares the top-level package `kotlin` or a `kotlin.*` subpackage,
 /// which kotlinc accepts only under `-Xallow-kotlin-package`.
 fn declares_reserved_kotlin_package(src: &str) -> bool {
-    src.lines().any(|line| {
-        line.trim_start()
+    src.lines().enumerate().any(|(index, line)| {
+        super::directive_line(index, line)
+            .trim_start()
             .strip_prefix("package ")
             .map(str::trim)
             .is_some_and(|package| package == "kotlin" || package.starts_with("kotlin."))
@@ -345,6 +347,40 @@ mod tests {
 
     fn arguments(src: &str) -> Vec<String> {
         case_kotlinc_arguments(src).expect("the directives map to arguments")
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_does_not_hide_a_box_directive() {
+        let marked = "\u{feff}// LANGUAGE: +ContextParameters\nfun box() = \"OK\"\n";
+        assert!(super::super::directive(marked, "LANGUAGE"));
+        assert!(
+            arguments(marked)
+                .iter()
+                .any(|argument| argument.contains("ContextParameters")),
+            "{:?}",
+            arguments(marked)
+        );
+        let program = "\u{feff}fun box() = \"OK\"\n";
+        assert!(arguments(program).is_empty());
+        assert!(super::super::backend_applicable(
+            program,
+            super::super::BACKENDS
+        ));
+        assert_eq!(
+            super::super::kotlinc_release_applicable(program, KotlinVersion::V2_4_21),
+            Ok(true)
+        );
+        let (kotlin, java) = super::super::split_files(program).expect("the program splits");
+        assert!(kotlin.is_empty() && java.is_empty());
+        let partitioned = "\u{feff}// FILE: main.kt\nfun box() = \"OK\"\n";
+        let (kotlin, java) = super::super::split_files(partitioned).expect("the file splits");
+        assert!(java.is_empty());
+        assert_eq!(kotlin.len(), 1);
+        assert!(kotlin[0].1.starts_with('\u{feff}'));
+        assert!(kotlin[0].1.contains("fun box() = \"OK\""));
+        let later = "fun box() = \"OK\"\n\u{feff}// LANGUAGE: +ContextParameters\n";
+        assert!(!super::super::directive(later, "LANGUAGE"));
+        assert!(arguments(later).is_empty());
     }
 
     #[test]

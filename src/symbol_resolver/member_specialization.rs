@@ -321,7 +321,7 @@ fn specialize_member_type_with_unbound(
                 _ => adjusted(binding),
             }
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
@@ -344,9 +344,6 @@ fn specialize_member_type_with_unbound(
                 policy,
                 &mut None,
             ),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Nullable(inner) => Ty::nullable(specialize_member_type_with_unbound(
             source,
