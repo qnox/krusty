@@ -313,8 +313,6 @@ pub fn validate_release(version: KotlinVersion) -> Result<KotlinVersion, String>
     }
 }
 
-/// What one compilation reproduces of kotlinc: its reference release and the quirks of it the
-/// compilation fixes. The quirk profile is derived once, so consumers test one bit.
 /// The output shape of the compiler plugins a Kotlin release bundles, where releases differ. These
 /// are the releases' own behaviour, not kotlinc defects, so they are not quirks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,6 +322,8 @@ pub struct BundledPlugins {
     pub compose_singletons_in_getter: bool,
 }
 
+/// What one compilation reproduces of kotlinc: its reference release and the quirks of it the
+/// compilation fixes. The quirk profile is derived once, so consumers test one bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ReferenceProfile {
     release: KotlinVersion,
