@@ -131,17 +131,11 @@ fn kotlinc_native_runs(program: &str, name: &str) {
     let (library_files, main_source) = program_sources(program);
     let work = scratch(&format!("krusty-{name}-official-consumer"));
     let library = write_library(&work, &library_files);
-    let run = common::kotlinc_native_program_against(
+    let stdout = common::kotlinc_native_program_against(
         &[&library],
         &format!("{main_source}\nfun main() {{ print(box()) }}\n"),
     );
-    assert_eq!(
-        run,
-        common::ConsumerRun {
-            stdout: "OK".to_owned(),
-            signal: None
-        }
-    );
+    assert_eq!(stdout, "OK");
     std::fs::remove_dir_all(work).expect("remove the consumer directory");
 }
 

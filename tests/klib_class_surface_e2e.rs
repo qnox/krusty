@@ -254,17 +254,11 @@ fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
             .expect("create KLIB entry directory");
         std::fs::write(path, bytes).expect("write KLIB entry");
     }
-    let run = common::kotlinc_native_program_against(
+    let stdout = common::kotlinc_native_program_against(
         &[&library],
         "import fixture.probe\nfun box() = if (probe<String>(\"OK\") && !probe<String>()) \"OK\" else \"fail\"\nfun main() { print(box()) }\n",
     );
-    assert_eq!(
-        run,
-        common::ConsumerRun {
-            stdout: "OK".to_owned(),
-            signal: None
-        }
-    );
+    assert_eq!(stdout, "OK");
     std::fs::remove_dir_all(work).expect("remove the official consumer directory");
 }
 

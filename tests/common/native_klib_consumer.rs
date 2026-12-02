@@ -8,6 +8,10 @@
 //! live Native reference permit, and its outcome is recorded under the exact compiler identity,
 //! keyed by the bytes of every library it reads. A later run with the same krusty output replays the
 //! outcome without starting the compiler; a change to krusty's output is a new key and runs live.
+//!
+//! Only a success is recorded. Every caller requires one, and a failure may be the environment's
+//! (a killed compiler or program, a refused launch) rather than the answer for that input, so a
+//! failure fails the test without entering the recording, and the next run tries again.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -16,29 +20,18 @@ use std::process::Command;
 
 use krusty::compilation_target::CompilationTarget;
 
+use crate::reference_invocation_support::collect_files;
 use crate::reference_recording_support::{
     kotlin_native_program_arguments, kotlin_native_root, recorded, run_program_bounded,
 };
 
-const STATUS: &str = "@status";
-const STDERR: &str = "@stderr";
 const STDOUT: &str = "@stdout";
-const SIGNAL: &str = "@signal";
 
-/// How the program kotlinc-native builds from `main` against the unpacked KLIB directories
-/// `libraries` ran.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConsumerRun {
-    /// The program's standard output.
-    pub stdout: String,
-    /// The signal that killed the program, if one did.
-    pub signal: Option<i32>,
-}
-
-/// kotlinc-native's compile of `main` (a `Main.kt` that calls the libraries) against `libraries`,
-/// then a run of the program. Panics with kotlinc-native's diagnostics when it rejects the program,
-/// and when Kotlin/Native is not provisioned.
-pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> ConsumerRun {
+/// The standard output of the program kotlinc-native builds from `main` (a `Main.kt` that calls
+/// the libraries) against the unpacked KLIB directories `libraries`. Panics with kotlinc-native's
+/// diagnostics when it rejects the program, when the program does not exit successfully, and when
+/// Kotlin/Native is not provisioned.
+pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> String {
     let root = provisioned_root();
     let identities = library_identities(libraries);
     let mut sources = vec![("Main.kt", main)];
@@ -64,38 +57,25 @@ pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> Consum
             arguments.push(work.join("consumer").into());
             arguments.push(main_path.into());
             let compile = crate::common::kotlin_native_server::kotlinc_native(&root, &arguments);
-            let mut files = BTreeMap::from([
-                (STATUS.to_owned(), compile.status.to_string().into_bytes()),
-                (STDERR.to_owned(), compile.stderr.into_bytes()),
-            ]);
-            if compile.status == 0 {
-                let run = run_program_bounded(Command::new(work.join("consumer.kexe")));
-                match std::os::unix::process::ExitStatusExt::signal(&run.status) {
-                    Some(signal) => {
-                        files.insert(SIGNAL.to_owned(), signal.to_string().into_bytes());
-                    }
-                    None => assert!(
-                        run.status.success(),
-                        "the kotlinc-native consumer program exited with {}:\n{}",
-                        run.status,
-                        String::from_utf8_lossy(&run.stderr)
-                    ),
-                }
-                files.insert(STDOUT.to_owned(), run.stdout);
-            }
-            Some(files)
+            assert!(
+                compile.status == 0,
+                "kotlinc-native rejected the program against krusty's KLIB (status {}):\n{}",
+                compile.status,
+                compile.stderr
+            );
+            let run = run_program_bounded(Command::new(work.join("consumer.kexe")));
+            assert!(
+                run.status.success(),
+                "the kotlinc-native consumer program exited with {}:\nstdout:\n{}\nstderr:\n{}",
+                run.status,
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+            Some(BTreeMap::from([(STDOUT.to_owned(), run.stdout)]))
         },
     )
     .expect("the provisioned kotlinc-native produced an outcome");
-    let (status, stderr) = status_and_stderr(&files);
-    assert!(
-        status == 0,
-        "kotlinc-native rejected the program against krusty's KLIB (status {status}):\n{stderr}"
-    );
-    ConsumerRun {
-        stdout: text(&files, STDOUT).unwrap_or_default(),
-        signal: text(&files, SIGNAL).map(|signal| signal.parse().expect("a recorded signal")),
-    }
+    text(&files, STDOUT)
 }
 
 /// kotlinc-native's own unpacked KLIB of `files` (file stem, source) as module `module_name`,
@@ -120,7 +100,7 @@ pub fn kotlinc_native_library(
         "-module-name".to_owned(),
         module_name.to_owned(),
     ];
-    let recorded_files = recorded(
+    let library_files = recorded(
         CompilationTarget::Native,
         "klib-consumer-library",
         &sources,
@@ -138,29 +118,21 @@ pub fn kotlinc_native_library(
                 arguments.push(path.into());
             }
             let compile = crate::common::kotlin_native_server::kotlinc_native(&root, &arguments);
-            let mut files = BTreeMap::from([
-                (STATUS.to_owned(), compile.status.to_string().into_bytes()),
-                (STDERR.to_owned(), compile.stderr.into_bytes()),
-            ]);
-            if compile.status == 0 {
-                for (name, bytes) in directory_files(&library) {
-                    files.insert(name, bytes);
-                }
-            }
+            assert!(
+                compile.status == 0,
+                "kotlinc-native rejected the library sources (status {}):\n{}",
+                compile.status,
+                compile.stderr
+            );
+            let mut files = BTreeMap::new();
+            collect_files(&library, &library, &mut files);
+            assert!(!files.is_empty(), "kotlinc-native wrote no library entries");
             Some(files)
         },
     )
     .expect("the provisioned kotlinc-native produced an outcome");
-    let (status, stderr) = status_and_stderr(&recorded_files);
-    assert!(
-        status == 0,
-        "kotlinc-native rejected the library sources (status {status}):\n{stderr}"
-    );
     let _ = std::fs::remove_dir_all(out);
-    for (name, bytes) in &recorded_files {
-        if name.starts_with('@') {
-            continue;
-        }
+    for (name, bytes) in &library_files {
         let path = out.join(name);
         std::fs::create_dir_all(path.parent().expect("a KLIB entry has a parent"))
             .expect("create a replayed KLIB directory");
@@ -189,23 +161,17 @@ pub fn klib_tool_output(command: &str, library: &Path) -> String {
                 .arg(library)
                 .output()
                 .expect("launch the pinned klib tool");
-            Some(BTreeMap::from([
-                (
-                    STATUS.to_owned(),
-                    output.status.code().unwrap_or(-1).to_string().into_bytes(),
-                ),
-                (STDERR.to_owned(), output.stderr),
-                (STDOUT.to_owned(), output.stdout),
-            ]))
+            assert!(
+                output.status.success(),
+                "klib {command} rejected the library ({}):\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Some(BTreeMap::from([(STDOUT.to_owned(), output.stdout)]))
         },
     )
     .expect("the provisioned klib tool produced an outcome");
-    let (status, stderr) = status_and_stderr(&files);
-    assert!(
-        status == 0,
-        "klib {command} rejected the library (status {status}):\n{stderr}"
-    );
-    text(&files, STDOUT).expect("a recorded klib run holds its output")
+    text(&files, STDOUT)
 }
 
 fn provisioned_root() -> PathBuf {
@@ -219,7 +185,13 @@ fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
         .iter()
         .enumerate()
         .map(|(index, library)| {
-            let files = directory_files(library);
+            let mut files = BTreeMap::new();
+            collect_files(library, library, &mut files);
+            assert!(
+                !files.is_empty(),
+                "{} holds no KLIB entries",
+                library.display()
+            );
             let parts = files
                 .iter()
                 .flat_map(|(name, bytes)| [name.as_bytes(), bytes.as_slice()])
@@ -230,42 +202,9 @@ fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every file under `root`, by its `/`-separated path relative to `root`, in path order.
-fn directory_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
-        let entries = std::fs::read_dir(dir)
-            .unwrap_or_else(|error| panic!("read KLIB directory {}: {error}", dir.display()));
-        for entry in entries {
-            let path = entry.expect("read a KLIB directory entry").path();
-            if path.is_dir() {
-                walk(root, &path, files);
-            } else {
-                let name = path
-                    .strip_prefix(root)
-                    .expect("a KLIB entry lies under its root")
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                files.insert(name, std::fs::read(&path).expect("read a KLIB entry"));
-            }
-        }
-    }
-    let mut files = BTreeMap::new();
-    walk(root, root, &mut files);
-    files
-}
-
-fn status_and_stderr(files: &BTreeMap<String, Vec<u8>>) -> (i32, String) {
-    let status = text(files, STATUS)
-        .expect("a recorded outcome holds its status")
-        .parse()
-        .expect("a recorded status is an integer");
-    (status, text(files, STDERR).unwrap_or_default())
-}
-
-fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> Option<String> {
-    files
+fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
+    let bytes = files
         .get(name)
-        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .unwrap_or_else(|| panic!("the recorded outcome holds {name}"));
+    String::from_utf8_lossy(bytes).into_owned()
 }
