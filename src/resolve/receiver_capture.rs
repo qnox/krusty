@@ -16,6 +16,7 @@ use crate::types::{CaptureId, Ty, TyKind, TypeVariance};
 
 use super::scope::PathRoot;
 use super::{Checker, ExprId};
+use crate::ast::Expr;
 
 /// What one capture is the capture of: the value a stable access path names, or one evaluation
 /// of a receiver expression that has no stable path.
@@ -86,6 +87,26 @@ impl Checker<'_> {
             _ => CaptureSite::Expression(receiver),
         };
         self.capture_projected_arguments(&site, ty)
+    }
+
+    /// Capture every implicit receiver's projected arguments; see [`Self::capture_implicit_receiver`].
+    pub(super) fn capture_implicit_receivers(&self, receivers: &mut [super::ImplicitReceiver]) {
+        for receiver in receivers {
+            receiver.ty = self.capture_implicit_receiver(receiver.identity, receiver.ty);
+        }
+    }
+
+    /// A lambda or callable reference is written through a capture as its lower bound
+    /// (`Container<in Element>.add({})` converts the lambda to an `Element`).
+    pub(super) fn written_through_capture(&self, argument: ExprId, expected: Ty) -> Ty {
+        match (self.file.expr(argument), expected.non_null().kind()) {
+            (Expr::Lambda { .. } | Expr::CallableRef { .. }, TyKind::Captured(_, bounds))
+                if bounds.lower != Ty::Nothing =>
+            {
+                expected.rewrap_nullability(bounds.lower)
+            }
+            _ => expected,
+        }
     }
 
     /// An implicit receiver's type with its projected arguments captured: the receiver is one
@@ -240,5 +261,16 @@ fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], ind
         [] => Ty::nullable(Ty::obj("kotlin/Any")),
         [only] => *only,
         _ => Ty::intersection(&bounds),
+    }
+}
+
+/// Whether a parameter accepts `null`. An argument is written through a capture as its lower
+/// bound, which decides it.
+pub(super) fn parameter_admits_null(declared: Ty) -> bool {
+    match declared.kind() {
+        TyKind::Captured(_, bounds) if bounds.lower != Ty::Nothing => {
+            bounds.lower.upper_bound_admits_null()
+        }
+        _ => declared.upper_bound_admits_null(),
     }
 }

@@ -27,6 +27,37 @@ pub(super) fn wrong_type_argument_count_message(expected: usize, declaration: &s
 }
 
 impl Checker<'_> {
+    /// Report explicit type arguments whose count the one visible callable candidate does not
+    /// declare. `false` when there is nothing to report or several candidates could still apply.
+    pub(super) fn report_callable_type_argument_arity(
+        &mut self,
+        call: ExprId,
+        name: &str,
+        supplied: usize,
+        candidates: &[crate::libraries::FunctionInfo],
+    ) -> bool {
+        if supplied == 0 {
+            return false;
+        }
+        let visible = candidates
+            .iter()
+            .filter(|candidate| self.source_callable_visible(candidate))
+            .collect::<Vec<_>>();
+        let [candidate] = visible.as_slice() else {
+            return false;
+        };
+        let expected = candidate.semantic_signature().formals.len();
+        if supplied == expected {
+            return false;
+        }
+        self.report_call_type_argument_count(
+            call,
+            expected,
+            &Self::callable_candidate_display(name, candidate),
+        );
+        true
+    }
+
     /// Report the explicit type arguments of `call` against a callable that declares `expected`
     /// type parameters and renders as `declaration`, one past the callee's name as kotlinc does.
     /// Which counts are wrong stays with the caller: a constructor of a local class also lists the
