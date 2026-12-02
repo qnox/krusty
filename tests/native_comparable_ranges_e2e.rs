@@ -77,21 +77,21 @@ fn an_integral_range_answers_through_the_interface() {
     expect_native_box(source, "ClosedRangeThroughInterface", "OK");
 }
 
-/// A file that declares its OWN `ClosedRange` declines, as every runtime-answered member does: no
-/// static type tells the program's object from the one the runtime built.
+/// A file that declares its OWN `ClosedRange` answers `contains` through its own implementation:
+/// the class this file puts behind a `ClosedRange<Int>` is dispatched to as any implementor is,
+/// as kotlinc's does.
 #[test]
-fn a_file_that_declares_its_own_closed_range_declines() {
-    expect_native_decline(
+fn a_file_that_declares_its_own_closed_range_answers_through_its_contains() {
+    let source =
         "class Odd(override val start: Int, override val endInclusive: Int) : ClosedRange<Int> {\n\
          \x20   override fun contains(value: Int): Boolean = value % 2 == 1\n\
          }\n\
          fun box(): String {\n\
          \x20   val range: ClosedRange<Int> = Odd(1, 9)\n\
          \x20   return if (3 in range && 4 !in range) \"OK\" else \"fail\"\n\
-         }\n",
-        "DeclaredClosedRange",
-        "contains",
-    );
+         }\n";
+    expect_box_ok_with_stdlib(source, "DeclaredClosedRange");
+    expect_native_box(source, "DeclaredClosedRange", "OK");
 }
 
 /// A BOUND read through the interface is dispatched to the program's own implementation. The
