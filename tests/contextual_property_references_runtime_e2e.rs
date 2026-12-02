@@ -107,3 +107,14 @@ fn value_class_context_property_results_and_receivers_follow_their_declarations(
     );
     assert_eq!(krusty, reference, "krusty and kotlinc results differ");
 }
+
+/// A function reference binds a nullable value-class context. One over a reference carrier reaches
+/// the declaration unboxed, with `null` staying `null`; one over a scalar stays boxed, so the
+/// carrier reads its context as the box (`checkcast`), never through `Number` and `box-impl`.
+#[test]
+fn nullable_value_class_contexts_reach_function_references_as_their_declarations_take_them() {
+    let source = include_str!(
+        "box_regressions/contextParameters/contextualReferenceNullableValueClassContext.kt"
+    );
+    expect_same_as_kotlinc_release(source, "ContextualReferenceNullableValueClassContext");
+}
