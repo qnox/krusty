@@ -11,8 +11,13 @@ use super::*;
 /// The line facts of the parsed expression at `span`, keyed the way checked FIR carries it.
 fn expression_lines(file: &crate::ast::File, span: Span) -> Option<FirExpressionDebugLines> {
     let raw = file.expression_at_span(span)? as usize;
-    // A qualified call is the selector's call in kotlinc: its own syntax starts at the name.
+    // A qualified call, or a qualified property read, is the selector's call in kotlinc: its own
+    // syntax starts at the name.
     let selector_offset = match file.expr(crate::ast::ExprId(raw as u32)) {
+        crate::ast::Expr::Member { name, .. } => Some(
+            file.member_name_span(crate::ast::ExprId(raw as u32), name)
+                .lo,
+        ),
         crate::ast::Expr::Call { callee, .. } => match file.expr(*callee) {
             crate::ast::Expr::Member { name, .. } => Some(file.member_name_span(*callee, name).lo),
             _ => None,

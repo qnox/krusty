@@ -127,6 +127,7 @@ mod instance_field_names;
 use instance_field_names::instance_field_jvm_name;
 mod inherited_default_forwarders;
 mod inherited_member_target;
+mod interface_block_members;
 mod interface_compatibility;
 mod intrinsic_probes;
 mod lambda_class;
@@ -844,22 +845,17 @@ fn emit_jvm_interface_companion_surface(
     delegated_property_array::declare_in_interface(env, c.fq_name, cw);
     jvm_static_members::emit_companion_bridges(ir, c, cw, env);
 
-    let mut clinit_statics: Vec<(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)> = ir
+    let clinit_statics: Vec<(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)> = ir
         .statics
         .iter()
         .enumerate()
         .filter(|(_, s)| s.owner_matches(&fq_name))
-        .filter(|(index, _)| !companion_blocks::in_interface_storage_class(ir, *index as u32))
         .filter_map(|(index, s)| Some((index as u32, s, static_fields::clinit_initializer(ir, s)?)))
         .collect();
-    // Generated statics initialize after the declared ones, as a class `<clinit>` does.
-    clinit_statics.sort_by_key(|&(_, s, _)| s.source_order == u32::MAX);
     let array = delegated_property_array::exists(env, c.fq_name);
-    let stores_blocks = companion_blocks::has_interface_storage(ir, c);
-    if c.companion_class.is_some() || !clinit_statics.is_empty() || array || stores_blocks {
+    if c.companion_class.is_some() || !clinit_statics.is_empty() || array {
         cw.reserve_method_name("<clinit>");
         cw.seed_utf8("()V");
-        let companion_initializer = ir.companion_clinit_body(c.fq_name);
         let mut emitter = Emitter::new(
             ir,
             cw,
@@ -878,54 +874,15 @@ fn emit_jvm_interface_companion_surface(
         if array {
             emitter.cw.omit_method_lines("<clinit>", "()V");
         }
-        // The same program order a class uses: block properties written before the companion
-        // object are stored before `$$INSTANCE` is read, which is what runs the companion's
-        // own initializer. Interface companions keep that body on the companion object.
         let mut clinit_lines = Vec::new();
-        for step in static_fields::class_initializer_steps(ir, c, &clinit_statics) {
-            match step {
-                static_fields::ClassInitializerStep::ConstructCompanion => {
-                    companion_blocks::emit_interface_storage_initialization(
-                        ir,
-                        c,
-                        companion_blocks::StorageGroup::BeforeCompanion,
-                        emitter.cw,
-                        &mut clinit,
-                    );
-                    emit_companion_init(emitter.cw, &mut clinit, &fq_name, c);
-                    companion_blocks::emit_interface_storage_initialization(
-                        ir,
-                        c,
-                        companion_blocks::StorageGroup::AfterCompanion,
-                        emitter.cw,
-                        &mut clinit,
-                    );
-                }
-                static_fields::ClassInitializerStep::CompanionBody => {
-                    if let Some(body) = companion_initializer {
-                        emitter.emit_companion_clinit_body(
-                            c,
-                            &fq_name,
-                            body,
-                            &mut clinit,
-                            &mut clinit_lines,
-                        );
-                    }
-                }
-                static_fields::ClassInitializerStep::Store(static_index, s) => {
-                    let Some(init) = static_fields::clinit_initializer(ir, s) else {
-                        continue;
-                    };
-                    emitter.emit_interface_clinit_store(
-                        c,
-                        static_index,
-                        init,
-                        &mut clinit,
-                        &mut clinit_lines,
-                    );
-                }
-            }
-        }
+        interface_block_members::emit_clinit_steps(
+            &mut emitter,
+            c,
+            &fq_name,
+            &clinit_statics,
+            &mut clinit,
+            &mut clinit_lines,
+        );
         clinit.ret_void();
         clinit.ensure_locals(emitter.frame.max());
         clinit.link();
@@ -2202,16 +2159,7 @@ fn emit_class(
             version: metadata.v,
         });
     }
-    let companion_statics = field_table.finish(ir, c, &signature_formatter, &mut cw);
-    static_fields::declare(
-        ir,
-        env.run,
-        c,
-        &fq_name,
-        companion_statics,
-        &signature_formatter,
-        &mut cw,
-    );
+    field_table.declare_statics(ir, env.run, c, &fq_name, &signature_formatter, &mut cw);
     // Constructor: super(); store each ctor *parameter* into its field; then run `init_body`
     // (body-property initializers + `init {}` blocks). Fields past `ctor_param_count` are body
     // properties — not parameters — so the descriptor covers only the leading parameter fields.
@@ -2764,13 +2712,6 @@ fn finish_code_sig<const ACCESS: u16>(
 /// with no body is a `public abstract` declaration; a method WITH a body is a Kotlin default method —
 /// emitted as a concrete instance method (Code, no `ACC_ABSTRACT`), which the JVM treats as a default
 /// method.
-/// A member of an interface's source-ordered method table.
-enum InterfaceMember {
-    Function(u32),
-    /// A block property's compiler-default accessor over its static storage.
-    DefaultAccessor(u32, static_fields::StaticAccessor),
-}
-
 fn emit_interface_class(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
@@ -2805,41 +2746,10 @@ fn emit_interface_class(
     // holder forward per non-private body.
     let enable_compat = jvm_default == JvmDefaultMode::Enable;
     let mut jd_bridge_fids: Vec<u32> = Vec::new();
-    // kotlinc emits interface members in SOURCE order: the shared member schedule orders the
-    // functions, and the stable sort keeps that order between members at one source offset.
-    // A stored `companion { … }` block property's compiler-default accessors take the property's
-    // place among them, as in a class.
-    let mut members: Vec<((u32, u8), InterfaceMember)> =
-        member_schedule::interface_functions(ir, c)
-            .into_iter()
-            .map(|fid| {
-                (
-                    (ir.fn_source_order.get(&fid).copied().unwrap_or(u32::MAX), 0),
-                    InterfaceMember::Function(fid),
-                )
-            })
-            .collect();
-    members.extend(
-        member_schedule::static_default_accessors(ir, c)
-            .map(|(key, index, accessor)| (key, InterfaceMember::DefaultAccessor(index, accessor))),
-    );
-    members.sort_by_key(|(key, _)| *key);
-    for (_, member) in members {
-        let fid = match member {
-            InterfaceMember::Function(fid) => fid,
-            InterfaceMember::DefaultAccessor(index, accessor) => {
-                static_fields::emit_default_static_accessor(
-                    ir,
-                    &fq_name,
-                    &mut cw,
-                    env,
-                    opts.param_assertions,
-                    index,
-                    accessor,
-                );
-                continue;
-            }
-        };
+    let member_fids = member_schedule::interface_functions(ir, c);
+    let mut block_accessors = interface_block_members::DefaultAccessors::new(ir, c);
+    for &fid in &member_fids {
+        block_accessors.emit_before(fid, ir, &fq_name, &mut cw, env, opts.param_assertions);
         if standalone_method_is_elided(ir, fid, env) {
             continue;
         }
@@ -2975,6 +2885,7 @@ fn emit_interface_class(
             }
         }
     }
+    block_accessors.emit_rest(ir, &fq_name, &mut cw, env, opts.param_assertions);
     // A collection special bridge follows the declared member it adapts and precedes the
     // compatibility access bridge for that member (`size()` before `access$getSize$jd`).
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
@@ -3052,9 +2963,6 @@ fn emit_interface_class(
         extra.push((holder, env.run.finish_class(di)));
     }
     emit_jvm_interface_companion_surface(ir, c, facade, env, &mut cw);
-    extra.extend(companion_blocks::emit_interface_storage_classes(
-        ir, c, facade, env, opts,
-    ));
     // An interface is a VIEW of the same `IrClass` every other kind is — compute its `@Metadata` (and
     // therefore its debug tables/annotations) through the shared path, exactly like `emit_class`.
     let computed = (class_meta.is_none() && opts.emit_class_metadata)
@@ -3809,7 +3717,7 @@ fn emit_placed_method(
         let slot = e.arm_transformed_machine(machine, completion);
         if marked {
             let inlined = placement.inlined_invokes(ir, fid, env, machine);
-            e.leave_inlined_invokes_unmarked(inlined);
+            e.leave_inlined_invokes_unmarked(inlined, machine);
         }
         (machine, slot)
     });
