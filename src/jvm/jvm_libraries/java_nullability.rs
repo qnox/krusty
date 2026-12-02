@@ -289,6 +289,31 @@ pub(super) fn java_platform_nullable_parameters(
 /// (`java.lang.Throwable` for `kotlin.Throwable`) is not a Java declaration in Kotlin's scope:
 /// kotlinc's `JvmMappedScope` shows the builtin declaration it overrides instead, so an override
 /// gives it that declaration's result without marking it enhanced.
+/// Publish the call-signature nullability of one Java method: which parameters still accept
+/// null, the result enhancement, and which parameters a predefined row fixed not-null. A
+/// forwarder reads the last as the flexible parameter the row started from, so a Kotlin
+/// declaration that states the same non-null type still marks it `EnhancedNullability`.
+pub(super) fn publish_call(
+    member: &mut crate::libraries::LibraryMember,
+    platform_nullable_params: Vec<bool>,
+    owner: TypeName,
+    method: &super::super::classreader::MethodSig,
+) {
+    let enhanced = (0..platform_nullable_params.len())
+        .map(|index| {
+            crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(
+                owner,
+                &method.name,
+                &method.descriptor,
+                index,
+            )
+        })
+        .collect::<Vec<_>>();
+    member.call_sig.platform_nullable_params = platform_nullable_params.into();
+    member.call_sig.enhanced_params = enhanced.into();
+    member.call_sig.result_enhancement = java_result_enhancement(owner, method);
+}
+
 pub(super) fn java_result_enhancement(
     owner: TypeName,
     method: &super::super::classreader::MethodSig,

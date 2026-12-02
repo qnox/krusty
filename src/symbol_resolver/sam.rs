@@ -396,6 +396,26 @@ struct MemberRole {
     receiver_convention: bool,
 }
 
+/// A Java SAM parameter the predefined enhancement left as the type variable itself. The
+/// converted lambda still sees that variable as flexible (`String!`, `Int!`), while a direct
+/// call of the method expects the rigid argument the enhancement published.
+fn flexible_java_sam_parameter(declared: Ty, specialized: Ty) -> Ty {
+    let is_java_variable = matches!(
+        declared.kind(),
+        TyKind::TyParam(_, bound) if bound.is_platform_nullable()
+    );
+    if is_java_variable
+        && !specialized.is_nullable()
+        && !specialized.is_platform_nullable()
+        && !matches!(specialized.kind(), TyKind::DefinitelyNotNull(_))
+        && (specialized.is_reference() || specialized.scalar_value_repr().is_some())
+    {
+        Ty::platform_nullable(specialized)
+    } else {
+        specialized
+    }
+}
+
 fn collect_member(
     member: &LibraryMember,
     declaration: Option<SamMethodDeclaration>,
@@ -443,8 +463,17 @@ fn collect_member(
             .map(|parameter| sam_substitute(*parameter, &occurrence_bounds, bindings))
             .collect::<Vec<_>>()
     };
-    let params = substitute(&logical);
-    let capture_read_params = substitute(&capture_read);
+    let flex = |declared: &Ty, specialized: Ty| flexible_java_sam_parameter(*declared, specialized);
+    let params = declared_params
+        .iter()
+        .zip(substitute(&logical))
+        .map(|(declared, specialized)| flex(declared, specialized))
+        .collect::<Vec<_>>();
+    let capture_read_params = declared_params
+        .iter()
+        .zip(substitute(&capture_read))
+        .map(|(declared, specialized)| flex(declared, specialized))
+        .collect::<Vec<_>>();
     let contravariant_params = params
         .iter()
         .zip(&capture_read_params)

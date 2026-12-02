@@ -274,6 +274,7 @@ const MODELED_FEATURES: &[&str] = &[
     "NestedTypeAliases",
     "NormalizeNaNValuesInConstContext",
     "NullableNothingInReifiedPosition",
+    "PreciseSimplificationToFlexibleLowerConstraint",
     "PrioritizedEnumEntries",
     "ProhibitIntersectionReifiedTypeParameter",
     "PropertyParamAnnotationDefaultTargetMode",

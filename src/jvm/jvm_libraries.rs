@@ -81,9 +81,7 @@ use generic_signatures::{
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
 use java_field_types::parse_declared_concrete_field_gsig;
-use java_nullability::{
-    java_result_enhancement, java_type_nullability, supertype_template_nullability,
-};
+use java_nullability::{java_type_nullability, supertype_template_nullability};
 use mapped_builtin_member_status::{
     mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
 };
@@ -1650,8 +1648,7 @@ impl JvmLibraries {
                     );
                 }
                 if let Some(java_nullable) = platform_nullable_params {
-                    member.call_sig.platform_nullable_params = java_nullable.into();
-                    member.call_sig.result_enhancement = java_result_enhancement(internal_name, m);
+                    java_nullability::publish_call(&mut member, java_nullable, internal_name, m);
                 }
                 let is_constructor = constructor_declaration.is_some()
                     || (!has_kotlin_metadata && m.name == "<init>");
