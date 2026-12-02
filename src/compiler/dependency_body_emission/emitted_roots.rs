@@ -871,10 +871,9 @@ pub(super) fn ordinary_root_objects(
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(&source.ir, root))
     {
-        let IrExpr::SingletonValue { classifier } = source.ir.expr(expression) else {
+        let Some(classifier) = crate::ir::instances_read(&source.ir, expression) else {
             continue;
         };
-        let classifier = *classifier;
         if source.ir.class_id_by_name(classifier).is_some()
             || target_represents_classifier(classifier)
             || objects.iter().any(|object| object.classifier == classifier)
@@ -1434,6 +1433,28 @@ fn member_edge(
                 selected.identity()
             )
         })
+}
+
+/// Whether `identity` is a final member with a body of a class the target lays out, which a unit
+/// emits from that body as a function of its receiver instead of leaving it to the target.
+pub(super) fn is_emitted_represented_member(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> bool {
+    platform
+        .external_callable_by_dependency(identity)
+        .is_some_and(|(_, realization)| {
+            realization.klib_body_callable().is_some_and(|selected| {
+                selected.kind() == ExternalCallableKind::Member
+                    && selected.class_contract().is_some_and(|class| {
+                        crate::klib_lowering::emits_represented_final_member(
+                            selected, class, bodies,
+                        )
+                    })
+            })
+        })
+        && bodies.function_has_body(identity) == Some(true)
 }
 
 /// Whether `identity` is a member of a class no support unit materializes. Support bodies call it

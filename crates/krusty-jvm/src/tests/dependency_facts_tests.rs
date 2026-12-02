@@ -798,6 +798,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
         },
     };
@@ -981,6 +982,7 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
         klib_body_vararg_index: None,
         klib_body_parameter_defaults: None,
         declares_parameter_defaults: false,
+        default_parameters: Default::default(),
         composable_parameters: Default::default(),
     };
     let queries = std::cell::Cell::new(0);

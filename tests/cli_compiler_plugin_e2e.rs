@@ -1496,7 +1496,8 @@ fn an_inline_library_composable_declines_a_lambda_with_parameters() {
 /// An inline library composable that declares defaults tests the mask of the ones a call omits in
 /// its own body, with no `$default` bridge. kotlinc resolves those tests when it inlines the body:
 /// an omitted parameter is stored by its default code, a supplied one is not, and the mask is no
-/// local. Pinned with and without `sourceInformation`.
+/// local. An extension callee takes its receiver ahead of the omitted parameters and the mask. Pinned
+/// with and without `sourceInformation`.
 #[test]
 fn an_inline_library_composable_resolves_the_defaults_a_call_omits() {
     let compose = reference_plugin_jar("compose-compiler-plugin.jar");
@@ -1565,19 +1566,76 @@ fn an_inline_library_composable_resolves_the_defaults_a_call_omits() {
     }
 }
 
-/// kotlinc inlines the default of an omitted lambda parameter the callee inlines as a lambda of its
-/// own; krusty does not yet, so the call is declined rather than made as an ordinary call.
+/// An inline library composable whose omitted parameter defaults to a lambda: kotlinc splices the
+/// default lambda's body where the callee's body would call it, with the other omitted defaults
+/// stored by the body. Pinned with and without `sourceInformation`.
 #[test]
-fn an_inline_library_composable_declines_an_omitted_lambda_default() {
+fn an_inline_library_composable_splices_the_default_lambda_a_call_omits() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    for (name, options) in [
+        ("plain", Vec::new()),
+        (
+            "source-information",
+            vec![
+                "-P".to_string(),
+                "plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true"
+                    .to_string(),
+            ],
+        ),
+    ] {
+        let mut switches = vec![format!("-Xplugin={}", compose.display())];
+        switches.extend(options);
+        let producer = Probe::new(
+            &format!("compose-inline-default-lambda-{name}-lib"),
+            "package lib\nimport androidx.compose.runtime.Composable\n\
+             @Composable fun Leaf(x: Int) {}\n\
+             @Composable inline fun Dflt(n: Int = 3, content: @Composable () -> Unit = { Leaf(9) }) {\n\
+             Leaf(n)\ncontent()\n}\n",
+        );
+        let mut library_classpath = classpath.clone();
+        producer.kotlinc_classes(&library_classpath, &switches);
+        library_classpath.push(producer.dir.join("kotlinc"));
+        let probe = Probe::new(
+            &format!("compose-inline-default-lambda-{name}-caller"),
+            "package probe\nimport androidx.compose.runtime.Composable\nimport lib.Dflt\n\
+             @Composable fun Screen() {\nDflt()\nDflt(4)\nDflt(n = 6)\n}\n",
+        );
+        let reference = probe.kotlinc_classes(&library_classpath, &switches);
+        let compiled = probe.krusty(&library_classpath, &switches);
+        assert_eq!(compiled.stderr, format!("info: {partial}\n"), "{name}");
+        assert_eq!(compiled.code, Some(0), "{name}");
+        assert_eq!(compiled.classes, reference, "{name}");
+        for class in &reference {
+            assert_eq!(
+                std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+                std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+                "{name}: {class} differs from kotlinc's"
+            );
+        }
+    }
+}
+
+/// kotlinc does not splice a lambda passed for a parameter that declares a default, since the
+/// inlined body stores the default into it; it builds the lambda as an object, which the pass does
+/// not yet, so the call is declined rather than expanded differently.
+#[test]
+fn an_inline_library_composable_declines_a_lambda_passed_for_a_defaulted_parameter() {
     assert_inline_library_call_rejects(
-        "compose-inline-library-omitted-lambda",
+        "compose-inline-library-defaulted-lambda",
         "@Composable fun Leaf(x: Int) {}\n\
          @Composable inline fun Dflt(n: Int = 3, content: @Composable () -> Unit = { Leaf(9) }) {\n\
          Leaf(n)\ncontent()\n}\n",
-        "import lib.Dflt\n@Composable fun Screen() {\nDflt()\n}\n",
-        "5:1: error: krusty's Compose compiler plugin does not support a call to an inline \
-         library composable function that omits the default of a lambda parameter it inlines yet",
-        6,
+        "import lib.Dflt\nimport lib.Leaf\n@Composable fun Screen() {\nDflt { Leaf(5) }\n}\n",
+        "6:1: error: krusty's Compose compiler plugin does not support a call to an inline \
+         library composable function that passes a lambda to a parameter declaring a default yet",
+        16,
     );
 }
 

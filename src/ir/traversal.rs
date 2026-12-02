@@ -522,6 +522,18 @@ pub fn value_namespace_expressions(ir: &IrFile, body: ExprId) -> Vec<ExprId> {
     expressions
 }
 
+/// The classifier whose instances the expression `e` reads: an object's value, or a read of an
+/// enum's constants (one constant, `values()`, `valueOf` or `entries`). A library classifier read
+/// this way is initialized by its own module's code, so a unit materializes it.
+pub fn instances_read(ir: &IrFile, e: ExprId) -> Option<TypeName> {
+    match ir.expr(e) {
+        IrExpr::SingletonValue { classifier } | IrExpr::EnumEntry { classifier, .. } => {
+            Some(*classifier)
+        }
+        node => crate::backend::enums::StaticMember::of(node).map(|(classifier, _)| classifier),
+    }
+}
+
 /// Shift every value index (`GetValue`/`SetValue`/`Variable`) `>= threshold` by `by`, throughout the
 /// expression tree rooted at `e`. Used when a pass **appends parameters** to a function: the body's
 /// locals (numbered from the old parameter count) must move up by the number of new parameters so

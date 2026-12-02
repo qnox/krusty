@@ -4,8 +4,8 @@ use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::{
-    call_argument_parameter_indices, generic_member_lambda_params, module_member_lambda_params,
-    ContextualCallShape, GenericMemberPlan,
+    call_argument_parameter_indices, generic_member_lambda_params, is_packed_vararg_argument,
+    module_member_lambda_params, packed_vararg_element, ContextualCallShape, GenericMemberPlan,
 };
 
 /// The source parameter layout of one expected function shape.
@@ -56,15 +56,43 @@ pub(super) struct MemberLambdaShape {
     pub(super) inlined: Vec<bool>,
 }
 
+/// The written arguments of a call whose lambda shapes a member supplies.
+pub(super) struct WrittenCallArguments<'a> {
+    pub(super) args: &'a [crate::ast::ExprId],
+    pub(super) names: Option<&'a [Option<String>]>,
+    pub(super) trailing_lambda: bool,
+    pub(super) file: &'a crate::ast::File,
+}
+
+impl<'a> super::Checker<'a> {
+    pub(super) fn written_call_arguments<'b>(
+        &'b self,
+        args: &'b [crate::ast::ExprId],
+        names: Option<&'b [Option<String>]>,
+        trailing_lambda: bool,
+    ) -> WrittenCallArguments<'b> {
+        WrittenCallArguments {
+            args,
+            names,
+            trailing_lambda,
+            file: self.file,
+        }
+    }
+}
+
 pub(super) fn module_member_lambda_shape(
     source: &dyn SymbolSource,
     member: &crate::libraries::LibraryMember,
     generic_member: Option<&GenericMemberPlan>,
     contextual: &ContextualCallShape,
-    args: &[crate::ast::ExprId],
-    names: Option<&[Option<String>]>,
-    trailing_lambda: bool,
+    written: WrittenCallArguments<'_>,
 ) -> Option<MemberLambdaShape> {
+    let WrittenCallArguments {
+        args,
+        names,
+        trailing_lambda,
+        file,
+    } = written;
     let visible_indices = call_argument_parameter_indices(
         args.len(),
         contextual.params.len(),
@@ -76,18 +104,34 @@ pub(super) fn module_member_lambda_shape(
         .into_iter()
         .map(|parameter| contextual.parameter_indices.get(parameter).copied())
         .collect::<Option<Vec<_>>>()?;
+    let packed = indices
+        .iter()
+        .zip(args)
+        .enumerate()
+        .map(|(argument, (&parameter, &expr))| {
+            is_packed_vararg_argument(
+                member.call_sig.vararg_index,
+                parameter,
+                names,
+                argument,
+                file.is_spread_arg(expr),
+            )
+        })
+        .collect::<Vec<_>>();
     Some(MemberLambdaShape {
         param_types: indices
             .iter()
-            .map(|&parameter| {
+            .zip(&packed)
+            .map(|(&parameter, &packed)| {
                 generic_member
-                    .and_then(|plan| generic_member_lambda_params(source, plan, parameter))
-                    .or_else(|| module_member_lambda_params(source, member, parameter))
+                    .and_then(|plan| generic_member_lambda_params(source, plan, parameter, packed))
+                    .or_else(|| module_member_lambda_params(source, member, parameter, packed))
             })
             .collect(),
         expected_types: indices
             .iter()
-            .map(|&parameter| {
+            .zip(&packed)
+            .map(|(&parameter, &packed)| {
                 generic_member
                     .and_then(|plan| {
                         plan.method
@@ -103,11 +147,13 @@ pub(super) fn module_member_lambda_shape(
                             })
                     })
                     .or_else(|| member.params.get(parameter).copied())
+                    .map(|shape| packed_vararg_element(shape, packed))
             })
             .collect(),
         signatures: indices
             .iter()
-            .map(|&parameter| {
+            .zip(&packed)
+            .map(|(&parameter, &packed)| {
                 let semantic = generic_member
                     .and_then(|plan| {
                         plan.method
@@ -128,7 +174,8 @@ pub(super) fn module_member_lambda_shape(
                             .as_ref()
                             .and_then(|signature| signature.params.get(parameter).copied())
                     })
-                    .or_else(|| member.params.get(parameter).copied());
+                    .or_else(|| member.params.get(parameter).copied())
+                    .map(|shape| packed_vararg_element(shape, packed));
                 match semantic.map(Ty::kind) {
                     Some(TyKind::Fun(signature)) => Some(signature),
                     _ => None,
