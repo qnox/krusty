@@ -269,9 +269,15 @@ fn a_var_propertys_setter_resolves_by_the_property_type_and_a_val_has_none() {
         .resolve(&[setter(&[], "counter"), setter(&["Holder"], "mutable")])
         .unwrap();
     assert_eq!(resolved.len(), 2);
-    assert!(resolved[0].starts_with("PROPERTY"), "{}", resolved[0]);
-    assert!(resolved[0].contains("name:counter"), "{}", resolved[0]);
-    assert!(resolved[1].contains("name:mutable"), "{}", resolved[1]);
+    assert_eq!(
+        resolved,
+        [
+            "FUN IR_EXTERNAL_DECLARATION_STUB name:<set-counter> visibility:public \
+             modality:FINAL <> (<set-?>:kotlin.Int) returnType:kotlin.Unit",
+            "FUN IR_EXTERNAL_DECLARATION_STUB name:<set-mutable> visibility:public \
+             modality:FINAL <> (<this>:setter.Holder, <set-?>:kotlin.Int) returnType:kotlin.Unit",
+        ]
+    );
     assert_eq!(
         host.resolve(&[setter(&["Holder"], "fixed")]).unwrap_err(),
         HostError::Plugin {
