@@ -712,9 +712,7 @@ impl Checker<'_> {
                                 scope,
                                 argument_expr,
                                 expected,
-                                declared.is_some_and(|declared| {
-                                    ty_mentions_param(declared, &unbound_formals)
-                                }),
+                                declared.map(|declared| (declared, unbound_formals.as_slice())),
                             );
                         };
                         let Some(expected) = expected else {
@@ -814,14 +812,11 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         argument: ExprId,
         expected: Option<Ty>,
-        declared_has_unbound_formal: bool,
+        declared_with_unbound_formals: Option<(Ty, &[crate::types::TyParamName])>,
     ) -> bool {
         let Expr::CallableRef { receiver, name } = self.file.expr(argument) else {
             return true;
         };
-        if declared_has_unbound_formal {
-            return true;
-        }
         let Some(expected) =
             expected.map(|expected| self.declared_function_semantic_type(expected))
         else {
@@ -830,6 +825,30 @@ impl Checker<'_> {
         let TyKind::Fun(expected_function) = expected.non_null().kind() else {
             return true;
         };
+        // A shape that still mentions an unbound callee formal fixes no parameter or result type
+        // yet. A reference to a class constructor still decides how many values it accepts, so it
+        // is probed against the declared shape, whose open formals the shared reference mapper
+        // reads as inputs constrained only by their bounds (`::ClassA` cannot fit `(T1) -> R`).
+        // The expectation may already have erased a formal to its bound, hence the declared shape.
+        // Any other reference stays postponed until the call supplies its types.
+        let unbound = declared_with_unbound_formals.filter(|(declared, formals)| {
+            !formals.is_empty() && ty_mentions_param(*declared, formals)
+        });
+        if let Some((declared, _)) = unbound {
+            if receiver.is_some() {
+                return true;
+            }
+            let TyKind::Fun(declared_function) = self
+                .declared_function_semantic_type(declared)
+                .non_null()
+                .kind()
+            else {
+                return true;
+            };
+            return self
+                .constructor_reference_adapts_to(scope, name, declared_function)
+                .unwrap_or(true);
+        }
         if expected.mentions_ty_param() {
             return true;
         }

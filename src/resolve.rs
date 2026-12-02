@@ -293,6 +293,7 @@ mod intersection_inference;
 mod intersection_receiver_selection;
 mod invoke_selection;
 mod lexical_value_invoke;
+mod rejected_candidate_report;
 mod unnarrowed_member_receiver;
 use lexical_value_invoke::{DeferredInvokePeers, DeferredLexicalInvoke, LexicalInvokeSite};
 mod lambda_call_shapes;
@@ -25100,9 +25101,6 @@ struct CtorDelegationSite<'a> {
     argument_names: &'a [Option<Span>],
     /// The delegating class's name, which a `this(...)` delegation's target constructors belong to.
     class_name: &'a str,
-    /// Every constructor `this(...)` can name, including the delegating one, when a failure is
-    /// reported; empty for a delegation whose selection candidates are all of them.
-    reporting_candidates: Vec<CtorDelegationCandidate>,
     label: &'a str,
 }
 
@@ -30276,39 +30274,34 @@ impl<'a> Checker<'a> {
             keyword,
             argument_names,
             class_name,
-            reporting_candidates,
             label,
         } = site;
-        let selected = match self.select_source_constructor(scope, arguments, &candidates) {
+        let (selectable_indices, selectable) = Self::delegation_selectable(&candidates, secondary);
+        let selected = match self.select_source_constructor(scope, arguments, &selectable) {
             SourceConstructorSelection::Selected {
                 resolved: selected, ..
             } => *selected,
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                if !self.report_single_constructor_argument_mismatches(
+                let rejected = self.delegation_rejections(
                     scope,
                     arguments,
                     &candidates,
-                    &rejected,
-                ) && !self.report_delegation_mapping_error(
-                    if keyword == Span::new(0, 0) {
-                        span
-                    } else {
-                        keyword
-                    },
-                    class_name,
-                    arguments,
-                    argument_names,
-                    if reporting_candidates.is_empty() {
-                        &candidates
-                    } else {
-                        &reporting_candidates
-                    },
-                ) {
-                    self.diags.error(
+                    secondary,
+                    (&selectable_indices, rejected),
+                );
+                self.report_delegation_failure(
+                    scope,
+                    constructor_delegation_failure::DelegationFailureSite {
                         span,
-                        format!("krusty: {label}(...) has no matching target constructor"),
-                    );
-                }
+                        keyword,
+                        class_name,
+                        label,
+                        argument_names,
+                    },
+                    arguments,
+                    &candidates,
+                    &rejected,
+                );
                 return;
             }
             SourceConstructorSelection::Ambiguous => {
@@ -34578,20 +34571,13 @@ impl<'a> Checker<'a> {
                                         })
                                 })
                             });
-                        let [candidates, reporting_candidates] =
-                            [false, true].map(|include_self| {
-                                c.this_ctor_delegation_candidates(
-                                    delegation_scope,
-                                    cl,
-                                    sc_index,
-                                    &primary_params,
-                                    &secondary_params,
-                                    this_delegation_candidates::ThisCandidatePolicy {
-                                        supports_default_abi,
-                                        include_self,
-                                    },
-                                )
-                            });
+                        let candidates = c.this_ctor_delegation_candidates(
+                            delegation_scope,
+                            cl,
+                            &primary_params,
+                            &secondary_params,
+                            supports_default_abi,
+                        );
                         c.select_ctor_delegation(
                             delegation_scope,
                             CtorDelegationSite {
@@ -34602,7 +34588,6 @@ impl<'a> Checker<'a> {
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
                                 label: "this",
-                                reporting_candidates,
                             },
                             delegation,
                             candidates,
@@ -34620,7 +34605,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             delegation,
@@ -34647,7 +34631,6 @@ impl<'a> Checker<'a> {
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
-                                reporting_candidates: Vec::new(),
                                 label: "super",
                             },
                             &arguments,
@@ -39322,62 +39305,9 @@ impl<'a> Checker<'a> {
                 });
             }
             Expr::Name(n) if n == "this" => {
-                // A smart-cast narrowing (`this != null` in a nullable-prim-receiver extension)
-                // declares a `"this"` scope entry; it wins over the declared receiver type. `this`
-                // is otherwise never a scope local.
                 self.mark_current_extension_receiver_used(e);
-                let selected_receiver = self.implicit_receivers(scope).into_iter().next();
-                let declared_ty = if let Some(l) = self.lookup(scope, "this") {
-                    l.ty
-                } else {
-                    match scope.this_ty() {
-                        Some(t)
-                            if self.this_unavailable
-                                && self.static_companion_this.is_none()
-                                && self.static_singleton_this.is_none()
-                                && self.this_labels.last().is_some_and(
-                                    |(_, receiver, is_class, _)| *is_class && *receiver == t,
-                                ) =>
-                        {
-                            self.diags.error(
-                                self.span(e),
-                                "cannot access '<this>' before the instance has been initialized."
-                                    .to_string(),
-                            );
-                            Ty::Error
-                        }
-                        Some(t) => {
-                            if let Some(instance) = self
-                                .static_singleton_this
-                                .as_ref()
-                                .filter(|instance| t == Ty::obj_name(instance.classifier))
-                            {
-                                self.expr_lowers
-                                    .insert(e, ExprLowering::SingletonValue(instance.clone()));
-                            } else if let Some(instance) = self
-                                .static_companion_this
-                                .as_ref()
-                                .filter(|instance| t == Ty::obj_name(instance.companion))
-                            {
-                                self.expr_lowers.insert(
-                                    e,
-                                    ExprLowering::SingletonValue(SingletonValue {
-                                        classifier: instance.companion,
-                                        companion_owner: None,
-                                    }),
-                                );
-                            }
-                            t
-                        }
-                        None => {
-                            self.diags.error(
-                                self.span(e),
-                                "'this' is not defined in this context.".to_string(),
-                            );
-                            Ty::Error
-                        }
-                    }
-                };
+                let (declared_ty, selected_receiver) =
+                    receiver_tower::unqualified_this(self, scope, e);
                 let ty = self.actual_this_narrow(scope).unwrap_or(declared_ty);
                 if ty != declared_ty && ty != Ty::Error {
                     // The receiver expression itself is narrowed. Publish that checked conversion

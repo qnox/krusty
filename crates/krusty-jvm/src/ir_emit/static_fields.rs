@@ -595,17 +595,22 @@ fn emit_default_static_setter(
 /// `public static final` + `ConstantValue`; source lines and declaration order restore the ordering
 /// that common lowering's separate shape passes cannot retain. This ordering is deliberately not
 /// reused for `<clinit>`: kotlinc gives block initialization its own precedence.
-pub(super) fn declare(
-    ir: &IrFile,
-    run: &EmitRun,
+/// Where a class with a companion object declares its `Companion` field and its statics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CompanionStatics {
+    /// The `Companion` field leads the field table and the statics follow the instance fields.
+    AfterInstanceFields,
+    /// Every field stands in program order ([`super::field_table`]); the class's static fields
+    /// are already declared when [`declare`] runs.
+    InProgramOrder,
+}
+
+/// The statics `c` owns, in field-table order.
+pub(super) fn owner_statics<'ir>(
+    ir: &'ir IrFile,
     c: &IrClass,
     fq_name: &str,
-    signature_formatter: &JvmSignatureFormatter<'_>,
-    cw: &mut ClassWriter,
-) {
-    let mut object_fields = object_static_initialization::declared_fields(ir, c)
-        .into_iter()
-        .peekable();
+) -> Vec<(u32, &'ir krusty::ir::IrStatic)> {
     let mut owner_statics: Vec<(u32, &krusty::ir::IrStatic)> = ir
         .statics
         .iter()
@@ -618,6 +623,25 @@ pub(super) fn declare(
         .filter(|&(index, _)| !ir.static_leads_owner_declarations(index))
         .collect();
     owner_statics.sort_by_key(|(index, property)| (property.line, property.source_order, *index));
+    owner_statics
+}
+
+pub(super) fn declare(
+    ir: &IrFile,
+    run: &EmitRun,
+    c: &IrClass,
+    fq_name: &str,
+    companion_statics: CompanionStatics,
+    signature_formatter: &JvmSignatureFormatter<'_>,
+    cw: &mut ClassWriter,
+) {
+    let mut object_fields = object_static_initialization::declared_fields(ir, c)
+        .into_iter()
+        .peekable();
+    let owner_statics = match companion_statics {
+        CompanionStatics::AfterInstanceFields => owner_statics(ir, c, fq_name),
+        CompanionStatics::InProgramOrder => Vec::new(),
+    };
     // On a named object, generated storage (a `$cachedSerializer$delegate`) follows every declared
     // field.
     let (generated, declared): (Vec<_>, Vec<_>) =
@@ -675,7 +699,7 @@ pub(super) fn declare_leading(
 }
 
 /// Declare one class-owned static for the field-table visit.
-fn declare_static(
+pub(super) fn declare_static(
     ir: &IrFile,
     c: &IrClass,
     signature_formatter: &JvmSignatureFormatter<'_>,
