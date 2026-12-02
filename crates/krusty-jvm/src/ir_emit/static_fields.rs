@@ -296,11 +296,11 @@ pub(super) enum StaticAccessor {
 
 /// Access flags of a compiler-default static accessor: `public static final` on a class.
 /// An interface method cannot be `final`; the JVM rejects that class file.
-fn default_static_accessor_flags(ir: &IrFile, owner: &str) -> u16 {
-    let interface = ir
-        .classes
-        .iter()
-        .any(|class| class.is_interface && class.fq_name_matches(owner));
+fn default_static_accessor_flags(ir: &IrFile, static_index: u32) -> u16 {
+    let interface = ir.statics[static_index as usize]
+        .owner
+        .and_then(|owner| ir.class_id_by_name(owner))
+        .is_some_and(|owner| ir.classes[owner as usize].is_interface);
     if interface {
         0x0009
     } else {
@@ -384,7 +384,7 @@ pub(super) fn emit_default_static_accessor(
     // `()Ljava/util/List<Ljava/lang/String;>;` and `setXs(List)` as `(Ljava/util/List<…>;)V`.
     let signatures = property_jvm_signatures(&signature_formatter, &s.ty, None);
     let declared = ir.static_accessor_annotations(static_index);
-    let access = default_static_accessor_flags(ir, owner);
+    let access = default_static_accessor_flags(ir, static_index);
     if accessor == StaticAccessor::Setter {
         emit_default_static_setter(
             cw,
@@ -1155,22 +1155,17 @@ pub(super) fn class_initializer_steps<'ir>(
     let (hoisted, own): (Vec<_>, Vec<_>) = statics
         .into_iter()
         .partition(|&&(index, _, _)| ir.is_jvm_companion_hoisted_static(index));
-    let companion_first = ir
-        .reference
-        .has(krusty::kotlin_version::Quirk::ClassStaticsInitializeBeforeCompanionBody);
-    let (after, before): (Vec<_>, Vec<_>) = own
-        .into_iter()
-        .partition(|&&(index, _, _)| ir.static_follows_companion(index));
-    if companion_first {
-        steps.push(ClassInitializerStep::ConstructCompanion);
-    }
-    steps.extend(before.into_iter().map(store));
-    if !companion_first {
-        steps.push(ClassInitializerStep::ConstructCompanion);
-    }
+    let phase = |wanted| {
+        own.iter()
+            .copied()
+            .filter(move |&&(index, _, _)| ir.statics[index as usize].phase.jvm == wanted)
+    };
+    steps.extend(phase(krusty::ir::IrStaticPhase::BeforeCompanion).map(store));
+    steps.push(ClassInitializerStep::ConstructCompanion);
+    steps.extend(phase(krusty::ir::IrStaticPhase::WithCompanion).map(store));
     steps.extend(hoisted.into_iter().map(store));
     steps.push(ClassInitializerStep::CompanionBody);
-    steps.extend(after.into_iter().map(store));
+    steps.extend(phase(krusty::ir::IrStaticPhase::AfterCompanion).map(store));
     steps
 }
 

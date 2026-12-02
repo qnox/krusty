@@ -15,8 +15,15 @@
 
 use std::collections::HashMap;
 
-use crate::ir::{ClassId, FunId, IrClassActivationStep, IrFile};
+use crate::ir::{ClassId, FunId, IrClassActivationStep, IrFile, IrStaticPhase};
 use crate::types::TypeName;
+
+/// The target a plan is made for, which orders a class's statics by its own release's rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClassStaticTarget {
+    Native,
+    Wasm,
+}
 
 /// The statics one class runs when it is initialized.
 #[derive(Debug)]
@@ -47,11 +54,14 @@ pub struct ClassStaticPlan {
 }
 
 impl ClassStaticPlan {
-    pub fn new(ir: &IrFile) -> Result<Self, UnorderedClassStatic> {
+    pub fn new(ir: &IrFile, target: ClassStaticTarget) -> Result<Self, UnorderedClassStatic> {
         let mut groups: HashMap<ClassId, (Vec<u32>, Option<Vec<u32>>)> = HashMap::new();
         for (position, declaration) in ir.classes.iter().enumerate() {
             let class = ClassId::try_from(position).expect("class ids fit in u32");
-            let steps = &declaration.activation.steps;
+            let steps = match target {
+                ClassStaticTarget::Native => &declaration.activation.native_steps,
+                ClassStaticTarget::Wasm => &declaration.activation.steps,
+            };
             if steps.contains(&IrClassActivationStep::OwnStatics(declaration.fq_name)) {
                 let after = steps
                     .contains(&IrClassActivationStep::OwnStaticsAfterCompanion(
@@ -82,7 +92,11 @@ impl ClassStaticPlan {
                 return Err(unordered);
             }
             let (before, after) = groups.get_mut(&class).ok_or(unordered)?;
-            if ir.static_follows_companion(index as u32) {
+            let phase = match target {
+                ClassStaticTarget::Native => declaration.phase.native,
+                ClassStaticTarget::Wasm => declaration.phase.wasm,
+            };
+            if phase == IrStaticPhase::AfterCompanion {
                 // The activation recorded no step to run it after the companion.
                 after.as_mut().ok_or(unordered)?.push(index as u32);
             } else {

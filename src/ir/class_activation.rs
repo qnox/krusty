@@ -7,7 +7,7 @@
 //! use of the class runs which of its steps on each target without class initialization of its
 //! own. A backend maps each step onto its own representation.
 
-use super::{IrFile, TypeName};
+use super::TypeName;
 
 /// One step of initializing a class, keyed by the resolved identity of the classifier it
 /// initializes, which may be declared in another file of the module.
@@ -34,6 +34,9 @@ pub struct IrClassActivation {
     /// Every step, in the language rule's order. Kotlin/Wasm runs them all for a reference to the
     /// class's companion object and for a subclass in another module.
     pub steps: Box<[IrClassActivationStep]>,
+    /// Every step on Kotlin/Native, whose releases before 2.5 store the statics written after the
+    /// `companion object` with the others.
+    pub native_steps: Box<[IrClassActivationStep]>,
     /// When Kotlin/Native runs which steps.
     pub native: IrActivationTriggers,
     /// When Kotlin/Wasm runs which steps.
@@ -57,32 +60,4 @@ pub struct IrActivationTriggers {
     pub on_constructor_entry: Box<[IrClassActivationStep]>,
     /// A use of the class's statics: a block property's storage, or a block function or accessor.
     pub on_static_use: Box<[IrClassActivationStep]>,
-}
-
-impl IrFile {
-    /// Whether the class-owned static `index` is written after its class's `companion object`
-    /// and so initializes after the companion, as Kotlin 2.5 orders a class's static state in
-    /// program order. Earlier releases initialize every class-owned static before the
-    /// companion's initializer body. A static with no source position, one a plugin generates,
-    /// is written last.
-    pub fn static_follows_companion(&self, index: u32) -> bool {
-        if self
-            .reference
-            .has(crate::kotlin_version::Quirk::ClassStaticsInitializeBeforeCompanionBody)
-        {
-            return false;
-        }
-        let declaration = &self.statics[index as usize];
-        let Some(owner) = declaration
-            .owner
-            .and_then(|owner| self.class_id_by_name(owner))
-        else {
-            return false;
-        };
-        self.classes[owner as usize]
-            .companion_class
-            .and_then(|companion| self.class_id_by_name(companion))
-            .and_then(|companion| self.class_source_order(companion))
-            .is_some_and(|companion| declaration.source_order >= companion)
-    }
 }

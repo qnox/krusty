@@ -129,11 +129,3 @@ pub fn stored_property(name: String, ty: crate::types::Ty, field: u32) -> super:
 pub fn forget_declared_class_self_types(ir: &mut super::IrFile) {
     ir.restore_declared_class_self_type_owners(&Default::default());
 }
-
-/// A file compiled for the reference release `release`, with nothing declared.
-pub fn file_for_release(release: crate::kotlin_version::KotlinVersion) -> super::IrFile {
-    super::IrFile {
-        reference: crate::kotlin_version::ReferenceProfile::of_release(release),
-        ..super::IrFile::default()
-    }
-}

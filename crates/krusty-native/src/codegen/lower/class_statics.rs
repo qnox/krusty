@@ -7,7 +7,7 @@
 
 use super::super::super::symbols::{module_class_activation_symbol, ClassActivationEntry};
 use super::*;
-use krusty::backend::class_statics::ClassStaticPlan;
+use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
 
 /// A file's class static plan, and the emitted initializer of each class it gives statics.
@@ -36,7 +36,7 @@ impl StaticsPhase {
 impl FileClassStatics {
     /// Plan the file's class statics; their initializers are declared once its statics are.
     pub(super) fn plan(ir: &IrFile) -> Result<Self, Unsupported> {
-        let plan = ClassStaticPlan::new(ir).map_err(|unordered| {
+        let plan = ClassStaticPlan::new(ir, ClassStaticTarget::Native).map_err(|unordered| {
             declined!(
                 "a non-`const` property stored on `{}`",
                 unordered.owner.render()
@@ -216,7 +216,7 @@ impl FileLowering<'_> {
                 continue;
             }
             let declaration = &ir.classes[class as usize];
-            for &step in declaration.activation.steps.iter() {
+            for &step in declaration.activation.native_steps.iter() {
                 let (entry, target) = match step {
                     IrClassActivationStep::OwnStatics(owner) if owner == declaration.fq_name => {
                         let initializer = self

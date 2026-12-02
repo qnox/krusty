@@ -19,8 +19,11 @@ pub(super) fn emit_clinit_steps(
     clinit_lines: &mut Vec<(u16, u32)>,
 ) {
     let ir = emitter.ir;
+    // Generated statics initialize after the declared ones, as a class `<clinit>` does.
+    let mut statics = statics.to_vec();
+    statics.sort_by_key(|&(_, s, _)| s.source_order == u32::MAX);
     let companion_initializer = ir.companion_clinit_body(c.fq_name);
-    for step in static_fields::class_initializer_steps(ir, statics) {
+    for step in static_fields::class_initializer_steps(ir, &statics) {
         match step {
             ClassInitializerStep::ConstructCompanion => {
                 emit_companion_init(emitter.cw, clinit, fq_name, c);
@@ -62,16 +65,21 @@ impl DefaultAccessors {
         Self { accessors, next: 0 }
     }
 
-    /// Emit the accessors written before the declared function at source position `before`.
+    /// Emit the accessors written before the declared function `function`.
     pub(super) fn emit_before(
         &mut self,
-        before: u32,
+        function: u32,
         ir: &IrFile,
         fq_name: &str,
         cw: &mut ClassWriter,
         env: &EmitEnv<'_>,
         param_assertions: bool,
     ) {
+        let before = ir
+            .fn_source_order
+            .get(&function)
+            .copied()
+            .unwrap_or(u32::MAX);
         while let Some(&(source_order, index, accessor)) = self.accessors.get(self.next) {
             if source_order >= before {
                 break;
@@ -98,7 +106,6 @@ impl DefaultAccessors {
         env: &EmitEnv<'_>,
         param_assertions: bool,
     ) {
-        self.emit_before(u32::MAX, ir, fq_name, cw, env, param_assertions);
         while let Some(&(_, index, accessor)) = self.accessors.get(self.next) {
             static_fields::emit_default_static_accessor(
                 ir,

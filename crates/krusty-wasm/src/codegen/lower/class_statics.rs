@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::codegen::property_registry::ClassEntry;
-use krusty::backend::class_statics::ClassStaticPlan;
+use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
 
 /// The emitted pieces of one class's static initialization.
@@ -70,7 +70,7 @@ impl ClassInitializers {
         module: &mut Module,
         properties: &mut PropertyRegistry,
     ) -> Result<Self, Unsupported> {
-        let plan = ClassStaticPlan::new(ir)
+        let plan = ClassStaticPlan::new(ir, ClassStaticTarget::Wasm)
             .map_err(|unordered| format!("a static property of `{}`", unordered.owner.render()))?;
         let mut classes = HashMap::default();
         let mut after_companion = HashMap::default();

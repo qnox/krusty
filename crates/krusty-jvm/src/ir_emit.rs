@@ -845,15 +845,13 @@ fn emit_jvm_interface_companion_surface(
     delegated_property_array::declare_in_interface(env, c.fq_name, cw);
     jvm_static_members::emit_companion_bridges(ir, c, cw, env);
 
-    let mut clinit_statics: Vec<(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)> = ir
+    let clinit_statics: Vec<(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)> = ir
         .statics
         .iter()
         .enumerate()
         .filter(|(_, s)| s.owner_matches(&fq_name))
         .filter_map(|(index, s)| Some((index as u32, s, static_fields::clinit_initializer(ir, s)?)))
         .collect();
-    // Generated statics initialize after the declared ones, as a class `<clinit>` does.
-    clinit_statics.sort_by_key(|&(_, s, _)| s.source_order == u32::MAX);
     let array = delegated_property_array::exists(env, c.fq_name);
     if c.companion_class.is_some() || !clinit_statics.is_empty() || array {
         cw.reserve_method_name("<clinit>");
@@ -2161,16 +2159,7 @@ fn emit_class(
             version: metadata.v,
         });
     }
-    let companion_statics = field_table.finish(ir, c, &signature_formatter, &mut cw);
-    static_fields::declare(
-        ir,
-        env.run,
-        c,
-        &fq_name,
-        companion_statics,
-        &signature_formatter,
-        &mut cw,
-    );
+    field_table.declare_statics(ir, env.run, c, &fq_name, &signature_formatter, &mut cw);
     // Constructor: super(); store each ctor *parameter* into its field; then run `init_body`
     // (body-property initializers + `init {}` blocks). Fields past `ctor_param_count` are body
     // properties — not parameters — so the descriptor covers only the leading parameter fields.
@@ -2760,15 +2749,7 @@ fn emit_interface_class(
     let member_fids = member_schedule::interface_functions(ir, c);
     let mut block_accessors = interface_block_members::DefaultAccessors::new(ir, c);
     for &fid in &member_fids {
-        let function_order = ir.fn_source_order.get(&fid).copied().unwrap_or(u32::MAX);
-        block_accessors.emit_before(
-            function_order,
-            ir,
-            &fq_name,
-            &mut cw,
-            env,
-            opts.param_assertions,
-        );
+        block_accessors.emit_before(fid, ir, &fq_name, &mut cw, env, opts.param_assertions);
         if standalone_method_is_elided(ir, fid, env) {
             continue;
         }
