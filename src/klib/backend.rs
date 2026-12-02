@@ -1102,12 +1102,7 @@ fn record_constructor_exports(
             class.constructors.len(),
         ));
     }
-    if source.is_interface
-        || source.is_object
-        || source.is_companion
-        || source.is_enum
-        || source.is_annotation
-    {
+    if source.is_interface || source.is_object || source.is_companion || source.is_enum {
         return Ok(());
     }
     let primary = record
@@ -1138,7 +1133,8 @@ fn record_constructor_exports(
             module: module_name.to_owned(),
             declaration: crate::libraries::KlibDeclarationSignature::Public(signature),
         };
-        if source.is_abstract || source.is_sealed {
+        // An annotation class is never allocated: its constructor is a declaration only.
+        if source.is_abstract || source.is_sealed || source.is_annotation {
             exports
                 .record_constructor_declaration(constructor, identity)
                 .map_err(str::to_owned)?;
