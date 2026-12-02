@@ -45,7 +45,11 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the result `ret` fits the expected function type's result.
-    fn reference_result_fits(&self, ret: Ty, expected: &'static crate::types::FnSig) -> bool {
+    pub(super) fn reference_result_fits(
+        &self,
+        ret: Ty,
+        expected: &'static crate::types::FnSig,
+    ) -> bool {
         if expected.ret == Ty::Unit || expected.ret.non_null().is_ty_param() {
             return true;
         }

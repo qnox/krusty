@@ -858,6 +858,13 @@ pub trait IrPlugin {
         false
     }
 
+    /// Whether this plugin replaces the calls of the dependency declarations `owner` declares.
+    /// kotlinc runs such a plugin before its inliner, so common lowering keeps these calls for the
+    /// plugin instead of expanding an inline declaration from its serialized body.
+    fn replaces_dependency_calls_of(&self, _owner: crate::types::SemanticCallableOwner) -> bool {
+        false
+    }
+
     /// Add interfaces or superclasses to existing classes.
     fn generate_supertypes(&self, _ir: &mut IrFile, _ctx: &PluginContext) {}
 
@@ -972,17 +979,28 @@ pub trait CheckedSourceFacts {
         &self,
         property: crate::ir::ExternalPropertyId,
     ) -> Option<DependencyDeclaration<'_>>;
-    /// The getter of the dependency property a read selected by `property`, the declaration a
-    /// read calls and whose annotations say what role it has.
+    /// The getter a dependency property read calls, as the call of it the backend makes: the
+    /// declaration whose annotations say what role the read has, and the callee that names it with
+    /// the checked receiver slot and substitutions. `None` when `operation` is no such read.
     fn dependency_property_getter(
         &self,
-        property: crate::ir::ExternalPropertyId,
-    ) -> Option<crate::ir::ExternalCallableId>;
+        operation: &crate::ir::IrCheckedOperation,
+    ) -> Option<DependencyGetter>;
     /// The declaration shape of the dependency function a call selected by `callable`.
     fn dependency_shape(
         &self,
         callable: crate::ir::ExternalCallableId,
     ) -> Option<DependencyCallableShape>;
+}
+
+/// The getter a dependency property read calls.
+pub struct DependencyGetter {
+    /// The getter's declaration.
+    pub getter: crate::ir::ExternalCallableId,
+    /// The callee that calls it, or why the read is no ordinary call of it.
+    pub callee: Result<crate::ir::Callee, &'static str>,
+    /// The receiver the read evaluates, which the call takes in the slot the callee names.
+    pub receiver: Option<crate::ir::ExprId>,
 }
 
 /// A dependency declaration a checked call or property access selected: the package or classifier
@@ -1015,6 +1033,9 @@ pub struct DependencyCallableShape {
     pub context_parameters: bool,
     /// A source parameter declares a default value.
     pub defaults: bool,
+    /// Per value parameter, whether it declares a default value. An inline function's body
+    /// stores that default into the parameter, so a lambda passed for it is not spliced.
+    pub default_parameters: crate::libraries::ParamFlags,
     /// The parameters the declaration's compiled entry takes after its source parameters, which
     /// a plugin's transformation appended (Compose's composer, `$changed` and `$default`). Empty
     /// when it takes none, or when its entry does not begin with the source parameters.
@@ -1554,6 +1575,14 @@ impl PluginHost {
         self.plugins
             .iter()
             .any(|plugin| plugin.passes_transformed_entry_defaults(entry))
+    }
+
+    /// Whether a registered plugin [replaces the calls of `owner`'s dependency
+    /// declarations](IrPlugin::replaces_dependency_calls_of).
+    pub fn replaces_dependency_calls_of(&self, owner: crate::types::SemanticCallableOwner) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.replaces_dependency_calls_of(owner))
     }
 
     /// Every registered plugin's [`IrPlugin::sam_with_receiver_annotations`].

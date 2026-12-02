@@ -17,6 +17,10 @@ pub struct FileLanguagePolicy {
     /// `+ReferencesToSyntheticJavaProperties`: a callable reference may select a property derived
     /// from a Java getter. Without it kotlinc reports the selected reference as unsupported.
     pub references_to_synthetic_java_properties: bool,
+    /// `+ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty`: an access that
+    /// resolves to a Java field behind a hiding Kotlin property is accepted. Without it (every
+    /// released language version) kotlinc reports it as `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY`.
+    pub proper_field_access_behind_kotlin_property: bool,
     /// The `assert(...)` mode `-Xassertions` / `// ASSERTIONS_MODE:` selects, or `None` for the
     /// platform's default (kotlinc's JVM default is `legacy`: an ordinary inline call).
     pub assertions: Option<crate::types::AssertionCompilation>,
@@ -63,6 +67,11 @@ pub struct FileLanguagePolicy {
     /// `+AllowEagerSupertypeAccessibilityChecks`: a missing supertype found at a constructor call
     /// (or behind a dispatch receiver already reported) is an error rather than a warning.
     pub allow_eager_supertype_accessibility_checks: bool,
+    /// `ForbidSamConstructorCallsWithMissingDependencySupertype` when the reference release has
+    /// it. `None` on a release without the check. `Some(false)` warns at a SAM constructor or
+    /// SAM conversion whose interface is missing a dependency supertype; `Some(true)` makes that
+    /// an error.
+    pub sam_constructor_missing_dependency: Option<bool>,
     /// Before Kotlin language level 2.4, a lambda implementation keeps the body's inferred result
     /// separately from the caller-facing function result. The checked FIR boundary records that
     /// semantic choice so a backend never needs its own language-version switch.
@@ -70,6 +79,8 @@ pub struct FileLanguagePolicy {
     /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
     /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
+    /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
+    pub explicit_inline_value_classes: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
     /// another module is a stable smart-cast subject.
     pub smart_cast_value_class_components: bool,
@@ -128,6 +139,12 @@ pub struct FileLanguagePolicy {
     pub type_arguments_not_allowed_warning: Option<String>,
     /// Exact warning text when the same transition applies to a standalone singleton value.
     pub explicit_type_arguments_in_property_access_warning: Option<String>,
+    /// `+ForbidJavaClassPropertyReferences`: a reference to the stdlib `javaClass` extension
+    /// property is an error rather than a deprecation warning.
+    pub forbid_java_class_property_references: bool,
+    /// Exact warning text for that reference before the transition; `None` for a release that
+    /// predates the diagnostic, which reports nothing.
+    pub java_class_property_reference_warning: Option<String>,
     /// `+ErrorAboutDataClassCopyVisibilityChange`: a `data class` whose generated `copy()` exposes its
     /// non-public primary constructor, and a use of that `copy()`, are errors rather than warnings.
     pub error_about_data_class_copy_visibility_change: bool,
@@ -143,6 +160,8 @@ pub struct FileLanguagePolicy {
     /// `+JvmSupportRecursiveTypeOf`: permit reflective descriptions of non-reified type
     /// parameters whose declared upper bounds contain a cycle.
     pub recursive_type_of: bool,
+    /// `-api-version`: a declaration whose `@SinceKotlin` is newer is reported at each use.
+    pub api_version: crate::language_version::LanguageVersion,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.
     pub opted_in_markers: Vec<String>,
 }

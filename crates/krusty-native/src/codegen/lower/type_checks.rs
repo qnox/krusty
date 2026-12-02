@@ -240,7 +240,7 @@ impl<'a> FileLowering<'a> {
                     .and_then(|internal| self.function_type_descriptor(internal))
                     .expect("just matched")
             }
-            // A read-only collection interface (`List`, `Collection`, `Iterable`, ...). The
+            // A mapped collection interface (`List`, `MutableCollection`, `Iterable`, ...). The
             // runtime's collections are of kinds a check names none of, so each wears the
             // interface's marker, as a class of the program implementing it does (its descriptor
             // flattens the markers of its dependency interfaces), and that is what this compares
@@ -268,7 +268,7 @@ impl<'a> FileLowering<'a> {
                     .and_then(super::super::super::intrinsics::reflection_type_descriptor)
                     .expect("just matched")
             }
-            _ => return Ok(None),
+            _ => return self.nominal_descriptor(target),
         };
         self.import_data(symbol).map(Some)
     }

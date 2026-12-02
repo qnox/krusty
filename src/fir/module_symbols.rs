@@ -855,6 +855,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             .and_then(|setter| self.index.declaration_header(setter))
             .map_or(header.visibility, |setter| setter.visibility);
         PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_owned(),
             kind,
@@ -945,6 +946,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         };
         function.visibility = header.visibility;
         function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1240,6 +1242,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1461,6 +1464,10 @@ impl<'a> StreamedModuleSymbols<'a> {
                     && !header.flags.has(DeclarationFlags::ABSTRACT)
                     && !header.flags.has(DeclarationFlags::OVERRIDE));
             properties.push(PropertyInfo {
+                stores_backing_field: crate::fir::property_stores_field(
+                    DeclarationFlags::default().with(DeclarationFlags::INTERFACE, is_interface),
+                    header.flags,
+                ),
                 return_value_status: None,
                 name: name.to_owned(),
                 kind: if receiver.is_some() {
@@ -1710,6 +1717,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.receiver_rank = receiver_rank;
@@ -1871,6 +1879,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .and_then(|setter| self.index.declaration_header(setter))
                 .map_or(header.visibility, |setter| setter.visibility);
             properties.push(PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_owned(),
                 kind,

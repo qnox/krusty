@@ -175,6 +175,8 @@ pub(in super::super) struct EscapingInlineTemplate<'a> {
     pub(in super::super) source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
     pub(in super::super) callee: crate::ir::IrInlineCallee,
     pub(in super::super) callee_source_name: &'a str,
+    /// The expanded call goes through the callee's default entry.
+    pub(in super::super) callee_default_entry: bool,
 }
 
 /// Commit a previously validated plan after every fallible transformation of the containing
@@ -198,6 +200,7 @@ pub(in super::super) fn apply(
         source: inline_template_source,
         callee: inline_callee,
         callee_source_name: inline_callee_source_name,
+        callee_default_entry: inline_callee_default_entry,
     } = template;
     let mut replacements = HashMap::<u32, u32>::default();
     let mut decisions = HashMap::<u32, bool>::default();
@@ -215,6 +218,7 @@ pub(in super::super) fn apply(
         inline_template_source,
         inline_callee,
         inline_callee_source_name,
+        inline_callee_default_entry,
     };
     for PlannedRoot {
         copy,
@@ -301,6 +305,7 @@ struct Specialization<'a> {
     inline_template_source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
     inline_callee: crate::ir::IrInlineCallee,
     inline_callee_source_name: &'a str,
+    inline_callee_default_entry: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -911,6 +916,7 @@ fn specialized_lambda_function(
             caller_source_name: state.caller_source_name.to_string(),
             inline_callee: state.inline_callee,
             inline_callee_source_name: state.inline_callee_source_name.to_string(),
+            inline_callee_default_entry: state.inline_callee_default_entry,
             parent,
             consumed_inline_capture: !inline_captures.is_empty(),
         },
@@ -1260,6 +1266,14 @@ fn splice_captured_lambda_invocation(
             .get(&impl_fn)
             .and_then(|origin| origin.lexical_owner);
         ir.record_inline_copy_owner(frame, impl_fn, owner, source);
+    }
+    // A frame that yields a value stands where the call stood, so it opens on the call's line as
+    // the call did. A `Unit` frame is a statement, whose own mark already opens that line.
+    if ir
+        .logical_type(invocation)
+        .is_some_and(|ty| ty != crate::types::Ty::Unit)
+    {
+        ir.copy_position(invocation, frame);
     }
     ir.copy_inline_copy_mark(invocation, frame);
     ir.exprs[invocation as usize] = IrExpr::Block {
@@ -1935,8 +1949,6 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         | IrCheckedOperation::BackingFieldRead { .. }
         | IrCheckedOperation::BackingFieldWrite { .. }
         | IrCheckedOperation::RangeConstruction { .. }
-        | IrCheckedOperation::RangeContains { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. }
         | IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }

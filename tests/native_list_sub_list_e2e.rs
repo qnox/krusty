@@ -6,7 +6,10 @@
 //!
 //! Every expectation is kotlinc's, taken by running the same program under it.
 
-use super::common::{expect_box_ok_with_stdlib, expect_native_box, kotlinc_box_result};
+use super::common::{
+    expect_box_ok_with_stdlib, expect_box_run, expect_native_box, expect_native_exit, jdk_modules,
+    kotlin_native_box_run, kotlinc_box_result, stdlib_jar, NativeBoxRun,
+};
 
 /// Require kotlinc's answer, krusty's JVM answer and the NATIVE answer to agree.
 fn every_backend_agrees_with_kotlinc(stem: &str, source: &str) {
@@ -40,10 +43,11 @@ fn a_range_that_writes_through_changes_the_list() {
 /// A range of a read-only list refuses a write, as the list does.
 ///
 /// PLATFORM-SPECIFIC: the program casts `listOf(1, 2, 3)` to `MutableList`, which succeeds only
-/// where the list is a `java.util.List` (the JVM's `Arrays.asList`) and which the Native runtime
-/// answers the same way. A Kotlin/Wasm `listOf` is not a `MutableList`, so the cast throws
-/// `ClassCastException` there with kotlinc's own KLIB stdlib too, and no read-only list reaches a
-/// `MutableList` view on Wasm to be refused.
+/// where the list is a `java.util.List` (the JVM's `Arrays.asList`). Kotlin/Native's and
+/// Kotlin/Wasm's `listOf` is no `MutableList`, so the cast throws `ClassCastException` there with
+/// kotlinc's own stdlib too, and no read-only list reaches a `MutableList` view to be refused. The
+/// Native runtime's read-only list does not wear the `MutableList` marker either, so the Native
+/// program ends with that exception, as kotlinc-native's does.
 #[test]
 fn a_range_of_a_read_only_list_refuses_a_write() {
     let source = "fun box(): String {\n\
@@ -55,7 +59,29 @@ fn a_range_of_a_read_only_list_refuses_a_write() {
          \x20   }\n\
          \x20   return \"OK\"\n\
          }\n";
-    every_backend_agrees_with_kotlinc("ReadOnlyRange", source);
+    assert_eq!(
+        kotlinc_box_result(source),
+        "OK",
+        "ReadOnlyRange: unexpected kotlinc result"
+    );
+    // The JVM program alone: the Native one answers no box result to cross-check.
+    let jvm = expect_box_run(
+        source,
+        "ReadOnlyRange",
+        &[stdlib_jar()],
+        Some(jdk_modules().as_path()),
+    );
+    assert_eq!(jvm, "OK", "ReadOnlyRange");
+    // kotlinc-native's own program dies of the uncaught `ClassCastException` (SIGABRT), which is
+    // what the exit code below reproduces.
+    if let Some(run) = kotlin_native_box_run(source) {
+        assert_eq!(
+            run,
+            NativeBoxRun::Signal(6),
+            "ReadOnlyRange: unexpected kotlinc-native result"
+        );
+    }
+    expect_native_exit(source, "ReadOnlyRange", 134, "kotlin.ClassCastException");
 }
 
 /// A walk of a range, and a range of a range, see a write made through the range as a change of

@@ -3,7 +3,7 @@
 //! inlines into an unsigned loop's header, so the realizer leaves them out of every other target's
 //! IR.
 
-use krusty::backend::counted_loops::{realize, CountedLoopPolicy};
+use krusty::backend::counted_loops::CountedLoopPolicy;
 use krusty::fir::SyntheticOriginKind;
 use krusty::ir::{IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
 
@@ -29,11 +29,9 @@ fn realized_source(source: &str, stem: &str, policy: CountedLoopPolicy) -> IrFil
         ))
         .expect("JVM provider initialization"),
     );
-    let mut ir = krusty::fir_lower::single_source_lowering::lower_single_source_with_platform(
-        source, stem, platform,
-    );
-    realize(&mut ir, policy);
-    ir
+    krusty::fir_lower::single_source_lowering::lower_and_realize_counted_loops(
+        source, stem, platform, policy,
+    )
 }
 
 /// How many nodes are representation coercions, and how many realize a call kotlinc inlines.

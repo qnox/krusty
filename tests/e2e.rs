@@ -48,7 +48,8 @@ mod common {
         assert_same_inner_classes, compile_with_kotlinc, compile_with_kotlinc_for_target,
     };
     pub use super::kotlin_native_multimodule_support::{
-        kotlin_native_module_klibs, kotlin_native_multimodule_outcome, NativeModulesOutcome,
+        kotlin_native_module_klibs, kotlin_native_multimodule_outcome,
+        kotlin_native_multimodule_outcome_with, FragmentCompilation, NativeModulesOutcome,
     };
     pub use super::reference_box_support::*;
     pub use super::reference_compiler_support::*;

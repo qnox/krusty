@@ -289,6 +289,108 @@ fn a_parcelized_data_class_matches_kotlinc_and_round_trips() {
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
+const PARCELABLE_THROUGH_SUPERTYPE: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+sealed interface Target : Parcelable
+
+interface Inputs
+
+@Parcelize
+data class Messages(val focused: String?) : Target
+
+@Parcelize
+data class Call(val room: String, val audio: Boolean) : Inputs, Target
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    Messages("e").writeToParcel(parcel, 0)
+    Call("r", true).writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val messages = Messages::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Messages>
+    @Suppress("UNCHECKED_CAST")
+    val call = Call::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Call>
+    if (messages.createFromParcel(parcel) != Messages("e")) return "messages"
+    if (call.createFromParcel(parcel) != Call("r", true)) return "call"
+    return "OK"
+}
+"#;
+
+/// A class is parcelable through any supertype that is `Parcelable`, not only when it lists
+/// `Parcelable` itself: the generated members, `CREATOR` and `Creator` match kotlinc's.
+#[test]
+fn a_class_parcelable_through_a_supertype_matches_kotlinc_and_round_trips() {
+    let fixture = PluginFixture::new("parcelize-supertype");
+    let sources = [("Target.kt", PARCELABLE_THROUGH_SUPERTYPE)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
+const OBJECTS: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+sealed interface Target : Parcelable
+
+@Parcelize
+object Single : Parcelable
+
+@Parcelize
+data object Root : Target
+
+@Parcelize
+data object Settings : Target
+
+class Host {
+    @Parcelize
+    companion object : Parcelable
+}
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    Single.writeToParcel(parcel, 0)
+    Root.writeToParcel(parcel, 0)
+    Host.Companion.writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val single = Single::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Single>
+    @Suppress("UNCHECKED_CAST")
+    val root = Root::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Root>
+    if (single.createFromParcel(parcel) !== Single) return "single"
+    if (root.createFromParcel(parcel) !== Root) return "root"
+    @Suppress("UNCHECKED_CAST")
+    val companion = Host.Companion::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Host.Companion>
+    if (companion.createFromParcel(parcel) !== Host.Companion) return "companion"
+    return "OK"
+}
+"#;
+
+/// A parcelized `object` or `data object` writes the marker `1` and reads back its one instance;
+/// the members, `CREATOR` and `Creator` match kotlinc's.
+#[test]
+fn parcelized_objects_match_kotlinc_and_round_trip() {
+    let fixture = PluginFixture::new("parcelize-objects");
+    let sources = [("Objects.kt", OBJECTS)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 const UNSUPPORTED: &str = r#"package demo
 
 import android.os.Parcelable
@@ -298,7 +400,7 @@ import kotlinx.parcelize.Parcelize
 class Tags(val tags: List<String>) : Parcelable
 
 @Parcelize
-object Single : Parcelable
+enum class Level : Parcelable { Low }
 "#;
 
 /// A class the port does not cover yet is refused with a diagnostic naming it, never compiled
@@ -319,9 +421,84 @@ fn unsupported_parcelized_classes_are_refused() {
          class Tags(val tags: List<String>) : Parcelable\n\
          ^\n\
          <fixture>/main/src/Tags.kt:10:1: error: krusty's Parcelize compiler plugin does not \
-         support a parcelized object, enum, interface or value class yet; compile this module \
+         support a parcelized enum, interface or value class yet; compile this module \
          with kotlinc\n\
-         object Single : Parcelable\n\
+         enum class Level : Parcelable { Low }\n\
+         ^\n"
+    );
+}
+
+const CUSTOM_PARCELER: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parceler
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Tagged(val id: Int) : Parcelable {
+    companion object : Parceler<Tagged> {
+        override fun create(parcel: Parcel): Tagged = Tagged(parcel.readInt() + 1)
+        override fun Tagged.write(parcel: Parcel, flags: Int) = parcel.writeInt(id - 1)
+    }
+}
+"#;
+
+/// A companion that is a custom `Parceler` replaces the generated serialization, which the port does
+/// not delegate to yet, so the class is refused instead of compiled with the wrong parcel format.
+#[test]
+fn a_class_with_a_custom_parceler_companion_is_refused() {
+    let fixture = PluginFixture::new("parcelize-custom-parceler");
+    let sources = [("Tagged.kt", CUSTOM_PARCELER)];
+    assert_eq!(
+        fixture.krusty_refuses(
+            "main",
+            &sources,
+            &android_classpath(),
+            &parcelize_switches()
+        ),
+        "<fixture>/main/src/Tagged.kt:9:1: error: krusty's Parcelize compiler plugin does not \
+         support a parcelized class whose companion object is a custom Parceler yet; compile \
+         this module with kotlinc\n\
+         class Tagged(val id: Int) : Parcelable {\n\
+         ^\n"
+    );
+}
+
+const PARCELER_BY_SUB_INTERFACE: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parceler
+import kotlinx.parcelize.Parcelize
+
+interface Counting<T> : Parceler<T>
+
+@Parcelize
+class Counted(val id: Int) : Parcelable {
+    companion object : Counting<Counted> {
+        override fun create(parcel: Parcel): Counted = Counted(parcel.readInt() + 1)
+        override fun Counted.write(parcel: Parcel, flags: Int) = parcel.writeInt(id - 1)
+    }
+}
+"#;
+
+/// A companion reaches `Parceler` through a sub-interface of it just the same.
+#[test]
+fn a_companion_that_is_a_parceler_through_a_sub_interface_is_refused() {
+    let fixture = PluginFixture::new("parcelize-sub-interface-parceler");
+    let sources = [("Counted.kt", PARCELER_BY_SUB_INTERFACE)];
+    assert_eq!(
+        fixture.krusty_refuses(
+            "main",
+            &sources,
+            &android_classpath(),
+            &parcelize_switches()
+        ),
+        "<fixture>/main/src/Counted.kt:11:1: error: krusty's Parcelize compiler plugin does not \
+         support a parcelized class whose companion object is a custom Parceler yet; compile \
+         this module with kotlinc\n\
+         class Counted(val id: Int) : Parcelable {\n\
          ^\n"
     );
 }
@@ -357,5 +534,237 @@ fn a_runtime_type_annotation_is_refused_at_its_property() {
          kotlinc\n\
          \x20   val tag: @RawValue String,\n\
          \x20   ^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+    );
+}
+
+const WITH_COMPANION: &str = r#"package demo
+
+import android.os.Parcel
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Counter(val label: String, val count: Int) : Parcelable {
+    companion object {
+        val start = 5
+        fun of(label: String) = Counter(label, start)
+    }
+}
+
+fun box(): String {
+    val parcel = Parcel.obtain()
+    Counter.of("clicks").writeToParcel(parcel, 0)
+    parcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val back = Counter::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Counter>
+    val counter = back.createFromParcel(parcel)
+    if (counter.label != "clicks" || counter.count != 5) return "round trip"
+    return "OK"
+}
+"#;
+
+/// A parcelized class with a companion object matches kotlinc byte for byte and reads back what it
+/// wrote: `CREATOR` and the companion's `Companion` field and statics coexist in the class.
+#[test]
+fn a_parcelized_class_with_a_companion_matches_kotlinc_and_round_trips() {
+    let fixture = PluginFixture::new("parcelize-companion");
+    let sources = [("Counter.kt", WITH_COMPANION)];
+    let switches = parcelize_switches();
+    let classpath = android_classpath();
+    let reference = fixture.kotlinc("main", &sources, &classpath, &switches);
+    let krusty = fixture.krusty("main", &sources, &classpath, &switches);
+    let mut runtime = classpath;
+    runtime.push(common::stdlib_jar());
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
+const TAGGED: &str = r#"package demo
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Tagged(val label: String, val count: Int) : Parcelable
+"#;
+
+/// The names of a class file's fields, in declaration order.
+fn field_names(class: &[u8]) -> Vec<String> {
+    krusty::jvm::classreader::parse_class(class)
+        .expect("a readable class")
+        .fields
+        .iter()
+        .map(|field| field.name.to_string())
+        .collect()
+}
+
+/// Every class krusty writes for `TAGGED` with the Parcelize plugin of `release`'s distribution,
+/// under that release's language settings.
+fn krusty_classes(
+    source: &str,
+    release: krusty::kotlin_version::KotlinVersion,
+    lib: &std::path::Path,
+    classpath: &[PathBuf],
+) -> Vec<(String, Vec<u8>)> {
+    use krusty::plugins::cli::PluginConfig;
+    use krusty::plugins::registry::{Activation, PluginRegistry};
+    let mut config = PluginConfig::none();
+    config
+        .plugin_jars
+        .push(lib.join("parcelize-compiler.jar").display().to_string());
+    let releases = [release.to_string()];
+    let reproduced_releases = releases.iter().map(String::as_str).collect::<Vec<_>>();
+    let resolved = PluginRegistry::with_builtins().resolve(&Activation {
+        config: &config,
+        classpath: &[],
+        module_name: "main",
+        codegen_host: false,
+        module_ir_host: false,
+        reproduced_releases: &reproduced_releases,
+    });
+    assert!(
+        !resolved.has_errors(),
+        "the Parcelize plugin of {release} is reproduced: {:?}",
+        resolved
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message())
+            .collect::<Vec<_>>()
+    );
+    let settings = krusty::language_settings::LanguageSettings::for_release(
+        release,
+        krusty::language_version::LanguageVersion::default_for(release),
+        None,
+        &[],
+    )
+    .expect("release settings");
+    let mut jars = classpath.to_vec();
+    jars.push(common::stdlib_jar());
+    let cp = common::cached_classpath(&jars, Some(common::jdk_modules().as_path()));
+    let platform =
+        Box::new(krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"));
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Tagged")];
+    let stems = ["Tagged".to_string()];
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        krusty::frontend::PlatformProvider::new(
+            krusty::compilation_target::CompilationTarget::Jvm,
+            platform,
+        )
+        .with_native_plugins(resolved.native),
+        &krusty::features::Session::from(settings.features.clone()),
+        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut diags,
+    );
+    let backend = krusty_jvm::JvmBackend::new(cp)
+        .with_pre_release_metadata(settings.features.is_pre_release())
+        .with_metadata_version(None)
+        .with_class_major(None);
+    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert!(
+        !diags.has_errors(),
+        "krusty compiles the source: {:?}",
+        diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic
+                .message(krusty::diag::DiagnosticNames::Rendered)
+                .into_owned())
+            .collect::<Vec<_>>()
+    );
+    outputs
+        .into_iter()
+        .map(|(path, bytes)| (path.trim_end_matches(".class").to_string(), bytes))
+        .collect()
+}
+
+/// `Tagged`'s field table as kotlinc `release` writes it and as krusty writes it under that
+/// release's language settings.
+fn creator_field_tables(
+    source: &str,
+    release: krusty::kotlin_version::KotlinVersion,
+) -> (Vec<String>, Vec<String>) {
+    let name = release.to_string();
+    let lib = common::kotlinc_server::kotlinc_lib_for_release(&name)
+        .unwrap_or_else(|| panic!("kotlinc {name} is provisioned"));
+    let scratch = common::scratch_dir().expect("a scratch directory");
+    let main = scratch.join("Tagged.kt");
+    std::fs::write(&main, source).expect("write the source");
+    let out = scratch.join("kotlinc");
+    let classpath = android_classpath();
+    let joined = classpath
+        .iter()
+        .map(|entry| entry.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+    let arguments = vec![
+        format!("-Xplugin={}", lib.join("parcelize-compiler.jar").display()),
+        "-cp".to_string(),
+        joined,
+        "-d".to_string(),
+        out.display().to_string(),
+        main.display().to_string(),
+    ];
+    let (code, diagnostics) =
+        common::kotlinc_server::kotlinc_compile_for_release(&name, &arguments)
+            .unwrap_or_else(|| panic!("kotlinc {name} runs"));
+    assert_eq!(code, 0, "kotlinc {name} rejected the source: {diagnostics}");
+    let reference =
+        field_names(&std::fs::read(out.join("demo/Tagged.class")).expect("Tagged.class"));
+
+    let files = krusty_classes(source, release, &lib, &classpath);
+    let (_, class) = files
+        .iter()
+        .find(|(name, _)| name == "demo/Tagged")
+        .expect("krusty writes Tagged");
+    (reference, field_names(class))
+}
+
+/// The 2.5 plugin inserts `CREATOR` before every declaration of the parcelized class, so its field
+/// leads the field table, ahead of the `Companion` field; the 2.4 plugin appends it.
+#[test]
+fn creator_leads_the_field_table_from_2_5_and_trails_it_before() {
+    let (reference, krusty) =
+        creator_field_tables(TAGGED, krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
+    assert_eq!(krusty, reference);
+    assert_eq!(reference.first().map(String::as_str), Some("CREATOR"));
+    let (reference, krusty) =
+        creator_field_tables(TAGGED, krusty::kotlin_version::KotlinVersion::V2_4_21);
+    assert_eq!(krusty, reference);
+    assert_eq!(reference.last().map(String::as_str), Some("CREATOR"));
+}
+
+const TAGGED_WITH_COMPANION: &str = r#"package demo
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+class Tagged(val label: String, val count: Int) : Parcelable {
+    companion object {
+        val shared = 1
+    }
+}
+"#;
+
+/// A parcelized class with a companion object keeps `CREATOR` first on the 2.5 program-order field
+/// table, ahead of the `Companion` field that stands where the `companion object` is written, and
+/// keeps the earlier layout before 2.5.
+#[test]
+fn creator_stays_first_beside_the_companion_field_from_2_5() {
+    for release in [
+        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_4_21,
+    ] {
+        let (reference, krusty) = creator_field_tables(TAGGED_WITH_COMPANION, release);
+        assert_eq!(krusty, reference, "{release}");
+    }
+    let (reference, _) = creator_field_tables(
+        TAGGED_WITH_COMPANION,
+        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+    );
+    assert_eq!(
+        reference,
+        ["CREATOR", "label", "count", "Companion", "shared"]
     );
 }

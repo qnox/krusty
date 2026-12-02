@@ -38,6 +38,7 @@ pub const APPLIED: &[&str] = &[
     "-Xfragment-sources",
     "-Xfragments",
     "-Xfriend-paths",
+    "-Xfull-value-classes",
     "-Xjdk-release",
     "-Xjvm-default",
     "-Xjvm-enable-preview",
@@ -82,6 +83,9 @@ pub const APPLIED: &[&str] = &[
 
 /// The arguments krusty accepts without acting on them, by canonical name.
 pub const INERT: &[&str] = &[
+    // This flag only lifts kotlinc's check that the JVM it runs on is at least 17. krusty does not
+    // run that check, so it already compiles as kotlinc does under the flag.
+    "-Xallow-pre-17-runtime-jdk",
     // krusty does not reserve the `kotlin` package, so it already compiles declarations there as
     // kotlinc does once this argument lifts the reservation.
     "-Xallow-kotlin-package",
@@ -119,10 +123,12 @@ pub const UNSUPPORTED: &[&str] = &[
     "-Xannotations-in-metadata",
     "-Xbackend-threads",
     "-Xbuild-file",
+    "-Xcallable-references-to-contextual",
     "-Xcheck-phase-conditions",
     "-Xcollection-literals",
     "-Xcommon-fragments-metadata-destination",
     "-Xcommon-sources",
+    "-Xcompanion-blocks",
     "-Xcompanion-blocks-and-extensions",
     "-Xcontext-receivers",
     "-Xcontext-sensitive-resolution",
@@ -135,6 +141,7 @@ pub const UNSUPPORTED: &[&str] = &[
     "-Xdisable-ir-checkers",
     "-Xdisable-phases",
     "-Xdisable-standard-script",
+    "-Xdo-not-normalize-nan-values-in-const-context",
     "-Xdont-sort-source-files",
     "-Xdump-directory",
     "-Xdump-fqname",
@@ -159,6 +166,7 @@ pub const UNSUPPORTED: &[&str] = &[
     "-Xintellij-plugin-root",
     "-Xintrinsic-const-evaluation",
     "-Xir-do-not-clear-binding-context",
+    "-Xjava-direct",
     "-Xjava-package-prefix",
     "-Xjava-source-roots",
     "-Xjspecify-annotations",
@@ -197,6 +205,7 @@ pub const UNSUPPORTED: &[&str] = &[
     "-Xsanitize-parentheses",
     "-Xscript-resolver-environment",
     "-Xstdlib-compilation",
+    "-Xstrict-equality-for-structural-classes",
     "-Xsupport-compatqual-checker-framework-annotations",
     "-Xsuppress-api-version-greater-than-language-version-error",
     "-Xsuppress-deprecated-jvm-target-warning",
@@ -209,9 +218,11 @@ pub const UNSUPPORTED: &[&str] = &[
     "-Xuse-fir-experimental-checkers",
     "-Xuse-fir-ic",
     "-Xuse-fir-lt",
+    "-Xuse-metadata-on-incremental-classpath",
     "-Xuse-old-class-files-reading",
     "-Xuse-type-table",
     "-Xvalidate-bytecode",
+    "-Xvalhalla-value-classes",
     "-Xverbose-phases",
     "-Xverify-ir",
     "-Xwhen-guards",
@@ -246,7 +257,7 @@ mod tests {
     #[test]
     fn every_kotlinc_argument_has_one_disposition() {
         let mut known = std::collections::BTreeSet::new();
-        for version in KotlinVersion::supported() {
+        for version in KotlinVersion::modeled() {
             let catalog = Catalog::for_version(version).unwrap();
             for argument in catalog.arguments() {
                 if argument.origin == Origin::Removed {

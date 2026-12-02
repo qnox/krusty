@@ -22,6 +22,7 @@ use super::function_lowering::{
 };
 use super::ir_builtins::{BuiltinCallDisposition, IrBuiltinOperators};
 use super::lowering_checkpoint::LoweringCheckpoint;
+use super::receiver_members::is_receiver_member;
 use crate::fir::ExternalCallableId;
 use crate::ir::{Callee, FunId, IrFile};
 use crate::klib_libraries::{
@@ -1017,6 +1018,20 @@ impl<'s> CallLinker for Linker<'_, 's> {
         })
     }
 
+    fn called_range_construction(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<crate::fir::FirRangeOperation>, KlibBodyDeclineReason> {
+        let bodies = self.sources.bodies;
+        match bodies.linked_origin(&self.active_module, signature) {
+            KlibCalleeOrigin::Exact(identity) => self
+                .sources
+                .callees
+                .called_range_construction(&identity, bodies),
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => Ok(None),
+        }
+    }
+
     fn intercepted_continuation(
         &self,
         signature: &KlibDeclarationSignature,
@@ -1053,13 +1068,24 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.sources.callees.continuation_intrinsic(&identity)
     }
 
-    fn range_literal_bounds(
+    fn unintercepted_suspension(
         &self,
         signature: &KlibDeclarationSignature,
-    ) -> Result<Option<super::primitive_calls::CommonPrimitiveCall>, KlibBodyDeclineReason> {
-        self.primitive_at(signature, false, |facts, identity, bodies| {
-            facts.range_literal_bounds(identity, bodies)
-        })
+    ) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason>
+    {
+        let identity = match self
+            .sources
+            .bodies
+            .linked_origin(&self.active_module, signature)
+        {
+            KlibCalleeOrigin::Exact(identity) => identity,
+            // An intrinsic is a positive fact about one exact declaration; the call's own
+            // linking reports the canonical producer-origin ambiguity.
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
+        };
+        self.sources
+            .callees
+            .unintercepted_suspension(&identity, self.sources.bodies)
     }
 
     fn sam_declaration(
@@ -1077,58 +1103,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
 
     fn declares_implementation(
         &self,
-        callee: &KlibPublicIdSignature,
+        member: &KlibDeclarationSignature,
     ) -> Result<bool, KlibBodyDeclineReason> {
-        let identity = self.callee_identity(callee)?;
-        self.sources
-            .bodies
-            .function_has_body(&identity)
-            .ok_or_else(|| KlibBodyDeclineReason::UnsupportedCallee(Box::new(callee.clone())))
-    }
-
-    fn range_membership_header(
-        &self,
-        callee: &KlibPublicIdSignature,
-    ) -> Result<Option<super::body_lowering::RangeMembershipHeader>, KlibBodyDeclineReason> {
-        let signature = KlibDeclarationSignature::Public(callee.clone());
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // Dependency preparation omitted this declaration's edge, so a membership this unit
-            // does not fold has no declaration to call: the body declines.
-            KlibCalleeOrigin::Missing => {
-                return Err(KlibBodyDeclineReason::UnsupportedCallee(Box::new(
-                    callee.clone(),
-                )))
-            }
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
-                    callee.clone(),
-                )))
-            }
-        };
-        let Some((arena, declaration)) = self.sources.bodies.function(&identity) else {
-            return Err(KlibBodyDeclineReason::UnsupportedCallee(Box::new(
-                callee.clone(),
-            )));
-        };
-        let header = raw_function_header(None, HeaderPurpose::External, arena, declaration)?;
-        let (params, ret, context_count, extension_receiver, receiver) = header.linked_signature();
-        // The stdlib declares mixed-element `contains` extensions (`LongRange.contains(Int)`), a
-        // valid declaration this fold does not model rather than inconsistent evidence.
-        if context_count != 0 || extension_receiver {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a membership through a `contains` that is not a member of the range",
-            ));
-        }
-        Ok(Some(super::body_lowering::RangeMembershipHeader {
-            receiver,
-            params: params.to_vec(),
-            ret,
-        }))
+        self.super_member_has_body(member)
     }
 
     fn range_literal(
@@ -1747,7 +1724,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 },
                 receiver: intrinsic.receiver(),
                 params: intrinsic.params().to_vec(),
@@ -1812,7 +1789,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     defaults: Vec::new(),
                     extension_receiver_parameter: extension_receiver
                         .then_some(context_count as u32),
-                    relational_operator: false,
+                    operator: None,
                 },
                 receiver,
                 params: params.to_vec(),
@@ -2089,7 +2066,7 @@ impl<'s> Linker<'_, 's> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_receiver.then_some(context_count as u32),
-                relational_operator: false,
+                operator: None,
             },
             receiver,
             params: params.to_vec(),
@@ -2234,7 +2211,7 @@ impl<'s> Linker<'_, 's> {
                     .get(identity)
                     .ok_or(KlibBodyDeclineReason::NoBody)?
             }
-            None => self.declare_callee(ir, identity, Some(selected), arena, declaration)?,
+            None => self.declare(ir, identity, Some(selected), arena, declaration)?,
         };
         let declared = &ir.functions[function as usize];
         let (Some(receiver), params) = (
@@ -2475,29 +2452,6 @@ impl<'s> Linker<'_, 's> {
         });
         Ok(declared)
     }
-}
-
-/// Whether `candidate` is a member with a body of a builtin type whose members a support unit emits
-/// as functions of their receiver value
-/// ([`emits_receiver_members`](crate::libraries::KlibBodyClassContract::emits_receiver_members))
-/// and whose layout the target does not own. A bodyless one is the target's to realize.
-pub(crate) fn is_receiver_member(
-    candidate: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &KlibCalleeFacts<'_>,
-) -> bool {
-    candidate.is_member()
-        && candidate
-            .class_contract()
-            .is_some_and(crate::libraries::KlibBodyClassContract::emits_receiver_members)
-        && bodies.function_has_body(candidate.identity()) == Some(true)
-        // The body of a member of a type the target lays out itself reads a layout the target's
-        // value does not have.
-        && !matches!(
-            candidate.declaration_owner(),
-            Some(crate::types::SemanticCallableOwner::Classifier(owner))
-                if callees.target_represents(owner)
-        )
 }
 
 /// Record `function` as a method of the materialized `class`, once. A member no class table

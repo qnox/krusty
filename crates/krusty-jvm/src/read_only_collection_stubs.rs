@@ -76,6 +76,7 @@ pub(super) struct CollectionMemberPlans {
     pub(super) read_only_stubs: ReadOnlyCollectionStubs,
     pub(super) abstract_overrides: crate::abstract_builtin_overrides::AbstractBuiltinOverrides,
     pub(super) to_array: crate::collection_to_array::CollectionToArray,
+    pub(super) delegation_order: crate::mapped_delegation_order::MappedDelegationOrder,
 }
 
 #[derive(Default)]

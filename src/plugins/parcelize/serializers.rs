@@ -503,6 +503,16 @@ impl ParcelRuntime {
         ir.add_when(vec![(Some(absent), null), (None, boxed)], ty)
     }
 
+    /// `dest.writeInt(1)`, which an `object` writes in place of state.
+    pub(super) fn write_marker(&self, ir: &mut IrFile, context: &ParcelContext<'_>) -> ExprId {
+        self.write_flag(ir, context.parcel, 1)
+    }
+
+    /// `parcel.readInt()`, whose value an `object` discards.
+    pub(super) fn read_marker(&self, ir: &mut IrFile, context: &ParcelContext<'_>) -> ExprId {
+        self.read_value(ir, ParcelValue::Int, context)
+    }
+
     fn write_flag(&self, ir: &mut IrFile, parcel: u32, flag: i32) -> ExprId {
         let flag = ir.add_expr(IrExpr::Const(IrConst::Int(flag)));
         let context = ParcelContext {
@@ -640,7 +650,7 @@ fn call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: Some(receiver),
         args,

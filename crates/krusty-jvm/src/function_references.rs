@@ -93,7 +93,8 @@ pub(super) fn reference_class_name(
 
 /// What a carrier reflects for a dependency target: kotlinc names the declaration's physical
 /// owner and JVM signature, except that a member is owned by the classifier it was referenced on.
-/// A top-level or extension function is flagged top-level, as its owner is a file facade. A package
+/// A top-level or extension function is flagged top-level, as its owner is a file facade; a static
+/// function a classifier declares, such as a Java static method, is not. A package
 /// builtin the compiler implements has no facade: kotlinc reflects it on `Intrinsics.Kotlin`, not
 /// top-level, with the JVM signature its declaration maps to.
 fn external_reflection(
@@ -152,9 +153,15 @@ fn external_reflection(
                 false,
             )
         }
-        ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => {
-            (Some(callable.physical_owner), physical_name.as_str(), true)
-        }
+        // A Java static method is owned by its class, not by a file facade.
+        ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => (
+            Some(callable.physical_owner),
+            physical_name.as_str(),
+            !matches!(
+                callable.declaration_owner,
+                Some(krusty::types::SemanticCallableOwner::Classifier(_))
+            ),
+        ),
         ExternalCallableKind::Member => (
             receiver.and_then(Ty::kotlin_class_internal),
             krusty::jvm::names::mapped_builtin_virtual_name(
@@ -909,6 +916,7 @@ fn realize_own_invoke(
             name: "boundContextArguments".to_string(),
             ty: array_ty,
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
@@ -930,6 +938,7 @@ fn realize_own_invoke(
             name,
             ty,
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
@@ -942,6 +951,7 @@ fn realize_own_invoke(
             name: "receiver".to_string(),
             ty: Ty::nullable(Ty::obj("kotlin/Any")),
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
@@ -1184,20 +1194,23 @@ pub(super) fn realize(
                             })
                     })
                     .collect::<Vec<_>>();
-                (inline_parameters, args)
+                (inline_parameters, args.clone())
             }
             // A same-module call the backend inlines from its callee's compiled body carries its
-            // declaration's parameter types and modifiers on the call.
-            IrExpr::Call { args, .. } if ir.compiled_inline_call(call).is_some() => {
-                let inline_parameters = (0..args.len())
+            // declaration's parameter types and modifiers on the call, whether it is a static or a
+            // member call.
+            _ => {
+                let Some(operands) = ir.compiled_inline_operands(call) else {
+                    continue;
+                };
+                let inline_parameters = (0..operands.arguments.len())
                     .map(|parameter| {
                         crate::inline_parameters::is_inline_parameter(ir, call, parameter)
                             == Some(true)
                     })
                     .collect::<Vec<_>>();
-                (inline_parameters, args)
+                (inline_parameters, operands.arguments)
             }
-            _ => continue,
         };
         for (&argument, inline) in args.iter().zip(inline_parameters) {
             if inline

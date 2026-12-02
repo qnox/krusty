@@ -508,6 +508,9 @@ impl Emitter<'_> {
         if !ir_ty_to_jvm(&slot).is_reference() {
             return None;
         }
+        if let Some(boxed) = self.emit_boxed_scalar_read(expression, code) {
+            return Some(boxed);
+        }
         let (call, erased) = self.erased_scalar_result(expression)?;
         self.emit_value(call, code);
         Some(erased)
@@ -787,12 +790,7 @@ impl Emitter<'_> {
         if !from.is_reference() || !to.is_reference() || from_descriptor == to_descriptor {
             return ReferenceCoercion::Unchanged;
         }
-        // Between arrays of the same dimension count, an `Object` element needs no cast.
-        let dimensions = |descriptor: &str| descriptor.bytes().take_while(|&b| b == b'[').count();
-        if dimensions(&from_descriptor) > 0
-            && dimensions(&from_descriptor) == dimensions(&to_descriptor)
-            && to_descriptor[dimensions(&to_descriptor)..] == *"Ljava/lang/Object;"
-        {
+        if is_array_widening_to_object_elements(&from_descriptor, &to_descriptor) {
             return ReferenceCoercion::Unchanged;
         }
         let internal = krusty::jvm::names::instanceof_internal_name(to);
@@ -907,4 +905,13 @@ impl Emitter<'_> {
 /// against its bound instead.
 fn declared_generic_shape(declared: Ty) -> bool {
     !declared.non_null().is_ty_param() && krusty::types::ty_mentions_any_param(declared)
+}
+
+/// Between arrays of the same dimension count, an `Object` element needs no cast: the value
+/// already is an array of references, as kotlinc's `StackValue.coerce` leaves it.
+pub(super) fn is_array_widening_to_object_elements(from: &str, to: &str) -> bool {
+    let dimensions = |descriptor: &str| descriptor.bytes().take_while(|&b| b == b'[').count();
+    dimensions(from) > 0
+        && dimensions(from) == dimensions(to)
+        && to[dimensions(to)..] == *"Ljava/lang/Object;"
 }

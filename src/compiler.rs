@@ -283,9 +283,12 @@ fn emit_analyzed_into<B: Backend>(
             &index,
             sink.ir_mut(),
         );
-        if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
+        if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr
+            && backend.expands_dependency_inline_calls()
+        {
             if let Some(templates) = dependency_inline_templates::KlibInlineTemplates::of(
                 symbols.shared_semantic_platform(),
+                symbols.native_plugins().host(&module_name),
             ) {
                 sink.provide_dependency_templates(std::rc::Rc::new(templates));
             } else {

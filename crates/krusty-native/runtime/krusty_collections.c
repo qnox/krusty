@@ -768,6 +768,9 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
         return;
     }
     KRef iterator = kt_iterable_iterator(elements);
+    if (kt_raised()) {
+        return;
+    }
     while (kt_more(iterator)) {
         KRef element = kt_iterator_next(iterator);
         if (kt_raised()) {
@@ -783,6 +786,110 @@ void kt_mutable_list_add_all(KRef self, KRef elements) {
 
 void kt_mutable_list_add_all_reading_first(KRef self, KRef elements) {
     kt_list_append_all(self, elements, true);
+}
+
+/* Make room for `count` elements at `index` of a list that is no range: the storage grows to hold
+   them, the elements from `index` on move up by `count` in one pass, and the gap keeps the values it
+   held before the shift, as in kotlinc-native, until the caller fills it. The index is already checked. Answers whether it succeeded: a failed growth
+   raises and leaves the list as it was. */
+static kt_boolean kt_mutable_list_open_gap(KRef self, kt_int index, kt_int count) {
+    KMutableList *list = (KMutableList *)self;
+    kt_int before = list->size;
+    for (kt_int added = 0; added < count; added++) {
+        kt_mutable_list_reserve(self);
+        if (kt_raised()) {
+            list->size = before;
+            return false;
+        }
+        kt_elements_of(list->elements)[list->size++] = NULL;
+    }
+    KRef *elements = kt_elements_of(list->elements);
+    for (kt_int at = before; at > index; at--) {
+        elements[at - 1 + count] = elements[at - 1];
+    }
+    list->modifications++;
+    return true;
+}
+
+/* `addAll(index, elements)`: insert every element of a collection at `index`, in its iteration
+   order, answering whether the argument held any. The index is checked against the size before
+   anything moves, as Kotlin/Native's `ArrayList.addAll(index, elements)` does.
+
+   The argument's size is read once, up front. As `kt_list_append_all` explains for `addAll(elements)`,
+   kotlinc-native then opens the gap and only afterwards walks the argument, so an argument that is
+   this very list is walked as it stands after the shift; `read_first` takes the elements before
+   anything moves, as the JVM does, under `-Xfix-kotlinc-defects`. A range of a list has no storage
+   of its own, so it inserts the elements of a snapshot one by one through its parent. */
+static kt_boolean kt_list_insert_all(KRef self, kt_int index, KRef elements, kt_boolean read_first) {
+    kt_int size = kt_list_size(self);
+    if (kt_raised()) {
+        return false;
+    }
+    if (index < 0 || index > size) {
+        kt_index_out_of_bounds(index, size);
+        return false;
+    }
+    kt_int count = kt_collection_size(elements);
+    if (kt_raised()) {
+        return false;
+    }
+    kt_boolean range = kt_is_sub_list(self);
+    if (!read_first && !range) {
+        if (!kt_mutable_list_open_gap(self, index, count)) {
+            return false;
+        }
+        KRef iterator = kt_iterable_iterator(elements);
+        if (kt_raised()) {
+            return false;
+        }
+        KMutableList *list = (KMutableList *)self;
+        for (kt_int read = 0; read < count; read++) {
+            KRef element = kt_iterator_next(iterator);
+            if (kt_raised()) {
+                return false;
+            }
+            kt_elements_of(list->elements)[index + read] = element;
+        }
+        return count > 0;
+    }
+    /* The array is a root across the allocations the inserts make. */
+    KRef snapshot = kt_array_new(&kt_type_array, count);
+    KRef iterator = kt_iterable_iterator(elements);
+    if (kt_raised()) {
+        return false;
+    }
+    for (kt_int at = 0; at < count; at++) {
+        KRef element = kt_iterator_next(iterator);
+        if (kt_raised()) {
+            return false;
+        }
+        kt_elements_of(snapshot)[at] = element;
+    }
+    if (!range) {
+        if (!kt_mutable_list_open_gap(self, index, count)) {
+            return false;
+        }
+        KMutableList *list = (KMutableList *)self;
+        for (kt_int at = 0; at < count; at++) {
+            kt_elements_of(list->elements)[index + at] = kt_elements_of(snapshot)[at];
+        }
+        return count > 0;
+    }
+    for (kt_int at = 0; at < count; at++) {
+        kt_mutable_list_add_at(self, index + at, kt_elements_of(snapshot)[at]);
+        if (kt_raised()) {
+            return false;
+        }
+    }
+    return count > 0;
+}
+
+kt_boolean kt_mutable_list_add_all_at(KRef self, kt_int index, KRef elements) {
+    return kt_list_insert_all(self, index, elements, false);
+}
+
+kt_boolean kt_mutable_list_add_all_at_reading_first(KRef self, kt_int index, KRef elements) {
+    return kt_list_insert_all(self, index, elements, true);
 }
 
 /* `ArrayList(elements)`: a new list holding the elements of any collection, in its iteration order,

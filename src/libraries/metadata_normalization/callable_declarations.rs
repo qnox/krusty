@@ -6,7 +6,7 @@
 
 use super::parameter_identities::{FunctionParameterIdentities, PropertyParameterIdentities};
 use super::type_signatures::{
-    declared_function_generic_sig, declared_property_generic_sig,
+    declared_function_equality_bound, declared_function_generic_sig, declared_property_generic_sig,
     only_input_type_formals_with_identities, reified_type_parameter_ordinals, EnclosingBounds,
 };
 use super::TypeParameterIdentities;
@@ -164,6 +164,8 @@ pub(crate) fn declared_function(
         .contract
         .as_ref()
         .map(|contract| type_parameters.normalize_contract(contract));
+    callable.equality_bound =
+        declared_function_equality_bound(function, enclosing, type_parameters);
 
     let mut normalized = FunctionInfo::plain(kind, generic_sig.receiver, callable);
     (
@@ -211,6 +213,7 @@ pub(crate) fn declared_function(
         inherited_by_delegation: false,
         signature_polymorphic: false,
         return_value_status: Some(function.return_value_status),
+        realizes_kotlin_property: false,
     };
     normalized
 }
@@ -331,6 +334,7 @@ pub(crate) fn declared_property(
     };
     let (associated_classifier, associated_access_owner) = placement.associated();
     PropertyInfo {
+        stores_backing_field: false,
         name: property.name.clone(),
         kind,
         receiver,
