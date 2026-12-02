@@ -33585,19 +33585,7 @@ impl<'a> Checker<'a> {
                         .collect::<Vec<_>>();
                     let final_owner = (!overrides_super)
                         .then(|| {
-                            implementation.as_ref().and_then(|implementation| {
-                                declarations
-                                    .iter()
-                                    .find(|candidate| {
-                                        candidate.flags.is_final
-                                            && crate::symbol_resolver::function_input_shapes_match(
-                                                &source,
-                                                candidate,
-                                                implementation,
-                                            )
-                                    })
-                                    .map(|candidate| candidate.callable.owner)
-                            })
+                            self.final_overridden_owner(implementation.as_ref(), &declarations)
                         })
                         .flatten();
                     // A body group may be checked again after publishing a local classifier's

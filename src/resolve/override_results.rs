@@ -202,6 +202,28 @@ impl Checker<'_> {
         super::access_control::owner_display(declaring)
     }
 
+    /// The owner of a final declaration `implementation` would replace: an override of it is
+    /// reported even when a plan edge reaches an open declaration further up the hierarchy.
+    pub(super) fn final_overridden_owner(
+        &self,
+        implementation: Option<&FunctionInfo>,
+        declarations: &[&FunctionInfo],
+    ) -> Option<TypeName> {
+        let implementation = implementation?;
+        let source = self.fed_source();
+        declarations
+            .iter()
+            .find(|candidate| {
+                candidate.flags.is_final
+                    && crate::symbol_resolver::function_input_shapes_match(
+                        &source,
+                        candidate,
+                        implementation,
+                    )
+            })
+            .map(|candidate| candidate.callable.owner)
+    }
+
     /// An `override` that matches no overridable member. A declared supertype that did not resolve
     /// explains the miss: kotlinc reports that unresolved reference and does not also say the
     /// member overrides nothing.
