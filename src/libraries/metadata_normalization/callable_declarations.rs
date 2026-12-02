@@ -14,6 +14,7 @@ use crate::libraries::{
     CallSig, FnFlags, FnKind, FunctionInfo, InlineKind, LibraryCallable, LibraryConst, PropKind,
     PropertyInfo, PropertyProducer, PropertyReadStability,
 };
+use crate::metadata::semantic::{semantic_bounds_with_identities, semantic_ty_with_identities};
 use crate::metadata::semantic::{KotlinFunction, KotlinModality, KotlinProperty};
 use crate::types::{stored_value_ty, SemanticCallableOwner, Ty, TypeName};
 
@@ -160,6 +161,11 @@ pub(crate) fn declared_function(
     callable.inline_modifiers = function.inline_modifiers.clone().into_boxed_slice();
     callable.context_count = function.context_count;
     callable.annotations = function.annotations.clone();
+    callable.equality_bound = function.equality_bound.as_ref().map(|bound| {
+        let bounds =
+            semantic_bounds_with_identities(&function.formals, enclosing, type_parameters.by_id());
+        semantic_ty_with_identities(bound, &bounds, type_parameters.by_id())
+    });
     callable.contract = function
         .contract
         .as_ref()

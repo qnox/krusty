@@ -187,6 +187,9 @@ pub struct KotlinFunction {
     /// parameter. An extension receiver is not a value parameter and has no entry here.
     pub inline_modifiers: Vec<crate::types::InlineParameterModifier>,
     pub vararg: Option<usize>,
+    /// The type a value parameter's argument is refined to (`ValueParameter.equality_bound`), which
+    /// an `equals` override in a consuming module inherits.
+    pub equality_bound: Option<KotlinType>,
     pub visibility: Visibility,
     /// Always [`KotlinModality::Final`] for a top-level function.
     pub modality: KotlinModality,

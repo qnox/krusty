@@ -196,6 +196,7 @@ mod tests {
             param_defaults: vec![false],
             inline_modifiers: vec![crate::types::InlineParameterModifier::None],
             vararg: None,
+            equality_bound: None,
             visibility: Visibility::Public,
             modality: KotlinModality::Final,
             is_inline: false,

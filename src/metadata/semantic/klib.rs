@@ -976,6 +976,8 @@ struct SemanticValueParameter {
     has_default: bool,
     inline_modifier: crate::types::InlineParameterModifier,
     is_vararg: bool,
+    /// `ValueParameter.equality_bound_type`: the type an `equals` argument is refined to.
+    equality_bound: Option<metadata::KotlinType>,
 }
 
 fn semantic_value_parameter(
@@ -1006,14 +1008,17 @@ fn semantic_value_parameter(
             "vararg element type",
         )?;
     }
-    if parameter.equality_bound_body.is_some() || parameter.equality_bound_id.is_some() {
-        tables.type_ref(
-            parameter.equality_bound_body.as_deref(),
-            parameter.equality_bound_id,
-            type_parameters,
-            "value-parameter equality bound",
-        )?;
-    }
+    let equality_bound =
+        if parameter.equality_bound_body.is_some() || parameter.equality_bound_id.is_some() {
+            Some(tables.type_ref(
+                parameter.equality_bound_body.as_deref(),
+                parameter.equality_bound_id,
+                type_parameters,
+                "value-parameter equality bound",
+            )?)
+        } else {
+            None
+        };
     let declared = crate::metadata::DeclaredValueParameter::of_flags(parameter.flags);
     Ok(SemanticValueParameter {
         ty,
@@ -1021,6 +1026,7 @@ fn semantic_value_parameter(
         has_default: declared.declares_default,
         inline_modifier: declared.inline_modifier,
         is_vararg: parameter.vararg_elem_body.is_some() || parameter.vararg_elem_id.is_some(),
+        equality_bound,
     })
 }
 
@@ -1364,12 +1370,16 @@ fn semantic_function(
             "function contains a value parameter that did not decode completely",
         ));
     }
+    let mut equality_bound = None;
     for value in value_bodies {
         let parameter =
             semantic_value_parameter(value, tables, &type_parameters, "function parameter")?;
         let top_index = top_params.len();
         if parameter.is_vararg {
             vararg = Some(top_index);
+        }
+        if equality_bound.is_none() {
+            equality_bound = parameter.equality_bound;
         }
         member_params.push(parameter.ty.clone());
         top_params.push(parameter.ty);
@@ -1443,6 +1453,7 @@ fn semantic_function(
         param_defaults,
         inline_modifiers,
         vararg,
+        equality_bound,
         visibility: function.visibility,
         modality: function.modality,
         is_inline: function.is_inline,

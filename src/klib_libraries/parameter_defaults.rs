@@ -265,6 +265,7 @@ mod tests {
             ret: class("kotlin/Unit"),
             formals: Vec::new(),
             vararg: None,
+            equality_bound: None,
             visibility: Visibility::Public,
             modality: KotlinModality::Final,
             is_inline: false,
