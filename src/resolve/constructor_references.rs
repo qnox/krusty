@@ -426,7 +426,16 @@ impl Checker<'_> {
             crate::symbol_resolver::ty_subst_keep_unbound(target, &alias_bindings)
         };
         let result = match expected_function {
-            Some(expected) if expected.ret.kotlin_class_internal() == Some(internal) => {
+            // An expected result that still mentions a type variable of the enclosing call
+            // (`Box<T1>`) fixes nothing the reference's own parameters have not already decided;
+            // the inferred arguments (`Box<Int>` from an `Int` parameter) win. A type parameter
+            // lexically in scope (`fun <T> f(): (T) -> Box<T> = ::Box`) names the enclosing
+            // declaration's own type and stays the contextual result.
+            Some(expected)
+                if expected.ret.kotlin_class_internal() == Some(internal)
+                    && !(self.result_is_open_call_variable(scope, expected.ret)
+                        && !inferred_result.mentions_ty_param()) =>
+            {
                 expected.ret
             }
             Some(expected) if expected.ret == Ty::Unit => Ty::Unit,
@@ -469,13 +478,37 @@ impl Checker<'_> {
                         *parameter = natural_outer;
                     }
                 }
-                Ty::fun_with_shape(
-                    parameters,
-                    result,
-                    expected.context_count,
-                    expected.has_receiver,
-                    expected.suspend,
-                )
+                // kotlinc types the reference by the constructor's own parameters at the class
+                // arguments the result fixes; the expected inputs only have to be assignable to
+                // them (`(String) -> Box<Any>` reads `Box<Any>`'s parameter `Any`), so the
+                // reference class is the declaration's `Function1<Any, Box<Any>>`.
+                if argument_mapping.is_none() && outer.is_none() && !postponed_outer {
+                    let class_bindings = classifier
+                        .type_params
+                        .iter()
+                        .map(crate::types::TyParamName::from)
+                        .zip(result.type_args().iter().copied())
+                        .collect::<crate::symbol_resolver::GSigBinds>();
+                    let declared_parameters = selected
+                        .generic_sig
+                        .as_ref()
+                        .map_or(selected.params.as_slice(), |signature| {
+                            signature.params.as_slice()
+                        });
+                    if class_bindings.len() == classifier.type_params.len()
+                        && declared_parameters.len() == parameters.len()
+                    {
+                        for (parameter, &declared) in parameters.iter_mut().zip(declared_parameters)
+                        {
+                            let natural =
+                                crate::symbol_resolver::ty_subst(declared, &class_bindings);
+                            if self.receiver_is_assignable(*parameter, natural) {
+                                *parameter = natural;
+                            }
+                        }
+                    }
+                }
+                expected.with_components(parameters, result)
             }
             None => {
                 let mut parameters = if outer_is_bound {
@@ -498,6 +531,12 @@ impl Checker<'_> {
                 declaration_diagnostic,
             },
         ))
+    }
+
+    /// Whether `result` still mentions a type variable that no enclosing declaration fixes.
+    fn result_is_open_call_variable(&self, scope: &CheckerScope<'_>, result: Ty) -> bool {
+        let lexical = scope.lexical_tparam_identities();
+        result.mentions_open_ty_param(&|formal| lexical.iter().any(|identity| identity == formal))
     }
 
     fn publish_constructor_reference(

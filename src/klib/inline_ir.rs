@@ -145,10 +145,28 @@ pub(super) struct PreparedParameter {
     pub(super) vararg_element: Option<Ty>,
 }
 
+impl PreparedTypeParameter {
+    /// The declaration `parameter` writes.
+    pub(super) fn of(parameter: &crate::ir::IrTypeParameter) -> Self {
+        Self {
+            name: parameter.name.clone(),
+            ty: parameter.ty(),
+            // Kotlin IR declares an unbounded type parameter's implicit `Any?` bound.
+            bounds: if parameter.bounds.is_empty() {
+                vec![parameter.upper_bound()]
+            } else {
+                parameter.bounds.iter().map(|(bound, _)| *bound).collect()
+            },
+            variance: parameter.variance,
+            reified: parameter.reified,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PreparedTypeParameter {
     name: String,
-    ty: Ty,
+    pub(super) ty: Ty,
     bounds: Vec<Ty>,
     variance: TypeVariance,
     reified: bool,
@@ -186,7 +204,8 @@ pub(super) fn collect(
         .collect::<Vec<_>>();
     ids.sort_unstable();
     for function in ids {
-        let Some(prepared) = prepared_function(ir, file_name, declarations, facts, function, true)
+        let Some(prepared) =
+            prepared_function(ir, file_name, declarations, facts, function, true, &[])
         else {
             continue;
         };
@@ -203,6 +222,7 @@ pub(super) fn collect(
             facts,
             package_function.function,
             false,
+            &[],
         ) {
             functions.push(prepared);
         }
@@ -217,6 +237,7 @@ pub(super) fn prepared_function(
     facts: &BodyFacts<'_>,
     function: FunId,
     inline: bool,
+    enclosing: &[crate::ir::IrTypeParameter],
 ) -> Option<PreparedFunction> {
     let (signature, dispatch_receiver) = declarations.get(function)?;
     let declaration = ir.functions.get(function as usize)?;
@@ -251,6 +272,18 @@ pub(super) fn prepared_function(
             &own_signature
         }
     };
+    // The type parameters in scope: the enclosing class's, then the function's own.
+    let own_parameters = generic
+        .type_params
+        .iter()
+        .filter(|parameter| !parameter.captured_from_enclosing)
+        .cloned()
+        .collect::<Vec<_>>();
+    let scope_parameters = enclosing
+        .iter()
+        .chain(&own_parameters)
+        .cloned()
+        .collect::<Vec<_>>();
     // An inline function also owns a prepared copy, signed from the copy's own shape.
     let prepared = if inline {
         let erasures = super::prepared_inline::erasures(&generic.type_params)?;
@@ -295,7 +328,7 @@ pub(super) fn prepared_function(
                 builtins: facts.builtins,
                 exports: facts.exports,
                 parameters: &slots,
-                type_parameters: &generic.type_params,
+                type_parameters: &scope_parameters,
             },
             body,
         )?),
@@ -325,14 +358,12 @@ pub(super) fn prepared_function(
             let vararg_element = vararg
                 .filter(|(at, _)| *at == index)
                 .map(|(_, element)| element);
-            super::body_tree::supported_type(ty, &generic.type_params).then_some(
-                PreparedParameter {
-                    name,
-                    ty,
-                    default_null,
-                    vararg_element,
-                },
-            )
+            super::body_tree::supported_type(ty, &scope_parameters).then_some(PreparedParameter {
+                name,
+                ty,
+                default_null,
+                vararg_element,
+            })
         })
         .collect::<Option<Vec<_>>>()?;
     if ir
@@ -342,17 +373,16 @@ pub(super) fn prepared_function(
         return None;
     }
     let result = generic.ret?;
-    if !super::body_tree::supported_type(result, &generic.type_params)
+    if !super::body_tree::supported_type(result, &scope_parameters)
         || generic
             .type_params
             .iter()
             .flat_map(|parameter| parameter.bounds.iter().map(|(bound, _)| *bound))
-            .any(|bound| !super::body_tree::supported_type(bound, &generic.type_params))
+            .any(|bound| !super::body_tree::supported_type(bound, &scope_parameters))
     {
         return None;
     }
-    if dispatch_receiver
-        .is_some_and(|ty| !super::body_tree::supported_type(ty, &generic.type_params))
+    if dispatch_receiver.is_some_and(|ty| !super::body_tree::supported_type(ty, &scope_parameters))
     {
         return None;
     }
@@ -399,21 +429,9 @@ pub(super) fn prepared_function(
         context_count,
         extension_parameter,
         result,
-        type_parameters: generic
-            .type_params
+        type_parameters: own_parameters
             .iter()
-            .map(|parameter| PreparedTypeParameter {
-                name: parameter.name.clone(),
-                ty: parameter.ty(),
-                // Kotlin IR declares an unbounded type parameter's implicit `Any?` bound.
-                bounds: if parameter.bounds.is_empty() {
-                    vec![parameter.upper_bound()]
-                } else {
-                    parameter.bounds.iter().map(|(bound, _)| *bound).collect()
-                },
-                variance: parameter.variance,
-                reified: parameter.reified,
-            })
+            .map(PreparedTypeParameter::of)
             .collect(),
         overridden,
         source_order: ir.fn_source_order.get(&function).copied(),
@@ -896,25 +914,12 @@ impl FileWriter {
         function_base.field_message(1, &base);
         let name = self.tables.string(&function.name);
         function_base.field_varint(2, lattice(name, result));
+        let scope = type_parameters
+            .iter()
+            .map(|(_, parameter, symbol)| (parameter.ty, *symbol))
+            .collect::<Vec<_>>();
         for (_, parameter, parameter_symbol) in &type_parameters {
-            let mut declaration = Pb::new();
-            declaration.field_varint(1, *parameter_symbol);
-            declaration.field_varint(2, u64::from(self.tables.string("DEFINED")));
-            let variance = match parameter.variance {
-                TypeVariance::In => 0,
-                TypeVariance::Out => 1,
-                TypeVariance::Invariant => 2,
-            };
-            declaration.field_varint(4, (variance << 1) | (u64::from(parameter.reified) << 3));
-            let mut encoded = Pb::new();
-            encoded.field_message(1, &declaration);
-            encoded.field_varint(2, u64::from(self.tables.string(&parameter.name)));
-            let bounds = parameter
-                .bounds
-                .iter()
-                .map(|bound| u64::from(self.ty(*bound, &type_parameters)))
-                .collect::<Vec<_>>();
-            encoded.field_packed_varints(3, &bounds);
+            let encoded = self.type_parameter(parameter, *parameter_symbol, &scope);
             function_base.repeated_message(3, &encoded);
         }
 
@@ -1038,6 +1043,34 @@ impl FileWriter {
             .map(|(_, parameter, symbol)| (parameter.ty, *symbol))
             .collect::<Vec<_>>();
         BodyEncoder::new(&mut self.tables, declaration, values, &scope).block_body(body)
+    }
+
+    /// The `IrTypeParameter` of `parameter`, whose bounds name the type parameters of `scope`.
+    pub(super) fn type_parameter(
+        &mut self,
+        parameter: &PreparedTypeParameter,
+        symbol_value: u64,
+        scope: &[(Ty, u64)],
+    ) -> Pb {
+        let mut declaration = Pb::new();
+        declaration.field_varint(1, symbol_value);
+        declaration.field_varint(2, u64::from(self.tables.string("DEFINED")));
+        let variance = match parameter.variance {
+            TypeVariance::In => 0,
+            TypeVariance::Out => 1,
+            TypeVariance::Invariant => 2,
+        };
+        declaration.field_varint(4, (variance << 1) | (u64::from(parameter.reified) << 3));
+        let mut encoded = Pb::new();
+        encoded.field_message(1, &declaration);
+        encoded.field_varint(2, u64::from(self.tables.string(&parameter.name)));
+        let bounds = parameter
+            .bounds
+            .iter()
+            .map(|bound| u64::from(self.tables.ty(*bound, scope)))
+            .collect::<Vec<_>>();
+        encoded.field_packed_varints(3, &bounds);
+        encoded
     }
 
     fn ty(&mut self, ty: Ty, parameters: &[(usize, &PreparedTypeParameter, u64)]) -> u32 {
