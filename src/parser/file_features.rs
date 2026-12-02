@@ -268,6 +268,33 @@ mod tests {
     }
 
     #[test]
+    fn progressive_enforces_a_nested_positional_java_annotation_argument_at_language_2_5() {
+        let mut features = LangFeatures::for_release(
+            KotlinVersion::V2_5_0_RC2,
+            LanguageVersion::V2_5,
+            LanguageVersion::V2_5,
+        );
+        let progressive: Vec<String> = features
+            .table()
+            .progressive()
+            .map(|feature| feature.name.clone())
+            .collect();
+        for name in &progressive {
+            features.enable(name);
+        }
+        let mut file = File::default();
+        apply_file_features(&mut file, &features);
+        assert!(
+            file.language
+                .enforce_missing_named_arguments_on_java_annotation
+        );
+        assert!(file
+            .language
+            .positional_java_annotation_call_argument_warning
+            .is_some());
+    }
+
+    #[test]
     fn a_nested_positional_java_annotation_argument_warns_until_its_feature_is_enforced() {
         let warning = "only named arguments are available for Java annotations. This will \
                        become an error in language version 2.6. See: \
