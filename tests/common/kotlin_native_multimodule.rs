@@ -48,11 +48,20 @@ pub fn kotlin_native_multimodule_outcome_with(
     compilation: FragmentCompilation,
 ) -> Option<NativeModulesOutcome> {
     let recorded_source = [("modules.kt", source)];
-    let fingerprint_arguments = [match compilation {
-        FragmentCompilation::Together => "native-module-graph-v9-joint-fragments",
-        FragmentCompilation::Separate => "native-module-graph-v10-separate-fragments",
+    // The recording follows what the oracle was given: a directive-selected test-only feature
+    // supplies a JVM property to the compiler, so only those cases re-record. Every other case
+    // keeps its recording.
+    let (_, arguments) = native_module_sources(source);
+    let mut fingerprint_arguments = vec![match compilation {
+        FragmentCompilation::Together => "native-module-graph-v8-joint-fragments",
+        FragmentCompilation::Separate => "native-module-graph-v9-separate-fragments",
     }
     .to_string()];
+    fingerprint_arguments.extend(
+        arguments
+            .into_iter()
+            .filter(|argument| argument.starts_with("-D")),
+    );
     let files = recorded(
         CompilationTarget::Native,
         "multimodule-program",
