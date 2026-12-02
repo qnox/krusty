@@ -2056,7 +2056,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 property_header.span,
                                 flags.has(crate::fir::DeclarationFlags::EXPLICIT_BACKING_FIELD),
                                 property_header.mutable,
-                                flags.has(crate::fir::DeclarationFlags::OPEN),
+                                backing_field_is_open(flags, classifier_flags),
                                 flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER),
                                 flags.has(crate::fir::DeclarationFlags::CUSTOM_SETTER),
                                 flags.has(crate::fir::DeclarationFlags::DELEGATED),
@@ -2077,7 +2077,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 classifier_flags.has(ClassFlags::INTERFACE) || bp.is_abstract,
                                 diags,
                             );
-                            validate_explicit_backing_field(bp, diags);
+                            validate_explicit_backing_field(bp, classifier_flags, diags);
                         }
                         let resolve = |name: &str| class_names.get(name);
                         let btp = ctp.extended_with(

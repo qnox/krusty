@@ -413,6 +413,10 @@ pub enum FirCallTarget {
         /// callable of its own and leaves this unset; `kind` names its property. A target realizes
         /// a dependency holder's physical entry from the external case.
         declaration: Option<super::ResolvedFunctionOverrideTarget>,
+        /// Exact identities of the declarations the selected declaration overrides, as the member
+        /// hierarchy proved them. Lowering freezes them with a dependency declaration's identity,
+        /// as it does for an ordinary dependency call.
+        overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
         source_member: Option<crate::libraries::SourceMember>,
         /// The selected declaration is a `suspend` function: the call is a suspension point, and
         /// a target passes it a continuation.
