@@ -1476,8 +1476,6 @@ impl JvmLibraries {
                     && ci.meta.class_kind != Some(crate::libraries::TypeKind::Object)
                     && declaration
                         .is_some_and(|declaration| !declaration.is_companion_block_member());
-                let continuation_parameter =
-                    declaration.is_some_and(|declaration| declaration.is_suspend());
                 if m.is_static() {
                     member.realization = crate::libraries::MemberRealization::Direct {
                         pass_receiver: dispatch_parameter,
@@ -1486,7 +1484,8 @@ impl JvmLibraries {
                 parameter_plans::member(
                     &mut member,
                     dispatch_parameter || constructor_enclosing_prefix > 0,
-                    continuation_parameter,
+                    declaration.is_some_and(|declaration| declaration.is_suspend()),
+                    declaration.is_some(),
                 );
                 member.semantic_role = crate::libraries::builtin_declaration::semantic_call_role(
                     crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
