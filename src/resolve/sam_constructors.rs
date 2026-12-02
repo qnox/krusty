@@ -27,7 +27,16 @@ pub(super) fn select_sam_constructor(
     actual: Ty,
 ) -> Option<SelectedSamConstructor> {
     match fixed {
-        Some(result) => validate_fixed_application(source, signature, result, actual),
+        // An explicit parameter that does not fit the expected instantiation still builds the
+        // interface (`Consumer<Int?> = Consumer { value: String -> }` is `Consumer<String>`). The
+        // use site then reports that result. A parameter that fits, nullability aside, keeps the
+        // expected Java instantiation instead.
+        Some(result) => validate_fixed_application(source, signature.clone(), result, actual)
+            .or_else(|| {
+                // The expected instantiation is already substituted, so it cannot bind the
+                // classifier formal from the written parameter. Infer from the open method.
+                infer_application(source, open_sam_signature(source, &signature)?, actual)
+            }),
         None => infer_application(source, signature, actual),
     }
 }
@@ -73,6 +82,7 @@ fn validate_fixed_application(
         unreachable!("a SAM method always has a function shape")
     };
     let oracle = crate::symbol_resolver::SourceOracle(source);
+    let java_parameter = !signature.kotlin_interface;
     super::callable_reference_selection::is_compatible(
         &actual_function.params,
         actual_function.ret,
@@ -80,15 +90,52 @@ fn validate_fixed_application(
         expected,
         false,
         |actual, target| {
-            crate::assignable::is_assignable(
-                &crate::assignable::TyCtx::new(),
-                &oracle,
-                actual,
-                target,
-            )
+            let assignable = |left, right| {
+                crate::assignable::is_assignable(
+                    &crate::assignable::TyCtx::new(),
+                    &oracle,
+                    left,
+                    right,
+                )
+            };
+            // Java publishes the parameter as a platform type. An explicit lambda parameter may
+            // name its non-null form, or a non-null supertype of that form
+            // (`Consumer<String?> = Consumer { value: String -> }`). A Kotlin fun interface keeps
+            // the `?`, so the same spelling builds the non-null instantiation instead.
+            assignable(actual, target)
+                || (java_parameter && assignable(actual.non_null(), target.non_null()))
         },
     )
     .then_some(SelectedSamConstructor { result, signature })
+}
+
+/// The SAM method with the classifier's own formals still open. A raw application would replace
+/// those formals with their bounds, and the expected instantiation already has.
+fn open_sam_signature(
+    source: &dyn SymbolSource,
+    signature: &SamSignature,
+) -> Option<SamSignature> {
+    let classifier = source.classifier(signature.internal)?;
+    let arguments = classifier
+        .type_params
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let bound = classifier
+                .type_param_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            Ty::ty_param(name, bound)
+        })
+        .collect::<Vec<_>>();
+    let target = if arguments.is_empty() {
+        Ty::obj_name(signature.internal)
+    } else {
+        Ty::obj_args_name(signature.internal, &arguments)
+    };
+    crate::symbol_resolver::semantic_sam_signature(source, target)
 }
 
 fn unconstrained_argument(variance: TypeVariance, bounds: &[Ty]) -> Ty {
