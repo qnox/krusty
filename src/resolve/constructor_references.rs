@@ -431,7 +431,8 @@ impl Checker<'_> {
             // decided; the inferred arguments (`Box<Int>` from an `Int` parameter) win.
             Some(expected)
                 if expected.ret.kotlin_class_internal() == Some(internal)
-                    && !(expected.ret.mentions_ty_param() && !inferred_result.mentions_ty_param()) =>
+                    && !(expected.ret.mentions_ty_param()
+                        && !inferred_result.mentions_ty_param()) =>
             {
                 expected.ret
             }
