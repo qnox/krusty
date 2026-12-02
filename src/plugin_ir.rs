@@ -7,6 +7,7 @@
 //! never approximated.
 
 mod call_spans;
+pub mod callee_binding;
 mod encoder;
 mod function;
 mod types;
