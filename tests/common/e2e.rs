@@ -754,12 +754,26 @@ pub fn krusty_error_blocks_with_args(
     sources: &[(&str, &str)],
     reference_args: &[String],
 ) -> Vec<String> {
+    krusty_error_blocks_with_classpath(sources, reference_args, None)
+}
+
+/// [`krusty_error_blocks_with_args`] reading `library` from the classpath.
+fn krusty_error_blocks_with_classpath(
+    sources: &[(&str, &str)],
+    reference_args: &[String],
+    library: Option<&std::path::Path>,
+) -> Vec<String> {
     let work = common::scratch_dir().expect("cannot allocate compiler-diagnostic fixture");
     let source_paths = write_fixture_sources(&work, sources);
-    let output = Command::new(common::krusty_binary())
+    let mut command = Command::new(common::krusty_binary());
+    command
         .arg("-d")
         .arg(work.join("krusty-out"))
-        .arg("-no-reflect")
+        .arg("-no-reflect");
+    if let Some(library) = library {
+        command.arg("-classpath").arg(library);
+    }
+    let output = command
         .args(standard_version_args(reference_args))
         .args(&source_paths)
         .output()
@@ -777,6 +791,23 @@ pub fn assert_error_blocks_match_kotlinc(sources: &[(&str, &str)], reference_arg
         krusty_error_blocks_with_args(sources, reference_args),
         expected,
         "krusty's complete errors against kotlinc {}",
+        krusty::kotlin_version::environment_release()
+    );
+}
+
+/// [`assert_error_blocks_match_kotlinc`] for sources that consume `library`, a dependency
+/// directory both compilers read from the classpath.
+pub fn assert_error_blocks_match_kotlinc_against(
+    sources: &[(&str, &str)],
+    library: &std::path::Path,
+) {
+    let reference_args = vec!["-cp".to_string(), library.to_string_lossy().into_owned()];
+    let expected = reference_error_blocks(sources, &reference_args);
+    assert!(!expected.is_empty(), "kotlinc reported no error");
+    assert_eq!(
+        krusty_error_blocks_with_classpath(sources, &[], Some(library)),
+        expected,
+        "krusty's complete errors against kotlinc {} with a library dependency",
         krusty::kotlin_version::environment_release()
     );
 }

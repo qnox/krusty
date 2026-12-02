@@ -3654,6 +3654,20 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     // function type or a `fun interface`. Run that convention through this same
                     // member selector so candidate collection, generic inference, argument
                     // mapping, and source-signature demand stay shared with ordinary calls.
+                    // A value with no `invoke` member is not an unresolved lookup; the body
+                    // checker reports that the property cannot be called.
+                    if spelling != "invoke"
+                        && !self.with_resolver(scope, |resolver| {
+                            Some(
+                                super::super::invoke_selection::receiver_declares_invoke_function(
+                                    resolver,
+                                    callee.get(),
+                                ),
+                            )
+                        })?
+                    {
+                        return Err(Self::failure());
+                    }
                     if spelling != "invoke" {
                         return self.select_member_call(
                             scope,

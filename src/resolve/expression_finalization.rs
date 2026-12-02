@@ -16,7 +16,7 @@ pub(super) fn finalize(
     checker.check_reified_type_arguments(scope, expression);
     checker.check_array_of_nothing_expression(expression, ty);
     checker.check_expression_missing_supertypes(expression);
-    checker.check_expression_missing_classes(expression);
+    checker.check_expression_missing_classes(expression, ty);
     checker.record_flexible_value(expression);
     checker.record_declined_property_read(scope, expression);
 }

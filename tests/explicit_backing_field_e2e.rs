@@ -287,6 +287,44 @@ fn untyped_field_initializer_inferred_from_the_property_type_runs() {
     );
 }
 
+/// `override` without `final` is open, and a member of a final class cannot be overridden.
+/// The program is the shared box regression. kotlinc 2.4.21 accepts it with the explicit
+/// backing-field feature left at its default. The comparison is pinned to that compiler: the
+/// complete diagnostic list, its count, and krusty's stdout. `box()` reads the property through
+/// the open supertype.
+#[test]
+fn a_non_final_override_val_may_declare_an_explicit_backing_field() {
+    assert_eq!(
+        krusty::kotlin_version::environment_release().to_string(),
+        "2.4.21"
+    );
+    const SOURCE: &str = include_str!("box_regressions/OverrideValExplicitBackingField.kt");
+    let result =
+        common::compiler_diagnostics(&[("OverrideValExplicitBackingField.kt", SOURCE)], &[]);
+    let mut krusty = located_diagnostics(&result.krusty_stderr);
+    krusty.extend(located_diagnostics(&result.krusty_stdout));
+    let kotlinc = located_diagnostics(&result.reference_stderr);
+    assert_eq!((krusty.len(), krusty), (kotlinc.len(), kotlinc));
+    assert_eq!(
+        result.krusty_code, result.reference_code,
+        "stdout={}\nstderr={}",
+        result.krusty_stdout, result.krusty_stderr
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert!(
+        result.krusty_stdout.starts_with("ok: emitted "),
+        "{}",
+        result.krusty_stdout
+    );
+    common::expect_box_ok_with_stdlib(SOURCE, "OverrideValExplicitBackingField");
+}
+
+fn located_diagnostics(output: &str) -> Vec<common::CompilerError> {
+    let mut diagnostics = common::compiler_errors(output);
+    diagnostics.extend(common::compiler_warnings(output));
+    diagnostics
+}
+
 /// The accessors of an explicit backing field return the property's type, not the field's narrower
 /// one: `getX()` returns `Object` and is `@Nullable`, has a line table, and its metadata signature
 /// names that descriptor.
