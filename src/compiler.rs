@@ -288,6 +288,7 @@ fn emit_analyzed_into<B: Backend>(
         {
             if let Some(templates) = dependency_inline_templates::KlibInlineTemplates::of(
                 symbols.shared_semantic_platform(),
+                symbols.native_plugins().host(&module_name),
             ) {
                 sink.provide_dependency_templates(std::rc::Rc::new(templates));
             } else {

@@ -21,6 +21,15 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("ContextSensitiveResolutionUsingExpectedType");
     file.language.protected_super_companion_fields_exposed =
         features.has("AllowAccessToProtectedFieldFromSuperCompanion");
+    file.language
+        .enforce_missing_named_arguments_on_java_annotation =
+        features.has("EnforceMissingNamedArgumentsOnJavaAnnotation");
+    file.language
+        .positional_java_annotation_call_argument_warning = features
+        .labelled_deprecation_warning_message(
+            "EnforceMissingNamedArgumentsOnJavaAnnotation",
+            "only named arguments are available for Java annotations.",
+        );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
     file.language
         .forbid_array_of_nothing_in_lhs_of_class_literal =
@@ -51,6 +60,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.language_version() < crate::language_version::LanguageVersion::V2_4;
     file.language.unsupported_full_value_classes =
         crate::diag::unsupported_feature(features, "FullValueClasses");
+    file.language.explicit_inline_value_classes = features.has("ExplicitInlineValueClassesSyntax");
     file.language.smart_cast_value_class_components =
         features.has("AllowSmartCastsOnValueClassUnderlyingProperties");
     file.language
@@ -101,6 +111,12 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "ForbidUselessTypeArgumentsIn25",
         "Object access cannot have explicit type arguments.",
     );
+    file.language.forbid_java_class_property_references =
+        features.has("ForbidJavaClassPropertyReferences");
+    file.language.java_class_property_reference_warning = features.labelled_deprecation_warning_message(
+        "ForbidJavaClassPropertyReferences",
+        "'::javaClass' returns a property reference and is error-prone. Use '.javaClass' or '::class.java' to access the Java class of the receiver.",
+    );
     file.language.error_about_data_class_copy_visibility_change =
         features.has("ErrorAboutDataClassCopyVisibilityChange");
     file.language.data_class_copy_visibility_change_warning = features.deprecation_warning_message(
@@ -124,6 +140,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         nullable_nothing: features.has("NullableNothingInReifiedPosition"),
     };
     file.language.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
+    file.language.api_version = features.api_version();
     file.language.opted_in_markers = features.opted_in().map(str::to_string).collect();
 }
 
@@ -249,5 +266,130 @@ mod tests {
             policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_6),
             Some(true)
         );
+    }
+
+    #[test]
+    fn progressive_enforces_a_nested_positional_java_annotation_argument_at_language_2_5() {
+        let mut features = LangFeatures::for_release(
+            KotlinVersion::V2_5_0_RC2,
+            LanguageVersion::V2_5,
+            LanguageVersion::V2_5,
+        );
+        let progressive: Vec<String> = features
+            .table()
+            .progressive()
+            .map(|feature| feature.name.clone())
+            .collect();
+        for name in &progressive {
+            features.enable(name);
+        }
+        let mut file = File::default();
+        apply_file_features(&mut file, &features);
+        assert!(
+            file.language
+                .enforce_missing_named_arguments_on_java_annotation
+        );
+        assert!(file
+            .language
+            .positional_java_annotation_call_argument_warning
+            .is_some());
+    }
+
+    #[test]
+    fn a_nested_positional_java_annotation_argument_warns_until_its_feature_is_enforced() {
+        let warning = "only named arguments are available for Java annotations. This will \
+                       become an error in language version 2.6. See: \
+                       https://youtrack.jetbrains.com/issue/KTLC-418";
+        for (language, enforced) in [
+            (LanguageVersion::V2_5, false),
+            (LanguageVersion::V2_6, true),
+        ] {
+            let mut file = File::default();
+            apply_file_features(
+                &mut file,
+                &LangFeatures::for_release(KotlinVersion::V2_5_0_RC2, language, language),
+            );
+            assert_eq!(
+                file.language
+                    .enforce_missing_named_arguments_on_java_annotation,
+                enforced,
+                "{language}"
+            );
+            assert_eq!(
+                file.language
+                    .positional_java_annotation_call_argument_warning
+                    .as_deref(),
+                Some(warning),
+                "{language}"
+            );
+        }
+        let mut older = File::default();
+        apply_file_features(
+            &mut older,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(
+            !older
+                .language
+                .enforce_missing_named_arguments_on_java_annotation
+        );
+        assert_eq!(
+            older
+                .language
+                .positional_java_annotation_call_argument_warning,
+            None
+        );
+    }
+
+    #[test]
+    fn a_javaclass_property_reference_warns_until_its_feature_is_forbidden() {
+        let warning = "'::javaClass' returns a property reference and is error-prone. Use \
+                       '.javaClass' or '::class.java' to access the Java class of the receiver. \
+                       This will become an error in language version 2.6. See: \
+                       https://youtrack.jetbrains.com/issue/KTLC-375";
+        let mut before = File::default();
+        apply_file_features(
+            &mut before,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_5,
+                LanguageVersion::V2_5,
+            ),
+        );
+        assert!(!before.language.forbid_java_class_property_references);
+        assert_eq!(
+            before
+                .language
+                .java_class_property_reference_warning
+                .as_deref(),
+            Some(warning)
+        );
+
+        let mut at_since = File::default();
+        apply_file_features(
+            &mut at_since,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_6,
+                LanguageVersion::V2_6,
+            ),
+        );
+        assert!(at_since.language.forbid_java_class_property_references);
+
+        let mut older = File::default();
+        apply_file_features(
+            &mut older,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(!older.language.forbid_java_class_property_references);
+        assert_eq!(older.language.java_class_property_reference_warning, None);
     }
 }

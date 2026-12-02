@@ -95,6 +95,14 @@ pub fn upper_bound_violated(
     }
 }
 
+/// `FUNCTION_EXPECTED`: a zero-argument function used where a value is required.
+pub fn function_invocation_expected(name: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::FUNCTION_EXPECTED,
+        message: format!("Function invocation '{name}()' expected."),
+    }
+}
+
 /// `UNRESOLVED_REFERENCE` for a name kotlinc resolves without a receiver type to report.
 pub fn unresolved_reference(name: &str) -> NamedMessage {
     NamedMessage {

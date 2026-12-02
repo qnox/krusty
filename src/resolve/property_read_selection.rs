@@ -474,6 +474,29 @@ impl Checker<'_> {
             self.receiver_property_accessible(visibility, owner, probed, callable)
         })
     }
+
+    /// The type a rejected read still contributes. A Java field keeps its declared type, so a
+    /// later mismatch names that type (`actual 'Int'` beside the private-field diagnostic). Every
+    /// other rejected read contributes no type. A suppressed visibility check keeps the error type:
+    /// the read was not published as a successful field access.
+    pub(super) fn type_of_rejected_property_read(
+        &self,
+        selection: &PropertyReadSelection,
+        reported: bool,
+    ) -> Ty {
+        let keeps_type = reported
+            && !self.visibility_access_suppressed()
+            && matches!(
+                selection,
+                PropertyReadSelection::Member(member)
+                    if member.producer == crate::libraries::PropertyProducer::Field
+            );
+        if keeps_type {
+            selection.ty()
+        } else {
+            Ty::Error
+        }
+    }
 }
 
 impl Checker<'_> {

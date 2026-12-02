@@ -227,6 +227,7 @@ mod declaration_rules;
 mod declaration_usage;
 mod dependency_platform;
 mod deprecation_phase;
+mod java_class_property_reference;
 use deprecation_phase::DeprecationNames;
 mod classifier_access_diagnostics;
 mod critical_section_suspension;
@@ -4643,7 +4644,7 @@ impl<'a> Checker<'a> {
                             diagnostic_span,
                         );
                     }
-                    return Ty::Error;
+                    return self.type_of_rejected_property_read(&selection, report_diagnostics);
                 }
                 return self.record_property_read(scope, mexpr, selection);
             }
@@ -27608,7 +27609,7 @@ impl<'a> Checker<'a> {
                 .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
             {
                 Some(Symbol::Member(facets)) => CallableRefCandidates {
-                    property: self.typed_body_local_property_ref(recv, facets.property_ref.clone()),
+                    property: self.visible_property_ref(recv, name, facets.property_ref.clone()),
                     method: facets.method_ref.clone(),
                     overloads: facets.overloads.clone(),
                     inaccessible_extensions: facets.inaccessible_extensions.clone(),

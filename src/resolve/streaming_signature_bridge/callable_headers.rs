@@ -368,16 +368,3 @@ fn equality_bound_failed(
             .is_err()
     })
 }
-
-/// Default retention of every annotation class whose classifier header finalized.
-///
-/// The checked-annotation pass replaces this default with a declared `@Retention`. That pass
-/// still runs when another declaration stops signature finalization, so each return of a
-/// finalized index publishes these policies once, before that pass.
-pub(super) fn publish_annotation_policies(index: &mut ResolvedModuleIndex, table: &SymbolTable) {
-    for (&classifier, &retention) in &table.annotation_retentions {
-        if index.classifier_declaration(classifier).is_some() {
-            index.publish_annotation_policy(classifier, retention);
-        }
-    }
-}
