@@ -28549,31 +28549,11 @@ impl<'a> Checker<'a> {
         let declared_params = shape.declared_params(&declared_signature.params);
         // Selection may admit a declaration bound that still contains a variable owned by an
         // enclosing postponed call. Admission only keeps this candidate in the overload set; the
-        // selected-call boundary must now publish the same relation into that owner's frame. For
-        // example, `C = MutableSet<E(call)>` under `C : MutableCollection<in String>` contributes
-        // `String <: E(call)` to the surrounding builder inference problem.
+        // selected-call boundary publishes the relation once the bound no longer names one of
+        // this call's own unsolved formals. `mapNotNullTo`'s `C : MutableCollection<in R>` stays
+        // quiet until the lambda fixes `R`, then contributes `String <: E(call)`.
         if let Some(signature) = selected.generic_sig.as_ref() {
-            for (index, formal) in signature.formals.iter().enumerate() {
-                let Some(actual) = selected_bindings.get(formal.as_str()).copied() else {
-                    continue;
-                };
-                for &bound in signature.formal_bounds.get(index).into_iter().flatten() {
-                    let expected =
-                        crate::symbol_resolver::ty_subst_keep_unbound(bound, &selected_bindings);
-                    if !self.receiver_is_assignable(actual, expected)
-                        && !self.nominal_function_bound_admits(actual, expected)
-                        && (self.postponed_call_mentions(actual)
-                            || self.postponed_call_mentions(expected))
-                    {
-                        self.expect_assignable(
-                            expected,
-                            actual,
-                            self.call_callee_name_span(call),
-                            "type argument",
-                        );
-                    }
-                }
-            }
+            self.publish_postponed_declaration_bounds(call, signature, &selected_bindings);
         }
         // Snapshot postponed producer ownership before selected-argument commitment turns those
         // calls into proper concrete values. Selection has already consumed their declaration
@@ -28608,6 +28588,17 @@ impl<'a> Checker<'a> {
             });
         if !selected_arguments_valid {
             return Ty::Error;
+        }
+        if self.absorb_open_call_frame(call, &mut selected_bindings) {
+            if let Some(signature) = selected.generic_sig.as_ref() {
+                let inferred_return = crate::symbol_resolver::ty_subst_keep_unbound(
+                    signature.ret,
+                    &selected_bindings,
+                );
+                ret = selected
+                    .ret
+                    .apply(signature.apply_return_policy(self.libraries, inferred_return));
+            }
         }
         self.mark_selected_inline_lambdas(call, selected.flags.inline, &shape.call_sig);
         if let Some(signature) = selected.generic_sig.as_ref() {
@@ -28693,6 +28684,10 @@ impl<'a> Checker<'a> {
                 &mut selected_bindings,
                 inferred,
             );
+            // The lambda arguments above are what fix a formal the declaration bound still
+            // named. Publish that bound only now: an earlier pass would relate the enclosing
+            // builder variable to the still-open formal instead of to the solved type.
+            self.publish_postponed_declaration_bounds(call, signature, &selected_bindings);
             if has_postponed_constraints
                 && crate::symbol_resolver::generic_bindings_satisfy_bounds(
                     signature,
@@ -44953,6 +44948,10 @@ impl<'a> Checker<'a> {
             None,
         ) {
             return Some(Ty::Error);
+        }
+        // A deferred declaration bound that names an enclosing builder variable constrains it.
+        if let Some(signature) = selected.generic_sig.as_ref() {
+            self.publish_postponed_declaration_bounds(e, signature, &selected.bindings);
         }
         if let Some(signature) = selected.generic_sig.clone() {
             let return_info = selected.ret;

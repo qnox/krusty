@@ -392,17 +392,40 @@ impl Checker<'_> {
                     declared,
                 })
                 .unwrap_or(expected);
-            let actual = self.selected_argument_type(
-                scope,
-                argument,
-                probed_actual,
-                expected,
-                SelectedFormal {
-                    signature: call_sig,
-                    index: parameter,
-                },
-                implicit_lambda_label.as_deref(),
-            );
+            // A lambda whose call-site type still names this call's variables is rechecked inside
+            // that call's frame. The declared parameter (`MutableSet<E>`) is the same type with
+            // the variable erased back to the formal, and checking the body against it reports a
+            // mismatch the frame would have kept as a constraint.
+            let reopened = matches!(self.file.expr(argument), Expr::Lambda { .. })
+                .then(|| self.reopen_call_lambda(call, argument, call_site_params, parameter))
+                .flatten();
+            let expected = reopened.unwrap_or(expected);
+            let actual = if reopened.is_some() {
+                let has_receiver = call_sig
+                    .lambda_receiver_params
+                    .get(parameter)
+                    .copied()
+                    .unwrap_or(false);
+                self.check_expected_operand(
+                    scope,
+                    argument,
+                    expected,
+                    has_receiver,
+                    implicit_lambda_label.as_deref(),
+                )
+            } else {
+                self.selected_argument_type(
+                    scope,
+                    argument,
+                    probed_actual,
+                    expected,
+                    SelectedFormal {
+                        signature: call_sig,
+                        index: parameter,
+                    },
+                    implicit_lambda_label.as_deref(),
+                )
+            };
             self.record_committed_lambda_argument(call, argument, declared);
             if whole_array {
                 self.expect_whole_array_vararg_arg(

@@ -42,6 +42,54 @@ pub(super) struct PostponedCallSite {
     pub(super) argument: Span,
 }
 
+/// Declaration formals of `site` named by `ty`. A builder lambda's call-site type is
+/// `MutableSet<E(call)>.() -> Unit`; the formal behind `E(call)` is what a reopened frame collects.
+fn collect_site_formals(
+    ty: Ty,
+    site: crate::types::CallSiteIdentity,
+    formals: &mut Vec<crate::types::TyParamName>,
+) {
+    match ty.kind() {
+        TyKind::Var(name, bound) => {
+            if let Some(variable) = crate::types::call_site_variable(name) {
+                if variable.site == site {
+                    let formal = crate::types::TyParamName::new(variable.formal);
+                    if !formals.contains(&formal) {
+                        formals.push(formal);
+                    }
+                }
+            }
+            collect_site_formals(bound, site, formals);
+        }
+        TyKind::TyParam(_, bound)
+        | TyKind::DefinitelyNotNull(bound)
+        | TyKind::Nullable(bound)
+        | TyKind::PlatformNullable(bound)
+        | TyKind::MutabilityFlexible(bound)
+        | TyKind::InProjection(bound)
+        | TyKind::OutProjection(bound)
+        | TyKind::StarProjection(bound)
+        | TyKind::RawProjection(bound) => collect_site_formals(bound, site, formals),
+        TyKind::Obj(_, arguments) => {
+            for argument in arguments {
+                collect_site_formals(*argument, site, formals);
+            }
+        }
+        TyKind::Fun(signature) => {
+            for parameter in &signature.params {
+                collect_site_formals(*parameter, site, formals);
+            }
+            collect_site_formals(signature.ret, site, formals);
+        }
+        TyKind::Intersection(parts) => {
+            for part in parts {
+                collect_site_formals(*part, site, formals);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The upper type a lambda's discarded tail takes from the `Unit` its result is coerced to.
 ///
 /// kotlinc still relates a tail that is itself a postponed call's variable to that `Unit`, so
@@ -167,20 +215,44 @@ impl PostponedCallConstraints {
         (function, entered)
     }
 
-    /// Whether a lambda whose entered expected type is `expected` constrains the call's variables.
-    fn collects(&self, expected: Option<Ty>) -> bool {
-        expected.is_some_and(|expected| self.mentions_formal(expected))
+    fn entered_types(&self, declared: &PostponedLambdaTypes) -> PostponedLambdaTypes {
+        PostponedLambdaTypes {
+            parameters: self.instantiate_types(declared.parameters.clone()),
+            expected: self.instantiate_optional(declared.expected),
+            fixed: self.instantiate_optional(declared.fixed),
+            receiver: self.instantiate_optional(declared.receiver),
+        }
     }
 
-    /// Whether a lambda whose declared expected type is `expected` constrains the open `formals` of
-    /// the call at `site` once the call's variables are instantiated, as entering it would find.
+    /// Whether an entered lambda constrains this call's variables.
+    ///
+    /// The receiver and the parameters belong to the same decision as the expected function type.
+    /// `buildSet`'s action is `MutableSet<E>.() -> Unit`: the function type itself is `() -> Unit`
+    /// and does not name `E`, while `this` does. Collecting only from the expected type leaves
+    /// that builder variable outside the frame.
+    fn collects(&self, entered: &PostponedLambdaTypes) -> bool {
+        entered
+            .expected
+            .is_some_and(|expected| self.mentions_formal(expected))
+            || entered
+                .receiver
+                .is_some_and(|receiver| self.mentions_formal(receiver))
+            || entered
+                .parameters
+                .iter()
+                .any(|parameter| self.mentions_formal(*parameter))
+    }
+
+    /// Whether the lambda `declared` constrains the open `formals` of the call at `site` once the
+    /// call's variables are instantiated, as [`Self::enter_lambda`] would find.
     pub(super) fn lambda_collects(
         site: PostponedCallSite,
         formals: &[crate::types::TyParamName],
-        expected: Option<Ty>,
+        declared: &PostponedLambdaTypes,
     ) -> bool {
         let constraints = Self::for_call(site, formals);
-        constraints.collects(constraints.instantiate_optional(expected))
+        let entered = constraints.entered_types(declared);
+        constraints.collects(&entered)
     }
 
     pub(super) fn enter_lambda(
@@ -190,13 +262,8 @@ impl PostponedCallConstraints {
         declared: PostponedLambdaTypes,
     ) -> (PostponedLambdaTypes, bool) {
         let constraints = Self::for_call(site, formals);
-        let entered = PostponedLambdaTypes {
-            parameters: constraints.instantiate_types(declared.parameters),
-            expected: constraints.instantiate_optional(declared.expected),
-            fixed: constraints.instantiate_optional(declared.fixed),
-            receiver: constraints.instantiate_optional(declared.receiver),
-        };
-        let collects = constraints.collects(entered.expected);
+        let entered = constraints.entered_types(&declared);
+        let collects = constraints.collects(&entered);
         if collects {
             frames.push(constraints);
         }
@@ -1030,6 +1097,130 @@ impl Checker<'_> {
         self.postponed_call_constraints
             .iter()
             .any(|constraints| constraints.mentions_formal(ty))
+    }
+
+    /// Re-enter `call`'s postponed frame and return the call-site function type a lambda argument
+    /// must be checked against. Selection publishes parameters over the declaration's formals, so
+    /// a builder lambda would otherwise be rechecked as `MutableSet<E>.() -> Unit` after its frame
+    /// was popped. The call-site type still names `E(call)`, and the frame collects what the body
+    /// proves about it.
+    pub(super) fn reopen_call_lambda(
+        &mut self,
+        call: ExprId,
+        argument: ExprId,
+        call_site_params: Option<&[Ty]>,
+        parameter: usize,
+    ) -> Option<Ty> {
+        let expected = call_site_params?.get(parameter).copied()?;
+        let site = self.call_site(call);
+        if !crate::types::ty_mentions_call_variable(expected, site) {
+            return None;
+        }
+        let mut formals = Vec::new();
+        collect_site_formals(expected, site, &mut formals);
+        if formals.is_empty() {
+            return None;
+        }
+        let already = self.postponed_call_constraints.last().is_some_and(|frame| {
+            frame.formals.iter().any(|formal| {
+                crate::types::call_site_variable(*formal)
+                    .is_some_and(|variable| variable.site == site)
+            })
+        });
+        let TyKind::Fun(function) = expected.non_null().kind() else {
+            return None;
+        };
+        if already {
+            return Some(expected);
+        }
+        let (function, entered) = PostponedCallConstraints::enter_for_function(
+            self.postponed_call_site(call, argument),
+            &mut self.postponed_call_constraints,
+            &formals,
+            function,
+        );
+        entered.then(|| expected.rewrap_nullability(Ty::from(TyKind::Fun(function))))
+    }
+
+    /// Fold a frame opened by [`Self::reopen_call_lambda`] into `bindings`, under the declaration
+    /// formals the call publishes. A solution that still names the call's own variables is not
+    /// concrete yet and stays in the frame.
+    pub(super) fn absorb_open_call_frame(
+        &mut self,
+        call: ExprId,
+        bindings: &mut crate::symbol_resolver::GSigBinds,
+    ) -> bool {
+        let site = self.call_site(call);
+        let belongs = |frame: &PostponedCallConstraints| {
+            frame.formals.iter().any(|formal| {
+                crate::types::call_site_variable(*formal)
+                    .is_some_and(|variable| variable.site == site)
+            })
+        };
+        let mut solved = false;
+        while self.postponed_call_constraints.last().is_some_and(belongs) {
+            let frame = self
+                .postponed_call_constraints
+                .pop()
+                .expect("open call frame");
+            for formal in &frame.formals {
+                let Some(variable) = crate::types::call_site_variable(*formal) else {
+                    continue;
+                };
+                if variable.site != site {
+                    continue;
+                }
+                let Some(solution) = self.postponed_solution(&frame, formal.as_str()) else {
+                    continue;
+                };
+                if ty_mentions_param(solution, &frame.formals) {
+                    continue;
+                }
+                bindings.insert(crate::types::TyParamName::new(variable.formal), solution);
+                solved = true;
+            }
+        }
+        solved
+    }
+
+    /// Publish `signature`'s declaration bounds that a selected binding still owes an enclosing
+    /// postponed variable. A bound that still names one of `signature`'s own unsolved formals is
+    /// not evidence yet: `C : MutableCollection<in R>` with `R` open does not say what the
+    /// builder's element is. Once the lambda has fixed `R` to `String`, the same binding
+    /// `C = MutableSet<E(call)>` contributes `String <: E(call)`.
+    pub(super) fn publish_postponed_declaration_bounds(
+        &mut self,
+        call: ExprId,
+        signature: &crate::libraries::GenericSig,
+        bindings: &crate::symbol_resolver::GSigBinds,
+    ) {
+        for (index, formal) in signature.formals.iter().enumerate() {
+            let Some(actual) = bindings.get(formal.as_str()).copied() else {
+                continue;
+            };
+            for &bound in signature.formal_bounds.get(index).into_iter().flatten() {
+                let expected = crate::symbol_resolver::ty_subst_keep_unbound(bound, bindings);
+                let bound_awaits_callee = signature.formals.iter().any(|open| {
+                    !bindings.contains_key(open.as_str())
+                        && ty_mentions_param(expected, std::slice::from_ref(open))
+                });
+                if bound_awaits_callee {
+                    continue;
+                }
+                if !self.receiver_is_assignable(actual, expected)
+                    && !self.nominal_function_bound_admits(actual, expected)
+                    && (self.postponed_call_mentions(actual)
+                        || self.postponed_call_mentions(expected))
+                {
+                    self.expect_assignable(
+                        expected,
+                        actual,
+                        self.call_callee_name_span(call),
+                        "type argument",
+                    );
+                }
+            }
+        }
     }
 
     /// Receiver selection may admit a satisfiable active inference variable without publishing

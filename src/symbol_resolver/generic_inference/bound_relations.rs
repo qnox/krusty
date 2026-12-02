@@ -555,6 +555,44 @@ pub(crate) fn generic_bindings_satisfy_bounds(
     generic_binding_bound_violation(generic_sig, bindings, admits).is_none()
 }
 
+/// Whether every failed declaration bound is waiting on `enclosing`, not a finished type.
+///
+/// `mapNotNullTo`'s `C : MutableCollection<in R>` with `C = MutableSet<E>` asks whether
+/// `MutableSet<E>` is a `MutableCollection<in R>`. While `E` is still a postponed builder
+/// variable, that relation is a constraint on `E` (`R <: E`), so the candidate stays applicable.
+/// A concrete actual, or a variable that is not one of `enclosing`, is a definite violation.
+/// An empty `enclosing` list never defers.
+pub(crate) fn generic_bound_failures_wait_on(
+    generic_sig: &GenericSig,
+    bindings: &GSigBinds,
+    enclosing: &[crate::types::TyParamName],
+    mut admits: impl FnMut(Ty, Ty) -> bool,
+) -> bool {
+    if enclosing.is_empty() {
+        return false;
+    }
+    let mut bindings = bindings.clone();
+    complete_dependent_bound_bindings(generic_sig, &mut bindings, 0);
+    let mut deferred = false;
+    for (formal, bounds) in generic_sig.formals.iter().zip(&generic_sig.formal_bounds) {
+        let Some(actual) = bindings.get(formal.as_str()).copied() else {
+            continue;
+        };
+        let actual = actual.projection_inner().unwrap_or(actual);
+        for bound in bounds {
+            let bound = crate::types::ty_subst_formals(*bound, &generic_sig.formals, &bindings);
+            if admits(actual, bound) {
+                continue;
+            }
+            if !crate::types::ty_mentions_param(actual, enclosing) {
+                return false;
+            }
+            deferred = true;
+        }
+    }
+    deferred
+}
+
 /// Return the first declaration-bound relation rejected by the completed call-site bindings.
 ///
 /// Classifier type arguments are concrete instantiations, so constructor selection uses this
