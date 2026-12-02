@@ -7,14 +7,12 @@
 annotations/annotationWithDefaultArgInDifferentModule.kt
 annotations/deserializedLocalClassArgument.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
-annotations/instances/annotationEqHc.kt
 annotations/instances/annotationInstances.kt
 annotations/instances/annotationInstancesEmptyDefault.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/annotationToString.kt
 annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/arraysAndKClass.kt
-annotations/instances/enumAndKClass.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/innerAnnotationInstantiation.kt
 annotations/instances/instanceEquality.kt

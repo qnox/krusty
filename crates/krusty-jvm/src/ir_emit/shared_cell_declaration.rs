@@ -141,11 +141,14 @@ impl Emitter<'_> {
 
     /// The reference an `ObjectRef` stores.
     ///
-    /// kotlinc writes the operand into `element` without coercing it to the variable's class. The
-    /// use site keeps that cast. After the captured-vars pass turns the box back into a local, the
-    /// local has the operand's class, so the use-site `checkcast` stays. Coercing at the store
-    /// would make the local the variable's class and the use-site cast would be deleted.
-    /// A scalar coercion still boxes; only a reference already on the stack skips the cast.
+    /// kotlinc writes the operand into `element` without a plain `checkcast` to the variable's
+    /// class. The use site keeps that cast. After the captured-vars pass turns the box back into a
+    /// local, the local has the operand's class, so the use-site `checkcast` stays. Coercing at
+    /// the store would make the local the variable's class and the use-site cast would be deleted.
+    ///
+    /// Only that plain cast is skipped. An annotation getter's `java.lang.Class` is rebuilt as a
+    /// `KClass` here, and a `Unit` call's erased reference is replaced by `Unit.INSTANCE`. Neither
+    /// is a cast the use site repeats.
     pub(super) fn object_cell_stored_reference(&self, value: ExprId) -> ExprId {
         let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -156,6 +159,17 @@ impl Emitter<'_> {
         else {
             return value;
         };
+        if !self.implicit_coercion_is_plain_reference_cast(arg, type_operand) {
+            return value;
+        }
+        arg
+    }
+
+    /// Whether this implicit coercion only `checkcast`s one reference to another.
+    ///
+    /// `emit_implicit_coercion` also rebuilds an annotation `KClass` from `java.lang.Class` and
+    /// replaces a `Unit` call's reference result with `Unit.INSTANCE`. Those stay on the store.
+    fn implicit_coercion_is_plain_reference_cast(&self, arg: ExprId, type_operand: Ty) -> bool {
         let source = ir_ty_to_jvm(
             &self
                 .ir
@@ -163,11 +177,16 @@ impl Emitter<'_> {
                 .unwrap_or_else(|| self.value_ty(arg)),
         );
         let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
-        if source.is_reference() && target.is_reference() {
-            arg
-        } else {
-            value
+        if !source.is_reference() || !target.is_reference() {
+            return false;
         }
+        if crate::annotation_kclass::is_kclass_storage_read(type_operand, source) {
+            return false;
+        }
+        if type_operand == Ty::Unit && matches!(self.ir.expr(arg), IrExpr::Call { .. }) {
+            return false;
+        }
+        true
     }
 
     fn emit_new_holder(&mut self, class: &str, code: &mut CodeBuilder) {
