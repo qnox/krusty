@@ -31,6 +31,8 @@ pub(super) struct ArgumentContradictions {
     mismatches: Vec<(ExprId, Ty)>,
     /// The source ordinal of the first rejected argument.
     first_argument: usize,
+    /// The formal the callable returns, when the return type is that formal itself.
+    result_formal: Option<crate::types::TyParamName>,
 }
 
 impl Checker<'_> {
@@ -69,13 +71,29 @@ impl Checker<'_> {
         call: ExprId,
         contradictions: ArgumentContradictions,
     ) {
+        let open_rejection = contradictions
+            .mismatches
+            .iter()
+            .any(|(argument, expected)| {
+                self.unsatisfiable_open_type(
+                    *argument,
+                    self.expr_types[argument.0 as usize],
+                    *expected,
+                )
+                .is_some()
+            });
         let ArgumentContradictions {
             formals,
             owner,
             mismatches,
+            result_formal,
             ..
         } = contradictions;
+        let hide_result = open_rejection && self.lambda_returns.unit_coerced_tails.contains(&call);
         for (formal, _) in formals.iter().filter(|(_, uninferred)| *uninferred) {
+            if hide_result && result_formal.as_ref() == Some(formal) {
+                continue;
+            }
             self.report_uninferred_formal(call, formal);
         }
         let owners = self.publish_formal_identity_owners(
@@ -85,8 +103,13 @@ impl Checker<'_> {
             owner,
         );
         for (argument, expected) in mismatches {
-            let actual = self.expr_types[argument.0 as usize];
+            let closed = self.expr_types[argument.0 as usize];
+            let (actual, open_owners) = self
+                .unsatisfiable_open_type(argument, closed, expected)
+                .map_or((closed, Vec::new()), |(open, owners)| (open, owners));
+            let open_owners = self.publish_open_variable_owners(&open_owners);
             self.report_assignability_error(expected, actual, self.span(argument), "argument");
+            self.restore_type_parameter_owners(open_owners);
         }
         self.restore_type_parameter_owners(owners);
     }
@@ -241,6 +264,11 @@ impl ArgumentContradictions {
             owner,
             mismatches,
             first_argument: violations[0].argument,
+            result_formal: signature
+                .ret
+                .non_null()
+                .ty_param_name()
+                .map(crate::types::TyParamName::new),
         })
     }
 
