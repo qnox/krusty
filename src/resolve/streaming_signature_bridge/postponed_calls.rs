@@ -754,6 +754,7 @@ mod tests {
             spread: false,
             integer_literal: None,
             lambda: false,
+            trailing_lambda: false,
             contextual_call,
             wrapped_contextual_call,
         })
