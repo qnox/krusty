@@ -48,11 +48,20 @@ pub fn kotlin_native_multimodule_outcome_with(
     compilation: FragmentCompilation,
 ) -> Option<NativeModulesOutcome> {
     let recorded_source = [("modules.kt", source)];
-    let fingerprint_arguments = [match compilation {
+    // The recording follows what the oracle was given: a directive-selected test-only feature
+    // supplies a JVM property to the compiler, so only those cases re-record. Every other case
+    // keeps its recording.
+    let (_, arguments) = native_module_sources(source);
+    let mut fingerprint_arguments = vec![match compilation {
         FragmentCompilation::Together => "native-module-graph-v8-joint-fragments",
         FragmentCompilation::Separate => "native-module-graph-v9-separate-fragments",
     }
     .to_string()];
+    fingerprint_arguments.extend(
+        arguments
+            .into_iter()
+            .filter(|argument| argument.starts_with("-D")),
+    );
     let files = recorded(
         CompilationTarget::Native,
         "multimodule-program",
@@ -107,7 +116,13 @@ fn native_module_sources(source: &str) -> (Vec<krusty::conformance::ModuleBlock>
     .expect("Native module directives select a supported compiler configuration");
     let modules = krusty::conformance::split_modules(&prepared)
         .expect("the kotlinc-native multimodule oracle requires a valid // MODULE: graph");
-    (modules, configuration.arguments)
+    // A directive-selected test-only feature needs the JVM property Kotlin's own test runner
+    // supplies; the compiler server sets it on its JVM.
+    let mut arguments = krusty::conformance::reference_jvm_properties(
+        configuration.arguments.iter().map(String::as_str),
+    );
+    arguments.extend(configuration.arguments);
+    (modules, arguments)
 }
 
 /// The final module of an exact `// MODULE:` graph, every other module of which kotlinc-native
@@ -619,7 +634,10 @@ mod tests {
         )
         .expect("the pinned feature table")
         .language_argument("+CompanionBlocksAndExtensions");
-        assert_eq!(arguments, vec![flag]);
+        let mut expected =
+            krusty::conformance::reference_jvm_properties(std::iter::once(flag.as_str()));
+        expected.push(flag);
+        assert_eq!(arguments, expected);
     }
 
     #[test]

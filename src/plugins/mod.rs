@@ -858,6 +858,13 @@ pub trait IrPlugin {
         false
     }
 
+    /// Whether this plugin replaces the calls of the dependency declarations `owner` declares.
+    /// kotlinc runs such a plugin before its inliner, so common lowering keeps these calls for the
+    /// plugin instead of expanding an inline declaration from its serialized body.
+    fn replaces_dependency_calls_of(&self, _owner: crate::types::SemanticCallableOwner) -> bool {
+        false
+    }
+
     /// Add interfaces or superclasses to existing classes.
     fn generate_supertypes(&self, _ir: &mut IrFile, _ctx: &PluginContext) {}
 
@@ -1568,6 +1575,14 @@ impl PluginHost {
         self.plugins
             .iter()
             .any(|plugin| plugin.passes_transformed_entry_defaults(entry))
+    }
+
+    /// Whether a registered plugin [replaces the calls of `owner`'s dependency
+    /// declarations](IrPlugin::replaces_dependency_calls_of).
+    pub fn replaces_dependency_calls_of(&self, owner: crate::types::SemanticCallableOwner) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.replaces_dependency_calls_of(owner))
     }
 
     /// Every registered plugin's [`IrPlugin::sam_with_receiver_annotations`].

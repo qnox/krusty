@@ -188,6 +188,14 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
+    /// 2.5 kotlinc also accepts `27` and `28`.
+    JvmTargetsEndAt26 {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// `-Xreturn-value-checker` takes only `disable`, `check` and `full`; from 2.5 it also takes
     /// `default`, which leaves the mode to the language version.
     ReturnValueCheckerHasNoDefaultMode {
@@ -241,6 +249,16 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// A copy of an inline function's anonymous object declares its fields before the objects its
+    /// constructor and methods create are regenerated, so a field whose type is such an object
+    /// keeps the original class's type while the code stores the regenerated copy: reading the
+    /// object throws `NoSuchFieldError`.
+    InlineObjectFieldKeepsOriginalNestedType {
+        since: None,
+        fixed_in: Some(KotlinVersion::new(2, 5, 0)),
+        kind: Defect,
+        platforms: [Jvm],
     }
     /// A class's `Companion` field leads its field table, before the instance fields, and the
     /// statics hoisted from its companion object follow the instance fields. From 2.5 kotlinc

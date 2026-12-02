@@ -791,6 +791,34 @@ impl<'a> KlibCalleeFacts<'a> {
         }
     }
 
+    /// The `suspendCoroutineUninterceptedOrReturn` call shape `identity` is, authenticated against
+    /// its serialized declaration; `None` for any other declaration.
+    pub(super) fn unintercepted_suspension(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<
+        Option<super::body_lowering::UninterceptedSuspensionCall>,
+        super::decline::KlibBodyDeclineReason,
+    > {
+        // Two selected declarations prove no intrinsic; the call's own linking reports them.
+        let Some(KlibCalleeFact::Selected(callables)) = self.get(identity) else {
+            return Ok(None);
+        };
+        let selected = callables[0];
+        if super::continuation_intrinsics::unintercepted_suspension(selected).is_none() {
+            return Ok(None);
+        }
+        let (arena, declaration) = bodies
+            .function(identity)
+            .ok_or(super::decline::KlibBodyDeclineReason::Unjoined)?;
+        super::continuation_intrinsics::authenticate_unintercepted_suspension(
+            selected,
+            arena,
+            declaration,
+        )
+    }
+
     /// The continuation interception `identity` is, which body lowering expands to the coroutine
     /// class's own interception: no declaration of it is emitted or called.
     pub(crate) fn intercepted_continuation(

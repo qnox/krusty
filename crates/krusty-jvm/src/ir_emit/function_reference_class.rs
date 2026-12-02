@@ -60,10 +60,13 @@ pub(super) fn emit_func_ref_class(
         c.superclass()
     };
     // The carrier's generic header: its runtime base class, then the Kotlin function type it
-    // implements (and the suspend marker interface), written as a supertype, without wildcards.
+    // implements (and the suspend marker interface), written as a supertype, without wildcards. A
+    // function type that reduces to its raw class carries no type arguments to record, so the
+    // class has no `Signature`, as in kotlinc.
     let suspend = fr.is_suspend;
     let signature = JvmSignatureFormatter::new(ir, env)
         .ty_at(&fr.function_type, Wildcards::Supertype)
+        .filter(|function| function.contains('<'))
         .map(|function| {
             let marker = if suspend {
                 "Lkotlin/coroutines/jvm/internal/SuspendFunction;"
@@ -96,6 +99,20 @@ pub(super) fn emit_func_ref_class(
             Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
             None => cw.set_enclosing_class(&owner),
         }
+    }
+    // A reference the inline function itself declares is mapped like the lambdas it declares: the
+    // class carries the function's file as its own source map. One nested in a class or lambda
+    // of that function is the outer class's code, already mapped.
+    if matches!(c.enclosure, Some(krusty::ir::IrEnclosure::Function(function)) if ir.inline_fns.contains(&function))
+    {
+        super::enclosure::start_inline_class_source_map(
+            ir,
+            env.override_results,
+            c,
+            None,
+            facade,
+            &mut cw,
+        );
     }
     env.inner_classes.register(&mut cw);
     cw.add_interface(&jvm_function_interface(physical_arity));

@@ -55,6 +55,7 @@ fn class_info_within(
         java_targets: Vec::new(),
         inner_classes: Vec::new(),
         permitted_subclasses: Vec::<String>::new().into(),
+        record_components: None,
         annotation_element_defaults: Vec::new(),
         inner_metadata: None,
     }

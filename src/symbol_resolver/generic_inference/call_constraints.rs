@@ -177,9 +177,17 @@ fn infer_generic_call_constraints_with_receiver_and_argument_ordinals(
         if invariantly_fixed.contains(formal.as_str()) {
             continue;
         }
-        constraints
-            .nullable_flexible_roots
-            .insert(formal.to_string());
+        // A bare `null` has no type of its own. It still contributes `Nothing?`, but it does not
+        // freeze the variable: `completedFuture(null)` expected as `Future<String>` fixes `U` to
+        // `String`, and the platform parameter accepts the null. A nullable value (`String?`)
+        // does freeze it, so a non-null expectation cannot widen that value back.
+        let null_only = actual == Ty::Null
+            || matches!(actual.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing);
+        if !null_only {
+            constraints
+                .nullable_flexible_roots
+                .insert(formal.to_string());
+        }
         collect_call_inference_constraints(
             source,
             variable,
