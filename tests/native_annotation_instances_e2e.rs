@@ -87,3 +87,12 @@ fn an_annotation_compares_its_floating_point_members_on_the_total_order() {
     expect_box_ok_with_stdlib(source, "AnnotationFloats");
     expect_native_box(source, "AnnotationFloats", "OK");
 }
+
+/// A nested annotation instance renders by its Kotlin qualified name, not the physical `Outer$Inner`.
+/// The program is the shared regression every backend runs.
+#[test]
+fn a_nested_annotation_instance_renders_its_qualified_name() {
+    let source = include_str!("box_regressions/NestedAnnotationInstanceToString.kt");
+    expect_box_ok_with_stdlib(source, "NestedAnnotationInstanceToString");
+    expect_native_box(source, "NestedAnnotationInstanceToString", "OK");
+}

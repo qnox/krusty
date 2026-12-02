@@ -1505,7 +1505,9 @@ impl<'a> FileLowering<'a> {
     ) -> Result<(), Unsupported> {
         let layout = self.model.layout(class).clone();
         let declaration = self.ir.classes[class as usize].clone();
-        let kotlin_name = self.kotlin_name(class);
+        // kotlinc renders an annotation instance by its Kotlin qualified name (`Outer.Inner`), where
+        // the physical name joins a nested class with `$`.
+        let kotlin_name = declaration.fq_name_id().kotlin_qualified_name();
         let name = format!("{}.{member:?}", declaration.fq_name());
         let descriptor = self.classes[class as usize].descriptor;
         // Each member as (its Kotlin name, its type, where it sits).
