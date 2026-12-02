@@ -176,3 +176,70 @@ fn a_regenerated_constructor_inlining_the_lambdas_it_invokes_runs() {
         .collect::<Vec<_>>();
     common::expect_box_ok_files_with_stdlib(&sources, "ConstructorLambdasKt");
 }
+
+// A callee whose compiled body keeps a crossinline lambda as a value (here the suspend literals
+// `source`, `consumeEach` and `fold` materialize around their parameters) takes the byte splice
+// (`LambdaKeptAsValue`), because kotlinc's inliner never meets such a use. The program chains the
+// suspend literals through four calls of one module; kotlinc and krusty both run it to `OK`.
+//
+// PLATFORM-SPECIFIC: the route is the JVM byte inliner's, and kotlinc inlines these suspend
+// literals into the regenerated objects, so the class files are not compared here until the
+// byte inliner owns suspending literals.
+const KEPT_AS_VALUE: &str = r#"import kotlin.coroutines.*
+
+interface Sink {
+    suspend fun send(item: Int)
+}
+
+interface Source {
+    suspend fun consume(sink: Sink)
+}
+
+inline fun source(crossinline action: suspend Sink.() -> Unit): Source = object : Source {
+    override suspend fun consume(sink: Sink) {
+        action(sink)
+    }
+}
+
+suspend inline fun Source.consumeEach(crossinline action: suspend (Int) -> Unit) {
+    consume(object : Sink {
+        override suspend fun send(item: Int) = action(item)
+    })
+}
+
+suspend inline fun Source.fold(initial: Int, crossinline operation: suspend (Int, Int) -> Int): Int {
+    var acc = initial
+    consumeEach {
+        acc = operation(acc, it)
+    }
+    return acc
+}
+
+inline fun Source.filter(crossinline predicate: (Int) -> Boolean): Source = source {
+    consumeEach {
+        if (predicate(it)) send(it)
+    }
+}
+
+fun range(start: Int, count: Int): Source = source {
+    for (i in start until start + count) send(i)
+}
+
+fun box(): String {
+    var result = 0
+    suspend { result = range(1, 4).filter { it % 2 == 0 }.fold(0) { a, b -> a + b } }
+        .startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
+    return if (result == 6) "OK" else "result $result"
+}
+"#;
+
+#[test]
+fn a_crossinline_lambda_a_compiled_body_keeps_as_a_value_runs_like_kotlinc() {
+    let sources = [("KeptAsValue.kt", KEPT_AS_VALUE)];
+    assert_eq!(
+        common::kotlinc_box_files_result(&sources, "KeptAsValueKt"),
+        "OK",
+        "kotlinc reference for suspend literals chained through crossinline parameters",
+    );
+    common::expect_box_ok_files_with_stdlib(&sources, "KeptAsValueKt");
+}
