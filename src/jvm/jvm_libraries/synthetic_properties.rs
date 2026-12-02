@@ -215,23 +215,32 @@ impl AccessorInventory {
     /// Add the accessors of a record's components. A Java record's component `name` is read through
     /// the accessor method `name()`, which declares the synthetic property `name` although its
     /// spelling carries no `get`/`is` prefix; the component's private field is not a read the use
-    /// site can make. Only a method the inventory already holds is a getter, so a component whose
-    /// accessor is absent declares nothing, and a `getName()` beside the component `name` wins.
+    /// site can make. A component whose accessor is absent declares nothing. A bean getter already
+    /// indexed under that name wins only when `bean_getters` names a declaration of it: zero value
+    /// parameters and a non-void return. A parameterized or void method of the same spelling is not
+    /// that getter, so it does not hide the component accessor.
     pub(super) fn with_record_components<'a>(
         mut self,
         components: impl IntoIterator<Item = &'a str>,
         methods: &HashSet<&str>,
+        bean_getters: &HashSet<&str>,
     ) -> Self {
         for component in components {
             if !methods.contains(component) {
                 continue;
             }
-            // A `get`/`is` accessor the class declares for the component's name declares the
-            // property itself; the component accessor yields to it rather than competing.
             let spellings = self.getters.entry(component.to_string()).or_default();
-            if spellings.is_empty() {
-                spellings.push(component.to_string());
+            if spellings
+                .iter()
+                .any(|spelling| bean_getters.contains(spelling.as_str()))
+            {
+                continue;
             }
+            if spellings.iter().any(|spelling| spelling == component) {
+                continue;
+            }
+            spellings.push(component.to_string());
+            spellings.sort_by_key(|spelling| accessor_precedence(component, spelling));
         }
         self
     }
@@ -272,12 +281,16 @@ impl super::JvmLibraries {
         internal_name: crate::types::TypeName,
         classifier: &crate::libraries::LibraryType,
     ) -> AccessorInventory {
-        let methods: Vec<&str> = classifier
+        let instance_members: Vec<_> = classifier
             .members
             .iter()
             .filter(|member| !member.is_member_extension())
+            .collect();
+        let methods: Vec<&str> = instance_members
+            .iter()
             .map(|member| member.name.as_str())
             .collect();
+        let bean_getters = bean_getter_names(instance_members.iter().copied());
         let components = self
             .cp
             .find_name(internal_name)
@@ -286,8 +299,25 @@ impl super::JvmLibraries {
         AccessorInventory::from_methods(methods.iter().copied()).with_record_components(
             components.iter().map(|name| &**name),
             &methods.iter().copied().collect(),
+            &bean_getters,
         )
     }
+}
+
+/// Method spellings that declare a bean getter: no value parameters, and a return other than
+/// `void`. The spelling alone (`getValue` for `getValue(int)`) is not a getter.
+fn bean_getter_names<'a>(
+    members: impl IntoIterator<Item = &'a crate::libraries::LibraryMember>,
+) -> HashSet<&'a str> {
+    members
+        .into_iter()
+        .filter(|member| bean_getter_declaration(&member.params, member.ret))
+        .map(|member| member.name.as_str())
+        .collect()
+}
+
+fn bean_getter_declaration(params: &[Ty], ret: Ty) -> bool {
+    params.is_empty() && ret != Ty::Unit
 }
 
 /// Inventory every method declared through `receiver`'s hierarchy. A Java classifier's synthetic
@@ -300,6 +330,7 @@ pub(super) fn hierarchy_inventory(
 ) -> AccessorInventory {
     let mut methods = Vec::new();
     let mut components: Vec<Box<str>> = Vec::new();
+    let mut bean_getter_spellings: HashSet<String> = HashSet::default();
     let mut seen = HashSet::default();
     let mut pending = vec![receiver.non_null()];
     while let Some(current) = pending.pop() {
@@ -313,6 +344,16 @@ pub(super) fn hierarchy_inventory(
             continue;
         };
         components.extend(record_components(internal).into_iter().flatten());
+        bean_getter_spellings.extend(
+            bean_getter_names(
+                classifier
+                    .members
+                    .iter()
+                    .filter(|member| !member.is_member_extension()),
+            )
+            .into_iter()
+            .map(str::to_string),
+        );
         // This inventory is entered only for a non-Kotlin receiver. Methods inherited by that Java
         // classifier are part of its Java surface even when Kotlin metadata owns the declaration
         // in a superclass (`JavaSubclass : KotlinBase`); the direct Kotlin receiver is rejected at
@@ -328,8 +369,12 @@ pub(super) fn hierarchy_inventory(
         pending.extend(crate::symbol_resolver::direct_supertypes(source, current));
     }
     let held: HashSet<&str> = methods.iter().map(String::as_str).collect();
-    AccessorInventory::from_methods(methods.iter().map(String::as_str))
-        .with_record_components(components.iter().map(|name| &**name), &held)
+    let bean_getters: HashSet<&str> = bean_getter_spellings.iter().map(String::as_str).collect();
+    AccessorInventory::from_methods(methods.iter().map(String::as_str)).with_record_components(
+        components.iter().map(|name| &**name),
+        &held,
+        &bean_getters,
+    )
 }
 
 #[cfg(test)]
@@ -383,5 +428,37 @@ mod tests {
         assert_eq!(inventory.getters("urlPath"), ["getUrlPath", "getURLPath"]);
         assert!(inventory.getters("both").is_empty());
         assert!(inventory.getters("toString").is_empty());
+    }
+
+    #[test]
+    fn a_bean_getter_is_a_zero_parameter_non_void_declaration() {
+        assert!(bean_getter_declaration(&[], Ty::Int));
+        assert!(bean_getter_declaration(&[], Ty::String));
+        assert!(!bean_getter_declaration(&[Ty::Int], Ty::Int));
+        assert!(!bean_getter_declaration(&[], Ty::Unit));
+    }
+
+    #[test]
+    fn a_parameterized_spelling_does_not_hide_the_record_accessor() {
+        let methods: HashSet<&str> = ["value", "getValue"].into_iter().collect();
+        let bean_getters = HashSet::default();
+        let inventory = AccessorInventory::from_methods(["getValue"]).with_record_components(
+            ["value"],
+            &methods,
+            &bean_getters,
+        );
+        assert_eq!(inventory.getters("value"), ["value", "getValue"]);
+    }
+
+    #[test]
+    fn a_zero_parameter_bean_getter_hides_the_record_accessor() {
+        let methods: HashSet<&str> = ["value", "getValue"].into_iter().collect();
+        let bean_getters: HashSet<&str> = ["getValue"].into_iter().collect();
+        let inventory = AccessorInventory::from_methods(["getValue"]).with_record_components(
+            ["value"],
+            &methods,
+            &bean_getters,
+        );
+        assert_eq!(inventory.getters("value"), ["getValue"]);
     }
 }
