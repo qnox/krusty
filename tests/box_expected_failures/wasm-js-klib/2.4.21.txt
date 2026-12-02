@@ -388,7 +388,6 @@ inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerClass/noPrimaryConstructor.kt
-intrinsics/throwableParamOrder.kt
 intrinsics/tostring.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt
@@ -531,9 +530,6 @@ size/helloWorldPromise.kt
 specialBuiltins/bridges.kt
 specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
-specialBuiltins/exceptionCause.kt
-specialBuiltins/throwable.kt
-specialBuiltins/throwableCause.kt
 specialBuiltins/throwableComplex.kt
 specialBuiltins/throwableImpl.kt
 stringTrim/stringTrim.kt

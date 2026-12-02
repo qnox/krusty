@@ -172,11 +172,12 @@ impl AtomicOperation {
 /// grants intrinsic behavior from a coincidental source name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompilerIntrinsic {
-    /// An authenticated platform-stdlib exception constructor with no arguments or one `String?`.
-    /// The target owns storage for this exact declaring kind, including the nullable message.
+    /// An authenticated platform-stdlib exception constructor: `()`, `(message: String?)`,
+    /// `(cause: Throwable?)` or `(message: String?, cause: Throwable?)`, which the selected
+    /// declaration's own parameters name. The target owns storage for this exact declaring kind,
+    /// including the nullable message and cause.
     ThrowableConstructor {
         kind: super::RuntimeExceptionKind,
-        message: bool,
     },
     /// The authenticated `Throwable.message: String?` getter, not a same-named user property.
     ThrowableMessage,
