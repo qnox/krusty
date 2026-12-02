@@ -80,10 +80,6 @@ pub(super) fn is_closed_range(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/ranges/ClosedRange"])
 }
 
-pub(super) fn is_closed_floating_range(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/ranges/ClosedFloatingPointRange"])
-}
-
 pub(super) fn integral_range_element(internal: TypeName) -> Option<IntegralRangeElement> {
     Some(
         if is_identity(
