@@ -279,3 +279,23 @@ fn a_library_generated_equals_bound_narrows_in_the_consumer() {
         result.krusty_stderr
     );
 }
+
+/// The generated `equals` of a generic data class is bound to the class with its own type
+/// parameters, so an equality with a receiver of `Box<String>` proves the other operand is a
+/// `Box<String>`; the argument reads as `String`, not as an erased `Box`.
+const GENERIC_DATA_CLASS_BOUND: &str = "\
+// LANGUAGE: +StrictEquals
+data class Box<T>(val t: T)
+
+fun length(a: Box<String>, b: Any): Int { if (a == b) return b.t.length; return 0 }
+fun erased(a: Box<String>, b: Any): Int { if (a == b) return b.t.hashCode(); return 0 }
+fun star(a: Box<*>, b: Any): Any? { if (a == b) return b.t; return null }
+";
+
+#[test]
+fn a_generic_data_class_bound_keeps_the_receivers_type_arguments() {
+    common::assert_errors_match_kotlinc(
+        &[("main.kt", GENERIC_DATA_CLASS_BOUND)],
+        &common::language_directives::kotlinc_args(GENERIC_DATA_CLASS_BOUND),
+    );
+}
