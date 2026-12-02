@@ -1191,20 +1191,23 @@ pub(super) fn realize(
                             })
                     })
                     .collect::<Vec<_>>();
-                (inline_parameters, args)
+                (inline_parameters, args.clone())
             }
             // A same-module call the backend inlines from its callee's compiled body carries its
-            // declaration's parameter types and modifiers on the call.
-            IrExpr::Call { args, .. } if ir.compiled_inline_call(call).is_some() => {
-                let inline_parameters = (0..args.len())
+            // declaration's parameter types and modifiers on the call, whether it is a static or a
+            // member call.
+            _ => {
+                let Some(operands) = ir.compiled_inline_operands(call) else {
+                    continue;
+                };
+                let inline_parameters = (0..operands.arguments.len())
                     .map(|parameter| {
                         crate::inline_parameters::is_inline_parameter(ir, call, parameter)
                             == Some(true)
                     })
                     .collect::<Vec<_>>();
-                (inline_parameters, args)
+                (inline_parameters, operands.arguments)
             }
-            _ => continue,
         };
         for (&argument, inline) in args.iter().zip(inline_parameters) {
             if inline
