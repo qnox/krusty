@@ -252,6 +252,131 @@ fn explicit_nullable_java_type_argument_rejects_an_unsafe_call() {
     );
 }
 
+/// `J<String?>().get()` is `String?`. The flexible `T!` collapses when its argument is already
+/// nullable, so a bare call is rejected the way kotlinc 2.4.21 rejects it.
+#[test]
+fn explicit_nullable_java_type_argument_rejects_an_unsafe_call_on_a_member_return() {
+    const FACE: &str = "public class J<T> {\n\
+        \x20   public T get() { return null; }\n\
+        }\n";
+    let Some((java_dir, _)) =
+        common::javac_compile(&[("J.java".to_string(), FACE.to_string())], &[])
+    else {
+        eprintln!("skipping: JDK unavailable");
+        return;
+    };
+    let source = "fun main() {\n    J<String?>().get().length\n}\n";
+    let result =
+        common::compiler_diagnostics(&[("Return.kt", source)], std::slice::from_ref(&java_dir));
+    if let Some(root) = java_dir.parent() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    assert_ne!(
+        result.reference_code, 0,
+        "kotlinc rejects the nullable receiver: {}",
+        result.reference_stderr
+    );
+    assert_ne!(
+        result.krusty_code, 0,
+        "krusty rejects the nullable receiver: {}",
+        result.krusty_stderr
+    );
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(krusty.len(), 1, "one diagnostic, got {krusty:?}");
+    assert_eq!(
+        reference.len(),
+        1,
+        "kotlinc emits one diagnostic: {reference:?}"
+    );
+    assert_eq!(
+        krusty, reference,
+        "krusty {krusty:?}\nkotlinc {reference:?}"
+    );
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| (
+                error.file.as_str(),
+                error.line,
+                error.column,
+                error.message.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            "Return.kt",
+            2,
+            23,
+            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+        )]
+    );
+}
+
+/// `List<E>` inside a Java SAM keeps an explicit nullable argument. `xs[0]` is `String?`.
+#[test]
+fn explicit_nullable_java_type_argument_rejects_an_unsafe_call_on_a_nested_list() {
+    const FACE: &str = "public class J<T> {\n\
+        \x20   J(F<T> f) {}\n\
+        \n\
+        \x20   public interface F<E> {\n\
+        \x20       void foo(java.util.List<E> e);\n\
+        \x20   }\n\
+        }\n";
+    let Some((java_dir, _)) =
+        common::javac_compile(&[("J.java".to_string(), FACE.to_string())], &[])
+    else {
+        eprintln!("skipping: JDK unavailable");
+        return;
+    };
+    let source = "fun main() {\n    J<String?> { xs ->\n        xs[0].length\n    }\n}\n";
+    let result =
+        common::compiler_diagnostics(&[("NestedSam.kt", source)], std::slice::from_ref(&java_dir));
+    if let Some(root) = java_dir.parent() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    assert_ne!(
+        result.reference_code, 0,
+        "kotlinc rejects the nullable receiver: {}",
+        result.reference_stderr
+    );
+    assert_ne!(
+        result.krusty_code, 0,
+        "krusty rejects the nullable receiver: {}",
+        result.krusty_stderr
+    );
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(krusty.len(), 1, "one diagnostic, got {krusty:?}");
+    assert_eq!(
+        reference.len(),
+        1,
+        "kotlinc emits one diagnostic: {reference:?}"
+    );
+    assert_eq!(
+        krusty, reference,
+        "krusty {krusty:?}\nkotlinc {reference:?}"
+    );
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| (
+                error.file.as_str(),
+                error.line,
+                error.column,
+                error.message.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            "NestedSam.kt",
+            3,
+            14,
+            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+        )]
+    );
+}
+
 /// `@Nullable String` stays nullable when it is the same type as the type argument. The type
 /// parameter is flexible, so `a: String` fits `T = String?`; `b` does not, because it is declared
 /// `@Nullable String` rather than an occurrence of `T`.
