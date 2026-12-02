@@ -3408,16 +3408,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
             }
         }
-        let function_expected = self.with_resolver(scope, |resolver| {
-            Some(resolver.has_zero_argument_member_function(receiver.get(), spelling))
-        });
-        if function_expected == Ok(true) {
-            return Err(self.record_source_diagnostic(
-                scope.owner,
-                origin,
-                crate::diagnostic_wording::function_invocation_expected(spelling),
-            ));
-        }
         Err(self.record_missing_member(scope, origin, receiver.get(), spelling))
     }
 
@@ -3664,34 +3654,32 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     // function type or a `fun interface`. Run that convention through this same
                     // member selector so candidate collection, generic inference, argument
                     // mapping, and source-signature demand stay shared with ordinary calls.
-                    // A non-callable value (`list.size()` where `size` is an `Int`) is not an
-                    // unresolved `invoke`: the body checker reports that the property cannot be
-                    // called. Reporting the lookup here would add a second diagnostic.
-                    if spelling != "invoke" {
-                        let has_invoke = self
+                    // A value with no `invoke` member is not an unresolved lookup; the body
+                    // checker reports that the property cannot be called.
+                    if spelling != "invoke"
+                        && !self
                             .with_resolver(scope, |resolver| {
-                                Some(
-                                    !resolver
-                                        .receiver_callables(callee.get(), "invoke")
-                                        .functions()
-                                        .is_empty(),
-                                )
+                                Some(super::super::invoke_selection::receiver_declares_invoke_function(
+                                    resolver,
+                                    callee.get(),
+                                ))
                             })
-                            .unwrap_or(false);
-                        if has_invoke {
-                            return self.select_member_call(
-                                scope,
-                                "invoke",
-                                origin,
-                                callee,
-                                arguments,
-                                &[],
-                                trailing_lambda,
-                                signature_result_constraint,
-                                demand,
-                            );
-                        }
+                            .unwrap_or(false)
+                    {
                         return Err(Self::failure());
+                    }
+                    if spelling != "invoke" {
+                        return self.select_member_call(
+                            scope,
+                            "invoke",
+                            origin,
+                            callee,
+                            arguments,
+                            &[],
+                            trailing_lambda,
+                            signature_result_constraint,
+                            demand,
+                        );
                     }
                 }
                 let argument_names = Self::written_argument_names(arguments);

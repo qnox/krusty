@@ -25,6 +25,18 @@ pub(super) struct InvokeArguments<'a> {
 }
 
 /// The receiver expression an `invoke` plan records, and the type that plan selected it at.
+/// Whether `receiver` declares a member `invoke`. A property call whose value has none is not
+/// an unresolved `invoke`: the body checker reports that the property cannot be called.
+pub(super) fn receiver_declares_invoke_function(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    receiver: Ty,
+) -> bool {
+    !resolver
+        .receiver_callables(receiver, "invoke")
+        .functions()
+        .is_empty()
+}
+
 pub(super) struct InvokeReceiver {
     pub(super) expression: ExprId,
     pub(super) ty: Ty,
