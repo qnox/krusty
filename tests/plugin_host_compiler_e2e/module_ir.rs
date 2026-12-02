@@ -22,6 +22,18 @@ const CALLS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/crates/krusty-plugin-host/tests/fixtures/module_ir/Calls.kt"
 );
+const PROPERTIES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/Properties.kt"
+);
+const WRITES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/Writes.kt"
+);
+const HOLDER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/setter/Holder.kt"
+);
 const SAMPLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/crates/krusty-plugin-host/tests/fixtures/module_ir/Sample.kt"
@@ -100,14 +112,21 @@ fn dump_option(out: &Path) -> String {
 
 /// What the dump plugin writes when kotlinc compiles `source` itself.
 fn kotlinc_dump(runtime: &HostRuntime, source: &str) -> String {
+    kotlinc_dump_over(runtime, source, &[])
+}
+
+/// [`kotlinc_dump`] with `libraries` on the classpath beside the stdlib.
+fn kotlinc_dump_over(runtime: &HostRuntime, source: &str, libraries: &[PathBuf]) -> String {
     let stem = Path::new(source).file_stem().unwrap().to_string_lossy();
     let out = temporary(&format!("kotlinc-dump-{stem}.txt"));
     let classes = temporary(&format!("kotlinc-dump-classes-{stem}"));
     let plugin = format!("-Xplugin={}", dump_plugin(runtime).display());
     let option = dump_option(&out);
+    let mut classpath = vec![stdlib(runtime)];
+    classpath.extend_from_slice(libraries);
     kotlinc(
         runtime,
-        &[stdlib(runtime)],
+        &classpath,
         &classes,
         &[source.as_ref()],
         &[OsStr::new(&plugin), OsStr::new("-P"), OsStr::new(&option)],
@@ -123,6 +142,16 @@ fn host_with_dump(runtime: &HostRuntime, out: &Path) -> Host {
 /// A host with the plugin classpath `plugins` loaded with `options`, and a session open over the
 /// stdlib.
 fn host_with(runtime: &HostRuntime, plugins: &[PathBuf], options: &[String]) -> Host {
+    host_with_libraries(runtime, plugins, options, &[])
+}
+
+/// [`host_with`] with `libraries` on the session's classpath beside the stdlib.
+fn host_with_libraries(
+    runtime: &HostRuntime,
+    plugins: &[PathBuf],
+    options: &[String],
+    libraries: &[PathBuf],
+) -> Host {
     let (_, env) = support::runtime();
     let mut host = start(runtime, &env);
     let entries: Vec<String> = plugins
@@ -131,8 +160,10 @@ fn host_with(runtime: &HostRuntime, plugins: &[PathBuf], options: &[String]) -> 
         .collect();
     host.load(&entries, options)
         .unwrap_or_else(|error| panic!("{error}"));
+    let mut classpath = vec![stdlib(runtime)];
+    classpath.extend_from_slice(libraries);
     host.open_session(&SessionRequest {
-        classpath: vec![stdlib(runtime)],
+        classpath,
         jdk_home: runtime.java_home.clone(),
         module_name: "main".into(),
         language_version: "2.4".into(),
@@ -411,15 +442,40 @@ fn a_parameter_default_a_plugin_adds_refuses_the_module() {
     );
 }
 
-/// A callable identity names a function, never a property, so a call of an accessor is refused
-/// rather than returned as a call of a function that does not exist.
+/// A call of a property's getter a plugin adds comes back as a call that names the property.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
-fn a_property_accessor_call_a_plugin_adds_refuses_the_module() {
-    assert_eq!(
-        rewrite_refusal("accessor"),
-        "a plugin produced a call of a property accessor, which krusty's plugin IR does not cover yet: CALL 'public open fun <get-length> (): kotlin.Int declared in kotlin.String' type=kotlin.Int origin=null"
+fn a_property_getter_call_a_plugin_adds_comes_back_naming_the_property() {
+    let (runtime, _) = runtime();
+    let mut host = host_with(
+        &runtime,
+        &[rewrite_plugin(&runtime)],
+        &[format!("plugin:fixture.rewrite:mode=accessor")],
     );
+    let returned = host
+        .generate(&sample())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let StatementIr::Expression(read) = &returned.files[0].functions[0].body.statements[0] else {
+        panic!("the plugin's read comes first");
+    };
+    let ExpressionKind::Call(call) = &read.kind else {
+        panic!("a call: {read:?}");
+    };
+    assert_eq!(
+        call.callee,
+        Callee::External(Box::new(CallableIdentity {
+            kind: CallableKind::Property {
+                name: "length".into()
+            },
+            package: "kotlin".into(),
+            classes: vec!["String".into()],
+            type_parameters: 0,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            value_parameters: Vec::new(),
+        }))
+    );
+    assert_eq!(call.arguments.len(), 1);
 }
 
 /// The plugin IR's function has no modifiers or annotations, so a plugin that adds either is
@@ -475,7 +531,12 @@ fn rewrite_refusal(mode: &str) -> String {
 
 /// `source`'s plugin IR as krusty's compiler builds it, against the stdlib and the session's JDK.
 fn krusty_ir(runtime: &HostRuntime, source: &str) -> ModuleIr {
-    let (module, diags) = krusty_ir_at(runtime, source, &[source.to_string()]);
+    krusty_ir_over(runtime, source, &[])
+}
+
+/// [`krusty_ir`] with `libraries` on the classpath beside the stdlib.
+fn krusty_ir_over(runtime: &HostRuntime, source: &str, libraries: &[PathBuf]) -> ModuleIr {
+    let (module, diags) = krusty_ir_at(runtime, source, &[source.to_string()], libraries);
     let messages: Vec<String> = diags.diags.iter().map(|diag| diag.msg.clone()).collect();
     module.unwrap_or_else(|| panic!("krusty refused {source}: {messages:?}"))
 }
@@ -485,6 +546,7 @@ fn krusty_ir_at(
     runtime: &HostRuntime,
     source: &str,
     paths: &[String],
+    libraries: &[PathBuf],
 ) -> (Option<ModuleIr>, krusty::diag::DiagSink) {
     let text = std::fs::read_to_string(source).unwrap();
     let mut diags = krusty::diag::DiagSink::new();
@@ -501,10 +563,9 @@ fn krusty_ir_at(
         "{} is not a JDK's module image",
         jdk.display()
     );
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
-        stdlib(runtime),
-        jdk,
-    ]));
+    let mut entries = vec![stdlib(runtime), jdk];
+    entries.extend_from_slice(libraries);
+    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(entries));
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("the JVM provider"),
     );
@@ -545,6 +606,50 @@ fn krusty_builds_the_ir_of_calls_and_constants_as_kotlinc_does() {
     let expected = kotlinc_dump(&runtime, CALLS);
     let out = temporary("krusty-calls-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
+    host.generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+}
+
+/// A read of a member property of a dependency is the call of its getter, as kotlinc's IR has it.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_a_dependency_property_read_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, PROPERTIES);
+    let expected = kotlinc_dump(&runtime, PROPERTIES);
+    let out = temporary("krusty-properties-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    host.generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+}
+
+/// A write to a `var` member and to a top-level `var` of a dependency is the call of its setter,
+/// and a read of a `val` member the call of its getter, in a module compiled beside its library.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_dependency_property_writes_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let library = temporary("writes-library");
+    let _ = std::fs::remove_dir_all(&library);
+    kotlinc(
+        &runtime,
+        &[stdlib(&runtime)],
+        &library,
+        &[Path::new(HOLDER)],
+        &[],
+    );
+    let libraries = [library];
+    let module = krusty_ir_over(&runtime, WRITES, &libraries);
+    let expected = kotlinc_dump_over(&runtime, WRITES, &libraries);
+    let out = temporary("krusty-writes-dump.txt");
+    let mut host = host_with_libraries(
+        &runtime,
+        &[dump_plugin(&runtime)],
+        &[dump_option(&out)],
+        &libraries,
+    );
     host.generate(&module)
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
@@ -630,7 +735,7 @@ fn a_module_is_built_only_in_an_open_session() {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn a_module_whose_paths_do_not_name_every_source_is_refused() {
     let (runtime, _) = runtime();
-    let (module, diags) = krusty_ir_at(&runtime, SAMPLE, &[]);
+    let (module, diags) = krusty_ir_at(&runtime, SAMPLE, &[], &[]);
     assert_eq!(module, None);
     let diagnostics: Vec<(u32, u32, u32, &str)> = diags
         .diags
@@ -718,8 +823,12 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
     let source_path = source.to_str().unwrap().to_string();
     for (text, spanned, what) in cases {
         std::fs::write(&source, text).unwrap();
-        let (module, diags) =
-            krusty_ir_at(&runtime, &source_path, std::slice::from_ref(&source_path));
+        let (module, diags) = krusty_ir_at(
+            &runtime,
+            &source_path,
+            std::slice::from_ref(&source_path),
+            &[],
+        );
         assert_eq!(module, None, "{text}");
         let lo = text.find(spanned).unwrap() as u32;
         let diagnostics: Vec<(u32, u32, u32, &str)> = diags
