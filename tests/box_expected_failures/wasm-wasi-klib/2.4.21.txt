@@ -500,7 +500,6 @@ regressions/kt2017.kt
 regressions/kt2060.kt
 regressions/kt5056.kt
 regressions/kt6434.kt
-regressions/multimodule/inlineBuiltString.kt
 regressions/multimodule/multimoduleDirectCollectionIterator.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
