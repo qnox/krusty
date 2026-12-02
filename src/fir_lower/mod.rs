@@ -271,15 +271,17 @@ pub(crate) fn lower_body_with_context(
         &mut local_callables.dependency_templates,
     );
     // A `const val` initializer is evaluated by kotlinc's frontend, which renders every constant
-    // as text on every target.
+    // as text on every target and folds NaN results.
     if index
         .declaration_header(declaration)
         .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::CONST))
     {
-        lowering.constants =
-            constant_evaluation::ConstantEvaluation::new(constant_evaluation::ConstantText {
+        lowering.constants = constant_evaluation::ConstantEvaluation::new(
+            constant_evaluation::ConstantText {
                 floating_point: true,
-            });
+            },
+            true,
+        );
     }
     let root_is_default = body.is_default_fragment();
     lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration);
@@ -734,6 +736,7 @@ impl<'a> BodyLowering<'a> {
                 constant_evaluation::ConstantText {
                     floating_point: !ir.floating_point_text_at_run_time,
                 },
+                ir.folds_nan_results(),
             ),
             expression_states: vec![LoweringState::Uncomputed; body.expression_count()],
             statement_states: vec![LoweringState::Uncomputed; body.statement_count()],
