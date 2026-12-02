@@ -534,6 +534,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: None,
+                    realizes_kotlin_property: false,
                 },
                 ..FunctionInfo::plain(kind, None, callable)
             };
@@ -619,6 +620,7 @@ impl JvmLibraries {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.callable.annotations = builtin.annotations;
             let authority = builtin.compiler_builtin_owner;
@@ -803,6 +805,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: Some(function.return_value_status),
+                    realizes_kotlin_property: false,
                 },
                 ..FunctionInfo::plain(
                     if receiver.is_some() {
@@ -3160,6 +3163,7 @@ impl JvmLibraries {
             use classpath_annotation_classes::java_annotation_element_properties as elements;
             overloads.extend(elements(class, cn, recv, name, &mut functions));
         }
+        self.record_kotlin_property_realizations(cn, name, &mut functions);
         if let Some(mapping) = mapped_property {
             // A mapped builtin property and its JVM getter are one property declaration, not a
             // second source function. Keep the exact realization above, but do not publish the
@@ -3851,6 +3855,12 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         // here loses members such as inherited `CharSequence.length` and creates a second class model.
         // Only a group Java source maps to Kotlin has that identity: `java.lang.Void` is the realization
         // `Nothing` erases to, yet a Java or Kotlin reference to it names the ordinary Java class.
+        // A collection face that physically owns the realizing method (`java.util.Map.size`,
+        // `java.util.Collection.size`) keeps that Java classifier. The erasure table does not name
+        // those two classes: the realization records do.
+        if Self::java_face_keeps_own_realizing_methods(internal) {
+            return internal;
+        }
         super::jvm_class_map::to_kotlin_source_type_name(internal)
     }
 
