@@ -192,7 +192,6 @@ coroutines/kt45377.kt
 coroutines/kt46813.kt
 coroutines/kt49168.kt
 coroutines/kt51530.kt
-coroutines/kt51718.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/multiModule/inheritFromAnotherModule.kt
 coroutines/multiModule/inlineMultiModuleOverride.kt
