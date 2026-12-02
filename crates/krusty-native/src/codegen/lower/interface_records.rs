@@ -320,7 +320,7 @@ impl FileLowering<'_> {
                     };
                     let Some(identity) = self
                         .callables
-                        .callable(method)
+                        .sam_declaration(method)
                         .and_then(|fact| fact.member_slot_identity())
                     else {
                         return Err(declined!(
