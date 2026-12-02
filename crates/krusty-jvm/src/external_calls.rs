@@ -477,7 +477,7 @@ fn realize_expressions(
                     substitutions: substitutions.to_vec(),
                     defaults: Vec::new(),
                     extension_receiver_parameter,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: *receiver,
                 args: arguments.to_vec(),
@@ -533,7 +533,10 @@ fn realize_expressions(
         let kind = callable.kind;
         publish_inline_substitutions(ir, expression, target, &callable, &substitutions);
         let declared_params = callable.declared_params.clone();
-        let mut inline_modifiers = callable.inline_modifiers.clone();
+        let mut inline_modifiers = crate::suspend_coroutine_blocks::jvm_inline_roles(
+            &callable,
+            callable.inline_modifiers.clone(),
+        );
         let member_realization = callable.member_realization;
         let semantic_role = callable.semantic_role;
         let descriptor = if callable.descriptor.is_empty() {
@@ -1249,7 +1252,6 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::TrimMargin
                 | krusty::libraries::CompilerIntrinsic::FloatingRangeMembership
                 | krusty::libraries::CompilerIntrinsic::ClosedRangeContains
-                | krusty::libraries::CompilerIntrinsic::ComparableRangeTo
                 | krusty::libraries::CompilerIntrinsic::RangeDownTo
                 | krusty::libraries::CompilerIntrinsic::RangeUntil
                 | krusty::libraries::CompilerIntrinsic::ProgressionStep
@@ -1640,6 +1642,7 @@ fn realize_expressions(
             false,
             declared_params,
         );
+        let inline_modifiers = value_defaulted_parameters(ir, expression, inline_modifiers);
         publish_inline_modifiers(
             ir,
             expression,
@@ -2028,6 +2031,26 @@ fn publish_declared_call_params(
         ir.call_declared_params
             .insert(expression, declared.into_boxed_slice());
     }
+}
+
+/// The modifiers of an inline call whose callee tests its own default mask: a parameter the call
+/// supplies and the callee's body stores its default into is no inline parameter. kotlinc passes a
+/// lambda for it as a function value, which the body invokes.
+fn value_defaulted_parameters(
+    ir: &IrFile,
+    expression: krusty::ir::ExprId,
+    roles: Box<[InlineParameterModifier]>,
+) -> Box<[InlineParameterModifier]> {
+    let Some(fact) = ir.inline_default_masks.get(&expression) else {
+        return roles;
+    };
+    let mut roles = roles.into_vec();
+    for &ordinal in &fact.value_parameters {
+        if let Some(role) = roles.get_mut(ordinal as usize) {
+            *role = InlineParameterModifier::Noinline;
+        }
+    }
+    roles.into_boxed_slice()
 }
 
 /// Align the provider-published `crossinline`/`noinline` modifiers with the realized call operands.

@@ -309,20 +309,6 @@ fn copied_lifting_position(
     copied
 }
 
-/// A copy of `source` alone whose direct operands are `map`ped, with its sparse semantic/source
-/// facts: a second use of one checked operation over other operands.
-pub(crate) fn clone_with_operands(
-    ir: &mut IrFile,
-    source: ExprId,
-    map: impl FnMut(ExprId) -> ExprId,
-) -> ExprId {
-    let mut expression = ir.exprs[source as usize].clone();
-    remap_direct_children(&mut expression, map);
-    let target = ir.add_expr(expression);
-    copy_expression_facts(ir, source, target);
-    target
-}
-
 /// Relocate one operation to a structurally identical expression with remapped direct operands.
 /// Source/value facts are copied to the replacement while operation-owned selection facts follow
 /// the new operation identity and are retired from the old expression slot.
@@ -505,17 +491,6 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
                 *index = map(*index);
                 operands.iter_mut().for_each(|value| *value = map(*value));
             }
-            IrCheckedOperation::RangeContains {
-                value, start, end, ..
-            } => {
-                *value = map(*value);
-                *start = map(*start);
-                *end = map(*end);
-            }
-            IrCheckedOperation::ComparableRangeContains { lower, end, .. } => {
-                *lower = map(*lower);
-                *end = map(*end);
-            }
             IrCheckedOperation::RangeLoop {
                 source,
                 body,
@@ -682,6 +657,7 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
         | IrExpr::EnumAllocation { .. }
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::AbsentArgument { .. }
         | IrExpr::InlineFrameMarker => {}
@@ -868,7 +844,8 @@ fn copy_function_implementation_facts(
     // Left on the source. These name the declaration, not one specialized implementation of it:
     // `checked_callable_functions`, `top_level_function_fids`, `public_inline_functions`,
     // `top_level_inline_functions`, `inline_fns`, `foreign_inline_templates`,
-    // `function_reference_access_bridges`, and `interface_delegation_forwarders`.
+    // `function_reference_access_bridges`, `interface_delegation_forwarders`, and
+    // `interface_delegation_origins`.
     // JVM realization tables (`jvm_*`, `lambda_sam_jvm_signature`, `lambda_class_names`,
     // `generated_static_facts`, `vc_declared_sigs`, `default_stub_boxed_params`) stay empty so the
     // target pass that owns them records the copy.
@@ -1004,7 +981,7 @@ mod tests {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         };
         let source = ir.add_expr(super::super::IrExpr::Call {
             callee: Box::new(callee.clone()),
@@ -1083,6 +1060,7 @@ mod tests {
                     11,
                 )),
                 inline_callee_source_name: "defineFunc".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
@@ -1102,6 +1080,7 @@ mod tests {
                     11,
                 )),
                 inline_callee_source_name: "defineFunc".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },

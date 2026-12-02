@@ -59,16 +59,13 @@ pub(super) fn java_qualified_type(
             // semantics derives `Array<out T>` as the upper bound of the surrounding platform type.
             Ty::obj_args_name(name, &arguments)
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| java_type_argument_nullability(*parameter))
                 .collect(),
             java_type_argument_nullability(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         // A Java type variable's bound is a Java type, so it admits null (`E`'s implicit bound is
         // `Any!`). As a whole member type (`E get(int)`) the variable is flexible through the
@@ -188,7 +185,7 @@ fn java_type_argument_nullability(ty: Ty) -> Ty {
 /// Kotlin's scope, whose edges name its own type variables rigidly.
 pub(super) fn supertype_template_nullability(
     templates: Vec<Ty>,
-    purely_implemented: Option<Ty>,
+    purely_implemented: &[Ty],
     is_mapped_builtin: bool,
     has_kotlin_metadata: bool,
 ) -> Vec<Ty> {
@@ -206,10 +203,19 @@ pub(super) fn supertype_template_nullability(
             .and_then(crate::jvm::jvm_class_map::mapped_collection)
             .map(|mapped| mapped.kind)
     };
-    let pure_collection = purely_implemented.and_then(collection);
+    // A rigid pure supertype replaces the Java edge to the same interface: the same mapped
+    // collection, or the same class for one that is not mapped.
+    let replaced_by_pure = |template: Ty| {
+        purely_implemented
+            .iter()
+            .any(|pure| match collection(*pure) {
+                Some(kind) => collection(template) == Some(kind),
+                None => template.obj_internal() == pure.obj_internal(),
+            })
+    };
     templates
         .into_iter()
-        .filter(|template| pure_collection.is_none() || collection(*template) != pure_collection)
+        .filter(|template| !replaced_by_pure(*template))
         .map(|template| match template.kind() {
             TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
                 name,
@@ -220,7 +226,7 @@ pub(super) fn supertype_template_nullability(
             ),
             _ => template,
         })
-        .chain(purely_implemented)
+        .chain(purely_implemented.iter().copied())
         .collect()
 }
 

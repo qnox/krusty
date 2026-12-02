@@ -95,6 +95,14 @@ pub fn upper_bound_violated(
     }
 }
 
+/// `FUNCTION_EXPECTED`: a zero-argument function used where a value is required.
+pub fn function_invocation_expected(name: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::FUNCTION_EXPECTED,
+        message: format!("Function invocation '{name}()' expected."),
+    }
+}
+
 /// `UNRESOLVED_REFERENCE` for a name kotlinc resolves without a receiver type to report.
 pub fn unresolved_reference(name: &str) -> NamedMessage {
     NamedMessage {
@@ -120,6 +128,14 @@ pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
         message: format!(
             "Cannot infer type for type parameter '{type_parameter}'. Specify it explicitly."
         ),
+    }
+}
+
+/// `ABSTRACT_SUPER_CALL`: `super.f()` where every `f` on that supertype is abstract.
+pub fn abstract_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::ABSTRACT_SUPER_CALL,
+        message: "Abstract member cannot be accessed directly.".to_string(),
     }
 }
 
@@ -226,5 +242,20 @@ pub fn unresolved_operator_reference_on(
     NamedMessage {
         name: names::UNRESOLVED_REFERENCE,
         message,
+    }
+}
+
+/// `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY` (KT-56386): a variable access that resolves to a Java
+/// field while a Kotlin property of the same name hides it; `property` is that property's
+/// `val name: Type` signature.
+pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY,
+        message: format!(
+            "this variable access is resolved to Java field, but it is clashed with Kotlin \
+             property '{property}' with backing field which leads to the incorrect bytecode \
+             generation and failure at runtime. So such calls are prohibited until corresponding \
+             bug will be fixed. See https://youtrack.jetbrains.com/issue/KT-56386 for more details."
+        ),
     }
 }

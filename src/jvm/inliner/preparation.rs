@@ -224,6 +224,22 @@ pub fn reads_local(callee: &MethodNode, slot: u16) -> bool {
     remove_closure_assertions(&mut body).is_err() || loads_local(&body, slot)
 }
 
+/// Whether `callee` loads local `slot` more than once, apart from the parameter null check
+/// inlining removes: `also`, `apply` and `takeIf` read their receiver to call the block and again
+/// to return it, where `let` and `run` read it once. A body whose null checks are not the triple
+/// kotlinc writes is read as loading it once.
+pub fn loads_local_repeatedly(callee: &MethodNode, slot: u16) -> bool {
+    let mut body = callee.clone();
+    remove_closure_assertions(&mut body).is_ok()
+        && body
+            .instructions()
+            .filter(|instruction| {
+                matches!(instruction, Insn::Var { op: 0x15..=0x19, slot: read } if *read == slot)
+            })
+            .nth(1)
+            .is_some()
+}
+
 /// Whether `callee` loads local `slot` at all, its parameter null checks included.
 fn loads_local(callee: &MethodNode, slot: u16) -> bool {
     let loads = callee.instructions().any(|instruction| {

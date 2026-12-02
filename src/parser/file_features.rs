@@ -14,6 +14,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("CallableReferencesToContextual");
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
+    file.language.proper_field_access_behind_kotlin_property =
+        features.has("ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty");
     file.language
         .context_sensitive_resolution_using_expected_type =
         features.has("ContextSensitiveResolutionUsingExpectedType");
@@ -41,10 +43,15 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.eager_lambda_analysis = features.has("EagerLambdaAnalysis");
     file.language.allow_eager_supertype_accessibility_checks =
         features.has("AllowEagerSupertypeAccessibilityChecks");
+    file.language.sam_constructor_missing_dependency = features
+        .table()
+        .get("ForbidSamConstructorCallsWithMissingDependencySupertype")
+        .map(|_| features.has("ForbidSamConstructorCallsWithMissingDependencySupertype"));
     file.language.lambda_implementation_uses_inferred_result =
         features.language_version() < crate::language_version::LanguageVersion::V2_4;
     file.language.unsupported_full_value_classes =
         crate::diag::unsupported_feature(features, "FullValueClasses");
+    file.language.explicit_inline_value_classes = features.has("ExplicitInlineValueClassesSyntax");
     file.language.smart_cast_value_class_components =
         features.has("AllowSmartCastsOnValueClassUnderlyingProperties");
     file.language
@@ -95,6 +102,12 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "ForbidUselessTypeArgumentsIn25",
         "Object access cannot have explicit type arguments.",
     );
+    file.language.forbid_java_class_property_references =
+        features.has("ForbidJavaClassPropertyReferences");
+    file.language.java_class_property_reference_warning = features.labelled_deprecation_warning_message(
+        "ForbidJavaClassPropertyReferences",
+        "'::javaClass' returns a property reference and is error-prone. Use '.javaClass' or '::class.java' to access the Java class of the receiver.",
+    );
     file.language.error_about_data_class_copy_visibility_change =
         features.has("ErrorAboutDataClassCopyVisibilityChange");
     file.language.data_class_copy_visibility_change_warning = features.deprecation_warning_message(
@@ -118,6 +131,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         nullable_nothing: features.has("NullableNothingInReifiedPosition"),
     };
     file.language.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
+    file.language.api_version = features.api_version();
     file.language.opted_in_markers = features.opted_in().map(str::to_string).collect();
 }
 
@@ -222,5 +236,74 @@ mod tests {
             property_access_warning
         );
         assert_eq!(dynamic_warning(&current), expected_dynamic_warning);
+    }
+
+    #[test]
+    fn sam_constructor_missing_dependency_follows_the_release_that_introduced_it() {
+        let policy = |release, language| {
+            let mut file = File::default();
+            apply_file_features(
+                &mut file,
+                &LangFeatures::for_release(release, language, language),
+            );
+            file.language.sam_constructor_missing_dependency
+        };
+        assert_eq!(policy(KotlinVersion::V2_4_21, LanguageVersion::V2_4), None);
+        assert_eq!(
+            policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_5),
+            Some(false)
+        );
+        assert_eq!(
+            policy(KotlinVersion::V2_5_0_RC2, LanguageVersion::V2_6),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_javaclass_property_reference_warns_until_its_feature_is_forbidden() {
+        let warning = "'::javaClass' returns a property reference and is error-prone. Use \
+                       '.javaClass' or '::class.java' to access the Java class of the receiver. \
+                       This will become an error in language version 2.6. See: \
+                       https://youtrack.jetbrains.com/issue/KTLC-375";
+        let mut before = File::default();
+        apply_file_features(
+            &mut before,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_5,
+                LanguageVersion::V2_5,
+            ),
+        );
+        assert!(!before.language.forbid_java_class_property_references);
+        assert_eq!(
+            before
+                .language
+                .java_class_property_reference_warning
+                .as_deref(),
+            Some(warning)
+        );
+
+        let mut at_since = File::default();
+        apply_file_features(
+            &mut at_since,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_5_0_RC2,
+                LanguageVersion::V2_6,
+                LanguageVersion::V2_6,
+            ),
+        );
+        assert!(at_since.language.forbid_java_class_property_references);
+
+        let mut older = File::default();
+        apply_file_features(
+            &mut older,
+            &LangFeatures::for_release(
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_4,
+                LanguageVersion::V2_4,
+            ),
+        );
+        assert!(!older.language.forbid_java_class_property_references);
+        assert_eq!(older.language.java_class_property_reference_warning, None);
     }
 }

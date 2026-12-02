@@ -282,8 +282,15 @@ fn wasm_official_dependency_interfaces_installed_by_two_files_keep_distinct_numb
 /// Run the shared two-module program through the product producer, then compile its consumer
 /// against the library the exact official Wasm compiler produces and run it, on every target.
 fn run_against_official_producer(source: &str, name: &str) {
+    run_against_official_producer_with(source, name, &[]);
+}
+
+/// The shared program's consumer against an official producer invoked with `producer_arguments`
+/// beyond the module graph's own reference arguments.
+fn run_against_official_producer_with(source: &str, name: &str, producer_arguments: &[&str]) {
     for target in WasmTarget::ALL {
-        let consumer = compile_against_official_producer(source, name, target);
+        let consumer =
+            compile_against_official_producer_with(source, name, target, producer_arguments);
         assert!(
             consumer.diags.diags.is_empty(),
             "{:#?}",
@@ -318,6 +325,15 @@ fn compile_against_official_producer(
     name: &str,
     target: WasmTarget,
 ) -> OfficialConsumer {
+    compile_against_official_producer_with(source, name, target, &[])
+}
+
+fn compile_against_official_producer_with(
+    source: &str,
+    name: &str,
+    target: WasmTarget,
+    producer_arguments: &[&str],
+) -> OfficialConsumer {
     let options = krusty::conformance::WasmCompilerOptions::from_source(source)
         .expect("the original module graph's compilation options");
     let modules =
@@ -350,6 +366,7 @@ fn compile_against_official_producer(
     let reference_arguments = options
         .reference_arguments(compilation_target)
         .iter()
+        .chain(producer_arguments)
         .map(|argument| (*argument).to_owned())
         .collect::<Vec<_>>();
     let (produced, library) = crate::reference_invocation_support::run_reference(
@@ -400,6 +417,28 @@ fn compile_against_official_producer(
     }
 }
 
+/// A producer before Kotlin 2.4.20 serialized a suspend inline function's body without a prepared
+/// copy, as `-Xklib-ir-inliner=disabled` still does: the consumer expands the calls from that body.
+#[test]
+fn wasm_official_dependency_suspend_inline_calls_expand_without_a_prepared_copy() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencySuspendInlineWithoutPreparedCopy.kt"),
+        "SuspendInlineWithoutPreparedCopy",
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}
+
+/// An official producer's suspend functions run in the consumer: their continuation classes are
+/// printable classes of the dependency, and their resume check calls the stdlib's
+/// `throwOnFailure` the same unit emits.
+#[test]
+fn wasm_official_dependency_suspend_functions_suspend_and_resume() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencySuspendInlineWithoutPreparedCopy.kt"),
+        "SuspendInlineWithPreparedCopy",
+    );
+}
+
 /// An official producer that declares no package writes the root package as one empty segment;
 /// the consumer still finds the bodies its calls select.
 #[test]
@@ -417,6 +456,16 @@ fn wasm_official_dependency_anonymous_object_runs_its_inherited_interface_defaul
     run_against_official_producer(
         include_str!("box_regressions/libraryAnonymousObjectInheritedDefault.kt"),
         "AnonymousObjectInheritedDefault",
+    );
+}
+
+/// An official producer's object extends a sealed class and overrides an interface member: the
+/// consumer names the declarations the override implements with the object.
+#[test]
+fn wasm_official_dependency_object_names_the_declarations_its_overrides_implement() {
+    run_against_official_producer(
+        include_str!("box_regressions/libraryObjectOverridesThroughSealedSuperclass.kt"),
+        "ObjectOverridesThroughSealedSuperclass",
     );
 }
 

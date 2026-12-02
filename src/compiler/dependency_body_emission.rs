@@ -14,7 +14,7 @@ use crate::diag::{DiagSink, Span};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{Callee, IrExpr};
 use crate::klib_lowering::{DependencyBodyUnit, EmittedDependencyCallable, KlibCalleeFacts};
-use crate::libraries::KlibDependencyCallable;
+use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::resolve::PassTwoSymbols;
 use crate::types::{Ty, TyKind, TypeName};
 use std::collections::VecDeque;
@@ -823,10 +823,11 @@ pub(super) fn emit_dependencies<B: Backend>(
                 PublishedDependency::ConstructorInitializer(class_identity.clone()),
             ));
         }
+        let classifiers = crate::backend::CheckedBackendClassifiers::new(module_facts, platform);
         let mut callables = match CheckedBackendCallables::freeze_with_class_declarations(
             unit.ir(),
             platform,
-            module_facts.classes(),
+            &classifiers,
         ) {
             Ok(callables) => callables,
             Err(error) => {
@@ -934,6 +935,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             .materialized_statics
             .extend(statics.iter().cloned());
 
+        support.ir.range_runtime = symbols.range_runtime().clone();
         if let Some(preparation) = backend.common_ir_preparation() {
             if let Err(error) = super::backend_handoff::prepare_common_ir(
                 &mut support,
@@ -1349,13 +1351,26 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
+            // A final member of a class the target lays out is emitted from its body, as the
+            // closure froze it, so a body calls the function the unit lowers.
+            if emitted_roots::is_emitted_represented_member(platform, bodies, &callee) {
+                pending.push_back(callee);
+                continue;
+            }
             match capabilities
                 .callees
                 .target_member(&callee, capabilities.target_represents_classifier)
             {
-                // A member the closure froze no call edge for is one this target does not
-                // realize outside its emitted bodies; lowering declines its call.
-                Ok(true) if capabilities.callees.member_edge(&callee).is_none() => continue,
+                // A member function the closure froze no call edge for is one this target does
+                // not realize outside its emitted bodies; lowering declines its call. The closure
+                // freezes no edge for an accessor: a body reads the property through the accessor's
+                // exported contract, as a source read of it does (`String.length`).
+                Ok(true)
+                    if capabilities.callees.member_edge(&callee).is_none()
+                        && !matches!(callee.declaration, KlibDeclarationSignature::Accessor(_)) =>
+                {
+                    continue
+                }
                 Ok(true) => {
                     let Some(external) = provider_external(platform, &callee, diags) else {
                         return false;

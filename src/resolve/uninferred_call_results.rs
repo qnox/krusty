@@ -196,11 +196,78 @@ impl Checker<'_> {
         arguments
     }
 
+    /// Report the formals `call` leaves open, then those of each generic call it passes as an
+    /// argument: kotlinc completes the whole call tree at its root, so a nested call's variable
+    /// that no constraint fixed is reported at that nested callee, after the enclosing call's.
     pub(super) fn report_unbound_call_result_type_parameter(
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
     ) -> bool {
+        let failed_to_apply = self.callee_failed_to_apply(call);
+        let reported = self.report_call_open_formals(scope, call);
+        let nested = !failed_to_apply && self.report_argument_open_formals(scope, call);
+        reported || nested
+    }
+
+    /// Report the open formals of an initializer's call. An initializer with a declared type has
+    /// its own variable fixed or reported by the assignment, so only the calls it passes as
+    /// arguments are reported here; the answer is whether the initializer itself stays uninferred.
+    pub(super) fn report_initializer_open_formals(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        init: ExprId,
+        declared: bool,
+    ) -> bool {
+        if declared {
+            self.report_nested_call_open_formals(scope, init);
+            false
+        } else {
+            self.report_unbound_call_result_type_parameter(scope, init)
+        }
+    }
+
+    /// Whether the callee of `call` carries an error other than an unresolved reference. A call
+    /// that resolved but failed to apply (a missing argument, say) completes no inference, so its
+    /// arguments' variables are not reported beside the callee's own error. An unresolved callee
+    /// completes its arguments on their own, which still report.
+    fn callee_failed_to_apply(&self, call: ExprId) -> bool {
+        let callee = self.call_callee_name_span(call);
+        self.diags.diags.iter().any(|diagnostic| {
+            diagnostic.severity == crate::diag::Severity::Error
+                && diagnostic.file == self.file_index
+                && diagnostic.span.lo >= callee.lo
+                && diagnostic.span.hi <= callee.hi
+                && diagnostic.name != Some(crate::diag::names::UNRESOLVED_REFERENCE)
+        })
+    }
+
+    /// Report the formals left open by the generic calls `call` passes as arguments. An enclosing
+    /// call that an expected type already bounds has none of its own to report, yet kotlinc still
+    /// reports its arguments' unconstrained variables.
+    pub(super) fn report_nested_call_open_formals(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+    ) -> bool {
+        !self.callee_failed_to_apply(call) && self.report_argument_open_formals(scope, call)
+    }
+
+    fn report_argument_open_formals(&mut self, scope: &CheckerScope<'_>, call: ExprId) -> bool {
+        let arguments = match self.file.expr(call) {
+            Expr::Call { args, .. } => args.clone(),
+            _ => return false,
+        };
+        let mut reported = false;
+        for argument in arguments {
+            if matches!(self.file.expr(argument), Expr::Call { .. }) {
+                reported |= self.report_unbound_call_result_type_parameter(scope, argument);
+            }
+        }
+        reported
+    }
+
+    fn report_call_open_formals(&mut self, scope: &CheckerScope<'_>, call: ExprId) -> bool {
         let Some(signature) = self
             .unbound_call_result_signature(call)
             .map(std::borrow::Cow::into_owned)
@@ -243,13 +310,17 @@ impl Checker<'_> {
         let context_parameters = committed.map_or(0, |committed| {
             signature.params.len().saturating_sub(committed.slots.len())
         });
+        // A generic call whose own variable is still open is no evidence either: both stay open
+        // together, and kotlinc reports the enclosing formal beside the nested one.
         let parameter_receives_argument = |parameter: usize| {
             committed.is_none_or(|committed| {
                 parameter < context_parameters
-                    || committed
-                        .argument_bindings
-                        .iter()
-                        .any(|binding| binding.parameter + context_parameters == parameter)
+                    || committed.argument_bindings.iter().any(|binding| {
+                        binding.parameter + context_parameters == parameter
+                            && self
+                                .unbound_call_result_signature(binding.argument)
+                                .is_none()
+                    })
             })
         };
         // kotlinc reports every formal the call leaves open, in declaration order

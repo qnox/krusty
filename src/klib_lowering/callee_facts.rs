@@ -288,7 +288,6 @@ impl<'a> KlibCalleeFacts<'a> {
         self.class_type_oracle
     }
 
-    #[cfg(test)]
     pub(crate) fn with_type_oracle(
         mut self,
         oracle: &'a dyn crate::assignable::TypeOracle,
@@ -759,6 +758,29 @@ impl<'a> KlibCalleeFacts<'a> {
         }))
     }
 
+    /// The range operator `identity` is, on a target that does not lay out the range class: body
+    /// lowering calls the declaration to build the range, and records the call as the range
+    /// construction it is, as checked FIR lowers a source `start..end` on that target.
+    pub(crate) fn called_range_construction(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<Option<crate::fir::FirRangeOperation>, super::decline::KlibBodyDeclineReason> {
+        Ok(self
+            .primitive(identity, bodies)?
+            .and_then(|primitive| match primitive.operation {
+                super::primitive_calls::CommonPrimitive::RangeConstruction(operation)
+                    if !primitive
+                        .ret
+                        .kotlin_class_internal()
+                        .is_some_and(|class| self.target_represents(class)) =>
+                {
+                    Some(operation)
+                }
+                _ => None,
+            }))
+    }
+
     /// The continuation intrinsic `identity` is, which body lowering realizes as the suspension
     /// point it stands for: no declaration of it is emitted or called.
     pub(crate) fn continuation_intrinsic(
@@ -777,6 +799,34 @@ impl<'a> KlibCalleeFacts<'a> {
         }
     }
 
+    /// The `suspendCoroutineUninterceptedOrReturn` call shape `identity` is, authenticated against
+    /// its serialized declaration; `None` for any other declaration.
+    pub(super) fn unintercepted_suspension(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<
+        Option<super::body_lowering::UninterceptedSuspensionCall>,
+        super::decline::KlibBodyDeclineReason,
+    > {
+        // Two selected declarations prove no intrinsic; the call's own linking reports them.
+        let Some(KlibCalleeFact::Selected(callables)) = self.get(identity) else {
+            return Ok(None);
+        };
+        let selected = callables[0];
+        if super::continuation_intrinsics::unintercepted_suspension(selected).is_none() {
+            return Ok(None);
+        }
+        let (arena, declaration) = bodies
+            .function(identity)
+            .ok_or(super::decline::KlibBodyDeclineReason::Unjoined)?;
+        super::continuation_intrinsics::authenticate_unintercepted_suspension(
+            selected,
+            arena,
+            declaration,
+        )
+    }
+
     /// The continuation interception `identity` is, which body lowering expands to the coroutine
     /// class's own interception: no declaration of it is emitted or called.
     pub(crate) fn intercepted_continuation(
@@ -793,24 +843,6 @@ impl<'a> KlibCalleeFacts<'a> {
             }
             Some(KlibCalleeFact::Ambiguous) | None => Ok(None),
         }
-    }
-
-    /// The range construction `identity` performs, whatever the target lays out. A membership in
-    /// a range literal compares against its bounds, as kotlinc folds it, so it builds no range.
-    pub(crate) fn range_literal_bounds(
-        &self,
-        identity: &KlibDependencyCallable,
-        bodies: &crate::klib_libraries::KlibDeclarationBodies,
-    ) -> Result<
-        Option<super::primitive_calls::CommonPrimitiveCall>,
-        super::decline::KlibBodyDeclineReason,
-    > {
-        Ok(self.primitive(identity, bodies)?.filter(|primitive| {
-            matches!(
-                primitive.operation,
-                super::primitive_calls::CommonPrimitive::RangeConstruction(_)
-            )
-        }))
     }
 
     fn primitive(

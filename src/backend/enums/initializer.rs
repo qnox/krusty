@@ -156,7 +156,7 @@ fn factory_call(
             }],
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         },
         super::EntriesFactory::Own(function) => Callee::Local(function),
     };
@@ -193,6 +193,7 @@ fn static_slot(ir: &mut IrFile, name: String, ty: Ty) -> u32 {
         source_order: u32::MAX,
         property_delegate: false,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     index
 }

@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::codegen::property_registry::ClassEntry;
-use krusty::backend::class_statics::ClassStaticPlan;
+use krusty::backend::class_statics::{ClassStaticPlan, ClassStaticTarget};
 use krusty::ir::IrClassActivationStep;
 
 /// The emitted pieces of one class's static initialization.
@@ -21,28 +21,59 @@ struct ClassInitializer {
     flag: u32,
 }
 
+/// When a file's top-level initializers run.
+#[derive(Clone, Copy)]
+pub(in crate::codegen) enum FileInitialization {
+    /// Before the program's entry, with every other eager file's, for a file nothing else of the
+    /// module reaches.
+    Eager,
+    /// Before the program's entry, for a file of the module that asks for it
+    /// (`@EagerInitialization`). The file still defines the entry other files call.
+    EagerEntry(krusty::fir::SourceFileId),
+    /// When a body first touches one of the file's top-level properties or functions.
+    Lazy(krusty::fir::SourceFileId),
+}
+
 /// The plan of a file's class statics, the initializer of each class it gives statics, and the
 /// entries this file defines for other files and calls in them.
 pub(super) struct ClassInitializers {
     plan: ClassStaticPlan,
     classes: HashMap<ClassId, ClassInitializer>,
+    /// The initializers of the statics written after a class's companion object, for the classes
+    /// whose activation has a step that runs them.
+    after_companion: HashMap<ClassId, ClassInitializer>,
     /// The entries of this file's classes that this file defines: whole activations, companion
     /// initializations and the own-statics entries of other files.
     defined: Vec<(ClassId, ClassEntry, u32)>,
     /// The entry of another file's class each step of this file's activations calls.
     external: HashMap<(TypeName, ClassEntry), u32>,
+    /// What initializes this file when it initializes lazily, on its first top-level property
+    /// access as in kotlinc, and what initializes each other file whose properties it uses.
+    files: Option<FileInitializations>,
+}
+
+/// The file initialization entries of one lazily initialized file.
+struct FileInitializations {
+    /// The function this file defines, which runs its initializers at most once.
+    own: u32,
+    /// Whether the entry runs them, rather than the program's start having run them already.
+    lazy: bool,
+    /// The function each other file defines, by the file, for the files this one's bodies reach.
+    others: HashMap<krusty::fir::SourceFileId, u32>,
 }
 
 impl ClassInitializers {
     /// Plan the file's class statics and reserve each class's initializer and entries.
     pub(super) fn declare(
         ir: &IrFile,
+        file: FileInitialization,
         module: &mut Module,
         properties: &mut PropertyRegistry,
     ) -> Result<Self, Unsupported> {
-        let plan = ClassStaticPlan::new(ir)
+        let plan = ClassStaticPlan::new(ir, ClassStaticTarget::Wasm)
             .map_err(|unordered| format!("a static property of `{}`", unordered.owner.render()))?;
         let mut classes = HashMap::default();
+        let mut after_companion = HashMap::default();
         for group in plan.classes() {
             let owner = ir.classes[group.class as usize].fq_name;
             // The initializer is the entry another file calls for this class's statics.
@@ -52,6 +83,17 @@ impl ClassInitializers {
                 flag: module.global(ValType::I32),
             };
             classes.insert(group.class, initializer);
+            if group.after_companion.is_some() {
+                let initializer = ClassInitializer {
+                    function: properties.class_entry(
+                        owner,
+                        ClassEntry::OwnStaticsAfterCompanion,
+                        || module.declare(),
+                    ),
+                    flag: module.global(ValType::I32),
+                };
+                after_companion.insert(group.class, initializer);
+            }
         }
         let mut defined = Vec::new();
         let mut external = HashMap::default();
@@ -62,6 +104,9 @@ impl ClassInitializers {
             for &step in declaration.activation.steps.iter() {
                 let (owner, entry) = match step {
                     IrClassActivationStep::OwnStatics(owner) => (owner, ClassEntry::OwnStatics),
+                    IrClassActivationStep::OwnStaticsAfterCompanion(owner) => {
+                        (owner, ClassEntry::OwnStaticsAfterCompanion)
+                    }
                     IrClassActivationStep::Companion(owner) => (owner, ClassEntry::Companion),
                     IrClassActivationStep::Dependency(_) => continue,
                 };
@@ -100,18 +145,55 @@ impl ClassInitializers {
             .filter_map(|(owner, entry, function)| {
                 Some((ir.class_id_by_name(owner)?, entry, function))
             })
-            .filter(|&(class, entry, _)| {
-                entry != ClassEntry::OwnStatics || !classes.contains_key(&class)
+            .filter(|&(class, entry, _)| match entry {
+                ClassEntry::OwnStatics => !classes.contains_key(&class),
+                ClassEntry::OwnStaticsAfterCompanion => !after_companion.contains_key(&class),
+                _ => true,
             })
             .filter(|reserved| !defined.contains(reserved))
             .collect();
         defined.extend(reserved);
+        let files = match file {
+            FileInitialization::Eager => None,
+            FileInitialization::Lazy(source) | FileInitialization::EagerEntry(source) => {
+                let lazy = matches!(file, FileInitialization::Lazy(_));
+                let own = properties.file_entry(source, || module.declare());
+                let mut others = HashMap::default();
+                let referenced = ir
+                    .referenced_module_properties
+                    .values()
+                    .map(|property| property.source.source)
+                    .chain(
+                        ir.referenced_module_callables
+                            .values()
+                            .filter(|callable| callable.owner.is_none())
+                            .map(|callable| callable.source.source),
+                    );
+                for other in referenced {
+                    if other != source {
+                        let entry = properties.file_entry(other, || module.declare());
+                        others.insert(other, entry);
+                    }
+                }
+                Some(FileInitializations { own, lazy, others })
+            }
+        };
         Ok(Self {
             plan,
             classes,
+            after_companion,
             defined,
             external,
+            files,
         })
+    }
+
+    /// The function that initializes this file, when the file initializes lazily.
+    pub(super) fn file_initialization(&self) -> Option<u32> {
+        self.files
+            .as_ref()
+            .filter(|files| files.lazy)
+            .map(|files| files.own)
     }
 
     pub(super) fn plan(&self) -> &ClassStaticPlan {
@@ -143,34 +225,71 @@ impl ClassInitializers {
                 .filter(|(index, _)| !self.plan.is_deferred(*index as u32))
                 .map(|(_, static_global)| static_global)
         };
-        Ok(
-            if file_statics().any(|(property, _)| property.init.is_some()) {
-                let index = module.declare();
-                let ty = module.func_type(Vec::new(), Vec::new());
-                let mut body = Body::new(
-                    context,
-                    module,
-                    runtime,
-                    &[],
-                    file_statics()
-                        .filter_map(|(property, _)| property.init)
-                        .flat_map(|init| ir.declared_value_slot_types(init))
-                        .collect(),
-                    Ty::Unit,
-                );
-                for (property, global) in file_statics() {
-                    if let Some(init) = property.init {
-                        body.value(init, property.ty)?;
-                        body.code.global_set(*global);
-                    }
+        let initializer = if file_statics().any(|(property, _)| property.init.is_some()) {
+            let index = module.declare();
+            let ty = module.func_type(Vec::new(), Vec::new());
+            let mut body = Body::new(
+                context,
+                module,
+                runtime,
+                &[],
+                file_statics()
+                    .filter_map(|(property, _)| property.init)
+                    .flat_map(|init| ir.declared_value_slot_types(init))
+                    .collect(),
+                Ty::Unit,
+            );
+            for (property, global) in file_statics() {
+                if let Some(init) = property.init {
+                    body.value(init, property.ty)?;
+                    body.code.global_set(*global);
                 }
-                let Body { code, locals, .. } = body;
-                module.define(index, Function { ty, locals, code });
-                Some(index)
-            } else {
-                None
+            }
+            let Body { code, locals, .. } = body;
+            module.define(index, Function { ty, locals, code });
+            Some(index)
+        } else {
+            None
+        };
+        // A lazily initialized file defines the function its first property access calls; every
+        // file that lazily initializes defines one, since another may have reserved it.
+        let Some(files) = &self.files else {
+            return Ok(initializer);
+        };
+        if !files.lazy {
+            // Another file may call the entry; the program's start has run the initializers.
+            let ty = module.func_type(Vec::new(), Vec::new());
+            module.define(
+                files.own,
+                Function {
+                    ty,
+                    locals: Vec::new(),
+                    code: Code::default(),
+                },
+            );
+            return Ok(initializer);
+        }
+        let ty = module.func_type(Vec::new(), Vec::new());
+        let flag = module.global(ValType::I32);
+        let mut code = Code::default();
+        code.global_get(flag);
+        code.if_(BlockType::Empty);
+        code.return_();
+        code.end();
+        code.i32_const(1);
+        code.global_set(flag);
+        if let Some(initializer) = initializer {
+            code.call(initializer);
+        }
+        module.define(
+            files.own,
+            Function {
+                ty,
+                locals: Vec::new(),
+                code,
             },
-        )
+        );
+        Ok(None)
     }
 
     /// Define every class initializer and entry [`Self::declare`] reserved.
@@ -182,30 +301,39 @@ impl ClassInitializers {
     ) -> Result<(), Unsupported> {
         let ir = context.ir;
         for group in self.plan.classes() {
-            let initializer = &self.classes[&group.class];
-            let declared = group
-                .statics
-                .iter()
-                .filter_map(|&index| ir.statics[index as usize].init)
-                .flat_map(|init| ir.declared_value_slot_types(init))
-                .collect();
-            let ty = module.func_type(Vec::new(), Vec::new());
-            let mut body = Body::new(context, module, runtime, &[], declared, Ty::Unit);
-            body.code.global_get(initializer.flag);
-            body.code.if_(BlockType::Empty);
-            body.code.return_();
-            body.code.end();
-            body.code.i32_const(1);
-            body.code.global_set(initializer.flag);
-            for &index in &group.statics {
-                let property = &ir.statics[index as usize];
-                if let Some(init) = property.init {
-                    body.value(init, property.ty)?;
-                    body.code.global_set(context.globals[index as usize]);
+            let phases = [(Some(&group.statics), self.classes.get(&group.class))]
+                .into_iter()
+                .chain([(
+                    group.after_companion.as_ref(),
+                    self.after_companion.get(&group.class),
+                )]);
+            for (statics, initializer) in phases {
+                let (Some(statics), Some(initializer)) = (statics, initializer) else {
+                    continue;
+                };
+                let declared = statics
+                    .iter()
+                    .filter_map(|&index| ir.statics[index as usize].init)
+                    .flat_map(|init| ir.declared_value_slot_types(init))
+                    .collect();
+                let ty = module.func_type(Vec::new(), Vec::new());
+                let mut body = Body::new(context, module, runtime, &[], declared, Ty::Unit);
+                body.code.global_get(initializer.flag);
+                body.code.if_(BlockType::Empty);
+                body.code.return_();
+                body.code.end();
+                body.code.i32_const(1);
+                body.code.global_set(initializer.flag);
+                for &index in statics.iter() {
+                    let property = &ir.statics[index as usize];
+                    if let Some(init) = property.init {
+                        body.value(init, property.ty)?;
+                        body.code.global_set(context.globals[index as usize]);
+                    }
                 }
+                let Body { code, locals, .. } = body;
+                module.define(initializer.function, Function { ty, locals, code });
             }
-            let Body { code, locals, .. } = body;
-            module.define(initializer.function, Function { ty, locals, code });
         }
         for &(class, entry, function) in &self.defined {
             let ty = module.func_type(Vec::new(), Vec::new());
@@ -217,7 +345,7 @@ impl ClassInitializers {
                 }
                 ClassEntry::Companion => body.initialize_companion(class)?,
                 // Another file expected statics this class does not run: nothing to do.
-                ClassEntry::OwnStatics => {}
+                ClassEntry::OwnStatics | ClassEntry::OwnStaticsAfterCompanion => {}
             }
             let Body { code, locals, .. } = body;
             module.define(function, Function { ty, locals, code });
@@ -251,7 +379,38 @@ impl Body<'_> {
         initializing: Option<ClassId>,
     ) -> Result<(), Unsupported> {
         let steps = self.ir.classes[class as usize].activation.steps.clone();
+        // The owner's statics written after its companion object run when the companion has been
+        // constructed, not before it: the companion's getter runs them itself.
+        let steps: Vec<_> = steps
+            .iter()
+            .copied()
+            .filter(|step| match (step, initializing) {
+                (IrClassActivationStep::OwnStaticsAfterCompanion(owner), Some(initializing)) => {
+                    self.ir.class_id_by_name(*owner) != Some(initializing)
+                }
+                _ => true,
+            })
+            .collect();
         self.run_activation_steps(&steps, initializing)
+    }
+
+    /// Run the statics of `class` written after its companion object, when its recorded
+    /// activation has any: the companion's getter calls this once the companion is constructed.
+    pub(super) fn initialize_statics_after_companion_of(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let step = IrClassActivationStep::OwnStaticsAfterCompanion(
+            self.ir.classes[class as usize].fq_name,
+        );
+        if self.ir.classes[class as usize]
+            .activation
+            .steps
+            .contains(&step)
+        {
+            self.initialize_own_statics_after_companion(class)?;
+        }
+        Ok(())
     }
 
     fn run_activation_steps(
@@ -265,6 +424,12 @@ impl Body<'_> {
                     Some(owner) => self.initialize_own_statics(owner)?,
                     None => self.call_external(owner, ClassEntry::OwnStatics)?,
                 },
+                IrClassActivationStep::OwnStaticsAfterCompanion(owner) => {
+                    match self.ir.class_id_by_name(owner) {
+                        Some(owner) => self.initialize_own_statics_after_companion(owner)?,
+                        None => self.call_external(owner, ClassEntry::OwnStaticsAfterCompanion)?,
+                    }
+                }
                 IrClassActivationStep::Companion(owner) => match self.ir.class_id_by_name(owner) {
                     Some(owner) if Some(owner) == initializing => {}
                     Some(owner) => self.initialize_companion(owner)?,
@@ -296,6 +461,20 @@ impl Body<'_> {
             .classes
             .get(&class)
             .ok_or("class statics without an initializer")?;
+        self.code.call(initializer.function);
+        Ok(())
+    }
+
+    /// Run `class`'s own statics written after its companion object here unless they already ran.
+    fn initialize_own_statics_after_companion(
+        &mut self,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
+        let initializer = self
+            .class_initializers
+            .after_companion
+            .get(&class)
+            .ok_or("class statics after the companion without an initializer")?;
         self.code.call(initializer.function);
         Ok(())
     }
@@ -334,8 +513,34 @@ impl Body<'_> {
                 }) {
                     self.code.call(function);
                 }
+                if let Some(file) =
+                    self.ir
+                        .referenced_module_properties
+                        .get(&target)
+                        .and_then(|property| {
+                            self.class_initializers
+                                .files
+                                .as_ref()?
+                                .others
+                                .get(&property.source.source)
+                        })
+                {
+                    self.code.call(*file);
+                }
                 Ok(())
             }
+        }
+    }
+
+    /// Run this file's initializer here unless it already ran, when the file initializes lazily.
+    pub(super) fn initialize_own_file(&mut self) {
+        if let Some(files) = self
+            .class_initializers
+            .files
+            .as_ref()
+            .filter(|files| files.lazy)
+        {
+            self.code.call(files.own);
         }
     }
 
@@ -343,7 +548,10 @@ impl Body<'_> {
     pub(super) fn initialize_static_owner(&mut self, index: u32) -> Result<(), Unsupported> {
         match self.class_initializers.plan.access_activation(index) {
             Some(class) => self.activate_class(class, |triggers| &triggers.on_static_use),
-            None => Ok(()),
+            None => {
+                self.initialize_own_file();
+                Ok(())
+            }
         }
     }
 }

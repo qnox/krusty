@@ -566,12 +566,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .declaration_header(declaration)
                 .map_or(declaration_header.visibility, |header| header.visibility);
-            // A sealed class's constructors are protected unless declared private.
-            constructor.visibility = match declared {
-                crate::types::Visibility::Private => crate::types::Visibility::Private,
-                _ if flags.has(DeclarationFlags::SEALED) => crate::types::Visibility::Protected,
-                declared => declared,
-            };
+            constructor.visibility = declared.constructor_of(flags.has(DeclarationFlags::SEALED));
             constructor.annotations = self.index.declaration_annotations(declaration).to_vec();
             constructor.stable_declaration = Some(declaration);
             // The primary constructor is the classifier's first constructor sibling; secondary
@@ -860,6 +855,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             .and_then(|setter| self.index.declaration_header(setter))
             .map_or(header.visibility, |setter| setter.visibility);
         PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_owned(),
             kind,
@@ -950,6 +946,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         };
         function.visibility = header.visibility;
         function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1245,6 +1242,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1466,6 +1464,10 @@ impl<'a> StreamedModuleSymbols<'a> {
                     && !header.flags.has(DeclarationFlags::ABSTRACT)
                     && !header.flags.has(DeclarationFlags::OVERRIDE));
             properties.push(PropertyInfo {
+                stores_backing_field: crate::fir::property_stores_field(
+                    DeclarationFlags::default().with(DeclarationFlags::INTERFACE, is_interface),
+                    header.flags,
+                ),
                 return_value_status: None,
                 name: name.to_owned(),
                 kind: if receiver.is_some() {
@@ -1715,6 +1717,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.receiver_rank = receiver_rank;
@@ -1876,6 +1879,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .and_then(|setter| self.index.declaration_header(setter))
                 .map_or(header.visibility, |setter| setter.visibility);
             properties.push(PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_owned(),
                 kind,

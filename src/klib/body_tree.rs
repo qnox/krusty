@@ -86,6 +86,18 @@ impl FunctionBody {
         &self.exprs[id.0 as usize]
     }
 
+    /// Whether each call of a function another file of the module declares links to the
+    /// signature that file publishes for it ([`module_signature`]).
+    pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
+        self.exprs.iter().all(|expr| match &expr.kind {
+            BodyKind::Call {
+                target: CallTarget::Module { function, receiver },
+                ..
+            } => module_signature(module, *function, *receiver).is_some(),
+            _ => true,
+        })
+    }
+
     fn ty(&self, id: BodyExprId) -> Ty {
         self.expr(id).ty
     }
@@ -103,11 +115,40 @@ pub(super) enum ValueRef {
     },
 }
 
+/// The signatures the files of a module publish for their non-generic functions, each with the
+/// class declaring a member, by checked identity: what a call from another file of the module
+/// links to.
+pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
+    crate::fir::CallableId,
+    (KlibPublicIdSignature, Option<crate::types::TypeName>),
+>;
+
+/// The signature the file declaring `function` publishes for it, called on a `receiver` of the
+/// given class or on none. A member call links only to a member its receiver's own class
+/// declares: an inherited one is called as the receiver class's fake override, which this writer
+/// does not name across files.
+pub(super) fn module_signature(
+    module: &ModuleFunctions,
+    function: crate::fir::CallableId,
+    receiver: Option<crate::types::TypeName>,
+) -> Option<&KlibPublicIdSignature> {
+    let (signature, declaring) = module.get(&function)?;
+    (*declaring == receiver).then_some(signature)
+}
+
 /// The callee a call names by exact signature.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallTarget {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),
+    /// A function another file of this module may declare, by its checked identity, and the
+    /// class a member call's receiver has. It is written as the signature the declaring file
+    /// publishes, known once every file is recorded; a body whose call does not link
+    /// ([`FunctionBody::links`]) is not written.
+    Module {
+        function: crate::fir::CallableId,
+        receiver: Option<crate::types::TypeName>,
+    },
 }
 
 /// Kotlin's `IrTypeOperator`, as it is numbered on the wire.
@@ -262,14 +303,23 @@ pub(super) enum BodyStatement {
 #[derive(Clone, Debug)]
 pub(super) struct BodyVariable {
     pub(super) local: u32,
-    /// The source name; `None` for a compiler temporary.
-    pub(super) name: Option<String>,
+    pub(super) name: VariableName,
     pub(super) ty: Ty,
     pub(super) mutable: bool,
     pub(super) initializer: Option<BodyExprId>,
     /// Kotlin's declaration origin: `DEFINED` for a source variable, `IR_TEMPORARY_VARIABLE` for a
     /// compiler temporary, `CATCH_PARAMETER` for a caught exception.
     pub(super) origin: &'static str,
+}
+
+/// How a local variable is named.
+#[derive(Clone, Debug)]
+pub(super) enum VariableName {
+    /// The source name.
+    Source(String),
+    /// A compiler temporary, numbered within its body; kotlinc suffixes the number with the role
+    /// the temporary plays, as in `tmp0_elvis_lhs`.
+    Temporary(Option<&'static str>),
 }
 
 /// The block body of a function, or `None` when a node is not translated yet.
@@ -434,9 +484,11 @@ impl Translation<'_, '_> {
                 _ => *ty,
             };
             let name = if *named {
-                Some(self.scope.ir.value_names.get(&statement)?.clone())
+                VariableName::Source(self.scope.ir.value_names.get(&statement)?.clone())
+            } else if self.scope.ir.elvis_temporaries.contains_key(&statement) {
+                VariableName::Temporary(Some("elvis_lhs"))
             } else {
-                None
+                VariableName::Temporary(None)
             };
             let mutable = self.frame.assigned.contains(index);
             let local = self.declare(*index, ty)?;
@@ -527,11 +579,14 @@ impl Translation<'_, '_> {
                         _ => Ty::Unit,
                     },
                 };
+                // kotlinc's elvis is a block of the temporary holding its left side and the
+                // `when` testing it.
+                let elvis = value.is_some_and(|value| ir.whens.elvises.contains_key(&value));
                 self.push(
                     ty,
                     BodyKind::Block {
                         statements,
-                        origin: None,
+                        origin: elvis.then_some("ELVIS"),
                     },
                 )
             }
@@ -610,12 +665,23 @@ impl Translation<'_, '_> {
                 ..
             } if defaults.is_empty() => self.construction(expression, *internal, args),
             IrExpr::UnitInstance => Some(self.unit_value()),
+            // An `object` or companion read: Kotlin IR's `IrGetObjectValue` of the singleton's own
+            // class.
+            IrExpr::SingletonValue { classifier } => {
+                let logical = ir.logical_type(expression)?;
+                if !matches!(logical.kind(), TyKind::Obj(name, arguments) if name == *classifier && arguments.is_empty())
+                {
+                    return None;
+                }
+                self.push(logical, BodyKind::GetObject(*classifier))
+            }
             IrExpr::While {
                 cond,
                 body,
                 update,
                 post_test,
                 label,
+                ..
             } => self.while_loop(*cond, *body, *update, *post_test, label.as_deref()),
             IrExpr::Break { label } => self.jump(JumpKind::Break, label.as_deref()),
             IrExpr::Continue { label } => self.jump(JumpKind::Continue, label.as_deref()),
@@ -727,7 +793,7 @@ impl Translation<'_, '_> {
             let local = self.declare(catch.var, catch.ty)?;
             let parameter = BodyVariable {
                 local,
-                name: Some(catch.binding_name()?.to_owned()),
+                name: VariableName::Source(catch.binding_name()?.to_owned()),
                 ty: catch.ty,
                 mutable: false,
                 initializer: None,
@@ -781,6 +847,7 @@ impl Translation<'_, '_> {
     ) -> Option<BodyExprId> {
         let mut translated = Vec::with_capacity(branches.len());
         for (condition, result) in branches {
+            let condition_is_else = condition.is_none();
             let condition = match condition {
                 Some(condition) => self.expr(*condition)?,
                 None => self
@@ -790,7 +857,22 @@ impl Translation<'_, '_> {
             if self.ty(condition) != Ty::Boolean {
                 return None;
             }
-            let result = self.expr(*result)?;
+            // An elvis's left value is its non-null result as kotlinc reads it: the temporary,
+            // with no cast to the elvis's type.
+            let result = match self.scope.ir.expr(*result) {
+                IrExpr::TypeOp {
+                    op: IrTypeOp::Cast | IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if condition_is_else
+                    && self.scope.ir.whens.elvises.contains_key(&expression)
+                    && matches!(self.scope.ir.expr(*arg), IrExpr::GetValue(_)) =>
+                {
+                    *arg
+                }
+                _ => *result,
+            };
+            let result = self.expr(result)?;
             translated.push((condition, result));
         }
         let ty = match self.scope.ir.logical_type(expression) {
@@ -949,7 +1031,7 @@ impl Translation<'_, '_> {
                 // The `compareTo` convention call the operator selected carries its origin.
                 if let IrExpr::Call { callee, .. } = ir.expr(lhs) {
                     if let Callee::External {
-                        relational_operator: true,
+                        operator: Some(crate::ir::IrCallOperator::Relational),
                         ..
                     } = &**callee
                     {
@@ -1114,6 +1196,40 @@ impl Translation<'_, '_> {
                 }
                 (call_target(fact)?, *ret)
             }
+            // Another file's function is linked once the module's files are recorded; a vararg
+            // argument, which needs the callee's parameters, is not written yet.
+            Callee::Module {
+                target,
+                params,
+                ret,
+                ..
+            } if dispatch_receiver.is_none() && params.len() == args.len() => (
+                CallTarget::Module {
+                    function: *target,
+                    receiver: None,
+                },
+                *ret,
+            ),
+            // A member of a class of this module called on a receiver of exactly that class.
+            Callee::Virtual {
+                owner,
+                params: Some((params, ret)),
+                module_target: Some(target),
+                ..
+            } if params.len() == args.len()
+                && matches!(
+                    ir.logical_type(dispatch_receiver?).map(|ty| ty.kind()),
+                    Some(TyKind::Obj(class, arguments)) if class == *owner && arguments.is_empty()
+                ) =>
+            {
+                (
+                    CallTarget::Module {
+                        function: *target,
+                        receiver: Some(*owner),
+                    },
+                    *ret,
+                )
+            }
             Callee::Intrinsic {
                 operation:
                     IrIntrinsic::PrimitiveCompare {
@@ -1202,6 +1318,7 @@ impl Translation<'_, '_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
+            CallTarget::Module { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1211,6 +1328,7 @@ impl Translation<'_, '_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
+            CallTarget::Module { .. } => return None,
         })
     }
 

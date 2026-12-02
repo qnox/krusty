@@ -187,6 +187,27 @@ fn context_and_value_parameter_inline_modifiers_are_retained_exactly() {
 }
 
 #[test]
+fn a_value_parameter_equality_bound_reaches_the_function_declaration() {
+    let (strings, qnames) = kotlin_types(&["Boolean", "Any", "String"]);
+    let boolean = class_type(1);
+    let mut any = class_type(2);
+    int_field(&mut any, 3, 1);
+    let mut parameter = value_parameter(1, &any, 0);
+    bytes_field(&mut parameter, 9, &class_type(3));
+    let mut function = function_with_return(Some(&boolean), None);
+    bytes_field(&mut function, 6, &parameter);
+    let bytes = fragment(&strings, &qnames, &package_with_function(&function, None));
+
+    let package = parse_package_fragment_checked(&bytes).expect("valid equality bound");
+    let [function] = package.functions.as_slice() else {
+        panic!("one function is decoded")
+    };
+    let bound = function.equality_bound.as_ref().expect("the bound is kept");
+    assert_eq!(bound.internal(), Some("kotlin/String"));
+    assert!(!bound.nullable());
+}
+
+#[test]
 fn type_alias_expansion_retains_definitely_non_null_argument_path() {
     let strings = ["Alias", "T", "kotlin", "Array"];
     let qnames = [qname(2, None, 1), qname(3, Some(0), 0)];
@@ -517,6 +538,47 @@ fn property_annotation_keeps_its_qualified_identity() {
     assert_eq!(
         member.annotations,
         vec![crate::types::wk::intrinsic_const_evaluation()]
+    );
+}
+
+#[test]
+fn a_property_keeps_its_since_kotlin_version() {
+    let strings = [
+        "marker",
+        "kotlin",
+        "String",
+        "SinceKotlin",
+        "version",
+        "2.5",
+    ];
+    let qnames = [
+        qname(1, None, 1),
+        qname(2, Some(0), 0),
+        qname(3, Some(0), 0),
+    ];
+    let mut value = Vec::new();
+    int_field(&mut value, 1, 8);
+    int_field(&mut value, 5, 5);
+    let mut argument = Vec::new();
+    int_field(&mut argument, 1, 4);
+    bytes_field(&mut argument, 2, &value);
+    let mut annotation = Vec::new();
+    int_field(&mut annotation, 1, 2);
+    bytes_field(&mut annotation, 2, &argument);
+    let mut property = property_with_return(0, &class_type(1));
+    bytes_field(&mut property, 170, &annotation);
+    let mut package = Vec::new();
+    bytes_field(&mut package, 4, &property);
+    let package = parse_package_fragment_checked(&fragment(&strings, &qnames, &package))
+        .expect("valid since-kotlin property");
+    assert_eq!(
+        package.properties[0].since_kotlin,
+        Some(crate::language_version::LanguageVersion::V2_5)
+    );
+    assert_eq!(package.properties[0].hidden_since, None);
+    assert_eq!(
+        package.properties[0].annotations,
+        [crate::types::type_name("kotlin/SinceKotlin")]
     );
 }
 

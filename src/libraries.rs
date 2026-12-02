@@ -1166,13 +1166,12 @@ pub struct CallSig {
     /// True if a logical param is `vararg` (callers pack values into its array).
     pub vararg: bool,
     pub vararg_index: Option<usize>,
+    /// A callable-reference specialization's note that the result is the callable's own type parameter.
+    pub result_is_own_type_parameter: bool,
     /// A callable-reference specialization's reading of the vararg, never published by a provider:
-    /// kotlinc mapped the reference's last input onto the vararg as its whole array, and then bound
-    /// the vararg's element type to that input
-    /// ([`Quirk::VarargReferenceTakesTypeVariableInputAsElement`], KT-90169). The adapter still
+    /// kotlinc mapped the last input onto the vararg as its whole array, then bound the element type
+    /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
     /// collects the input as one element, but the reference reports no vararg conversion.
-    ///
-    /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
     pub vararg_element_mapped_whole: bool,
     /// The declaration's parameter names are not stable, so a call cannot pass an argument by
     /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers
@@ -1332,7 +1331,14 @@ pub fn map_call_args<T: Copy>(
         }
     }
 
+    // kotlinc names every unfilled required parameter beside an unknown argument name. Other
+    // structural rejections leave the call's parameters unmatched, so they report nothing more.
+    let unknown_names_only = !errors.is_empty()
+        && errors
+            .iter()
+            .all(|error| matches!(error, CallArgMappingError::NoParameterNamed { .. }));
     if errors.is_empty()
+        || unknown_names_only
         || (recovery_argument.is_some()
             && errors
                 .iter()
@@ -1599,13 +1605,7 @@ impl FunctionInfo {
                         .collect::<Vec<_>>();
                     let ret = merge_method_arguments(function.ret, selected_function.ret, formals);
                     if params.as_slice() != function.params || ret != function.ret {
-                        Ty::fun_with_shape(
-                            params,
-                            ret,
-                            function.context_count,
-                            function.has_receiver,
-                            function.suspend,
-                        )
+                        function.with_components(params, ret)
                     } else {
                         declared
                     }
@@ -1774,6 +1774,7 @@ impl FunctionInfo {
         member.call_sig = self.call_sig.clone();
         member.context_count = self.context_count;
         member.contract = self.callable.contract.clone();
+        member.equality_bound = self.callable.equality_bound;
         member.implicit_classifier_callable = self.implicit_classifier_callable;
         member.plugin_expression = self.callable.plugin_expression;
         member.external_identity = self.callable.external_identity;
@@ -1822,6 +1823,10 @@ pub struct FnFlags {
     /// See [`LibraryMember::return_value_status`]. A current-module declaration leaves this `None`:
     /// its status is derived from its override edges after they are frozen.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
+    /// The JVM provider recorded that this member function is the realizing method of the Kotlin
+    /// property published under the same source name. Common candidate selection reads the flag.
+    /// It does not rediscover the link from a platform name or descriptor.
+    pub realizes_kotlin_property: bool,
 }
 
 /// All overloads of one function name applicable to a call — members AND extensions AND top-level, in one
@@ -2068,6 +2073,9 @@ pub struct PropertyInfo {
     pub producer: PropertyProducer,
     /// Semantic repeat-read stability, normalized by the declaration provider.
     pub read_stability: PropertyReadStability,
+    /// Whether the declaration stores a backing field of its own. A Java field a Kotlin property
+    /// shadows clashes with it only then (KT-56386). Providers normalize this from the declaration.
+    pub stores_backing_field: bool,
     /// See [`LibraryMember::return_value_status`]; `None` for a Java or current-module property.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
 }

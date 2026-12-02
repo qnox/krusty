@@ -774,6 +774,63 @@ fun box(): String = Registry.value()\n";
     );
 }
 
+/// `Box.of<Int>(1)` is a Java method's type variable bound to a primitive. That argument is the
+/// boxed platform type, so the call is `Box<Int!>!` and is assignable to `Box<Int?>`.
+#[test]
+fn java_explicit_primitive_type_argument_box_is_byte_identical() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/javaExplicitPrimitiveTypeArgument.kt");
+    let source = fs::read_to_string(&path).expect("read the owned box");
+    let source =
+        krusty::conformance::prepare_test_source(&source, krusty::conformance::TestTarget::Jvm);
+    let stem = "javaExplicitPrimitiveTypeArgument";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    let krusty_classes = compiled.qualified();
+    let reference_classes = box_byte_score::qualified_from_reference(&reference);
+    if let Err(error) = compare_qualified_class_sets(&krusty_classes, &reference_classes) {
+        let dump = Path::new("/tmp/java-primitive-box-diff");
+        let _ = dump_class_sets(dump, stem, &source, &krusty_classes, &reference_classes);
+        panic!("{error} (classes dumped to {})", dump.display());
+    }
+    let box_class = compiled.box_class().expect("the box emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath),
+        Some("OK".to_string())
+    );
+}
+
+/// `completedFuture(null)` expected as `Future<String?>` uses that type argument. The null has no
+/// type of its own, so the call is not `CompletableFuture<Nothing?>`.
+#[test]
+fn java_null_argument_expected_type_box_is_byte_identical() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/javaNullArgumentExpectedType.kt");
+    let source = fs::read_to_string(&path).expect("read the owned box");
+    let source =
+        krusty::conformance::prepare_test_source(&source, krusty::conformance::TestTarget::Jvm);
+    let stem = "javaNullArgumentExpectedType";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    let krusty_classes = compiled.qualified();
+    let reference_classes = box_byte_score::qualified_from_reference(&reference);
+    compare_qualified_class_sets(&krusty_classes, &reference_classes)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let box_class = compiled.box_class().expect("the box emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath),
+        Some("OK".to_string())
+    );
+}
+
 /// The shared atomicfu regression's JVM classes are kotlinc's and its atomicfu plugin's, byte for
 /// byte.
 #[test]
@@ -836,6 +893,21 @@ fn compose_singleton_lambdas_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_remembered_lambdas_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("rememberedLambdas");
+}
+
+#[test]
+fn compose_library_property_reads_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("libraryPropertyReads");
+}
+
+#[test]
+fn compose_library_member_calls_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("libraryMemberCalls");
+}
+
+#[test]
+fn compose_remember_calls_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("rememberCall");
 }
 
 #[test]
@@ -966,6 +1038,11 @@ fn compose_layout_calls_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_call_initializers_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("callInitializers");
+}
+
+#[test]
+fn compose_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("callArguments");
 }
 
 #[test]
@@ -1309,6 +1386,14 @@ fn kotlin_codegen_box_conformance() {
         .flatten()
     {
         add_runtime_jar(Some(jar), true);
+    }
+    // `// WITH_SERIALIZATION` cases run against the kotlinx.serialization runtime the plugin's
+    // generated code calls.
+    for jar in [
+        krusty::toolchain::serialization_core_jar(),
+        krusty::toolchain::serialization_json_jar(),
+    ] {
+        add_runtime_jar(jar, true);
     }
     let runtime_classpath = plain_jars.join(":");
     let reflect_runtime_classpath = reflect_jars.join(":");

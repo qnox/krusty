@@ -111,6 +111,12 @@ pub(super) fn java_accessor_role(
     })
 }
 
+/// The setter a getter pairs with, absent for a getter that is no bean accessor: a record
+/// component's accessor `name()` declares a read-only property even beside a `setName` method.
+pub(super) fn paired_setter_name(getter: &str) -> Option<String> {
+    accessor_property_name(getter).map(|_| setter_name_for_getter(getter))
+}
+
 /// The setter paired with the getter `getter`: `set` plus the getter's spelling without its
 /// accessor prefix. `isOpen` pairs with `setOpen`, `getIsOpen` with `setIsOpen`, and `getURLPath`
 /// with `setURLPath`.
@@ -206,6 +212,32 @@ impl AccessorInventory {
         Self { getters }
     }
 
+    /// Add the accessors of a record's components. A Java record's component `name` is read through
+    /// the accessor method `name()`, which declares the synthetic property `name` although its
+    /// spelling carries no `get`/`is` prefix; the component's private field is not a read the use
+    /// site can make. A component whose accessor is absent declares nothing. A method already
+    /// indexed under the getter spelling occupies that property before its parameter list or return
+    /// type is considered, so `getValue(int)` hides the component accessor the same way `getValue()`
+    /// does and the read falls through to the private field.
+    pub(super) fn with_record_components<'a>(
+        mut self,
+        components: impl IntoIterator<Item = &'a str>,
+        methods: &HashSet<&str>,
+    ) -> Self {
+        for component in components {
+            if !methods.contains(component) {
+                continue;
+            }
+            let spellings = self.getters.entry(component.to_string()).or_default();
+            if !spellings.is_empty() {
+                continue;
+            }
+            spellings.push(component.to_string());
+            spellings.sort_by_key(|spelling| accessor_precedence(component, spelling));
+        }
+        self
+    }
+
     /// The getter methods that declare `property`.
     pub(super) fn getters(&self, property: &str) -> &[String] {
         self.getters.get(property).map_or(&[], Vec::as_slice)
@@ -235,11 +267,44 @@ fn accessor_precedence(property: &str, getter: &str) -> u8 {
     }
 }
 
+impl super::JvmLibraries {
+    /// Inventory the accessors one Java classifier declares, a record's components included.
+    pub(super) fn classifier_accessors(
+        &self,
+        internal_name: crate::types::TypeName,
+        classifier: &crate::libraries::LibraryType,
+    ) -> AccessorInventory {
+        let instance_members: Vec<_> = classifier
+            .members
+            .iter()
+            .filter(|member| !member.is_member_extension())
+            .collect();
+        let methods: Vec<&str> = instance_members
+            .iter()
+            .map(|member| member.name.as_str())
+            .collect();
+        let components = self
+            .cp
+            .find_name(internal_name)
+            .and_then(|class| class.record_components.clone())
+            .unwrap_or_default();
+        AccessorInventory::from_methods(methods.iter().copied()).with_record_components(
+            components.iter().map(|name| &**name),
+            &methods.iter().copied().collect(),
+        )
+    }
+}
+
 /// Inventory every method declared through `receiver`'s hierarchy. A Java classifier's synthetic
 /// property pairs a getter and a setter wherever in its supertypes each one is declared, so the
 /// index spans the whole hierarchy rather than one declaring classifier.
-pub(super) fn hierarchy_inventory(source: &dyn SymbolSource, receiver: Ty) -> AccessorInventory {
+pub(super) fn hierarchy_inventory(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    record_components: &dyn Fn(crate::types::TypeName) -> Option<Vec<Box<str>>>,
+) -> AccessorInventory {
     let mut methods = Vec::new();
+    let mut components: Vec<Box<str>> = Vec::new();
     let mut seen = HashSet::default();
     let mut pending = vec![receiver.non_null()];
     while let Some(current) = pending.pop() {
@@ -252,6 +317,7 @@ pub(super) fn hierarchy_inventory(source: &dyn SymbolSource, receiver: Ty) -> Ac
         let Some(classifier) = source.classifier(internal) else {
             continue;
         };
+        components.extend(record_components(internal).into_iter().flatten());
         // This inventory is entered only for a non-Kotlin receiver. Methods inherited by that Java
         // classifier are part of its Java surface even when Kotlin metadata owns the declaration
         // in a superclass (`JavaSubclass : KotlinBase`); the direct Kotlin receiver is rejected at
@@ -266,7 +332,9 @@ pub(super) fn hierarchy_inventory(source: &dyn SymbolSource, receiver: Ty) -> Ac
         methods.extend(classifier.declared_callable_order.iter().cloned());
         pending.extend(crate::symbol_resolver::direct_supertypes(source, current));
     }
+    let held: HashSet<&str> = methods.iter().map(String::as_str).collect();
     AccessorInventory::from_methods(methods.iter().map(String::as_str))
+        .with_record_components(components.iter().map(|name| &**name), &held)
 }
 
 #[cfg(test)]
@@ -301,6 +369,13 @@ mod tests {
     }
 
     #[test]
+    fn a_record_component_accessor_has_no_paired_setter() {
+        assert_eq!(paired_setter_name("getUrl").as_deref(), Some("setUrl"));
+        assert_eq!(paired_setter_name("Name"), None);
+        assert_eq!(paired_setter_name("name"), None);
+    }
+
+    #[test]
     fn inventory_lists_the_is_getter_before_get_spellings() {
         let inventory = AccessorInventory::from_methods([
             "getURLPath",
@@ -313,5 +388,21 @@ mod tests {
         assert_eq!(inventory.getters("urlPath"), ["getUrlPath", "getURLPath"]);
         assert!(inventory.getters("both").is_empty());
         assert!(inventory.getters("toString").is_empty());
+    }
+
+    #[test]
+    fn a_getter_spelling_hides_the_record_accessor() {
+        let methods: HashSet<&str> = ["value", "getValue"].into_iter().collect();
+        let inventory = AccessorInventory::from_methods(["getValue"])
+            .with_record_components(["value"], &methods);
+        assert_eq!(inventory.getters("value"), ["getValue"]);
+    }
+
+    #[test]
+    fn a_record_component_without_a_getter_spelling_is_its_own_accessor() {
+        let methods: HashSet<&str> = ["value"].into_iter().collect();
+        let inventory =
+            AccessorInventory::from_methods(["value"]).with_record_components(["value"], &methods);
+        assert_eq!(inventory.getters("value"), ["value"]);
     }
 }

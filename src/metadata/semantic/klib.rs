@@ -976,6 +976,8 @@ struct SemanticValueParameter {
     has_default: bool,
     inline_modifier: crate::types::InlineParameterModifier,
     is_vararg: bool,
+    /// `@EqualityBound`: the type an `equals` proves its argument has when it returns `true`.
+    equality_bound: Option<metadata::KotlinType>,
 }
 
 fn semantic_value_parameter(
@@ -1006,14 +1008,17 @@ fn semantic_value_parameter(
             "vararg element type",
         )?;
     }
-    if parameter.equality_bound_body.is_some() || parameter.equality_bound_id.is_some() {
+    let equality_bound = (parameter.equality_bound_body.is_some()
+        || parameter.equality_bound_id.is_some())
+    .then(|| {
         tables.type_ref(
             parameter.equality_bound_body.as_deref(),
             parameter.equality_bound_id,
             type_parameters,
             "value-parameter equality bound",
-        )?;
-    }
+        )
+    })
+    .transpose()?;
     let declared = crate::metadata::DeclaredValueParameter::of_flags(parameter.flags);
     Ok(SemanticValueParameter {
         ty,
@@ -1021,6 +1026,7 @@ fn semantic_value_parameter(
         has_default: declared.declares_default,
         inline_modifier: declared.inline_modifier,
         is_vararg: parameter.vararg_elem_body.is_some() || parameter.vararg_elem_id.is_some(),
+        equality_bound,
     })
 }
 
@@ -1364,9 +1370,11 @@ fn semantic_function(
             "function contains a value parameter that did not decode completely",
         ));
     }
+    let mut equality_bound = None;
     for value in value_bodies {
         let parameter =
             semantic_value_parameter(value, tables, &type_parameters, "function parameter")?;
+        equality_bound = equality_bound.or(parameter.equality_bound);
         let top_index = top_params.len();
         if parameter.is_vararg {
             vararg = Some(top_index);
@@ -1463,6 +1471,7 @@ fn semantic_function(
         annotation_applications,
         return_value_status: function.return_value_status,
         contract,
+        equality_bound,
     };
     Ok((member, declaration))
 }
@@ -1489,6 +1498,28 @@ fn semantic_accessor_modifiers(
         )));
     }
     Ok(modifiers)
+}
+
+/// The string `parameter` of `annotation`, when the declaration records that annotation.
+fn declaration_version(
+    annotations: &[metadata::AnnotationApplication],
+    annotation: &str,
+    parameter: &str,
+) -> Option<crate::language_version::LanguageVersion> {
+    let identity = crate::types::type_name(annotation);
+    annotations.iter().find_map(|application| {
+        if application.identity != identity {
+            return None;
+        }
+        match application.argument(parameter)? {
+            metadata::AnnotationArgument::String(text) => {
+                crate::language_version::LanguageVersion::from_major_minor_text(text)
+            }
+            metadata::AnnotationArgument::Enum { .. }
+            | metadata::AnnotationArgument::Array(_)
+            | metadata::AnnotationArgument::Other => None,
+        }
+    })
 }
 
 fn semantic_property(
@@ -1755,6 +1786,13 @@ fn semantic_property(
         accessor_annotations(&[16, 153, 178])?,
         "property setter",
     )?;
+    let since_kotlin =
+        declaration_version(&annotation_applications, "kotlin/SinceKotlin", "version");
+    let hidden_since = declaration_version(
+        &annotation_applications,
+        "kotlin/DeprecatedSinceKotlin",
+        "hiddenSince",
+    );
     let member = metadata::KotlinMember {
         name: name.clone(),
         receiver: receiver.clone(),
@@ -1808,6 +1846,8 @@ fn semantic_property(
         context_kinds,
         constant,
         annotations,
+        since_kotlin,
+        hidden_since,
         return_value_status: member.return_value_status,
         read_stability: crate::metadata::property_read_stability::declared_read_stability(
             modern_flags,
