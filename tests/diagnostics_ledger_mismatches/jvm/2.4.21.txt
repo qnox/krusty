@@ -5450,7 +5450,6 @@ compiler/testData/diagnostics/tests/typeParameters/outerTypeParameterAsSupertype
 compiler/testData/diagnostics/tests/typeParameters/propertyTypeParameters.kt
 compiler/testData/diagnostics/tests/typeParameters/propertyTypeParametersWithUpperBounds.kt
 compiler/testData/diagnostics/tests/typeParameters/repeatedBound.kt
-compiler/testData/diagnostics/tests/typeParameters/starProjectionForMultipleBounds.kt
 compiler/testData/diagnostics/tests/typeParameters/starProjectionInsteadOutCaptured.kt
 compiler/testData/diagnostics/tests/typeParameters/typeMismatchErrorHasExpectedGenericTypeArgumentInsteadOfTypeParameter.kt
 compiler/testData/diagnostics/tests/typeParameters/typeParameterAsExpression.kt

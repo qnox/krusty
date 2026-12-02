@@ -283,13 +283,10 @@ impl Checker<'_> {
                     && !explicit_type_arguments.is_empty()
                     && explicit_type_arguments.len() > signature.formals.len()
                 {
-                    let callee = self.call_callee_name_span(call);
-                    self.diags.error(
-                        crate::diag::Span::new(callee.hi, callee.hi.saturating_add(1)),
-                        super::type_argument_arity::wrong_type_argument_count_message(
-                            signature.formals.len(),
-                            &Self::generic_constructor_display(signature, &member),
-                        ),
+                    self.report_call_type_argument_count(
+                        call,
+                        signature.formals.len(),
+                        &Self::generic_constructor_display(signature, &member),
                     );
                     return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
                 }

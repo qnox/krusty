@@ -10,7 +10,7 @@
 //! The outermost type of an `is`/`as` target may be written bare (`x is Box`): its arguments come
 //! from the operand's type, so only the arguments nested inside it are checked here.
 
-use super::{candidate_display, function_type_ref_shape, Checker};
+use super::{candidate_display, function_type_ref_shape, Checker, ExprId};
 use crate::ast::TypeRef;
 use crate::diag::Span;
 use crate::spelling::Spelled;
@@ -24,6 +24,25 @@ pub(super) fn wrong_type_argument_count_message(expected: usize, declaration: &s
         "{} for '{declaration}'.",
         candidate_display::type_argument_count_wording(expected)
     )
+}
+
+impl Checker<'_> {
+    /// Report the explicit type arguments of `call` against a callable that declares `expected`
+    /// type parameters and renders as `declaration`, one past the callee's name as kotlinc does.
+    /// Which counts are wrong stays with the caller: a constructor of a local class also lists the
+    /// enclosing parameters it captures, so a shorter list is not judged.
+    pub(super) fn report_call_type_argument_count(
+        &mut self,
+        call: ExprId,
+        expected: usize,
+        declaration: &str,
+    ) {
+        let callee = self.call_callee_name_span(call);
+        self.diags.error(
+            Span::new(callee.hi, callee.hi.saturating_add(1)),
+            wrong_type_argument_count_message(expected, declaration),
+        );
+    }
 }
 
 /// Report a wrong argument count at `span`. Pass 1 reports a declaration type's application under

@@ -27103,14 +27103,10 @@ impl<'a> Checker<'a> {
         if supplied == expected {
             return false;
         }
-        let wording = candidate_display::type_argument_count_wording(expected);
-        let callee = self.call_callee_name_span(call);
-        self.diags.error(
-            Span::new(callee.hi, callee.hi.saturating_add(1)),
-            format!(
-                "{wording} for '{}'.",
-                Self::callable_candidate_display(name, candidate)
-            ),
+        self.report_call_type_argument_count(
+            call,
+            expected,
+            &Self::callable_candidate_display(name, candidate),
         );
         true
     }
@@ -35872,14 +35868,7 @@ impl<'a> Checker<'a> {
         if parameter.non_null().is_fun() {
             return Some(parameter.non_null());
         }
-        let sam = self.semantic_sam_signature(parameter)?;
-        Some(Ty::fun_with_shape(
-            sam.params,
-            sam.ret,
-            sam.context_count,
-            sam.has_receiver,
-            sam.suspend,
-        ))
+        Some(self.semantic_sam_signature(parameter)?.function_shape())
     }
 
     /// Check the language-defined single-argument construction of a functional interface. The
