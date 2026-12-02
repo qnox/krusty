@@ -1109,8 +1109,7 @@ fn record_constructor_exports(
             module: module_name.to_owned(),
             declaration: crate::libraries::KlibDeclarationSignature::Public(signature),
         };
-        // An annotation class is never allocated: its constructor is a declaration only.
-        if source.is_abstract || source.is_sealed || source.is_annotation {
+        if source.is_abstract || source.is_sealed {
             exports
                 .record_constructor_declaration(constructor, identity)
                 .map_err(str::to_owned)?;
