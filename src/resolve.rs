@@ -490,7 +490,6 @@ use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
 mod resolved_bound_view;
-mod runtime_functions;
 mod type_argument_arity;
 mod uninferred_call_results;
 mod upper_bound_violations;

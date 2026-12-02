@@ -1,7 +1,7 @@
 //! `when` exhaustiveness: the branches a `when` without an `else` still misses over a sealed,
 //! enum, or `Boolean` subject, and the diagnostic naming them.
 
-use super::runtime_functions::RuntimeFunction;
+use super::for_loop_iteration::RuntimeFunction;
 use super::scope::FlowExclusion;
 use super::{Checker, CheckerScope, ExprLowering};
 use crate::ast::{Expr, ExprId, WhenArm};
