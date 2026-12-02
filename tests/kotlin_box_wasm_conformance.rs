@@ -1872,6 +1872,9 @@ mod char_sequence_appends;
 #[path = "wasm_kotlinc_defects.rs"]
 mod kotlinc_defects;
 
+#[path = "wasm_built_list_reference.rs"]
+mod built_list_reference;
+
 #[test]
 fn wasm_finally_preserves_values_original_exceptions_and_cleanup_precedence() {
     expect_wasm_box(
