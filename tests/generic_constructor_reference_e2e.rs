@@ -18,7 +18,10 @@ fun box(): String {
 #[test]
 fn a_type_parameter_in_scope_keeps_the_contextual_result() {
     assert_eq!(
-        common::expect_box_run_with_stdlib(PROGRAM, "GenericConstructorReferenceFixedTypeParameter"),
+        common::expect_box_run_with_stdlib(
+            PROGRAM,
+            "GenericConstructorReferenceFixedTypeParameter"
+        ),
         "OK"
     );
 }
