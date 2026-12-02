@@ -69,7 +69,12 @@ fn language_args(src: &str) -> Vec<String> {
             .expect("the configured reference release has a feature table");
     let mut arguments: Vec<String> = src
         .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("// LANGUAGE:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            super::directive_line(index, line)
+                .trim_start()
+                .strip_prefix("// LANGUAGE:")
+        })
         .flat_map(|payload| payload.split([' ', ',', '\t']))
         .filter(|token| !token.is_empty())
         .flat_map(|token| features.language_arguments(token))

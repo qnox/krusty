@@ -24,6 +24,7 @@ pub fn field(name: &str, ty: Ty) -> IrField {
         // A debug coordinate for a primary-constructor store, which a synthesized fixture has
         // no source line for; zero is what "none retained" is spelled as.
         constructor_store_line: 0,
+        source_order: None,
         type_param: None,
         default: None,
         flags: IrfFlags::default(),

@@ -15,6 +15,23 @@ pub(super) enum LambdaPlacement {
     Value,
 }
 
+/// Of the value-parameter `supplied` ordinals of a call of an inline library composable, those that
+/// declare a default. The callee's body stores that default into the parameter, so a lambda passed
+/// for one is a function value instead of inlined: the one rule the Compose pass and the JVM
+/// realization (through [`crate::ir::IrInlineDefaultMask::value_parameters`]) share.
+pub(super) fn value_parameters(
+    shape: &crate::plugins::DependencyCallableShape,
+    supplied: impl IntoIterator<Item = u32>,
+) -> Vec<u32> {
+    if !shape.inline {
+        return Vec::new();
+    }
+    supplied
+        .into_iter()
+        .filter(|&ordinal| shape.default_parameters.get(ordinal as usize) == Some(&true))
+        .collect()
+}
+
 /// Whether `call` is a call of a dependency function with a result.
 pub(super) fn has_result(ir: &IrFile, call: ExprId) -> bool {
     matches!(
@@ -165,6 +182,37 @@ impl BodyScope<'_> {
         } else {
             LambdaPlacement::Placed
         })
+    }
+
+    /// Whether `lambda`, an argument of the call of an inline library composable, goes to a
+    /// parameter whose default the callee's body stores into it, so that kotlinc passes the lambda
+    /// as a function value the body invokes, built where it is written and not memoized
+    /// ([`value_parameters`]).
+    pub(super) fn stores_default_into(&self, ir: &IrFile, call: ExprId, lambda: ExprId) -> bool {
+        let IrExpr::Call { callee, args, .. } = &ir.exprs[call as usize] else {
+            return false;
+        };
+        let Callee::External {
+            target,
+            extension_receiver_parameter,
+            ..
+        } = &**callee
+        else {
+            return false;
+        };
+        let Some(shape) = self.source.checked.dependency_shape(*target) else {
+            return false;
+        };
+        let Some((parameter, _)) =
+            supplied_arguments(callee, args).find(|&(_, argument)| argument == lambda)
+        else {
+            return false;
+        };
+        let value_parameter = match *extension_receiver_parameter {
+            Some(receiver) if receiver < parameter => parameter - 1,
+            _ => parameter,
+        };
+        value_parameters(&shape, [value_parameter]).contains(&value_parameter)
     }
 
     /// The lambdas the `direct` calls pass to parameters their inline library callees inline, other
@@ -325,6 +373,7 @@ impl BodyScope<'_> {
         );
         let from_lambda =
             |at: u32| self.positions.unit(at) as i32 - self.positions.unit(span.lo) as i32;
+        let lambda_key = key;
         let key = super::super::durable_keys::placed_lambda_marker_key(
             key,
             from_lambda(first.lo),
@@ -344,10 +393,19 @@ impl BodyScope<'_> {
                 .source_information
                 .then(|| format!("C{}:{}", locations.join(","), self.file_reference)),
             trace: None,
-            key_meta: false,
+            key_meta: self.options.function_key_meta,
             opening_line: 0,
             calls,
             inline_template: Some(*template),
+            emitted: self
+                .stores_default_into(ir, argument.call, argument.lambda)
+                .then(|| EmittedLambda {
+                    key: lambda_key,
+                    offsets: (
+                        self.positions.unit(span.lo) as i32,
+                        self.positions.unit(span.hi) as i32,
+                    ),
+                }),
         })
     }
 
@@ -369,9 +427,7 @@ impl BodyScope<'_> {
         };
         let Callee::External {
             params,
-            ret,
             extension_receiver_parameter,
-            defaults,
             ..
         } = &**callee
         else {
@@ -384,30 +440,9 @@ impl BodyScope<'_> {
         };
         if shape.context_parameters
             || extension_receiver_parameter.is_some()
-            || dispatch_receiver.is_some() != shape.extension
+            || (shape.extension && dispatch_receiver.is_none())
         {
             Some("a call to a library composable function with a receiver")
-        } else if shape.inline
-            && defaults.iter().any(|&ordinal| {
-                let physical = ordinal as usize + usize::from(shape.extension);
-                match (
-                    shape.inline_modifiers.get(ordinal as usize),
-                    shape
-                        .declared_parameters
-                        .as_ref()
-                        .and_then(|declared| declared.get(physical)),
-                ) {
-                    (Some(&modifier), Some(&declared)) => {
-                        crate::types::is_inline_parameter(modifier, declared)
-                    }
-                    _ => false,
-                }
-            })
-        {
-            Some(
-                "a call to an inline library composable function that omits the default of a \
-                 lambda parameter it inlines",
-            )
         } else if !(shape.inline && has_result(ir, call))
             && (0..params.len()).any(|index| {
                 matches!(params[index].kind(), TyKind::Fun(_))
@@ -470,8 +505,6 @@ impl BodyScope<'_> {
                      parameter it does not inline"
                 }
             })
-        } else if !shape.inline && !matches!(ret.kind(), TyKind::Unit) {
-            Some("a call to a library composable function with a result")
         } else if !takes_composer_frame(&shape.synthetic_parameters, params.len(), shape.defaults) {
             Some(
                 "a call to a library composable function whose entry does not take the composer, \

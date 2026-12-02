@@ -11,7 +11,15 @@ pub fn kotlinc_args(src: &str) -> Vec<String> {
             .expect("the pinned reference release has a feature table");
     let flags = src
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("// LANGUAGE:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line = if index == 0 {
+                line.strip_prefix('\u{feff}').unwrap_or(line)
+            } else {
+                line
+            };
+            line.trim().strip_prefix("// LANGUAGE:")
+        })
         .flat_map(str::split_whitespace)
         .flat_map(|token| table.language_arguments(token.trim_end_matches(',')))
         .collect::<Vec<_>>();

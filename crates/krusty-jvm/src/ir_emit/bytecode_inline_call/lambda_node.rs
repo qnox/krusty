@@ -487,11 +487,11 @@ impl Emitter<'_> {
     }
 
     /// Whether the literal lambda `argument`'s body reaches a declaration only its own class may: a
-    /// private field (a property's backing field), an `invokespecial`, or a nested lambda (which
+    /// private instance field, an `invokespecial`, or a nested lambda (which
     /// may be materialized as a private method). Inlined into a regenerated object, kotlinc
     /// reaches those through synthetic accessors, which the port does not generate for them yet.
-    /// A private static function is reached through its `access$` accessor already: the literal
-    /// is `crossinline`, and its body exports private access.
+    /// A private static function or top-level property is reached through its `access$` accessor
+    /// already: the literal is `crossinline`, and its body exports private access.
     pub(super) fn lambda_reaches_private_members(
         &self,
         argument: u32,
@@ -504,15 +504,9 @@ impl Emitter<'_> {
                 continue;
             }
             let private = match self.ir.expr(expression) {
-                // A property's backing field is private unless it is a constant or `@JvmField`,
-                // whatever the property's own visibility. Another class reaches a top-level
-                // property through its accessors, which are private only when the property is.
-                IrExpr::GetStatic(index) | IrExpr::SetStatic { index, .. } => {
-                    let storage = &self.ir.statics[*index as usize];
-                    !storage.is_const
-                        && !self.ir.is_jvm_field_static(*index)
-                        && (storage.owner.is_some() || storage.visibility.is_private())
-                }
+                // A top-level property's field is reached through its owner's `access$` accessors,
+                // as for a private static function.
+                IrExpr::GetStatic(_) | IrExpr::SetStatic { .. } => false,
                 IrExpr::GetField { class, index, .. }
                 | IrExpr::SetField { class, index, .. }
                 | IrExpr::LateinitInitialized { class, index, .. } => {

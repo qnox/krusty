@@ -49,7 +49,7 @@ fn primitive_iterator_next_is_byte_identical_to_kotlinc() {
 fn primitive_iterator_bridges_emit_verified_native_objects() {
     use common::native_backend::{native_objects, NativeBox};
     let target = krusty_native::NativeTarget::ALL[0];
-    let objects = match native_objects(&[("PrimitiveIteratorNext", SOURCE)], target) {
+    let objects = match native_objects(&[("PrimitiveIteratorNext", SOURCE)], target, None) {
         Ok(objects) => objects,
         Err(NativeBox::Declined(reason) | NativeBox::Failed(reason)) => panic!("{reason}"),
         Err(NativeBox::Unavailable) => panic!("the pinned stdlib must be provisioned"),

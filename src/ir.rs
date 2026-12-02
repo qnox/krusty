@@ -231,7 +231,9 @@ pub use sam_target::{
     IrSamMethod, IrSamMethodFrame, IrSamPlacement, IrSamTarget, IrSamTypeParameter,
 };
 pub use site_class_names::{IrSiteClassContainer, IrSiteClassName};
-pub use static_properties::{IrStatic, IrStaticAccessor, IrStaticAccessors};
+pub use static_properties::{
+    IrStatic, IrStaticAccessor, IrStaticAccessors, IrStaticPhase, IrStaticPhases,
+};
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
@@ -330,6 +332,9 @@ impl IrCheckedSubstitution {
 pub struct IrInlineDefaultMask {
     pub mask: u32,
     pub parameters: Vec<u32>,
+    /// The value-parameter ordinals that declare a default and receive an argument: the body
+    /// stores the default into them, so a lambda passed for one is a function value, not inlined.
+    pub value_parameters: Vec<u32>,
 }
 
 /// One source constructor after checked FIR has been consumed. The stable declaration ordinal

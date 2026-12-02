@@ -38,6 +38,7 @@ mod klib_types;
 pub(crate) mod local_values;
 mod lowering_checkpoint;
 mod object_instances;
+mod plugin_callee;
 mod plugin_function;
 mod primitive_calls;
 mod private_signature_classes;
